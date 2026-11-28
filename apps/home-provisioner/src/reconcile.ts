@@ -395,7 +395,7 @@ export class Reconciler {
       // and reserved IPv4 addresses can never be reassigned while any managed record still points
       // to them: (i) withdraw every record across all managed zones, (ii) confirm absence through
       // the complete managed listing, (iii) only then stop/delete the VM or release its addresses.
-      failure = "The Cloud Computer DNS operation failed.";
+      // The caller names the failure: this may run beside a machine's own operation.
       await withdraw();
       const remaining = (await dns.listManaged(signal)).filter((entry) => entry.id === id);
       if (remaining.length > 0) {
@@ -407,7 +407,6 @@ export class Reconciler {
         );
         return false;
       }
-      failure = "The Cloud Computer provider operation failed.";
       return true;
     };
     const releaseAddresses = async (beforeGeneration?: number) => {
@@ -526,15 +525,30 @@ export class Reconciler {
           return settled;
         };
 
+        // The complete listing is read only before a machine is stopped or deleted. A Home that
+        // has settled (suspended, every machine off) still withdraws by its own names each pass,
+        // as it always has, but gives nothing away, so it does not cost a listing of every
+        // Home's records on every pass.
+        const machineToStop = servers.some(
+          (server) => state === "deleted" || server.status !== "off",
+        );
+        const withdrawn = async (): Promise<boolean> => {
+          if (machineToStop) return withdrawAndConfirmAbsence();
+          await withdraw();
+          return true;
+        };
+
         let vmSettled: boolean;
         if (stopReleasesAddress) {
-          if (!(await withdrawAndConfirmAbsence())) {
+          failure = "The Cloud Computer DNS operation failed.";
+          if (!(await withdrawn())) {
             return report(state === "deleted" ? "deleting" : "provisioning");
           }
+          failure = "The Cloud Computer provider operation failed.";
           vmSettled = await runVmStopOrDelete();
         } else {
           const [dnsResult, vmResult] = await Promise.allSettled([
-            withdrawAndConfirmAbsence(),
+            withdrawn(),
             runVmStopOrDelete(),
           ]);
           for (const result of [dnsResult, vmResult]) {
@@ -544,6 +558,8 @@ export class Reconciler {
             )
               throw result.reason;
           }
+          // The two ran together, so the failure is named here, by which of them failed.
+          failure = "The Cloud Computer provider operation failed.";
           if (vmResult.status === "rejected") throw vmResult.reason;
           if (dnsResult.status === "rejected") {
             failure = "The Cloud Computer DNS operation failed.";
@@ -589,7 +605,9 @@ export class Reconciler {
       }
       if (previous.some((server) => server.status !== "off")) {
         if (previous.some((old) => old.status === "deleting")) return unready("provisioning");
+        failure = "The Cloud Computer DNS operation failed.";
         if (!(await withdrawAndConfirmAbsence())) return unready("provisioning");
+        failure = "The Cloud Computer provider operation failed.";
         for (const old of previous) {
           if (old.status !== "off") {
             await act((job, check) => provider.powerOff(old.id, job, check));

@@ -1819,7 +1819,7 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
             return Response.json({ success: false }, { status: 503 });
           }
           order.push(`dns-delete:${url.pathname.includes(appsZoneId) ? "wildcard" : "canonical"}`);
-        }
+        } else if (url.searchParams.has("comment.startswith")) order.push("whole-listing");
         return cfSuspend.fetch(input, init);
       },
     });
@@ -1843,6 +1843,17 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
     expect(cfSuspend.records).toEqual([]);
     expect(hSuspend.provider.powerOff).toHaveBeenCalledOnce();
     expect(order.indexOf("dns-delete:wildcard")).toBeLessThan(order.indexOf("powerOff"));
+    expect(hSuspend.last()?.phase).toBe("suspended");
+    // The listing of every Home's records was read before the machine was stopped...
+    expect(order.lastIndexOf("whole-listing")).toBeLessThan(order.indexOf("powerOff"));
+    expect(order.lastIndexOf("whole-listing")).toBeGreaterThan(-1);
+    // ...and a Home that has settled never reads it again: its machine is off, so nothing is
+    // given away, and each pass would otherwise cost one whole listing for every suspended Home.
+    order.length = 0;
+    await hSuspend.pass();
+    await hSuspend.pass();
+    expect(order).not.toContain("whole-listing");
+    expect(hSuspend.provider.powerOff).toHaveBeenCalledOnce();
     expect(hSuspend.last()?.phase).toBe("suspended");
 
     // Probe 4 — REPLACEMENT with wildcard DELETE returning 503: gen-1 VM is NOT powered off until DNS is gone.
