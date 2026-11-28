@@ -6,6 +6,7 @@ import {
   HostInstanceIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
+import { isAppHostSuffix } from "@opensteer/shared/appFrame";
 
 export const HostDiscoveryDeploymentSchema = DeploymentShapeSchema;
 export type HostDiscoveryDeployment = z.infer<typeof HostDiscoveryDeploymentSchema>;
@@ -225,6 +226,12 @@ export const HostDescriptorBaseSchema = z.object({
   authority: HostDiscoveryEnvelopeSchema,
   bootstrapMethods: z.array(HostBootstrapMethodSchema).max(4),
   capabilities: z.array(z.string().min(1).max(64)).max(64),
+  /**
+   * A networked Home's app host suffix: its apps open at `https://<appkey>.<suffix>`, served by
+   * the Home. A client that frames an app only at an address it knows to be the Home's own (the
+   * desktop app) learns that address here, at the Home's verified canonical origin.
+   */
+  appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
 });
 
 export const HostDescriptorSchema = HostDescriptorBaseSchema.extend({

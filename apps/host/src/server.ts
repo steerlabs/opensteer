@@ -865,6 +865,7 @@ export async function createHostServer(
       authority: dependencies.discovery,
       bootstrapMethods: await advertisedBootstrapMethods(dependencies),
       capabilities: advertisedCapabilities(dependencies),
+      ...(dependencies.appHostSuffix ? { appHostSuffix: dependencies.appHostSuffix } : {}),
       ...(proof.success && dependencies.signHostProof
         ? {
             identityProof: {

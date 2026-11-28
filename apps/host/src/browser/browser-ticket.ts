@@ -152,6 +152,7 @@ export class BrowserAttachTicketSigner {
             homeAddresses: {
               origins: [...home.origins],
               loopbackPorts: [...home.loopbackPorts],
+              ...(home.appHostSuffix ? { appHostSuffix: home.appHostSuffix } : {}),
             } satisfies BrowserHomeAddresses,
           }
         : {}),

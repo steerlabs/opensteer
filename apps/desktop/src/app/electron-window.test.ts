@@ -3,7 +3,7 @@ import type { OnBeforeRequestListenerDetails, Session, WebContents } from "elect
 import { shell } from "electron";
 import type { DesktopConfiguration } from "../config.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
-import { DesktopAppOriginPolicy } from "./navigation-policy.js";
+import { DesktopAppOriginPolicy, type AttachedHost } from "./navigation-policy.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import { expect, it, vi } from "vitest";
 import {
@@ -146,8 +146,8 @@ it("decides the app's own files without waiting on the attached Host", async () 
     },
     { get: (target, name) => Reflect.get(target, name) ?? vi.fn() },
   );
-  let attach!: (host: string) => void;
-  const attachedHost = vi.fn(() => new Promise<string>((resolve) => (attach = resolve)));
+  let attach!: (host: AttachedHost) => void;
+  const attachedHost = vi.fn(() => new Promise<AttachedHost>((resolve) => (attach = resolve)));
   configureDesktopSession(
     session as unknown as Session,
     new DesktopAppOriginPolicy(),
@@ -162,14 +162,14 @@ it("decides the app's own files without waiting on the attached Host", async () 
   const appFrame = vi.fn();
   listener({ url: `http://${"a".repeat(26)}.localhost:4310/`, resourceType: "subFrame" }, appFrame);
   expect(appFrame).not.toHaveBeenCalled();
-  attach("http://127.0.0.1:4310");
+  attach({ origin: "http://127.0.0.1:4310" });
   await vi.waitFor(() => expect(appFrame).toHaveBeenCalledExactlyOnceWith({ cancel: false }));
 });
 
 it("leaves a frame an app embeds to the network policy", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();
-  policy.setAttachedHost("http://127.0.0.1:4310");
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
   const contents = {
     focusedFrame: { url: origin },
     setWindowOpenHandler: vi.fn(),
@@ -208,7 +208,7 @@ it("leaves a frame an app embeds to the network policy", () => {
 it("keeps real-origin redirects inside the app and opens departures externally", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();
-  policy.setAttachedHost("http://127.0.0.1:4310");
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
   const contents = {
     focusedFrame: { url: origin },
     setWindowOpenHandler: vi.fn(),

@@ -17,7 +17,13 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
   let directory: string;
   let server: Server;
   let browser: Browser;
-  const homeHits: { path: string; cookie: string; dest: string }[] = [];
+  const homeHits: {
+    path: string;
+    cookie: string;
+    dest: string;
+    site: string;
+    origin: string;
+  }[] = [];
   const siteHits: string[] = [];
   const told = (path: string, times = 1) =>
     vi.waitFor(
@@ -43,7 +49,7 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
         "-subj",
         "/CN=home.test",
         "-addext",
-        "subjectAltName=DNS:home.test,DNS:site.test",
+        "subjectAltName=DNS:home.test,DNS:site.test,DNS:*.home.test",
         "-keyout",
         join(directory, "key.pem"),
         "-out",
@@ -79,6 +85,8 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
             path: url,
             cookie: String(request.headers.cookie ?? ""),
             dest: String(request.headers["sec-fetch-dest"] ?? ""),
+            site: String(request.headers["sec-fetch-site"] ?? ""),
+            origin: String(request.headers.origin ?? ""),
           });
           response.writeHead(200, {
             "content-type": url.endsWith(".png") ? "image/png" : "text/html",
@@ -88,8 +96,33 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
           response.end("home");
           return;
         }
-        siteHits.push(url);
         const home = `https://home.test:${port}`;
+        // An app at its own name under the Home's (the trial layout of a Cloud Computer).
+        if (host?.endsWith(".home.test")) {
+          siteHits.push(`app:${url}`);
+          response.writeHead(url === "/app" ? 200 : 404, { "content-type": "text/html" });
+          response.end(
+            url === "/app"
+              ? `<img src="${home}/from-app/img.png"><iframe src="${home}/from-app/frame"></iframe><script>
+              for (const cookie of [
+                "__Host-opensteer.session=planted; Path=/; Secure; Domain=home.test",
+                "__Host-opensteer.session=planted; Path=/; Secure",
+                "__Host-opensteer.admission=planted; Path=/; Secure; Domain=home.test",
+                "__Host-opensteer.state=planted; Path=/; Secure; Domain=home.test",
+                "opensteer.session=planted; Path=/; Secure; Domain=home.test",
+              ]) document.cookie = cookie;
+              Promise.allSettled([
+                fetch("${home}/from-app/fetch", { credentials: "include" }),
+                fetch("${home}/from-app/no-cors", { credentials: "include", mode: "no-cors" }),
+                fetch("${home}/from-app/post", { method: "POST", credentials: "include", mode: "no-cors", body: "x" }),
+                new Promise((done) => setTimeout(done, 500)),
+              ]).then(() => fetch("/done-app"));
+            </script>`
+              : "",
+          );
+          return;
+        }
+        siteHits.push(url);
         const pages: Record<string, [string, string]> = {
           "/subresources": [
             "text/html",
@@ -167,6 +200,46 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
     await page.evaluate(`location.href = ${JSON.stringify(`${home}/top`)}`);
     await page.waitForURL(`${home}/top`);
     expect(homeHits.find(({ path }) => path === "/top")?.cookie).toContain("opensteer.session");
+    await context.close();
+  }, 60_000);
+
+  it("from an app beside the Home: every request says it is same-site, and it plants no `__Host-` cookie of the Home's", async () => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+    const home = `https://home.test:${port}`;
+    const app = `https://abcdefghijklmnopqrstuvwxyz.home.test:${port}`;
+    await page.goto(`${home}/sign-in`);
+    homeHits.length = 0;
+    await page.goto(`${app}/app`);
+    await told("app:/done-app");
+    const fromApp = homeHits.filter(({ path }) => path.startsWith("/from-app/"));
+    expect(fromApp.map(({ path }) => path).sort()).toEqual([
+      "/from-app/fetch",
+      "/from-app/frame",
+      "/from-app/img.png",
+      "/from-app/no-cors",
+      "/from-app/post",
+    ]);
+    // `SameSite=Lax` lets the Home's cookie ride with an app's requests, for it is same-site: the
+    // Home refuses each, for each says `same-site` (and a CORS read or a change, the app's Origin).
+    expect(fromApp.some(({ cookie }) => cookie.includes("__Host-opensteer.session="))).toBe(true);
+    for (const hit of fromApp) {
+      expect(hit.site, hit.path).toBe("same-site");
+      if (hit.path === "/from-app/fetch" || hit.path === "/from-app/post")
+        expect(hit.origin, hit.path).toBe(app);
+    }
+    // The app plants no `__Host-` cookie for the Home: neither on its name nor in its place. The
+    // unprefixed name it can plant is no cookie an HTTPS Home reads.
+    const cookies = (await context.cookies(home)).map(({ name, value }) => `${name}=${value}`);
+    expect(cookies.filter((cookie) => cookie.startsWith("__Host-"))).toEqual([
+      "__Host-opensteer.session=home-secret",
+    ]);
+    expect(cookies).toContain("opensteer.session=planted");
+    homeHits.length = 0;
+    await page.goto(`${home}/after`);
+    const after = homeHits.find(({ path }) => path === "/after")!.cookie;
+    expect(after).toContain("__Host-opensteer.session=home-secret");
+    expect(after).not.toMatch(/__Host-opensteer\.(?:session|admission|state)=planted/u);
     await context.close();
   }, 60_000);
 });

@@ -63,7 +63,7 @@ export function configureDesktopSession(
   policy: DesktopAppOriginPolicy,
   usbDevices: Pick<DesktopUsbDeviceAccess, "permitsRequest"> | null,
   downloads: Pick<DesktopDownloads, "accept">,
-  attachedHost?: () => Promise<string | null>,
+  attachedHost?: () => Promise<import("./navigation-policy.js").AttachedHost | null>,
 ): void {
   configureDesktopPermissions(session, policy, usbDevices, () =>
     process.platform === "darwin"

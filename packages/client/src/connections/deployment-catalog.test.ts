@@ -12,6 +12,7 @@ import {
   type HostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { describe, expect, it, vi } from "vitest";
+import { resolveConnection } from "./connection-resolver.js";
 import {
   MemoryPrivateFilesystem,
   previousReleaseDeploymentCatalog,
@@ -899,6 +900,51 @@ describe("Host endpoint verification", () => {
     });
   });
 
+  it("carries where a networked Home serves its apps from its verified descriptor into the attachment", async () => {
+    const discovery = deploymentInput({ name: "Cloud" }).authority.document;
+    const suffix = "cc-1234.apps.example.net";
+    const verify = (descriptor: Readonly<Record<string, unknown>>) =>
+      verifyAccessEndpoint({
+        expectedDeploymentId: discovery.deploymentId,
+        fetch: async () => envelopeResponse(signDiscovery(discovery), {}, descriptor),
+        kind: "canonical",
+        origin: discovery.canonicalOrigin,
+      });
+    const verified = await verify({ appHostSuffix: suffix });
+    expect(verified.appHostSuffix).toBe(suffix);
+    const connection = deploymentConnectionFromVerifiedEndpoints({
+      accountAccess: null,
+      endpoints: [verified],
+      kind: "personal",
+      name: "Cloud",
+      source: { kind: "manual" },
+    });
+    expect(connection.appHostSuffix).toBe(suffix);
+    expect(resolveConnection(connection, null, { authorization: null }).appHostSuffix).toBe(suffix);
+    // A Home that names none has none; a malformed one is no Home's answer.
+    const plain = await verify({});
+    expect(plain).not.toHaveProperty("appHostSuffix");
+    expect(
+      resolveConnection(
+        deploymentConnectionFromVerifiedEndpoints({
+          accountAccess: null,
+          endpoints: [plain],
+          kind: "personal",
+          name: "Cloud",
+          source: { kind: "manual" },
+        }),
+        null,
+        { authorization: null },
+      ),
+    ).not.toHaveProperty("appHostSuffix");
+    for (const appHostSuffix of [
+      ".apps.example.net",
+      "https://apps.example.net",
+      "APPS.example.net",
+    ])
+      await expect(verify({ appHostSuffix })).rejects.toThrow();
+  });
+
   it("rejects a wrong Deployment, a canonical-route mismatch, and mixed Host identities", async () => {
     const first = deploymentInput({ name: "First" }).authority.document;
     const second = deploymentInput({ name: "Second" }).authority.document;
@@ -1281,6 +1327,7 @@ function signWith(
 function envelopeResponse(
   envelope: HostDiscoveryEnvelope,
   headers: Readonly<Record<string, string>> = {},
+  descriptor: Readonly<Record<string, unknown>> = {},
 ): Response {
   return new Response(
     JSON.stringify({
@@ -1289,6 +1336,7 @@ function envelopeResponse(
       authority: envelope,
       bootstrapMethods: ["password"],
       capabilities: [],
+      ...descriptor,
     }),
     {
       headers: { "content-type": "application/json; charset=utf-8", ...headers },

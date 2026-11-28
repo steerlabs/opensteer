@@ -501,8 +501,9 @@ The connection is confined (`packages/browser-core/src/portable-session-cdp-rout
 - It closes on Stop, Disconnect, expiry, a lowered mode or any grant change.
 
 **The Home's authority is out of an agent's reach.** The Home's addresses (its canonical origin,
-its current remote route, loopback on the ports the Host listens on; `ThisHomeAddressSet` in
-`@opensteer/shared/homeAddress`) are held by the Host in memory
+its current remote route, loopback on the ports the Host listens on, and every name under a
+networked Home's app host suffix; `ThisHomeAddressSet` in `@opensteer/shared/homeAddress`) are
+held by the Host in memory
 (`apps/host/src/browser/home-addresses.ts`) and reach each browser as plain state: in the attach
 ticket, before its first page loads, and as `home.addresses` when the route changes.
 
@@ -522,10 +523,20 @@ ticket, before its first page loads, and as `home.addresses` when the route chan
   while any attachment lives and cannot come back (its Set-Cookie is dropped); for an HTTPS Home it
   is `__Host-` and `SameSite=Lax`, which no other site's request carries.
 - **The Home itself** answers a request authenticated by its cookie only from its own page: an
-  Origin, when sent, is the Home's own, and Sec-Fetch-Site, when sent, is `same-origin` or `none`,
-  for a read as for a change and on every cookie socket (`HostAuthenticator`). No response of the
-  Home renders inside a frame (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), except an app the
+  Origin, when sent, is the Home's own, and Sec-Fetch-Site is `same-origin` or `none`, for a read
+  as for a change and on every cookie socket (`HostAuthenticator`). A request that sends neither is
+  answered only at the Mac's loopback address (an older Safari, never given an app address there):
+  an app is same-site with its Home and the cookie is `SameSite=Lax`. No response of the Home
+  renders inside a frame (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), except an app the
   Home frames itself.
+- **An app** never runs on the signed-in Home's origin: each has one of its own, `<appkey>.localhost`
+  beside a Mac Home, a Connect route's app host, or `https://<appkey>.<suffix>` on a networked Home
+  told `OPENSTEER_HOME_APP_HOST_SUFFIX` (served by the Home; its proxy asks
+  `/internal/app-certificate` on the loopback listener before it obtains a name's certificate). The
+  gateway answers everything under the suffix and nothing else reaches the Home's routes there; a
+  one-use ticket grants only the app's own `__Host-` cookie. Every cookie that takes part in issuing
+  a Home session is `__Host-` over HTTPS, so no app can plant or shadow one. A browser the Home owns
+  opens an app only in its app view (a `kind: "app"` tab), never as an ordinary page.
   A command a Run's relay sends to a session's root that needs a page names a page session: nothing
   falls back to whatever page a browser would pick. A dev server on another loopback port is not this
   Home. What this costs, by decision: nobody, the person included, opens the Home's own web pages in a

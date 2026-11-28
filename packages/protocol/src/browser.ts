@@ -18,6 +18,7 @@ import {
 export * from "./browser-tabs.js";
 export const browserRuntimeWireVersion = 2;
 import { browserFrameFits, browserFrameLimits } from "@opensteer/browser-core/frame-limits";
+import { isAppHostSuffix } from "@opensteer/shared/appFrame";
 import { BrowserCookieSchema } from "@opensteer/browser-profile/cookies";
 import {
   BrowserProfileAccessSchema,
@@ -177,6 +178,8 @@ export type BrowserBridgeAttached = z.infer<typeof BrowserBridgeAttachedSchema>;
 export const BrowserHomeAddressesSchema = z.strictObject({
   origins: z.array(z.string().min(1).max(2_048)).max(8),
   loopbackPorts: z.array(z.number().int().min(1).max(65_535)).max(8),
+  /** A networked Home's app host suffix: every name under it is the Home's app gateway's. */
+  appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
 });
 export type BrowserHomeAddresses = z.infer<typeof BrowserHomeAddressesSchema>;
 

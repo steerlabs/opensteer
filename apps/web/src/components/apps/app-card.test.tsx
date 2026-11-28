@@ -351,6 +351,44 @@ it("keeps a live app view during a link blip and invalidates it for a publicatio
   }
 });
 
+it("waits while a networked Home's app name gets its certificate and retries a failed handshake with a fresh ticket", async () => {
+  const { appOriginFrameSandbox, appOriginKey } = await import("@opensteer/shared/appFrame");
+  const origin = `https://${appOriginKey(appId)}.cc-1234.home-trial.example.test`;
+  const client = new MockHostClient();
+  const read = vi
+    .spyOn(client, "viewApp")
+    .mockResolvedValueOnce({ title: metadata.title, url: `${origin}/?opensteer-ticket=first` })
+    .mockResolvedValue({ title: metadata.title, url: `${origin}/?opensteer-ticket=fresh` });
+  const container = await mount(client);
+  const first = container.querySelector("iframe")!;
+  expect(first.getAttribute("sandbox")).toBe(appOriginFrameSandbox);
+  // The first open of a name waits on its certificate: the view keeps loading meanwhile.
+  expect(container.textContent).toContain("Loading app");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  // A handshake that fails has no page of the app's: the frame loads the browser's error page,
+  // which never says it is ready, and the view offers to try again.
+  await act(() => first.dispatchEvent(new Event("load")));
+  expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  await act(async () =>
+    (container.querySelector('[role="alert"] button') as HTMLButtonElement).click(),
+  );
+  const fresh = container.querySelector("iframe")!;
+  expect(fresh.src).toBe(`${origin}/?opensteer-ticket=fresh`);
+  await act(() =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: fresh.contentWindow,
+        origin,
+        data: { type: "opensteer-app:ready" },
+      }),
+    ),
+  );
+  await act(() => fresh.dispatchEvent(new Event("load")));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).not.toContain("Loading app");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("keeps real-origin frames isolated and authenticates their messages under the desktop parent", async () => {
   const { appOriginFrameSandbox, appOriginKey } = await import("@opensteer/shared/appFrame");
   const url = `https://${appOriginKey(appId)}-${"1".repeat(32)}.example.test/?opensteer-ticket=test`;

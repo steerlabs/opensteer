@@ -915,6 +915,7 @@ export async function createHostRuntime(
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
+      ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
     });
     const personalAccount = config.personal
       ? new PersonalRemoteAccessService({

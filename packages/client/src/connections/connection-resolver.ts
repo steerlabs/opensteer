@@ -48,6 +48,8 @@ export interface ConnectionAccess {
 
 export interface ResolvedConnection {
   readonly access: DesktopAccess;
+  /** Where this Home serves its apps, from its verified descriptor: `https://<appkey>.<suffix>`. */
+  readonly appHostSuffix?: string;
   readonly authorization: string | null;
   readonly bootstrapMethods: readonly HostBootstrapMethod[];
   readonly canonicalOrigin: ConnectionOrigin;
@@ -169,6 +171,7 @@ export function resolveConnection(
   }
   return {
     access: facts.access,
+    ...(connection.appHostSuffix ? { appHostSuffix: connection.appHostSuffix } : {}),
     authorization: credential.authorization,
     bootstrapMethods: connection.bootstrapMethods,
     canonicalOrigin: facts.canonicalOrigin,
