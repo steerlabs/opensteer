@@ -55,6 +55,7 @@ interface ReconcilerOptions {
 export class Reconciler {
   readonly #options: ReconcilerOptions;
   readonly #reports = new Map<CloudComputerId, string>();
+  readonly #appHostSuffixMismatches = new Map<CloudComputerId, string>();
   readonly #orphanSeen = new Map<string, number>();
   readonly #now: () => number;
   #nextSweep = 0;
@@ -73,6 +74,8 @@ export class Reconciler {
     const desired = await account.desired(signal);
     const ids = new Set(desired.map(({ id }) => id));
     for (const id of this.#reports.keys()) if (!ids.has(id)) this.#reports.delete(id);
+    for (const id of this.#appHostSuffixMismatches.keys())
+      if (!ids.has(id)) this.#appHostSuffixMismatches.delete(id);
 
     let firewall: Promise<number> | undefined;
     let failed = false;
@@ -179,16 +182,26 @@ export class Reconciler {
       if (desiredById.has(id)) return true;
       return cleanAfterGrace(key, id, { operation: "orphan" }, (job) => action(job));
     };
-    // M3(c): never release an orphan address while any managed DNS record (canonical or wildcard)
-    // for that Home's ID has not yet been confirmed removed.
+    // Never delete an orphan VM (releasing ephemeral IPv6) or release an orphan address while any
+    // managed DNS record (canonical or wildcard, A or AAAA) for that Home's ID has not yet been
+    // withdrawn and confirmed absent through a complete listing.
     const remainingDnsIds = new Set<CloudComputerId>();
+    const removedOrphanDnsIds = new Set<CloudComputerId>();
     for (const { id, hostname } of records) {
       const live = desiredById.get(id);
       if (!live) {
         const removed = await clean(`dns:${hostname}`, id, (job) =>
-          dns.removeRecords(hostname, job, () => this.#check(id, { operation: "orphan" }, job)),
+          dns.removeRecords(
+            hostname,
+            job,
+            () => this.#check(id, { operation: "orphan" }, job),
+            undefined,
+            undefined,
+            id,
+          ),
         );
         if (!removed) remainingDnsIds.add(id);
+        else removedOrphanDnsIds.add(id);
       } else {
         // M3(b): stale-wildcard sweep runs for EVERY state (active, suspended, deleted).
         const expectedWildcard =
@@ -198,20 +211,69 @@ export class Reconciler {
             `dns:${hostname}`,
             id,
             { operation: "mutate", revision: live.revision },
-            (job, check) => dns.removeRecords(hostname, job, check),
+            (job, check) => dns.removeRecords(hostname, job, check, undefined, undefined, id),
           );
         }
       }
     }
+    const orphanIdsNeedingConfirm = new Set<CloudComputerId>();
     for (const { id, server } of servers) {
-      if (server.status !== "deleting")
-        await clean(`vm:${server.id}`, id, (job) =>
-          provider.delete(server.id, job, () => this.#check(id, { operation: "orphan" }, job)),
-        );
+      if (
+        server.status !== "deleting" &&
+        !desiredById.has(id) &&
+        removedOrphanDnsIds.has(id) &&
+        !remainingDnsIds.has(id)
+      ) {
+        orphanIdsNeedingConfirm.add(id);
+      }
+    }
+    for (const { id } of addresses) {
+      if (!desiredById.has(id) && removedOrphanDnsIds.has(id) && !remainingDnsIds.has(id)) {
+        orphanIdsNeedingConfirm.add(id);
+      }
+    }
+    if (orphanIdsNeedingConfirm.size > 0) {
+      try {
+        const afterRemoval = await dns.listManaged(signal);
+        for (const entry of afterRemoval) {
+          if (orphanIdsNeedingConfirm.has(entry.id) && !remainingDnsIds.has(entry.id)) {
+            remainingDnsIds.add(entry.id);
+            this.#options.onError?.(
+              refused(
+                "internal",
+                `Orphan Cloud Computer ${entry.id} still has managed DNS records after withdrawal`,
+              ),
+            );
+          }
+        }
+      } catch (error) {
+        if (accountRefused(error)) throw error;
+        const limited = rateLimited(error);
+        if (limited) throw limited;
+        this.#options.onError?.(error);
+        for (const id of orphanIdsNeedingConfirm) remainingDnsIds.add(id);
+      }
+    }
+    for (const { id, server } of servers) {
+      if (server.status === "deleting") continue;
+      if (!desiredById.has(id) && remainingDnsIds.has(id)) {
+        const key = `vm:${server.id}`;
+        present.add(key);
+        if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, this.#now());
+        continue;
+      }
+      await clean(`vm:${server.id}`, id, (job) =>
+        provider.delete(server.id, job, () => this.#check(id, { operation: "orphan" }, job)),
+      );
     }
     for (const address of addresses) {
       const { id, generation } = address;
-      if (remainingDnsIds.has(id)) continue;
+      if (!desiredById.has(id) && remainingDnsIds.has(id)) {
+        const key = `address:${id}/${generation}`;
+        present.add(key);
+        if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, this.#now());
+        continue;
+      }
       await clean(`address:${id}/${generation}`, id, async (job) => {
         await provider.releaseAddress?.(address, job, () =>
           this.#check(id, { operation: "orphan" }, job),
@@ -327,7 +389,27 @@ export class Reconciler {
       return action(job, check);
     };
     const withdraw = () =>
-      act((job, check) => dns.removeRecords(hostname, job, check, observe, appHostSuffix));
+      act((job, check) => dns.removeRecords(hostname, job, check, observe, appHostSuffix, id));
+    const withdrawAndConfirmAbsence = async (): Promise<boolean> => {
+      // Order required so ephemeral IPv6 addresses (released by Compute Engine on stop or delete)
+      // and reserved IPv4 addresses can never be reassigned while any managed record still points
+      // to them: (i) withdraw every record across all managed zones, (ii) confirm absence through
+      // the complete managed listing, (iii) only then stop/delete the VM or release its addresses.
+      failure = "The Cloud Computer DNS operation failed.";
+      await withdraw();
+      const remaining = (await dns.listManaged(signal)).filter((entry) => entry.id === id);
+      if (remaining.length > 0) {
+        this.#options.onError?.(
+          refused(
+            "internal",
+            `Cloud Computer ${id} still has managed DNS records after withdrawal`,
+          ),
+        );
+        return false;
+      }
+      failure = "The Cloud Computer provider operation failed.";
+      return true;
+    };
     const releaseAddresses = async (beforeGeneration?: number) => {
       if (!provider.listManagedAddresses || !provider.releaseAddress) return true;
       // M3(c): refuse to release a machine's addresses until every managed DNS record for this
@@ -407,8 +489,16 @@ export class Reconciler {
         }
       }
       if (state !== "active") {
-        const network = withdraw();
-        const power = (async () => {
+        // Delete ALWAYS withdraws and confirms DNS absence before touching any VM.
+        // Suspend does the same whenever stopping a VM could release an ephemeral IPv6 address
+        // (ipv6Enabled or any VM with an IPv6 address). An IPv4-only VM holds a project-reserved
+        // static IPv4 that powerOff cannot release, so suspend still powers off compute during a
+        // Cloudflare outage while keeping DNS withdrawal failure reported and retried.
+        const stopReleasesAddress =
+          state === "deleted" ||
+          Boolean(computer.ipv6Enabled) ||
+          servers.some((server) => server.ipv6 !== null);
+        const runVmStopOrDelete = async () => {
           let settled = true;
           for (const server of servers) {
             if (
@@ -434,24 +524,38 @@ export class Reconciler {
             if (seen && (state === "deleted" || seen.status !== "off")) settled = false;
           }
           return settled;
-        })();
-        const [dnsResult, vmResult] = await Promise.allSettled([network, power]);
-        for (const result of [dnsResult, vmResult]) {
-          if (
-            result.status === "rejected" &&
-            (accountRefused(result.reason) || result.reason instanceof Superseded)
-          )
-            throw result.reason;
+        };
+
+        let vmSettled: boolean;
+        if (stopReleasesAddress) {
+          if (!(await withdrawAndConfirmAbsence())) {
+            return report(state === "deleted" ? "deleting" : "provisioning");
+          }
+          vmSettled = await runVmStopOrDelete();
+        } else {
+          const [dnsResult, vmResult] = await Promise.allSettled([
+            withdrawAndConfirmAbsence(),
+            runVmStopOrDelete(),
+          ]);
+          for (const result of [dnsResult, vmResult]) {
+            if (
+              result.status === "rejected" &&
+              (accountRefused(result.reason) || result.reason instanceof Superseded)
+            )
+              throw result.reason;
+          }
+          if (vmResult.status === "rejected") throw vmResult.reason;
+          if (dnsResult.status === "rejected") {
+            failure = "The Cloud Computer DNS operation failed.";
+            throw dnsResult.reason;
+          }
+          if (!dnsResult.value) return report("provisioning");
+          vmSettled = vmResult.value;
         }
-        if (vmResult.status === "rejected") throw vmResult.reason;
-        if (dnsResult.status === "rejected") {
-          failure = "The Cloud Computer DNS operation failed.";
-          throw dnsResult.reason;
-        }
-        if (vmResult.value) {
+        if (vmSettled) {
           for (const write of pending.values()) await recover(write);
         }
-        let settled = vmResult.value && !pending.size;
+        let settled = vmSettled && !pending.size;
         if (settled && state === "deleted") settled = await releaseAddresses();
         if (state === "deleted") return report(settled ? "deleted" : "deleting");
         await scrubBootstrap(current);
@@ -461,7 +565,7 @@ export class Reconciler {
       if ([...pending.values()].some(({ kind }) => kind === "dns-a" || kind === "dns-aaaa")) {
         failure = "The Cloud Computer DNS operation failed.";
         if (dns.observeWrites) {
-          for (const token of await dns.observeWrites(hostname, signal, appHostSuffix))
+          for (const token of await dns.observeWrites(hostname, signal, appHostSuffix, id))
             await observe(token);
           for (const write of pending.values()) {
             if (write.kind === "dns-a" || write.kind === "dns-aaaa") await recover(write);
@@ -484,16 +588,15 @@ export class Reconciler {
         await act((job, check) => provider.prepareCreate!({ id, generation }, job, check), true);
       }
       if (previous.some((server) => server.status !== "off")) {
+        if (previous.some((old) => old.status === "deleting")) return unready("provisioning");
+        if (!(await withdrawAndConfirmAbsence())) return unready("provisioning");
         for (const old of previous) {
-          if (old.status === "deleting") return unready("provisioning");
           if (old.status !== "off") {
             await act((job, check) => provider.powerOff(old.id, job, check));
             const seen = await provider.describe(old.id, signal, old.generation);
             if (seen && seen.status !== "off") return unready("provisioning");
           }
         }
-        failure = "The Cloud Computer DNS operation failed.";
-        await withdraw();
       }
 
       // The shared firewall is needed to create a machine and to attach its rule to one, and for
@@ -610,7 +713,7 @@ export class Reconciler {
         );
       }
       failure = "The Cloud Computer DNS operation failed.";
-      await act((job, check) =>
+      const dnsOutcome = await act((job, check) =>
         dns.ensureRecords(
           hostname,
           addresses,
@@ -622,8 +725,19 @@ export class Reconciler {
               return publish(token);
             }),
           appHostSuffix,
+          id,
         ),
       );
+      if (dnsOutcome?.appHostSuffixMismatch) {
+        const mismatch = dnsOutcome.appHostSuffixMismatch;
+        const mismatchKey = `${mismatch.appHostSuffix}\0${mismatch.configuredAppsDomain ?? ""}`;
+        if (this.#appHostSuffixMismatches.get(id) !== mismatchKey) {
+          this.#appHostSuffixMismatches.set(id, mismatchKey);
+          this.#options.onError?.(mismatch);
+        }
+      } else {
+        this.#appHostSuffixMismatches.delete(id);
+      }
       if (!replies.length || replies.some((identity) => !identity)) return unready("booting");
 
       failure = "The Cloud Computer provider operation failed.";

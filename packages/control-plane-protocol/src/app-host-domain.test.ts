@@ -105,7 +105,7 @@ describe("validateCloudComputerAppsDomain", () => {
     ).toThrow(/registrable site/u);
   });
 
-  it("rejects non-public DNS domains and formats a plain trial startup warning", () => {
+  it("rejects non-public and reserved DNS domains even under trial opt-in and formats a plain trial startup warning", () => {
     for (const nonPublic of [
       "localhost",
       "apps.localhost",
@@ -114,8 +114,39 @@ describe("validateCloudComputerAppsDomain", () => {
       "apps.home.arpa",
       "apps.arpa",
       "apps.invalid",
+      "apps.test",
+      "apps.example",
+      "example.com",
+      "apps.example.com",
+      "apps.example.net",
+      "apps.example.org",
+      "apps.onion",
+      "apps.alt",
     ]) {
       expect(isPublicDnsDomain(nonPublic), nonPublic).toBe(false);
+    }
+    for (const reservedOrUnknown of [
+      "apps.test",
+      "apps.example",
+      "example.com",
+      "apps.example.com",
+      "apps.example.net",
+      "apps.example.org",
+      "apps.onion",
+      "apps.alt",
+      "apps.nonexistenttld",
+    ]) {
+      expect(
+        () =>
+          validateCloudComputerAppsDomain({
+            appsDomain: reservedOrUnknown,
+            otherDomains: baseOtherDomains,
+            trial: true,
+            envName: "OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN",
+            trialEnvName: "OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL",
+          }),
+        reservedOrUnknown,
+      ).toThrow();
     }
     const warning = appsDomainTrialWarningMessage("apps.example-usercontent.com");
     expect(warning).toContain("apps.example-usercontent.com");

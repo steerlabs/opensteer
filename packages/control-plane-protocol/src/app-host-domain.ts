@@ -1,20 +1,25 @@
 import { parse as parseHost } from "tldts";
 import { CloudComputerHostnameSchema } from "./cloud-computers.js";
 
-const reservedNonPublicSuffixes = [
-  ".localhost",
-  ".local",
-  ".internal",
-  ".home.arpa",
-  ".arpa",
-  ".invalid",
+const reservedNonPublicDomains = [
+  "localhost",
+  "local",
+  "internal",
+  "home.arpa",
+  "arpa",
+  "invalid",
+  "test",
+  "example",
+  "onion",
+  "alt",
+  "example.com",
+  "example.net",
+  "example.org",
 ];
 
-/** True when a lowercase DNS name is public (not localhost or a reserved non-public TLD). */
+/** True when a lowercase DNS name is public (not localhost or a reserved non-public/example name). */
 export function isPublicDnsDomain(domain: string): boolean {
-  return (
-    domain !== "localhost" && !reservedNonPublicSuffixes.some((suffix) => domain.endsWith(suffix))
-  );
+  return !reservedNonPublicDomains.some((reserved) => sameOrSubdomain(domain, reserved));
 }
 
 function sameOrSubdomain(candidate: string, base: string): boolean {
@@ -84,6 +89,9 @@ export function validateCloudComputerAppsDomain(
       throw new Error(
         `${envName} (${appsDomain}) must be a private public suffix or a registrable domain, not an ICANN public suffix`,
       );
+    }
+    if (!parsedPrivate.isIcann && !parsedPrivate.isPrivate) {
+      throw new Error(`${envName} (${appsDomain}) must be a public DNS domain`);
     }
     if (!trial) {
       throw new Error(

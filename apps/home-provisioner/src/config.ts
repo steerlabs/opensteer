@@ -163,6 +163,12 @@ function sharedConfig(parsed: z.infer<typeof envSchema>, env: NodeJS.ProcessEnv)
           parsed.OPENSTEER_HOME_CLOUDFLARE_ZONE_ID,
       }
     : undefined;
+  if (retiringAppsZone && appsZone && retiringAppsZone.domain === appsZone.domain) {
+    throw refused(
+      "bad_request",
+      "OPENSTEER_HOME_RETIRING_APPS_DOMAIN must differ from OPENSTEER_HOME_APPS_DOMAIN",
+    );
+  }
   return {
     accountOrigin,
     cloudflareToken: readSecret(env, "OPENSTEER_HOME_CLOUDFLARE_TOKEN"),

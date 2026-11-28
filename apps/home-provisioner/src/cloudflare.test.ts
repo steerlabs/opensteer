@@ -448,15 +448,66 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family in apps
   );
 });
 
-it("S1: requires exact <label>.<appsDomain> in configured appsZone and fails closed on foreign wildcard records", async () => {
+it("S1 + mismatch degradation + ID-derived withdrawal: skips mismatched wildcard while writing canonical, fails closed on foreign wildcard, and derives withdrawal label from Home ID", async () => {
   const appsZoneId = "5".repeat(32);
   const appsDnsPath = `/client/v4/zones/${appsZoneId}/dns_records`;
+  const ccId = "cc_00000000-0000-4000-8000-000000000001" as const;
   const ccLabel = "cc-00000000-0000-4000-8000-000000000001";
   const ccHost = `${ccLabel}.example.com`;
   const appSuffix = `${ccLabel}.apps.example.net`;
   const wildcard = `*.${appSuffix}`;
+  const w4Id = "3".repeat(32);
   await withServer(
     [
+      // Mismatched suffixes (unset appsZone, extra labels, Home-domain suffix, wrong label, foreign domain)
+      // degrade to apps-off: canonical record is still read/written; NO wildcard is touched.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([
+          {
+            id: v4Id,
+            name: ccHost,
+            type: "A",
+            content: addresses.ipv4,
+            proxied: false,
+            comment: "Opensteer Cloud Computer",
+          },
+          {
+            id: v6Id,
+            name: ccHost,
+            type: "AAAA",
+            content: addresses.ipv6,
+            proxied: false,
+            comment: "Opensteer Cloud Computer",
+          },
+        ]),
+      },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([
+          {
+            id: v4Id,
+            name: ccHost,
+            type: "A",
+            content: addresses.ipv4,
+            proxied: false,
+            comment: "Opensteer Cloud Computer",
+          },
+          {
+            id: v6Id,
+            name: ccHost,
+            type: "AAAA",
+            content: addresses.ipv6,
+            proxied: false,
+            comment: "Opensteer Cloud Computer",
+          },
+        ]),
+      },
+      // Foreign record at a MATCHING wildcard still fails closed before writing canonical.
       {
         method: "GET",
         path: dnsPath,
@@ -471,20 +522,50 @@ it("S1: requires exact <label>.<appsDomain> in configured appsZone and fails clo
           { id: v4Id, name: wildcard, type: "A", content: "198.51.100.1", comment: null },
         ]),
       },
+      // Withdrawal derives wildcard label from Home ID even when hostname's first label differs.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) =>
+          expect(url.searchParams.get("name.exact")).toBe("legacy-host.example.com"),
+        response: success([]),
+      },
+      {
+        method: "GET",
+        path: appsDnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
+        response: success([
+          {
+            id: w4Id,
+            name: wildcard,
+            type: "A",
+            content: addresses.ipv4,
+            proxied: false,
+            comment: "Opensteer Cloud Computer",
+          },
+        ]),
+      },
+      { method: "DELETE", path: `${appsDnsPath}/${w4Id}`, response: success({ id: w4Id }) },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(`*.${ccHost}`),
+        response: success([]),
+      },
     ],
     async (origin) => {
-      // With no appsZone configured, ANY appHostSuffix write (including ccHost or extra labels) is refused.
+      // With no appsZone configured, appHostSuffix degrades to apps-off (canonical written, wildcard skipped, mismatch returned).
       const withoutApps = cloudflare(origin);
-      for (const bad of [
+      const outcomeNoApps = await withoutApps.ensureRecords(
         ccHost,
-        `${ccLabel}.cc-00000000-0000-4000-8000-000000000002.example.com`,
+        addresses,
+        signal,
+        undefined,
+        undefined,
         appSuffix,
-      ]) {
-        await expect(
-          withoutApps.ensureRecords(ccHost, addresses, signal, undefined, undefined, bad),
-          bad,
-        ).rejects.toThrow();
-      }
+        ccId as never,
+      );
+      expect(outcomeNoApps?.appHostSuffixMismatch).toBeDefined();
 
       const api = new CloudflareDns({
         token,
@@ -494,24 +575,40 @@ it("S1: requires exact <label>.<appsDomain> in configured appsZone and fails clo
         timeoutMs: 2000,
         baseUrl: new URL("/client/v4/", origin),
       });
-      // Foreign record at wildcard fails closed before writing canonical.
-      await expect(
-        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, appSuffix),
-      ).rejects.toThrow("DNS name is already in use");
-      // S1: extra labels, Home-domain suffix, apex, wrong Home label, or foreign domain are all refused before any API call.
-      for (const bad of [
-        `${ccLabel}.extra.apps.example.net`,
-        `${ccLabel}.cc-00000000-0000-4000-8000-000000000002.example.com`,
+      // S1 mismatch (extra label) degrades to apps-off and returns mismatch rather than throwing.
+      const outcomeExtra = await api.ensureRecords(
         ccHost,
-        "apps.example.net",
-        "cc-00000000-0000-4000-8000-000000000002.apps.example.net",
-        `${ccLabel}.other.net`,
-      ]) {
-        await expect(
-          api.ensureRecords(ccHost, addresses, signal, undefined, undefined, bad),
-          bad,
-        ).rejects.toThrow();
-      }
+        addresses,
+        signal,
+        undefined,
+        undefined,
+        `${ccLabel}.extra.apps.example.net`,
+        ccId as never,
+      );
+      expect(outcomeExtra?.appHostSuffixMismatch).toBeDefined();
+
+      // Foreign record at a matching wildcard still fails closed before writing canonical.
+      await expect(
+        api.ensureRecords(
+          ccHost,
+          addresses,
+          signal,
+          undefined,
+          undefined,
+          appSuffix,
+          ccId as never,
+        ),
+      ).rejects.toThrow("DNS name is already in use");
+
+      // Withdrawal derives wildcard label from ccId even when hostname's first label differs.
+      await api.removeRecords(
+        "legacy-host.example.com",
+        signal,
+        undefined,
+        undefined,
+        undefined,
+        ccId as never,
+      );
     },
   );
 });

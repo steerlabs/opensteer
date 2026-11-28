@@ -5,6 +5,7 @@ import type {
   CloudComputerProviderWrite,
   GoogleComputeServerRef,
 } from "@opensteer/control-plane-protocol";
+import type { AppHostSuffixMismatchError } from "./http.js";
 
 export interface Addresses {
   readonly ipv4: string | null;
@@ -102,6 +103,10 @@ export type PublishDnsWrite = (
   send: (token: string) => Promise<void>,
 ) => Promise<void>;
 
+export interface EnsureDnsResult {
+  readonly appHostSuffixMismatch?: AppHostSuffixMismatchError;
+}
+
 export interface DnsProvider {
   ensureRecords(
     hostname: string,
@@ -110,18 +115,21 @@ export interface DnsProvider {
     check?: () => Promise<void>,
     publish?: PublishDnsWrite,
     appHostSuffix?: string,
-  ): Promise<void>;
+    id?: CloudComputerId,
+  ): Promise<EnsureDnsResult | void>;
   removeRecords(
     hostname: string,
     signal: AbortSignal,
     check?: () => Promise<void>,
     observed?: (token: string) => Promise<void>,
     appHostSuffix?: string,
+    id?: CloudComputerId,
   ): Promise<void>;
   observeWrites?(
     hostname: string,
     signal: AbortSignal,
     appHostSuffix?: string,
+    id?: CloudComputerId,
   ): Promise<readonly string[]>;
   listManaged(signal: AbortSignal): Promise<readonly { id: CloudComputerId; hostname: string }[]>;
 }

@@ -2,17 +2,19 @@ import {
   CloudComputerAppHostSuffixSchema,
   CloudComputerIdSchema,
   CloudComputerHostnameSchema,
+  type CloudComputerId,
 } from "@opensteer/control-plane-protocol";
 import { refused } from "@opensteer/core";
 import { z } from "zod";
 import {
+  AppHostSuffixMismatchError,
   confirmProviderAcceptance,
   json,
   RemoteRequestError,
   request,
   type HttpOptions,
 } from "./http.js";
-import type { Addresses, DnsProvider, PublishDnsWrite } from "./provider.js";
+import type { Addresses, DnsProvider, EnsureDnsResult, PublishDnsWrite } from "./provider.js";
 
 const owner = "Opensteer Cloud Computer";
 const taggedOwner = owner + ":";
@@ -115,8 +117,9 @@ export class CloudflareDns implements DnsProvider {
     check?: () => Promise<void>,
     publish?: PublishDnsWrite,
     appHostSuffix?: string,
-  ): Promise<void> {
-    const targets = this.#writeTargets(hostname, appHostSuffix);
+    id?: CloudComputerId,
+  ): Promise<EnsureDnsResult | void> {
+    const { targets, appHostSuffixMismatch } = this.#writeTargets(hostname, appHostSuffix, id);
     // Read existing records sequentially (canonical then wildcard) and fail closed on a foreign
     // conflict at EITHER name before any write.
     const existingByTarget: { target: DnsTarget; existing: RecordEntry[] }[] = [];
@@ -170,10 +173,16 @@ export class CloudflareDns implements DnsProvider {
         }
       }
     }
+    return appHostSuffixMismatch ? { appHostSuffixMismatch } : undefined;
   }
 
-  async observeWrites(hostname: string, signal: AbortSignal, appHostSuffix?: string) {
-    const targets = this.#readTargets(hostname, appHostSuffix);
+  async observeWrites(
+    hostname: string,
+    signal: AbortSignal,
+    _appHostSuffix?: string,
+    id?: CloudComputerId,
+  ) {
+    const targets = this.#readTargets(hostname, id);
     const tokens: string[] = [];
     for (const target of targets) {
       for (const entry of await this.#list(target, signal)) {
@@ -189,9 +198,10 @@ export class CloudflareDns implements DnsProvider {
     signal: AbortSignal,
     check?: () => Promise<void>,
     observed?: (token: string) => Promise<void>,
-    appHostSuffix?: string,
+    _appHostSuffix?: string,
+    id?: CloudComputerId,
   ): Promise<void> {
-    const targets = this.#removeTargets(hostname, appHostSuffix);
+    const targets = this.#removeTargets(hostname, id);
     for (const target of targets) {
       for (const record of await this.#list(target, signal)) {
         if ((record.type === "A" || record.type === "AAAA") && managed(record.comment)) {
@@ -219,35 +229,65 @@ export class CloudflareDns implements DnsProvider {
     return { name: hostname, scope: this.#homeScope };
   }
 
-  #wildcardTarget(hostname: string, appHostSuffix: string): DnsTarget {
+  #wildcardTarget(
+    hostname: string,
+    appHostSuffix: string,
+    id?: CloudComputerId,
+  ): { readonly target: DnsTarget } | { readonly mismatch: AppHostSuffixMismatchError } {
+    const configuredAppsDomain = this.#appsScope?.domain;
+    const mismatch = (message: string) => ({
+      mismatch: new AppHostSuffixMismatchError({
+        computerId: id,
+        appHostSuffix,
+        configuredAppsDomain,
+        message,
+      }),
+    });
     if (!CloudComputerAppHostSuffixSchema.safeParse(appHostSuffix).success) {
-      throw refused("bad_request", "Invalid Cloud Computer app host suffix");
+      return mismatch(
+        `Skipping wildcard DNS for invalid appHostSuffix (${appHostSuffix}); canonical Home DNS still written.`,
+      );
     }
-    const homeLabel = hostname.split(".")[0];
+    const homeLabel = id ? homeLabelFromId(id) : hostname.split(".")[0];
     if (!homeLabel || !this.#appsScope) {
-      throw refused("bad_request", "The Cloud Computer DNS name is outside its domain");
+      return mismatch(
+        `Skipping wildcard DNS for ${appHostSuffix}: OPENSTEER_HOME_APPS_DOMAIN is not configured on the provisioner; canonical Home DNS still written.`,
+      );
     }
     // S1: require exact <home-label>.<configured-apps-domain> (no extra labels, never Home domain).
-    if (appHostSuffix !== `${homeLabel}.${this.#appsScope.domain}`) {
-      throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
+    const expected = `${homeLabel}.${this.#appsScope.domain}`;
+    if (appHostSuffix !== expected) {
+      return mismatch(
+        `Skipping wildcard DNS for ${appHostSuffix}: expected ${expected} for OPENSTEER_HOME_APPS_DOMAIN=${this.#appsScope.domain}; canonical Home DNS still written.`,
+      );
     }
-    return { name: `*.${appHostSuffix}`, scope: this.#appsScope };
+    return { target: { name: `*.${appHostSuffix}`, scope: this.#appsScope } };
   }
 
-  #writeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+  #writeTargets(
+    hostname: string,
+    appHostSuffix?: string,
+    id?: CloudComputerId,
+  ): {
+    readonly targets: readonly DnsTarget[];
+    readonly appHostSuffixMismatch?: AppHostSuffixMismatchError;
+  } {
     const canonical = this.#canonicalTarget(hostname);
-    return appHostSuffix === undefined
-      ? [canonical]
-      : [canonical, this.#wildcardTarget(hostname, appHostSuffix)];
+    if (appHostSuffix === undefined) return { targets: [canonical] };
+    const resolved = this.#wildcardTarget(hostname, appHostSuffix, id);
+    if ("mismatch" in resolved) {
+      return { targets: [canonical], appHostSuffixMismatch: resolved.mismatch };
+    }
+    return { targets: [canonical, resolved.target] };
   }
 
   /**
    * Canonical target plus EVERY managed wildcard name for this Home's `cc-<uuid>` label across
    * EVERY managed zone (apps zone, Home zone, retiring zones), regardless of what desired state
-   * says (M3(a)). Used by both withdrawal and write-token observation so a rollback or aborted
-   * cutover never orphans a wildcard or leaves a pending write unobserved.
+   * says (M3(a)). Derives the Home's label from its `CloudComputerId` whenever supplied so
+   * withdrawal and release checks never depend on hostname construction alone.
    */
-  #allTargetsForHome(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+  #allTargetsForHome(hostname: string, id?: CloudComputerId): readonly DnsTarget[] {
     const targets: DnsTarget[] = [this.#canonicalTarget(hostname)];
     const seen = new Set<string>([`${this.#homeScope.zoneId}:${hostname}`]);
     const addWildcard = (suffix: string, scope: ZoneScope) => {
@@ -258,19 +298,7 @@ export class CloudflareDns implements DnsProvider {
       seen.add(key);
       targets.push({ name, scope });
     };
-    const label = hostname.split(".")[0] ?? "";
-    if (appHostSuffix !== undefined) {
-      if (!CloudComputerAppHostSuffixSchema.safeParse(appHostSuffix).success) {
-        throw refused("bad_request", "Invalid Cloud Computer app host suffix");
-      }
-      if (!label || appHostSuffix.split(".")[0] !== label) {
-        throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
-      }
-      const matchingScope = this.#allScopes.find(
-        (scope) => appHostSuffix === `${label}.${scope.domain}`,
-      );
-      if (matchingScope) addWildcard(appHostSuffix, matchingScope);
-    }
+    const label = id ? homeLabelFromId(id) : (hostname.split(".")[0] ?? "");
     if (CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_")).success) {
       // Order: apps zone (if configured), Home zone, retiring zones — every managed scope checked.
       const orderedScopes = [
@@ -285,11 +313,11 @@ export class CloudflareDns implements DnsProvider {
     return targets;
   }
 
-  #readTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
-    return this.#allTargetsForHome(hostname, appHostSuffix);
+  #readTargets(hostname: string, id?: CloudComputerId): readonly DnsTarget[] {
+    return this.#allTargetsForHome(hostname, id);
   }
 
-  #removeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+  #removeTargets(hostname: string, id?: CloudComputerId): readonly DnsTarget[] {
     if (hostname.startsWith("*.")) {
       const suffix = hostname.slice(2);
       if (!CloudComputerAppHostSuffixSchema.safeParse(suffix).success) {
@@ -301,7 +329,7 @@ export class CloudflareDns implements DnsProvider {
       }
       return [{ name: hostname, scope }];
     }
-    return this.#allTargetsForHome(hostname, appHostSuffix);
+    return this.#allTargetsForHome(hostname, id);
   }
 
   async #list(target: DnsTarget, signal: AbortSignal) {
@@ -389,6 +417,13 @@ export class CloudflareDns implements DnsProvider {
       headers: { authorization: `Bearer ${this.#options.token}` },
     });
   }
+}
+
+function homeLabelFromId(id: CloudComputerId): string {
+  if (!CloudComputerIdSchema.safeParse(id).success) {
+    throw refused("bad_request", "Invalid Cloud Computer ID");
+  }
+  return id.replace(/^cc_/u, "cc-");
 }
 
 function sameAddress(type: "A" | "AAAA", left: string, right: string | null): boolean {

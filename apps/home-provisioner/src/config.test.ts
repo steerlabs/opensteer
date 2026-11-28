@@ -76,6 +76,9 @@ it("enforces PSL site isolation and private-suffix/trial rules on optional apps 
     "computers.example.test",
     "sub.account.test", // same site (account.test) as https://account.test
     "co.uk", // ICANN public suffix is always refused
+    "apps.test", // reserved TLD refused even under trial
+    "apps.example", // reserved TLD refused even under trial
+    "apps.example.net", // RFC 2606 reserved example domain refused even under trial
   ]) {
     expect(
       () =>
@@ -122,6 +125,16 @@ it("enforces PSL site isolation and private-suffix/trial rules on optional apps 
     domain: "old-apps.example.net",
     zoneId: retiringZoneId,
   });
+
+  // Retiring domain cannot equal the active apps domain.
+  expect(() =>
+    loadConfig({
+      ...google,
+      ...pool,
+      OPENSTEER_HOME_APPS_DOMAIN: "pages.dev",
+      OPENSTEER_HOME_RETIRING_APPS_DOMAIN: "pages.dev",
+    }),
+  ).toThrow("OPENSTEER_HOME_RETIRING_APPS_DOMAIN");
 
   // Zone ID without its domain is rejected.
   expect(() =>
