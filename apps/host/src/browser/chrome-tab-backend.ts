@@ -24,7 +24,9 @@ import { z } from "zod";
 import {
   ThisHomeAddressSet,
   isHomeSessionCookieName,
+  homeAddressesOnWire,
   isLoopbackUrl,
+  isUnderAppHostSuffix,
   noHomeAddresses,
   type ThisHomeAddresses,
 } from "@opensteer/shared/homeAddress";
@@ -388,7 +390,7 @@ export class ChromeTabBackend implements BrowserCdpBackend {
   #sendCdp(tab: Tab, session: string, method: string, params: CdpParameters) {
     const starts = tab.attachmentId === undefined;
     const attachmentId = (tab.attachmentId ??= randomUUID());
-    const home = starts ? this.#homeAddresses() : undefined;
+    const wire = starts ? homeAddressesOnWire(this.#homeAddresses()) : undefined;
     return this.#request({
       action: "cdp",
       shareId: tab.info.shareId,
@@ -398,9 +400,7 @@ export class ChromeTabBackend implements BrowserCdpBackend {
       params,
       ...(session ? { sessionId: session } : {}),
       // A new attachment carries this Home's addresses as they are then (D2).
-      ...(home && (home.origins.length || home.loopbackPorts.length)
-        ? { homeAddresses: { origins: [...home.origins], loopbackPorts: [...home.loopbackPorts] } }
-        : {}),
+      ...(wire ? { homeAddresses: wire } : {}),
     });
   }
 
@@ -546,6 +546,8 @@ function isHomeCookie(name: string, domain: string, home: ThisHomeAddressSet): b
     `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}/`,
   );
   if (loopback) return home.loopbackPorts.length > 0 && isHomeSessionCookieName(name);
+  // Every name under a networked Home's app host suffix is the Home's: its apps' cookies too.
+  if (home.appHostSuffix && isUnderAppHostSuffix(host, home.appHostSuffix)) return true;
   return home.origins.some((origin) => new URL(origin).hostname === host);
 }
 

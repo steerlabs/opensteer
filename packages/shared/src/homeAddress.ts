@@ -12,6 +12,21 @@ export interface ThisHomeAddresses {
   readonly appHostSuffix?: string | undefined;
 }
 
+/**
+ * The one wire form of a Home's addresses, for every ticket, frame and command that carries them;
+ * undefined when the Home has none to tell.
+ */
+export function homeAddressesOnWire(
+  home: ThisHomeAddresses,
+): { origins: string[]; loopbackPorts: number[]; appHostSuffix?: string } | undefined {
+  if (!home.origins.length && !home.loopbackPorts.length && !home.appHostSuffix) return undefined;
+  return {
+    origins: [...home.origins],
+    loopbackPorts: [...home.loopbackPorts],
+    ...(home.appHostSuffix ? { appHostSuffix: home.appHostSuffix } : {}),
+  };
+}
+
 /** No address is this Home's: what a browser holds before the Home has told it. */
 export const noHomeAddresses: ThisHomeAddresses = Object.freeze({
   origins: Object.freeze([]),

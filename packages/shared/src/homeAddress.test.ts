@@ -211,6 +211,20 @@ describe("a networked Home's apps, under its app host suffix", () => {
   });
 });
 
+it("has one wire form, which keeps the app host suffix and says nothing for a Home that has none", async () => {
+  const { homeAddressesOnWire } = await import("./homeAddress.js");
+  expect(homeAddressesOnWire({ origins: [], loopbackPorts: [] })).toBeUndefined();
+  expect(
+    homeAddressesOnWire({ origins: [], loopbackPorts: [], appHostSuffix: "home.apps.example.net" }),
+  ).toEqual({ origins: [], loopbackPorts: [], appHostSuffix: "home.apps.example.net" });
+  expect(
+    homeAddressesOnWire({ origins: ["https://home.example.com"], loopbackPorts: [4310] }),
+  ).toEqual({
+    origins: ["https://home.example.com"],
+    loopbackPorts: [4310],
+  });
+});
+
 describe("one matcher for every spelling a browser reports (M3)", () => {
   /** CDP `Fetch.enable` urlPattern matching: `*` is any run, `?` one character. */
   const matches = (pattern: string, url: string) =>

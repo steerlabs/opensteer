@@ -829,6 +829,63 @@ describe("a shared Chrome tab's agent never touches the Home's own cookies in th
   });
 });
 
+describe("a networked Home's apps are the Home's in a shared Chrome tab too", () => {
+  const suffix = "home.apps.example.net";
+  const appHost = `${"a".repeat(26)}.${suffix}`;
+  const home = { origins: ["https://home.example.com"], loopbackPorts: [], appHostSuffix: suffix };
+  const setup = async () => {
+    const tab = shared();
+    const peer = chromePeer((frame) => backend.read(frame));
+    const backend = new ChromeTabBackend(
+      peer.write,
+      () => {},
+      () => home,
+    );
+    backend.update(tab);
+    const page = await backend.attach(tab.targetId);
+    return { peer, page };
+  };
+
+  it("tells the extension the app host suffix when an attachment starts", async () => {
+    const { peer, page } = await setup();
+    await page.send("Runtime.evaluate", { expression: "1" });
+    expect(peer.commands[0]).toMatchObject({
+      homeAddresses: {
+        origins: ["https://home.example.com"],
+        loopbackPorts: [],
+        appHostSuffix: suffix,
+      },
+    });
+  });
+
+  it("reads no app's cookie and writes or deletes none (the reviewer's four probes)", async () => {
+    const { peer, page } = await setup();
+    peer.onCommand.mockImplementation(() => ({
+      cookies: [
+        { name: "__Host-opensteer-app", domain: appHost, value: "s" },
+        { name: "__Host-login", domain: `x.${appHost}`, value: "s" },
+        { name: "theirs", domain: "web.test", value: "kept" },
+      ],
+    }));
+    for (const method of ["Network.getAllCookies", "Network.getCookies", "Storage.getCookies"]) {
+      const read = (await page.send(method, {})) as { cookies: { name: string; domain: string }[] };
+      expect(
+        read.cookies.map(({ name, domain }) => `${name}@${domain}`),
+        method,
+      ).toEqual(["theirs@web.test"]);
+    }
+    const sent = peer.commands.length;
+    for (const [method, params] of [
+      ["Network.setCookie", { name: "__Host-opensteer-app", value: "x", domain: appHost }],
+      ["Network.setCookie", { name: "a", value: "x", url: `https://${appHost}/` }],
+      ["Network.deleteCookies", { name: "__Host-opensteer-app", domain: appHost }],
+      ["Network.setCookies", { cookies: [{ name: "a", value: "b", domain: `.${appHost}` }] }],
+    ] as const)
+      await expect(page.send(method, params), method).rejects.toMatchObject({ code: "forbidden" });
+    expect(peer.commands.length).toBe(sent);
+  });
+});
+
 it.each(["unshare", "source disconnect"] as const)(
   "clears where a connected agent works when its shared Chrome tab stops being shared (%s), and tells the owner",
   async (ending) => {

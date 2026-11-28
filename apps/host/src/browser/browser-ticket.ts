@@ -8,7 +8,7 @@ import {
   type BrowserSessionId,
 } from "@opensteer/protocol/browser";
 import { randomBytes, sign, type KeyObject } from "node:crypto";
-import type { ThisHomeAddresses } from "@opensteer/shared/homeAddress";
+import { homeAddressesOnWire, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 
 const ticketType = "opensteer-browser-attach+jwt";
 
@@ -98,6 +98,7 @@ export class BrowserAttachTicketSigner {
       : BrowserAttachTicketClaimsSchema;
     // Only a ticket with the actor claim carries the set (B4): no other one pays for it.
     const home = input.actor ? this.#homeAddresses?.() : undefined;
+    const wire = home && homeAddressesOnWire(home);
     const claims: RuntimeBrowserAttachTicketClaims = schema.parse({
       access: input.access,
       ...(input.standardCdp ? { standardCdp: input.standardCdp } : {}),
@@ -147,15 +148,7 @@ export class BrowserAttachTicketSigner {
       ...(input.viewport ? { viewport: input.viewport } : {}),
       // Only beside the actor claim: a runtime that reads it (the Mac's, a pooled one) holds the
       // tabs agents drive; a phone browser reads neither and refuses a claim it does not know.
-      ...(home && (home.origins.length || home.loopbackPorts.length)
-        ? {
-            homeAddresses: {
-              origins: [...home.origins],
-              loopbackPorts: [...home.loopbackPorts],
-              ...(home.appHostSuffix ? { appHostSuffix: home.appHostSuffix } : {}),
-            } satisfies BrowserHomeAddresses,
-          }
-        : {}),
+      ...(wire ? { homeAddresses: wire satisfies BrowserHomeAddresses } : {}),
     });
     return this.#sign(claims, ticketType);
   }
