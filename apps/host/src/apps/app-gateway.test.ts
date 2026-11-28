@@ -459,6 +459,41 @@ it("enforces Fetch Metadata and Origin isolation and emits Connect and Safari-aw
   }
 });
 
+it("keeps the loopback and Connect entry URLs and their framing byte for byte", async () => {
+  const f = await fixture();
+  try {
+    const ticket = "[A-Za-z0-9_-]{43}";
+    const entry = (host: string) => f.gateway.entryUrl(appId, session, "light", { host });
+    expect(entry("127.0.0.1:1234")).toMatch(
+      new RegExp(`^http://${key}\\.localhost:1234/\\?opensteer-ticket=${ticket}$`, "u"),
+    );
+    expect(entry("localhost:1234")).toMatch(
+      new RegExp(`^http://${key}\\.localhost:1234/\\?opensteer-ticket=${ticket}$`, "u"),
+    );
+    const connect = entry("connect-11111111-2222-4333-8444-555555555555.example.test")!;
+    expect(connect).toMatch(
+      new RegExp(
+        `^https://${key}-11111111222243338444555555555555\\.example\\.test/\\?opensteer-ticket=${ticket}$`,
+        "u",
+      ),
+    );
+    const loopback = new URL(entry("127.0.0.1:1234")!);
+    const served = await f.inject(loopback.pathname + loopback.search);
+    expect(served.headers["content-security-policy"]).toBe(
+      "frame-ancestors app://opensteer http://localhost:1234 http://127.0.0.1:1234",
+    );
+    const routed = new URL(connect);
+    const connected = await f.inject(routed.pathname + routed.search, undefined, {
+      [appOriginHeader]: routed.origin,
+    });
+    expect(connected.headers["content-security-policy"]).toBe(
+      "frame-ancestors app://opensteer https://connect-11111111-2222-4333-8444-555555555555.example.test",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 it("gives a shared Deployment no real origin, which would hold one person's logins", () => {
   const gateway = new AppGateway({
     apps: { get: vi.fn(), response: vi.fn(), connect: vi.fn(), onRevoked: vi.fn() },
