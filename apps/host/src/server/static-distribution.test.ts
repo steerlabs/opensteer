@@ -51,6 +51,9 @@ describe("Host static Web distribution", () => {
       404,
     );
     expect((await app.inject({ method: "GET", url: "/assets/missing.js" })).statusCode).toBe(404);
+    // The proxy's certificate question takes any 2xx as yes: no page answers under `/internal`.
+    for (const url of ["/internal/app-certificate?domain=x", "/internal/anything", "/internal"])
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/..%2fsecret" })).statusCode).toBe(404);
     await app.close();
   });

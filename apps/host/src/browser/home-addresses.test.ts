@@ -78,4 +78,23 @@ describe("HomeAddressBook", () => {
       }).origins,
     ).toEqual(["https://home.example.com", "https://route.test"]);
   });
+
+  it("refuses a sign-in to any site that holds a networked Home's apps, as it refuses the Home's own", async () => {
+    const { browserSiteFromUrl } = await import("@opensteer/browser-profile/source-state");
+    const refuses = signInSiteRefusal({
+      canonicalOrigin: "https://home.example.com",
+      currentRoute: async () => null,
+      appHostSuffix: "cc-1234.apps.example.net",
+    });
+    // An app's address, as `chrome_cookies_request` or `saved_login_request` names it: its site is
+    // the apps domain's, which holds every app's `__Host-opensteer-app` cookie.
+    const app = `https://${"a".repeat(26)}.cc-1234.apps.example.net`;
+    expect(await refuses(browserSiteFromUrl(app))).toBe(true);
+    expect(await refuses("https://example.net")).toBe(true);
+    expect(await refuses("https://example.com")).toBe(true);
+    expect(await refuses("https://web.test")).toBe(false);
+    expect(await refuses("https://example.org")).toBe(false);
+    // A Mac Home's apps, at `<appkey>.localhost`, are on loopback, refused as before.
+    expect(await refuses(browserSiteFromUrl(`http://${"a".repeat(26)}.localhost:4310`))).toBe(true);
+  });
 });

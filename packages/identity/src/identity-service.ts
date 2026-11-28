@@ -78,7 +78,14 @@ const hostedAdmissionLifetimeMilliseconds = 10 * 60 * 1_000;
 // minutes protects nothing and turns any mistake mid-setup into a restart loop,
 // so a local admission lives as long as a working day.
 const localAdmissionLifetimeMilliseconds = 24 * 60 * 60 * 1_000;
-const admissionCookieName = "opensteer.admission";
+/**
+ * Over HTTPS every cookie that takes part in issuing a Home session is `__Host-`: an app on a name
+ * under the Home's (or on a Cloud Computer, a sibling Home's) can set a cookie for a parent name,
+ * which the Home would receive beside its own, but never one with this prefix.
+ */
+function admissionCookieName(origin: URL): string {
+  return origin.protocol === "https:" ? "__Host-opensteer.admission" : "opensteer.admission";
+}
 const personalRemoteCookieName = "__Host-opensteer.session";
 const localSessionCookieName = "opensteer.session";
 /**
@@ -2388,7 +2395,10 @@ export class IdentityService {
     readonly reservedEmail: string | null;
     readonly subjectSelector: string;
   } | null> {
-    const value = readCookie(headers.get("cookie"), admissionCookieName);
+    const value = readCookie(
+      headers.get("cookie"),
+      admissionCookieName(this.#options.publicOrigin),
+    );
     if (!value) return null;
     const separator = value.indexOf(".");
     if (separator < 1) return null;
@@ -2480,6 +2490,9 @@ function createOpensteerAuth(
         },
       },
       crossSubDomainCookies: { enabled: false },
+      // Its other cookies, the sign-in state that binds a provider's callback among them, are
+      // `__Host-` over HTTPS too, so no app beside the Home can plant one (see the admission's).
+      ...(secure ? { cookiePrefix: "__Host-opensteer" } : {}),
       defaultCookieAttributes: { httpOnly: true, path: "/", sameSite: "lax", secure },
       disableCSRFCheck: false,
       disableOriginCheck: false,
@@ -3078,7 +3091,7 @@ function forwardedAuthHeaders(headers: Headers, json = false): Headers {
 
 function admissionCookie(value: string, origin: URL, lifetimeMilliseconds: number): string {
   const secure = origin.protocol === "https:";
-  return `${admissionCookieName}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(
+  return `${admissionCookieName(origin)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(
     lifetimeMilliseconds / 1_000,
   )}${secure ? "; Secure" : ""}`;
 }
@@ -3087,7 +3100,7 @@ function clearAdmissionCookie(origin: URL): Headers {
   const headers = new Headers();
   headers.append(
     "set-cookie",
-    `${admissionCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${
+    `${admissionCookieName(origin)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${
       origin.protocol === "https:" ? "; Secure" : ""
     }`,
   );

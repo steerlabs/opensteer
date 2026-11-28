@@ -64,6 +64,75 @@ it("maps every app to exactly one origin label and rejects other spellings", asy
   expect(isAppOriginUrl(`http://${key}.example.com/`)).toBe(false);
 });
 
+it("matches a networked Home's app host exactly: its suffix, one canonical key, nothing more", async () => {
+  const { appIdFromAppHost, appOriginKey, isAppHostSuffix, isAppOriginUrl, isUnderAppHostSuffix } =
+    await import("./appFrame.js");
+  const appId = "app_0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0ff";
+  const key = appOriginKey(appId);
+  const suffix = "cc-1234.home-trial.example.com";
+  // Exact suffix and canonical key, with case and one trailing dot read once.
+  expect(appIdFromAppHost(`${key}.${suffix}`, suffix)).toBe(appId);
+  expect(appIdFromAppHost(`${key}.${suffix}`.toUpperCase(), suffix)).toBe(appId);
+  expect(appIdFromAppHost(`${key}.${suffix}.`, suffix)).toBe(appId);
+  // HTTPS's default port, as a proxy forwards a Host a client wrote with it.
+  expect(appIdFromAppHost(`${key}.${suffix}:443`, suffix)).toBe(appId);
+  expect(isAppOriginUrl(`https://${key}.${suffix}/?opensteer-ticket=x`)).toBe(true);
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];
+  for (const host of [
+    // Not the canonical key of one app.
+    `${alias}.${suffix}`,
+    `${key.slice(1)}.${suffix}`,
+    `${key}a.${suffix}`,
+    // Another Home's suffix, a parent of this one, or this one's own name.
+    `${key}.cc-5678.home-trial.example.com`,
+    `${key}.home-trial.example.com`,
+    suffix,
+    `${key}.${suffix}.evil.test`,
+    // Extra labels, on either side.
+    `x.${key}.${suffix}`,
+    `${key}.x.${suffix}`,
+    `${key}-${"a".repeat(32)}.${suffix}`,
+    // Malformed authorities: another port, an empty one, userinfo, two dots.
+    `${key}.${suffix}:8443`,
+    `${key}.${suffix}:`,
+    `${key}.${suffix}:443:443`,
+    `user@${key}.${suffix}`,
+    `${key}.${suffix}..`,
+    `.${key}.${suffix}`,
+    "",
+  ])
+    expect(appIdFromAppHost(host, suffix)).toBeNull();
+  // Everything under the suffix is the gateway's to answer or refuse; the Home's own name is not.
+  expect(isUnderAppHostSuffix(`x.${key}.${suffix}`, suffix)).toBe(true);
+  expect(isUnderAppHostSuffix(`${key}.${suffix}:8443`, suffix)).toBe(true);
+  expect(isUnderAppHostSuffix(`ANY.${suffix}.`, suffix)).toBe(true);
+  expect(isUnderAppHostSuffix(suffix, suffix)).toBe(false);
+  expect(isUnderAppHostSuffix(`x${suffix}`, suffix)).toBe(false);
+  expect(isUnderAppHostSuffix(`${key}.localhost:4310`, suffix)).toBe(false);
+  for (const value of [suffix, "cc-1234.apps.example.net", "a.b"])
+    expect(isAppHostSuffix(value)).toBe(true);
+  for (const value of [
+    "",
+    "localhost",
+    ".example.com",
+    "example.com.",
+    "Example.com",
+    "https://example.com",
+    "example.com:443",
+    "*.example.com",
+    "-a.example.com",
+    "a_b.example.com",
+    `${"a".repeat(64)}.example.com`,
+    `${"a.".repeat(113)}com`,
+    // The machine's rule (deploy/home `valid_hostname`): the last label starts with a letter.
+    "127.0.0.1",
+    "1.2",
+    "apps.example.1com",
+  ])
+    expect(isAppHostSuffix(value), value).toBe(false);
+});
+
 it("keeps same-origin links in a real-origin app and hides the ticket before app code runs", async () => {
   const { isAppNavigation } = await import("./appFrame.js");
   const document = "https://abc.opensteerapp.com/?opensteer-ticket=one-use";

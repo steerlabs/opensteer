@@ -14,9 +14,12 @@ afterEach(() => {
 });
 
 describe("Host runtime configuration", () => {
-  it("gives apps their own origins only where a loopback Personal Host has app addresses", () => {
-    expect(hostAppRealOrigins("loopback")).toBe(true);
-    expect(hostAppRealOrigins("networked")).toBe(false);
+  it("gives apps their own origins on a loopback Home and on a networked Home with a suffix", () => {
+    expect(hostAppRealOrigins({ exposure: "loopback" })).toBe(true);
+    expect(hostAppRealOrigins({ exposure: "networked" })).toBe(false);
+    expect(
+      hostAppRealOrigins({ exposure: "networked", appHostSuffix: "cc-1234.apps.example.net" }),
+    ).toBe(true);
   });
   it("rejects an invalid configuration before creating local state", async () => {
     const parent = mkdtempSync(join(tmpdir(), "opensteer-invalid-runtime-"));

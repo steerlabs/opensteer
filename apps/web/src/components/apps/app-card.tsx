@@ -146,7 +146,7 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const { view, failed, retry } = useAppView(client, entry.appId, theme, near);
+  const { view, failed, retry, reopen } = useAppView(client, entry.appId, theme, near);
   const title = view?.title || entry.title;
   return (
     <>
@@ -177,7 +177,14 @@ function LiveApp({
       {failed ? (
         <AppLoadFailure retry={retry} />
       ) : view ? (
-        <AppFrame key={view.url} url={view.url} title={title} theme={theme} retry={retry} />
+        <AppFrame
+          key={view.url}
+          url={view.url}
+          title={title}
+          theme={theme}
+          retry={retry}
+          reopen={reopen}
+        />
       ) : client ? (
         <AppLoading />
       ) : (

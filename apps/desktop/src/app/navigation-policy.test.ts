@@ -7,7 +7,13 @@ import {
 } from "./navigation-policy.js";
 
 it("lets only the current attachment answer an attachment lookup", async () => {
-  type Selected = { readonly resolved: { readonly key: string; readonly origin: string } };
+  type Selected = {
+    readonly resolved: {
+      readonly key: string;
+      readonly origin: string;
+      readonly appHostSuffix?: string;
+    };
+  };
   let key = "first";
   let finish!: (selected: Selected) => void;
   const transport = {
@@ -20,7 +26,15 @@ it("lets only the current attachment answer an attachment lookup", async () => {
   await expect(late).resolves.toBeNull();
   const current = attachedHostOrigin(transport);
   finish({ resolved: { key: "second", origin: "https://second.test" } });
-  await expect(current).resolves.toBe("https://second.test");
+  await expect(current).resolves.toEqual({ origin: "https://second.test" });
+  const networked = attachedHostOrigin(transport);
+  finish({
+    resolved: { key: "second", origin: "https://home.test", appHostSuffix: "apps.home.test" },
+  });
+  await expect(networked).resolves.toEqual({
+    origin: "https://home.test",
+    appHostSuffix: "apps.home.test",
+  });
 });
 
 describe("DesktopAppOriginPolicy", () => {
@@ -77,7 +91,9 @@ it("limits real app frames and worker traffic to the current attachment", () => 
   const key = "a".repeat(26);
   const dep = "11111111111141118111111111111111";
   const origin = `https://${key}-${dep}.example.test`;
-  policy.setAttachedHost("https://connect-11111111-1111-4111-8111-111111111111.example.test");
+  policy.setAttachedHost({
+    origin: "https://connect-11111111-1111-4111-8111-111111111111.example.test",
+  });
   const frame = { url: "app://opensteer", resourceType: "subFrame" };
   expect(policy.allowsNetworkRequest(origin + "/?opensteer-ticket=test", frame)).toBe(true);
   expect(policy.allowsNetworkRequest(origin.replace(dep, "2".repeat(32)), frame)).toBe(false);
@@ -109,11 +125,53 @@ it("limits real app frames and worker traffic to the current attachment", () => 
   }
   expect(policy.allowsNavigation(origin + "/next", origin)).toBe(true);
   expect(policy.allowsNavigation("https://elsewhere.test", origin)).toBe(false);
-  policy.setAttachedHost("http://127.0.0.1:4310");
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
   expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
   expect(policy.allowsNetworkRequest(`http://${key}.localhost:4310/`, frame)).toBe(true);
   expect(policy.allowsNetworkRequest(`http://${key}.localhost:4311/`, frame)).toBe(false);
   expect(policy.allowsNetworkRequest(`http://${key}.localhost.evil.test:4310/`, frame)).toBe(false);
   policy.setAttachedHost(null);
   expect(policy.allowsNetworkRequest(`http://${key}.localhost:4310/`, frame)).toBe(false);
+});
+
+it("frames a networked Home's apps exactly at its verified suffix, and nothing once it is gone", () => {
+  const policy = new DesktopAppOriginPolicy();
+  const key = "a".repeat(26);
+  const suffix = "cc-1234.apps.example.net";
+  const origin = `https://${key}.${suffix}`;
+  const frame = { url: "app://opensteer", resourceType: "subFrame" };
+  // Before the verified attachment says where its apps are, none is framed.
+  policy.setAttachedHost({ origin: "https://cc-1234.example.test" });
+  expect(policy.allowsNetworkRequest(origin + "/?opensteer-ticket=test", frame)).toBe(false);
+  policy.setAttachedHost({ origin: "https://cc-1234.example.test", appHostSuffix: suffix });
+  expect(policy.allowsNetworkRequest(origin + "/?opensteer-ticket=test", frame)).toBe(true);
+  expect(policy.isPublishedApp(origin + "/")).toBe(true);
+  for (const other of [
+    `https://${key}.cc-5678.apps.example.net/`,
+    `https://x.${key}.${suffix}/`,
+    `https://${key}.${suffix}.evil.test/`,
+    `https://${key}.${suffix}:8443/`,
+    `https://${key}.${suffix}./`,
+    `http://${key}.${suffix}/`,
+    `https://user@${key}.${suffix}/`,
+    `https://${"b".repeat(25)}.${suffix}/`,
+    `http://${key}.localhost:4310/`,
+    `https://${key}-11111111111141118111111111111111.example.test/`,
+  ])
+    expect(policy.allowsNetworkRequest(other, frame)).toBe(false);
+  // The app's own requests and same-app navigation, as for any attached app.
+  expect(
+    policy.allowsNetworkRequest("https://api.example.test/data", {
+      url: "",
+      resourceType: "xhr",
+      initiatorOrigin: origin,
+    }),
+  ).toBe(true);
+  expect(policy.allowsNavigation(origin + "/next", origin)).toBe(true);
+  expect(policy.allowsNavigation(`https://${"c".repeat(26)}.${suffix}/`, origin)).toBe(false);
+  // Invalidated: nothing of it is framed.
+  policy.setAttachedHost(null);
+  expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
+  policy.setAttachedHost({ origin: "https://cc-1234.example.test" });
+  expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
 });

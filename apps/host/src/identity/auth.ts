@@ -1,6 +1,7 @@
 import {
   AuthenticatedSessionSchema,
   OpensteerError,
+  isLoopbackHostname,
   personalRemoteAuthorizationScheme,
   type AuthenticatedSession,
   type UserId,
@@ -51,6 +52,8 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
   readonly #identity: Identity;
   readonly #personalRemote: PersonalRemoteSessionAuthenticator | undefined;
   readonly #publicOrigin: string;
+  /** The Home's own configured origin is on loopback: a Mac's Home. */
+  readonly #loopbackHome: boolean;
   readonly #homeOrigins: (() => readonly string[]) | undefined;
   readonly #onAuthenticatedSession: ((session: AuthenticatedSession) => Promise<void>) | undefined;
 
@@ -70,6 +73,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     this.#identity = options.identity;
     this.#personalRemote = options.personalRemote;
     this.#publicOrigin = options.publicUrl.origin;
+    this.#loopbackHome = isLoopbackHostname(options.publicUrl.hostname);
     this.#homeOrigins = options.homeOrigins;
     this.#onAuthenticatedSession = options.onAuthenticatedSession;
   }
@@ -156,13 +160,25 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     //   then the session of its own origin only: the route's cookie of the route, the canonical
     //   cookie of the canonical origin.
     // - With no Origin, Sec-Fetch-Site, when sent, is `same-origin` or `none` (an address typed or
-    //   a bookmark): a page on another loopback port is same-site with a Mac Home, so `same-site`
-    //   is refused.
+    //   a bookmark). An app is same-site with its Home (another loopback port on a Mac, a name
+    //   under a networked Home's app host suffix, and on a Cloud Computer every other Home's apps
+    //   too), and the session cookie is `SameSite=Lax`, so it reaches the Home from such a page:
+    //   `same-site` is refused. A request that says neither where it comes from is refused too,
+    //   unless the Home is a Mac's on loopback and the request is addressed to a bare loopback
+    //   host: every browser sends Fetch Metadata over HTTPS (the Home's public name, its Remote
+    //   access route) and the desktop app's main process sends the Home's Origin; an older Safari
+    //   still reaches a Mac Home at its loopback address, where it is never given an app address.
+    //   The Host header alone never makes a request loopback: an HTTPS Home behind a proxy that
+    //   does not forward Host sees its own loopback listener's name there.
     // What this does NOT do: a program outside a browser that holds the cookie's value sets
     // whatever headers it likes; keeping the value out of other hands is the browsers' part (the
     // Home's own browsers never load the Home, so it never exists there, G1).
     const originSent = headers.origin !== undefined;
-    if (!originSent) requireOwnPageRequest(headers);
+    if (!originSent)
+      requireOwnPageRequest(
+        headers,
+        !(this.#loopbackHome && isBareLoopbackHost(firstHeader(headers.host))),
+      );
     else if (
       this.#homeOrigins &&
       !this.#homeOrigins().includes(requestOrigin(headers.origin) ?? "")
@@ -270,10 +286,16 @@ function requestOrigin(value: RequestHeaders["origin"]): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** A Host header that is a loopback host with an optional port, read as a host and nothing more. */
+function isBareLoopbackHost(value: string | undefined): boolean {
+  const host = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/iu.exec(value ?? "")?.[1];
+  return host !== undefined && isLoopbackHostname(host);
+}
+
 /** A cookie's request comes from the Home's own page or the person's own address bar (q1). */
-function requireOwnPageRequest(headers: RequestHeaders): void {
+function requireOwnPageRequest(headers: RequestHeaders, metadataRequired: boolean): void {
   const site = headers["sec-fetch-site"];
-  if (site === undefined) return;
+  if (site === undefined && !metadataRequired) return;
   if (site !== "same-origin" && site !== "none")
     throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
 }

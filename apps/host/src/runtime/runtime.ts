@@ -216,6 +216,7 @@ import {
 } from "../attachments/attachment-service.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
+import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService } from "../apps/app-service.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
@@ -914,6 +915,7 @@ export async function createHostRuntime(
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
+      ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
     });
     const personalAccount = config.personal
       ? new PersonalRemoteAccessService({
@@ -1508,6 +1510,7 @@ export async function createHostRuntime(
       deploymentId: deployment.id,
       browser,
       canonicalOrigin: config.canonicalOrigin.origin,
+      appHostSuffix: config.appHostSuffix,
       extensionDirectory: config.personal?.browserExtensionDirectory ?? null,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       sign: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
@@ -1529,6 +1532,7 @@ export async function createHostRuntime(
       },
       requests: store.requests,
       canonicalOrigin: config.canonicalOrigin.origin,
+      appHostSuffix: config.appHostSuffix,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       onError: (error) => reportBrowserSignInError(error),
       onLoginSaved: async (offer) => {
@@ -3864,7 +3868,13 @@ export async function createHostRuntime(
         appOriginSigningKey: createHmac("sha256", config.authSecret)
           .update("opensteer-app-cookie-v1")
           .digest(),
-        appRealOrigins: hostAppRealOrigins(config.exposure),
+        appRealOrigins: hostAppRealOrigins(config),
+        ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
+        appCertificateNames: appCertificateNames(
+          store.database,
+          async (plugin, version) =>
+            (await pluginService?.skillCache.current(plugin, version))?.hasPage === true,
+        ),
         homeOrigins: () => homeAddresses.current().origins,
         trustedProxy: hostTrustedProxy(config),
         liveText,
@@ -4367,12 +4377,15 @@ export async function ensureDefaultHarnesses(
 }
 
 /**
- * Apps open on an origin of their own: `*.localhost` beside a loopback Host,
- * or a Remote access route's app hosts. A networked Home has no app address,
- * so its apps report themselves unavailable rather than open on its origin.
+ * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or a Remote access
+ * route's app hosts; on a networked Home, `<appkey>.<suffix>` when it is told an app host suffix.
+ * A networked Home without one has no app address, so its apps report themselves unavailable
+ * rather than open on its origin.
  */
-export function hostAppRealOrigins(exposure: import("@opensteer/core").HostExposure): boolean {
-  return hostExposurePolicy(exposure).personalRemoteAccess;
+export function hostAppRealOrigins(
+  config: Pick<HostConfig, "exposure" | "appHostSuffix">,
+): boolean {
+  return config.exposure === "loopback" || config.appHostSuffix !== undefined;
 }
 
 /**

@@ -215,6 +215,8 @@ export class BrowserSourceService {
     readonly browser: Pick<BrowserService, "applySiteCookies" | "signInTarget">;
     readonly sign: (bytes: Uint8Array) => string;
     readonly canonicalOrigin: string;
+    /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
+    readonly appHostSuffix?: string | undefined;
     /** The unpacked extension folder the desktop app keeps current, when there is one. */
     readonly extensionDirectory?: string | null;
     readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
@@ -237,6 +239,7 @@ export class BrowserSourceService {
     this.#refusesSite = signInSiteRefusal({
       canonicalOrigin: options.canonicalOrigin,
       currentRoute: options.currentRoute,
+      appHostSuffix: options.appHostSuffix,
     });
     this.#heartbeat = setInterval(() => {
       void this.#pulse().catch(() => {});

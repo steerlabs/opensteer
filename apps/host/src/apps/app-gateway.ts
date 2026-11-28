@@ -11,11 +11,13 @@ import {
 } from "@opensteer/core";
 import type { IdentityService } from "@opensteer/identity";
 import {
+  appIdFromAppHost,
   appIdFromHostname,
   appOriginHeader,
   appOriginKey,
   appOriginTicketParameter,
   isAppOriginUrl,
+  isUnderAppHostSuffix,
   prepareAppHtml,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
@@ -26,6 +28,7 @@ import {
   appOriginLoopbackHeaders,
   appOriginRequestHeaders,
   appOriginResponseHeaders,
+  appRequestPath,
   type AppOriginMode,
 } from "./app-proxy.js";
 import type { AppService } from "./app-service.js";
@@ -47,11 +50,45 @@ type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) 
 /** Said when a Host has no address apart from its own to open an app on. */
 export const appAddressUnavailableReason = "app-address-unavailable";
 
-export function hasAppAuthority(headers: IncomingHttpHeaders): boolean {
+/**
+ * Whether a request is the app gateway's, to serve or refuse, before any of the Home's own routes
+ * see it: on a Home with an app host suffix, that is everything addressed under the suffix. The
+ * Connect edge's header counts only on a Mac Home, the one place a Connect route reaches; on a
+ * networked Home any process on the machine could send it, so it is ignored there.
+ */
+export function hasAppAuthority(
+  headers: IncomingHttpHeaders,
+  home: { readonly realOrigins: boolean; readonly appHostSuffix?: string | undefined },
+): boolean {
+  const suffix = home.appHostSuffix;
   return (
-    headers[appOriginHeader] !== undefined ||
-    /^[a-z2-7]{26}\.localhost(?::\d+)?$/iu.test(headers.host ?? "")
+    (home.realOrigins && suffix === undefined && headers[appOriginHeader] !== undefined) ||
+    /^[a-z2-7]{26}\.localhost(?::\d+)?$/iu.test(headers.host ?? "") ||
+    (suffix !== undefined &&
+      // Any element of a list, with any port and any number of trailing dots: the gateway answers.
+      (headers.host ?? "")
+        .split(",")
+        .some((part) =>
+          isUnderAppHostSuffix(part.trim().replace(/:\d*$/u, "").replace(/\.+$/u, ""), suffix),
+        ))
   );
+}
+
+/** A name under the app host suffix that is no app's: answered 404, never by the Home. */
+class NoAppAddress extends Error {}
+
+/**
+ * Where an entry goes once its ticket is spent: the path it named, if a browser reads it as an
+ * address of this app (cleaned as every app path is, `appRequestPath`); else the app's root. A
+ * browser reads `/\elsewhere` as `//elsewhere`, another host.
+ */
+function ownPath(path: string, origin: string): string {
+  try {
+    appRequestPath(path);
+    return new URL(path, origin).origin === origin ? path : "/";
+  } catch {
+    return "/";
+  }
 }
 
 interface AppGatewayOptions {
@@ -62,6 +99,11 @@ interface AppGatewayOptions {
   canonicalOrigin: string;
   /** A real origin holds one person's logins and storage, so shared Deployments have none. */
   realOrigins: boolean;
+  /**
+   * A networked Home's app host suffix: its apps are at `https://<appkey>.<suffix>`, decided by
+   * the request's Host alone, never by the Connect edge's header.
+   */
+  appHostSuffix?: string;
 }
 
 export class AppGateway {
@@ -105,12 +147,18 @@ export class AppGateway {
     if (!this.#options.realOrigins) return undefined;
     const canonical = new URL(this.#options.canonicalOrigin);
     const host = typeof headers.host === "string" ? headers.host : "";
+    const suffix = this.#options.appHostSuffix;
     const connect =
       /^connect-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([a-z0-9.-]+)$/u.exec(
         host,
       );
     let origin: string;
-    if (connect)
+    if (suffix !== undefined) {
+      // Only on the Home's own canonical surface, the one address a networked Home has.
+      // The Home's own name, with HTTPS's default port or without it.
+      if (host.toLowerCase().replace(/:443$/u, "") !== canonical.host) return undefined;
+      origin = `https://${appOriginKey(appId)}.${suffix}`;
+    } else if (connect)
       origin = `https://${appOriginKey(appId)}-${connect[1]!.replaceAll("-", "")}.${connect[2]}`;
     else if (
       canonical.protocol === "http:" &&
@@ -144,7 +192,7 @@ export class AppGateway {
 
   installHttp(app: FastifyInstance): void {
     app.addHook("onRequest", async (request, reply) => {
-      if (!hasAppAuthority(request.headers)) return;
+      if (!hasAppAuthority(request.headers, this.#options)) return;
       // Fastify still runs post-response hooks after a hijacked response finishes.
       reply.hijack();
       const controller = new AbortController();
@@ -158,6 +206,26 @@ export class AppGateway {
         if (!this.#isolated(request.raw, mode.origin, false))
           throw new Error("App request refused");
         const { identity, cookie, path, entry } = await this.#admit(request.raw, mode);
+        if (
+          entry &&
+          this.#options.appHostSuffix !== undefined &&
+          (request.method === "GET" || request.method === "HEAD")
+        ) {
+          // A networked Home's entry: the ticket is spent here and leaves the address before the
+          // app's document, or any request of it, exists; the app loads with its cookie alone. A
+          // frame whose browser withholds that cookie fails at once, and its view offers to retry.
+          reply.raw.writeHead(303, {
+            ...appOriginHeaders(mode),
+            location: ownPath(path, mode.origin),
+            "cache-control": "private, no-store",
+            "referrer-policy": "no-referrer",
+            "content-length": "0",
+            ...(cookie ? { "set-cookie": cookie } : {}),
+          });
+          request.raw.resume();
+          reply.raw.end();
+          return;
+        }
         this.#recheck(identity, controller, request.raw.socket);
         const target = identity.kind === "plugin" ? this.#options.plugins : this.#options.apps;
         if (!target) throw new Error("App target is unavailable");
@@ -188,15 +256,20 @@ export class AppGateway {
       } catch (error) {
         if (controller.signal.aborted) return;
         const mode = this.#safeAuthority(request.headers);
-        const html = prepareAppHtml(
-          "<title>Opensteer app</title><body><p>Open this app from Opensteer.</p></body>",
-          "light",
-          true,
-        );
+        const refusal =
+          "<title>Opensteer app</title><body><p>Open this app from Opensteer.</p></body>";
+        // On a networked Home the refusal never says it is ready: a view that loads it (an expired
+        // ticket, a cookie its browser withheld) settles to its retry, not to this page.
+        const html =
+          this.#options.appHostSuffix !== undefined
+            ? `<!doctype html><meta charset="utf-8">${refusal}`
+            : prepareAppHtml(refusal, "light", true);
         reply.raw.writeHead(
           error && typeof error === "object" && "statusCode" in error && error.statusCode === 413
             ? 413
-            : 403,
+            : error instanceof NoAppAddress
+              ? 404
+              : 403,
           {
             ...appOriginHeaders(mode),
             "cache-control": "private, no-store",
@@ -219,7 +292,7 @@ export class AppGateway {
     const inherited = server.listeners("upgrade") as UpgradeListener[];
     server.removeAllListeners("upgrade");
     server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      if (!hasAppAuthority(request.headers)) {
+      if (!hasAppAuthority(request.headers, this.#options)) {
         for (const listener of inherited) listener.call(server, request, socket, head);
         return;
       }
@@ -314,6 +387,17 @@ export class AppGateway {
 
   #authority(headers: IncomingHttpHeaders): AppOriginMode & { appId: string } {
     if (!this.#options.realOrigins) throw new Error("This Host has no app addresses");
+    const suffix = this.#options.appHostSuffix;
+    if (suffix !== undefined) {
+      // The Host alone names the app; the Connect edge's header means nothing here.
+      const appId = appIdFromAppHost(headers.host ?? "", suffix);
+      if (appId === null) throw new NoAppAddress("No app has this address");
+      return {
+        appId,
+        origin: `https://${appOriginKey(appId)}.${suffix}`,
+        parents: [new URL(this.#options.canonicalOrigin).origin, "app://opensteer"],
+      };
+    }
     const forwarded = headers[appOriginHeader];
     const origin =
       forwarded === undefined
@@ -360,6 +444,10 @@ export class AppGateway {
   async #admit(request: IncomingMessage, mode: AppOriginMode & { appId: string }) {
     const url = new URL(request.url ?? "/", mode.origin);
     const ticket = url.searchParams.get(appOriginTicketParameter);
+    // On a networked Home a ticket is an entry, and an entry is a GET that spends it: any other
+    // request naming one neither spends it nor goes on with the cookie as if it were an entry.
+    const entryOnly = this.#options.appHostSuffix !== undefined && ticket !== null;
+    if (entryOnly && request.method !== "GET") throw new Error("An entry is a GET");
     const entry = ticket ? this.#tickets.get(ticket) : undefined;
     if (ticket) this.#tickets.delete(ticket);
     let identity =
@@ -370,6 +458,7 @@ export class AppGateway {
         ? entry.identity
         : undefined;
     const fromTicket = identity !== undefined;
+    if (entryOnly && !fromTicket) throw new Error("App ticket is not current");
     if (!identity) {
       const cookie = (request.headers.cookie ?? "")
         .split(/; ?/u)

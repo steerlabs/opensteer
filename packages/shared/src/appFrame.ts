@@ -1,3 +1,7 @@
+import { appHostName, isAppHostSuffix, isUnderAppHostSuffix } from "./homeAddress.js";
+
+export { isAppHostSuffix, isUnderAppHostSuffix };
+
 /** Kept identical on HTTP and Electron's isolated app scheme. */
 export const appFrameScheme = "opensteer-app";
 export const appFrameSandbox = "allow-scripts allow-popups";
@@ -70,6 +74,17 @@ export function appIdFromHostname(hostname: string): string | null {
   }
   const appId = `app_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   return appOriginKey(appId) === key ? appId : null;
+}
+
+/**
+ * The one exact test for a networked Home's app address: `<appkey>.<suffix>` with the canonical
+ * key of one app, no other label and no userinfo, at HTTPS's default port (named or not; a proxy
+ * forwards Host as the client sent it). Null for anything else.
+ */
+export function appIdFromAppHost(authority: string, suffix: string): string | null {
+  const host = appHostName(authority.endsWith(":443") ? authority.slice(0, -4) : authority);
+  if (host.length !== 27 + suffix.length || !host.endsWith(`.${suffix}`)) return null;
+  return appIdFromHostname(host);
 }
 
 export function isAppOriginUrl(value: string): boolean {

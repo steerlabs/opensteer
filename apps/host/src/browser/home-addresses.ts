@@ -15,6 +15,7 @@ import { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 export class HomeAddressBook {
   readonly #canonicalOrigin: string;
   readonly #loopbackPorts: readonly number[];
+  readonly #appHostSuffix: string | undefined;
   readonly #readRoute: () => Promise<string | null>;
   #route: string | null = null;
   #set: ThisHomeAddressSet;
@@ -23,8 +24,11 @@ export class HomeAddressBook {
     readonly canonicalOrigin: URL;
     readonly listenPort: number;
     readonly readRoute: () => Promise<string | null>;
+    /** A networked Home's app host suffix: its apps' names are its addresses too. */
+    readonly appHostSuffix?: string;
   }) {
     this.#canonicalOrigin = options.canonicalOrigin.origin;
+    this.#appHostSuffix = options.appHostSuffix;
     const ports = new Set([options.listenPort]);
     if (isLoopbackHostname(options.canonicalOrigin.hostname))
       ports.add(
@@ -63,6 +67,7 @@ export class HomeAddressBook {
       canonicalOrigin: this.#canonicalOrigin,
       routeOrigin: this.#route,
       loopbackPorts: this.#loopbackPorts,
+      ...(this.#appHostSuffix ? { appHostSuffix: this.#appHostSuffix } : {}),
     });
   }
 }
@@ -72,9 +77,11 @@ export function thisHomeAddresses(input: {
   readonly canonicalOrigin: string;
   readonly routeOrigin: string | null | undefined;
   readonly loopbackPorts: readonly number[];
+  readonly appHostSuffix?: string;
 }): ThisHomeAddressSet {
   return new ThisHomeAddressSet({
     origins: [input.canonicalOrigin, ...(input.routeOrigin ? [input.routeOrigin] : [])],
     loopbackPorts: input.loopbackPorts,
+    ...(input.appHostSuffix ? { appHostSuffix: input.appHostSuffix } : {}),
   });
 }

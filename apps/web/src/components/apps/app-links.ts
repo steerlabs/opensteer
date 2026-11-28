@@ -46,6 +46,32 @@ function requestingFrame(proof: AppLinkProof): HTMLIFrameElement | null {
   return focused.src && isAppNavigation(proof.source, focused.src) ? focused : null;
 }
 
+/**
+ * An app opened as a page of its own, at a fresh entry address: where a browser keeps no cookie
+ * for an app in a frame of another site, the app's cookie is its own site's there. The window is
+ * opened within the person's press, and told where to go once the address is read; it keeps no
+ * way back to this page.
+ */
+export function openAppOutside(address: () => Promise<string>): void {
+  const bridge = desktopBridge();
+  if (bridge) {
+    void address()
+      .then((url) => bridge.openExternalUrl({ url }))
+      .catch((reason: unknown) => globalThis.reportError(reason));
+    return;
+  }
+  const opened = globalThis.open?.("", "_blank");
+  if (!opened) return;
+  opened.opener = null;
+  void address().then(
+    (url) => opened.location.replace(url),
+    (reason: unknown) => {
+      opened.close();
+      globalThis.reportError(reason);
+    },
+  );
+}
+
 /** The person's own browser, for a page the workspace cannot open. */
 function openOutside(url: string): void {
   const bridge = desktopBridge();

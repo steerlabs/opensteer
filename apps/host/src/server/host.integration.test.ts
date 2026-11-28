@@ -410,7 +410,17 @@ describe("Host signing keys", () => {
       identity: { requireSession } as never,
       publicUrl: new URL("https://opensteer.example"),
     });
-    await expect(authenticator.authenticateUser({ cookie: "session=test" })).resolves.toBe(owner);
+    // A read by the Home's own page says where it comes from. One that says nothing is refused
+    // on an HTTPS Home: a page beside the Home (an app) could otherwise ride the cookie.
+    await expect(
+      authenticator.authenticateUser({ cookie: "session=test", "sec-fetch-site": "same-origin" }),
+    ).resolves.toBe(owner);
+    await expect(authenticator.authenticateUser({ cookie: "session=test" })).rejects.toThrow(
+      /origin/,
+    );
+    await expect(
+      authenticator.authenticateUser({ cookie: "session=test", "sec-fetch-site": "same-site" }),
+    ).rejects.toThrow(/origin/);
     await expect(
       authenticator.authenticateUser(
         { cookie: "session=test", origin: "https://evil.example" },

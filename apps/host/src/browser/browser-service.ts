@@ -114,7 +114,7 @@ import {
   type BrowserAgentBackend,
 } from "@opensteer/protocol/browser-actions";
 import type { BrowserEngine } from "@opensteer/protocol";
-import type { ThisHomeAddresses } from "@opensteer/shared/homeAddress";
+import { homeAddressesOnWire, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { RunPlaceRecorder } from "../agents/run-place-recorder.js";
 import { type BrowserCookie } from "@opensteer/browser-profile/cookies";
@@ -6872,7 +6872,7 @@ export class BrowserService {
         void broker
           .sendHostCommand({
             type: "home.addresses",
-            homeAddresses: { origins: [...home.origins], loopbackPorts: [...home.loopbackPorts] },
+            homeAddresses: homeAddressesOnWire(home) ?? { origins: [], loopbackPorts: [] },
           })
           .catch(() => undefined);
   }

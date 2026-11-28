@@ -9,6 +9,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
+import { appCertificateNames, registerAppCertificateRoute } from "./app-certificate.js";
 import { AppGateway } from "./app-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -346,6 +347,197 @@ describeStore("published app HTML", (it) => {
         ).toBe(403);
         if (reason === "session") await insertSession();
       }
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
+  it("opens a networked Home's app at its suffix name and certifies exactly its published apps and active plugin pages", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const f = await storeFixture.startRunFixture("app-suffix");
+    const viewer = f.userId;
+    const session = testHostApiContext(viewer).session!;
+    const now = new Date();
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: session.id,
+        userId: viewer,
+        token: crypto.randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 120_000),
+        deviceLabel: "Test",
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+        ipAddress: null,
+        userAgent: null,
+      })
+      .execute();
+    const { service, store: apps } = serviceFor(database, f.agentHome);
+    const home = "https://cc-1234.home-trial.example.test";
+    const suffix = "cc-1234.apps.example.net";
+    const published = await apps.commit({
+      scope: runScope(f),
+      name: "Suffix app",
+      publishKey: "suffix-app",
+      html: { sha256: "a".repeat(64), sizeBytes: 1 },
+    });
+    const reservation = await apps.reserve({
+      scope: runScope(f),
+      creationKey: "suffix-server",
+      name: "Server",
+      computerId: f.runnerId,
+    });
+    const plugin = `app_${crypto.randomUUID()}`;
+    const eligible = appCertificateNames(
+      appDatabase(database),
+      // As the recorded package of that version says.
+      async (id, version) => id === plugin && version === "v2",
+    );
+    const identity = new IdentityService(database, {
+      deployment: { kind: "personal", name: null },
+      localPasswordEnabled: true,
+      signupPolicy: "closed",
+      oidcProviders: [],
+      publicOrigin: new URL(home),
+      secret: "app-suffix-test-secret".padEnd(40, "x"),
+      exposure: "networked",
+    });
+    const app = Fastify();
+    const gateway = new AppGateway({
+      realOrigins: true,
+      appHostSuffix: suffix,
+      identity,
+      signingKey: Buffer.alloc(32, 5),
+      canonicalOrigin: home,
+      apps: {
+        get: (user, id) => service.get(user, id),
+        onRevoked: () => () => undefined,
+        connect: async () => {
+          throw new Error("Not a server app");
+        },
+        response: async () => ({
+          status: 200,
+          headers: { "content-type": "text/html" },
+          body: Readable.from(["<h1>Suffix app</h1>"]),
+        }),
+      },
+    });
+    gateway.installHttp(app);
+    registerAppCertificateRoute(app, { suffix, eligible });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === "string") throw new Error("No gateway listener");
+    // Each ask follows a change: past the second the Home's eligible set answers for.
+    const ask = async (domain: string) => {
+      vi.setSystemTime(Date.now() + 1_100);
+      return new Promise<number>((resolve, reject) => {
+        const sent = request(
+          {
+            host: "127.0.0.1",
+            port: address.port,
+            path: `/internal/app-certificate?domain=${encodeURIComponent(domain)}`,
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        sent.once("error", reject);
+        sent.end();
+      });
+    };
+    const nameOf = (id: string) => `${appOriginKey(id)}.${suffix}`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // The entry flow: a ticket from the Home's canonical surface, redeemed at the app's name.
+      const entry = new URL(
+        gateway.entryUrl(published.appId, session, "dark", { host: new URL(home).host })!,
+      );
+      expect(entry.origin).toBe(`https://${nameOf(published.appId)}`);
+      const first = await app.inject({
+        url: entry.pathname + entry.search,
+        headers: { host: entry.host },
+      });
+      // The ticket is spent at the door and leaves the address; the app loads with its cookie.
+      expect(first.statusCode).toBe(303);
+      expect(first.headers.location).toBe("/");
+      const cookie = String([first.headers["set-cookie"]].flat()[0]).split(";")[0]!;
+      const loaded = await app.inject({ url: "/", headers: { host: entry.host, cookie } });
+      expect(loaded.statusCode).toBe(200);
+      expect(loaded.body).toContain("Suffix app");
+      expect(
+        (await app.inject({ url: entry.pathname + entry.search, headers: { host: entry.host } }))
+          .statusCode,
+      ).toBe(403);
+
+      // A published HTML app: yes. A reservation: no, until its server is published.
+      expect(await ask(nameOf(published.appId))).toBe(204);
+      expect(await ask(nameOf(reservation.appId))).toBe(404);
+      await apps.commit({
+        scope: runScope(f),
+        appId: reservation.appId,
+        name: "Server",
+        publishKey: "suffix-server",
+        server: {
+          folder: { ...f.agentHome, path: `${f.agentHome.path}/server` },
+          command: "node app.js",
+        },
+        serverGeneration: reservation.generation,
+      });
+      expect(await ask(nameOf(reservation.appId))).toBe(204);
+      // Another Home's app, a malformed name: no.
+      expect(await ask(nameOf(`app_${crypto.randomUUID()}`))).toBe(404);
+      expect(await ask(`x.${nameOf(published.appId)}`)).toBe(404);
+      // A plugin page: no until the engine has state, then only while its active version has one.
+      expect(
+        (
+          await sql<{
+            present: boolean;
+          }>`select to_regclass('plugin_engine.plugin_engine_apps') is not null as present`.execute(
+            database,
+          )
+        ).rows[0]?.present,
+      ).toBe(false);
+      expect(await ask(nameOf(plugin))).toBe(404);
+      await sql`create schema plugin_engine`.execute(database);
+      await sql`create table plugin_engine.plugin_engine_apps (id varchar(255) primary key, active_deployment varchar(255))`.execute(
+        database,
+      );
+      await sql`insert into plugin_engine.plugin_engine_apps values (${plugin}, 'v2')`.execute(
+        database,
+      );
+      expect(await ask(nameOf(plugin))).toBe(204);
+      for (const version of ["v1", null]) {
+        await sql`update plugin_engine.plugin_engine_apps set active_deployment = ${version} where id = ${plugin}`.execute(
+          database,
+        );
+        expect(await ask(nameOf(plugin))).toBe(404);
+      }
+      // An app being deleted, then deleted: no, and the gateway refuses it whatever it holds.
+      await appDatabase(database)
+        .updateTable("apps")
+        .set({ deleting: true })
+        .where("id", "=", published.appId)
+        .execute();
+      expect(await ask(nameOf(published.appId))).toBe(404);
+      expect(
+        (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+      ).toBe(403);
+      await appDatabase(database)
+        .updateTable("apps")
+        .set({ deleting: false })
+        .where("id", "=", published.appId)
+        .execute();
+      await service.delete({ kind: "person", ownerId: viewer }, published.appId);
+      expect(await ask(nameOf(published.appId))).toBe(404);
+      expect(
+        (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+      ).toBe(403);
     } finally {
       vi.useRealTimers();
       await app.close();

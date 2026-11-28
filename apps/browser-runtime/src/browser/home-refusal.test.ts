@@ -137,6 +137,71 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
     );
   }, 60_000);
 
+  it("loads no app of a networked Home as an ordinary page: every name under its app host suffix", async () => {
+    // The Home's app gateway, which would answer every name under the suffix.
+    const gateway = await listen(() => ({ body: "<p>An app</p>" }));
+    closing.push(gateway.close);
+    const key = "abcdefghijklmnopqrstuvwxyz";
+    const suffix = "cc-1234.apps.test";
+    const app = `http://${key}.${suffix}:${gateway.port}/`;
+    const site = await listen((request) => {
+      const url = request.url ?? "/";
+      if (url === "/frame")
+        return {
+          body: `<iframe src=${JSON.stringify(app)} onload="fetch('/done-frame')" onerror="fetch('/done-frame')"></iframe>`,
+        };
+      if (url === "/redirect") return { status: 302, location: app, body: "" };
+      return { body: "<p>A site</p>" };
+    });
+    closing.push(site.close);
+    const session = await startFollowSession({
+      args: [`--host-resolver-rules=MAP *.${suffix} 127.0.0.1`],
+      claims: {
+        homeAddresses: {
+          origins: [`https://${suffix}`],
+          loopbackPorts: [],
+          appHostSuffix: suffix,
+        },
+      },
+    });
+    const root = session.rootSurfaceId;
+    const refused = () =>
+      vi.waitFor(
+        async () =>
+          expect(
+            String(await session.read(root, "document.body?.innerText ?? ''").catch(() => "")),
+          ).toContain(homeElsewhereText),
+        { timeout: 15_000 },
+      );
+    const go = (url: string) =>
+      session.read(root, `location.href = ${JSON.stringify(url)}; true`).catch(() => undefined);
+    for (const url of [app, `http://${key.toUpperCase()}.${suffix}.:${gateway.port}/x`]) {
+      await go(url);
+      await refused();
+    }
+    await go(`${site.origin}/redirect`);
+    await refused();
+    await go(`${site.origin}/frame`);
+    await vi.waitFor(() => expect(site.hits).toContain("/done-frame"), { timeout: 15_000 });
+    // An agent's own navigation, through its page session.
+    await go(`${site.origin}/`);
+    await vi.waitFor(async () =>
+      expect(String(await session.read(root, "location.href"))).toBe(`${site.origin}/`),
+    );
+    const attached = (await session.agent("Target.attachToTarget", {
+      targetId: await session.browser.context.pages()[0]!.targetId(),
+      flatten: true,
+    })) as { sessionId?: string } | undefined;
+    await session.agent("Page.navigate", { url: app }, attached!.sessionId).catch(() => undefined);
+    await refused();
+    expect(gateway.hits).toEqual([]);
+    // A server app's own loopback address, on its own port, is as reachable as any site.
+    await go(`${site.origin}/`);
+    await vi.waitFor(async () =>
+      expect(String(await session.read(root, "location.href"))).toBe(`${site.origin}/`),
+    );
+  }, 60_000);
+
   it("refuses every spelling of the Home's own host: a trailing dot, another case (M3)", async () => {
     const home = await listen(() => ({ body: "<p>Sign in to your Home</p>" }));
     closing.push(home.close);

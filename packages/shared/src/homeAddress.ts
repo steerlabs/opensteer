@@ -1,12 +1,30 @@
 /**
  * The addresses of one Home, as data. The Host is the authority for them (`apps/host`
- * `home-addresses.ts`): the Home's canonical origin, its current remote route's origin, and the
- * loopback ports it listens on itself. Any loopback host on one of those ports is this Home; a
- * loopback address on any other port (a Run's dev server) is not.
+ * `home-addresses.ts`): the Home's canonical origin, its current remote route's origin, the
+ * loopback ports it listens on itself, and a networked Home's app host suffix. Any loopback host
+ * on one of those ports is this Home, its apps' `<appkey>.localhost` among them; a loopback
+ * address on any other port (a Run's dev server) is not. Every name under the app host suffix is
+ * this Home's too: its app gateway answers it, as it answers `<appkey>.localhost` on a Mac.
  */
 export interface ThisHomeAddresses {
   readonly origins: readonly string[];
   readonly loopbackPorts: readonly number[];
+  readonly appHostSuffix?: string | undefined;
+}
+
+/**
+ * The one wire form of a Home's addresses, for every ticket, frame and command that carries them;
+ * undefined when the Home has none to tell.
+ */
+export function homeAddressesOnWire(
+  home: ThisHomeAddresses,
+): { origins: string[]; loopbackPorts: number[]; appHostSuffix?: string } | undefined {
+  if (!home.origins.length && !home.loopbackPorts.length && !home.appHostSuffix) return undefined;
+  return {
+    origins: [...home.origins],
+    loopbackPorts: [...home.loopbackPorts],
+    ...(home.appHostSuffix ? { appHostSuffix: home.appHostSuffix } : {}),
+  };
 }
 
 /** No address is this Home's: what a browser holds before the Home has told it. */
@@ -48,6 +66,7 @@ export function isThisHomeAddress(value: unknown, home: ThisHomeAddresses): bool
 export class ThisHomeAddressSet {
   readonly #origins: ReadonlySet<string>;
   readonly #ports: ReadonlySet<number>;
+  readonly #appHostSuffix: string | undefined;
   /** Substrings one of the Home's addresses must contain, in a browser's canonical form. */
   readonly #needles: readonly string[];
 
@@ -67,8 +86,15 @@ export class ThisHomeAddressSet {
       if (port === 80 || port === 443) for (const host of loopbackNeedles) needles.add(host);
       else needles.add(`:${port}`);
     }
+    // An app's address, never an origin of the Home's own pages: `origins` stays exact.
+    const suffix =
+      home.appHostSuffix !== undefined && isAppHostSuffix(home.appHostSuffix)
+        ? home.appHostSuffix
+        : undefined;
+    if (suffix) needles.add(suffix);
     this.#origins = origins;
     this.#ports = ports;
+    this.#appHostSuffix = suffix;
     this.#needles = [...needles];
   }
 
@@ -96,9 +122,18 @@ export class ThisHomeAddressSet {
     return [...this.#ports];
   }
 
+  /** A networked Home's app host suffix, when it has one. */
+  get appHostSuffix(): string | undefined {
+    return this.#appHostSuffix;
+  }
+
   /** The data form, for the wire. */
   toJSON(): ThisHomeAddresses {
-    return { origins: this.origins, loopbackPorts: this.loopbackPorts };
+    return {
+      origins: this.origins,
+      loopbackPorts: this.loopbackPorts,
+      ...(this.#appHostSuffix ? { appHostSuffix: this.#appHostSuffix } : {}),
+    };
   }
 
   /** Any address, as an agent or a page wrote it: always parsed. */
@@ -139,6 +174,8 @@ export class ThisHomeAddressSet {
     // A fully qualified spelling (`home.example.com.`) names the same host.
     const hostname = url.hostname.endsWith(".") ? url.hostname.slice(0, -1) : url.hostname;
     if (this.#origins.has(`${scheme}//${hostname}${url.port ? `:${url.port}` : ""}`)) return true;
+    // The gateway's own test of what it answers as an app, at any port.
+    if (this.#appHostSuffix && isUnderAppHostSuffix(url.hostname, this.#appHostSuffix)) return true;
     return this.#ports.has(port) && isLoopbackUrlHostname(url.hostname);
   }
 
@@ -159,6 +196,10 @@ export class ThisHomeAddressSet {
       const port = url.port ? `:${url.port}` : `(?::${secure ? 443 : 80})?`;
       patterns.push(`^${schemes}://${userinfo}${escapeRegex(url.hostname)}\\.?${port}${end}`);
     }
+    if (this.#appHostSuffix)
+      patterns.push(
+        `^(?:https?|wss?)://${userinfo}(?:[^/?#@:]+\\.)+${escapeRegex(this.#appHostSuffix)}\\.?(?::[0-9]+)?${end}`,
+      );
     return [...patterns, ...this.loopbackRequestPatterns()];
   }
 
@@ -217,11 +258,13 @@ export function isLoopbackUrl(value: string): boolean {
 
 /**
  * This Home's own sign-in cookies, by name: its session (`opensteer.session`, and
- * `__Host-opensteer.session` on HTTPS), its sign-in admission, and an integration authorization's
- * binding. What lets a browser act as the person at the Home; no other site's cookie is named so.
+ * `__Host-opensteer.session` on HTTPS), its sign-in admission and sign-in state (`__Host-` on
+ * HTTPS), an integration authorization's binding, and its app gateway's cookie
+ * (`__Host-opensteer-app`, which opens an app as the person). What lets a browser act as the
+ * person at the Home; no other site's cookie is named so.
  */
 export const homeSessionCookieNamePattern =
-  /^(?:__Host-|__Secure-)?opensteer(?:\.session|\.admission|_integration_authorization_[0-9a-f_]+)$/u;
+  /^(?:__Host-|__Secure-)?opensteer(?:\.session|\.admission|\.state|\.dont_remember|-app|_integration_authorization_[0-9a-f_]+)$/u;
 
 export function isHomeSessionCookieName(name: string): boolean {
   return homeSessionCookieNamePattern.test(name.trim());
@@ -255,4 +298,35 @@ function canonicalOrigin(value: string): string | null {
  */
 function isLoopbackUrlHostname(hostname: string): boolean {
   return loopbackHostname.test(hostname);
+}
+
+/**
+ * (The app host matcher's parts live here, where nothing is imported, because the Chrome extension
+ * bundles this file; `appFrame.ts` holds the matcher and re-exports them.)
+ *
+ * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): a lowercase DNS name of
+ * two or more labels whose last starts with a letter (so never an address; the machine's
+ * `valid_hostname` in deploy/home), with no scheme, port or leading or trailing dot, short enough that
+ * `<appkey>.<suffix>` is still a DNS name.
+ */
+export function isAppHostSuffix(value: string): boolean {
+  return (
+    value.length <= 253 - 27 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+  );
+}
+
+/** A host as a request, a certificate question or a URL names it: lower case, one trailing dot dropped. */
+export function appHostName(authority: string): string {
+  const host = authority.toLowerCase();
+  return host.endsWith(".") ? host.slice(0, -1) : host;
+}
+
+/**
+ * Whether a host is addressed under a Home's app host suffix at all, whatever follows: such a
+ * request is the app gateway's to answer or refuse, never one of the Home's own routes, and a
+ * browser the Home owns does not load it as an ordinary page.
+ */
+export function isUnderAppHostSuffix(authority: string, suffix: string): boolean {
+  return appHostName(authority.replace(/:\d*$/u, "")).endsWith(`.${suffix}`);
 }

@@ -567,6 +567,7 @@ export class ChromeTabDebugger {
       set: new ThisHomeAddressSet({
         origins: [...paired, ...sent.origins],
         loopbackPorts: [...loopbackPorts],
+        ...(sent.appHostSuffix ? { appHostSuffix: sent.appHostSuffix } : {}),
       }),
     });
   }

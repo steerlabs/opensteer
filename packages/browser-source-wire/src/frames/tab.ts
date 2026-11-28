@@ -70,6 +70,12 @@ const method = z
 export const BrowserSourceHomeAddressesSchema = z.strictObject({
   origins: z.array(z.string().min(1).max(2_048)).max(8),
   loopbackPorts: z.array(z.number().int().min(1).max(65_535)).max(8),
+  /**
+   * A networked Home's app host suffix: every name under it is the Home's app gateway's. This
+   * package imports nothing of the monorepo, so the extension's `ThisHomeAddressSet` applies
+   * `isAppHostSuffix` to it and holds none that fails.
+   */
+  appHostSuffix: z.string().min(3).max(226).optional(),
 });
 export const BrowserSourceTabCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({

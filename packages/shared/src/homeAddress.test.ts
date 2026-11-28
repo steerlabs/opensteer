@@ -136,6 +136,103 @@ describe("isThisHomeAddress", () => {
   });
 });
 
+describe("a networked Home's apps, under its app host suffix", () => {
+  const key = "abcdefghijklmnopqrstuvwxyz";
+  const suffix = "cc-1234.home-trial.example.com";
+  const cloud = { origins: [`https://${suffix}`], loopbackPorts: [4310], appHostSuffix: suffix };
+  const set = new ThisHomeAddressSet(cloud);
+
+  it("is never loaded as an ordinary page of a browser the Home owns, in any spelling", () => {
+    for (const value of [
+      `https://${key}.${suffix}/`,
+      `https://${key.toUpperCase()}.${suffix}/x`,
+      `https://${key}.${suffix}./`,
+      `https://${key}.${suffix}:443/`,
+      `https://${key}.${suffix}:8443/`,
+      `http://${key}.${suffix}/`,
+      `wss://${key}.${suffix}/socket`,
+      `https://user:pass@${key}.${suffix}/`,
+      `https://x.${key}.${suffix}/`,
+      `https://anything.${suffix}/`,
+      `view-source:https://${key}.${suffix}/`,
+      `blob:https://${key}.${suffix}/0b7d1d38-1111-4222-8333-944455556666`,
+      `https://${key}%2e${suffix}/`,
+    ]) {
+      expect(set.includes(value), value).toBe(true);
+      expect(set.includesReported(new URL(value.trim()).href), value).toBe(true);
+    }
+    for (const value of [
+      `https://${key}.cc-5678.home-trial.example.com/`,
+      `https://${key}.${suffix}.evil.test/`,
+      `https://evil.test/${key}.${suffix}`,
+      `https://x${suffix}/`,
+      // A server app's own loopback address, on its own port, stays as reachable as today.
+      "http://127.0.0.1:3000/",
+      "http://localhost:5173/",
+    ])
+      expect(set.includes(value), value).toBe(false);
+  });
+
+  it("keeps the Home's own origins exact: an app's name is in no session or framing list", () => {
+    expect(set.origins).toEqual([`https://${suffix}`]);
+    expect(set.toJSON()).toEqual({
+      origins: [`https://${suffix}`],
+      loopbackPorts: [4310],
+      appHostSuffix: suffix,
+    });
+    expect(new ThisHomeAddressSet(set.toJSON()).includes(`https://${key}.${suffix}/`)).toBe(true);
+    // A malformed suffix names nothing.
+    const malformed = new ThisHomeAddressSet({ ...cloud, appHostSuffix: `.${suffix}` });
+    expect(malformed.appHostSuffix).toBeUndefined();
+    expect(malformed.includes(`https://${key}.${suffix}/`)).toBe(false);
+  });
+
+  it("gives request patterns that block exactly what it refuses", () => {
+    const patterns = set.requestPatterns().map((pattern) => new RegExp(pattern, "u"));
+    for (const value of [
+      `https://${key}.${suffix}/`,
+      `https://${key}.${suffix}:8443/x`,
+      `wss://${key}.${suffix}/socket`,
+      `http://${key}.${suffix}/`,
+      `https://x.${key}.${suffix}/`,
+      `https://${key}.${suffix}./`,
+      `https://${suffix}/`,
+      `https://${key}.cc-5678.home-trial.example.com/`,
+      `https://${key}.${suffix}.evil.test/`,
+      `https://x${suffix}/`,
+      `https://evil.test/?u=https://${key}.${suffix}/`,
+    ]) {
+      const canonical = new URL(value).href;
+      expect(
+        patterns.some((pattern) => pattern.test(canonical)),
+        canonical,
+      ).toBe(set.includes(canonical));
+    }
+  });
+});
+
+it("names the app gateway's cookie among the Home's own, so no import carries it", async () => {
+  const { isHomeSessionCookieName } = await import("./homeAddress.js");
+  for (const name of ["__Host-opensteer-app", "opensteer-app"])
+    expect(isHomeSessionCookieName(name), name).toBe(true);
+  for (const name of ["__Host-opensteer-apple", "opensteer-app2", "__Host-login"])
+    expect(isHomeSessionCookieName(name), name).toBe(false);
+});
+
+it("has one wire form, which keeps the app host suffix and says nothing for a Home that has none", async () => {
+  const { homeAddressesOnWire } = await import("./homeAddress.js");
+  expect(homeAddressesOnWire({ origins: [], loopbackPorts: [] })).toBeUndefined();
+  expect(
+    homeAddressesOnWire({ origins: [], loopbackPorts: [], appHostSuffix: "home.apps.example.net" }),
+  ).toEqual({ origins: [], loopbackPorts: [], appHostSuffix: "home.apps.example.net" });
+  expect(
+    homeAddressesOnWire({ origins: ["https://home.example.com"], loopbackPorts: [4310] }),
+  ).toEqual({
+    origins: ["https://home.example.com"],
+    loopbackPorts: [4310],
+  });
+});
+
 describe("one matcher for every spelling a browser reports (M3)", () => {
   /** CDP `Fetch.enable` urlPattern matching: `*` is any run, `?` one character. */
   const matches = (pattern: string, url: string) =>

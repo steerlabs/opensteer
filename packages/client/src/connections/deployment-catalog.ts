@@ -1,3 +1,4 @@
+import { isAppHostSuffix } from "@opensteer/shared/appFrame";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import {
@@ -131,6 +132,8 @@ const deploymentConnectionInputCommon = {
     .transform((names) => [...knownHostCapabilities(names)])
     .nullable()
     .optional(),
+  /** Where the Home serves its apps (`https://<appkey>.<suffix>`), as its verified descriptor said. */
+  appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
   kind: DeploymentDisplayKindSchema,
   name: boundedName,
   source: DeploymentConnectionSourceSchema,
@@ -216,6 +219,8 @@ export interface VerifiedHostEndpoint {
    * guarantees every mandatory meaning; optional features may be gated on these.
    */
   readonly capabilities: readonly HostCapability[];
+  /** The Home's app host suffix, from the descriptor its verified canonical origin served. */
+  readonly appHostSuffix?: string;
   readonly discovery: HostDiscoveryDocument;
   readonly discoveryEnvelope: HostDiscoveryEnvelope;
   readonly endpoint: VerifiedAccessEndpoint;
@@ -375,6 +380,7 @@ export async function verifyAccessEndpoint(
     return {
       bootstrapMethods: descriptor.bootstrapMethods,
       capabilities: knownHostCapabilities(descriptor.capabilities),
+      ...(descriptor.appHostSuffix ? { appHostSuffix: descriptor.appHostSuffix } : {}),
       discovery,
       discoveryEnvelope,
       endpoint: VerifiedAccessEndpointSchema.parse({
@@ -550,6 +556,7 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
     authority: canonical.discoveryEnvelope,
     bootstrapMethods: canonical.bootstrapMethods,
     capabilities: canonical.capabilities,
+    ...(canonical.appHostSuffix ? { appHostSuffix: canonical.appHostSuffix } : {}),
     endpoints: input.endpoints.map(({ endpoint }) => endpoint),
     kind: input.kind,
     name: input.name,
@@ -857,8 +864,11 @@ export class DeploymentCatalogStore {
       );
       endpoints.push(endpoint);
       const deployments = [...catalog.deployments];
+      // The suffix is what the Home's verified descriptor says now: set, changed or cleared.
+      const { appHostSuffix: _previous, ...current } = existing;
       deployments[index] = DeploymentConnectionSchema.parse({
-        ...existing,
+        ...current,
+        ...(input.verified.appHostSuffix ? { appHostSuffix: input.verified.appHostSuffix } : {}),
         bootstrapMethods: input.verified.bootstrapMethods,
         capabilities: input.verified.capabilities,
         endpoints,
@@ -879,9 +889,11 @@ export class DeploymentCatalogStore {
           !connection.endpoints.some(({ origin }) => origin === verified.endpoint.origin)
         )
           return connection;
+        const { appHostSuffix: _previous, ...current } = connection;
         return {
-          ...connection,
+          ...current,
           capabilities: [...verified.capabilities],
+          ...(verified.appHostSuffix ? { appHostSuffix: verified.appHostSuffix } : {}),
           updatedAt: latestIsoDateTime(now, connection.lastUsedAt),
         };
       });
@@ -1194,6 +1206,7 @@ function sameConnectionDefinition(
   if (
     JSON.stringify(stored.bootstrapMethods) !== JSON.stringify(candidate.bootstrapMethods) ||
     stored.kind !== candidate.kind ||
+    stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
     stored.name !== candidate.name ||
     stored.accountAccess !== candidate.accountAccess ||

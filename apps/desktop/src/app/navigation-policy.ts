@@ -1,14 +1,30 @@
-import { isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
+import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
+
+/** The current attachment's origin, and where its Home serves apps when it said so. */
+export interface AttachedHost {
+  readonly origin: string;
+  readonly appHostSuffix?: string;
+}
 
 /** A lookup that finishes after a re-attachment speaks for nothing. */
 export async function attachedHostOrigin(transport: {
-  current(): Promise<{ readonly resolved: { readonly key: string; readonly origin: string } }>;
+  current(): Promise<{
+    readonly resolved: {
+      readonly key: string;
+      readonly origin: string;
+      readonly appHostSuffix?: string;
+    };
+  }>;
   currentKey(): string | null;
-}): Promise<string | null> {
+}): Promise<AttachedHost | null> {
   try {
     const { resolved } = await transport.current();
-    return resolved.key === transport.currentKey() ? resolved.origin : null;
+    if (resolved.key !== transport.currentKey()) return null;
+    return {
+      origin: resolved.origin,
+      ...(resolved.appHostSuffix ? { appHostSuffix: resolved.appHostSuffix } : {}),
+    };
   } catch {
     return null;
   }
@@ -16,9 +32,12 @@ export async function attachedHostOrigin(transport: {
 
 export class DesktopAppOriginPolicy {
   #host: URL | null = null;
+  #appHostSuffix: string | undefined;
 
-  setAttachedHost(value: string | null): void {
-    this.#host = value ? parseUrl(value) : null;
+  /** The verified current attachment; null when it is invalidated. */
+  setAttachedHost(value: AttachedHost | null): void {
+    this.#host = value ? parseUrl(value.origin) : null;
+    this.#appHostSuffix = this.#host ? value?.appHostSuffix : undefined;
   }
 
   isPublishedApp(value: string): boolean {
@@ -29,6 +48,16 @@ export class DesktopAppOriginPolicy {
     const app = parseUrl(value);
     const host = this.#host;
     if (!app || !host || !isAppOriginUrl(value) || app.username || app.password) return false;
+    // A networked Home's apps: exactly `https://<appkey>.<suffix>`, as the Home hands them out.
+    const suffix = this.#appHostSuffix;
+    if (suffix !== undefined)
+      return (
+        host.protocol === "https:" &&
+        app.protocol === "https:" &&
+        !app.port &&
+        !app.hostname.endsWith(".") &&
+        appIdFromAppHost(app.hostname, suffix) !== null
+      );
     if (host.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname))
       return (
         app.protocol === "http:" &&
