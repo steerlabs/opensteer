@@ -9,7 +9,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
-import { appCertificateEligibility, registerAppCertificateRoute } from "./app-certificate.js";
+import { appCertificateNames, registerAppCertificateRoute } from "./app-certificate.js";
 import { AppGateway } from "./app-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -393,7 +393,7 @@ describeStore("published app HTML", (it) => {
       computerId: f.runnerId,
     });
     const plugin = `app_${crypto.randomUUID()}`;
-    const eligible = appCertificateEligibility(
+    const eligible = appCertificateNames(
       appDatabase(database),
       // As the recorded package of that version says.
       async (id, version) => id === plugin && version === "v2",
@@ -432,8 +432,10 @@ describeStore("published app HTML", (it) => {
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = app.server.address();
     if (!address || typeof address === "string") throw new Error("No gateway listener");
-    const ask = (domain: string) =>
-      new Promise<number>((resolve, reject) => {
+    // Each ask follows a change: past the second the Home's eligible set answers for.
+    const ask = async (domain: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      return new Promise<number>((resolve, reject) => {
         const sent = request(
           {
             host: "127.0.0.1",
@@ -448,6 +450,7 @@ describeStore("published app HTML", (it) => {
         sent.once("error", reject);
         sent.end();
       });
+    };
     const nameOf = (id: string) => `${appOriginKey(id)}.${suffix}`;
     try {
       // The entry flow: a ticket from the Home's canonical surface, redeemed at the app's name.

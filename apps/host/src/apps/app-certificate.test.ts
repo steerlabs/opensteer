@@ -24,13 +24,15 @@ function ask(port: number, query: string, headers: Record<string, string>) {
 }
 
 async function listener(options: { readonly suffix?: string }) {
-  const eligible = vi.fn(async (appId: string) => appId === published);
+  // The Home's eligible set as the database would read it now.
+  const names = new Set([published]);
+  const eligible = vi.fn(async () => new Set(names));
   const app = Fastify();
   registerAppCertificateRoute(app, { ...options, eligible });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const address = app.server.address();
   if (!address || typeof address === "string") throw new Error("No listener");
-  return { app, eligible, port: address.port, own: `127.0.0.1:${address.port}` };
+  return { app, eligible, names, port: address.port, own: `127.0.0.1:${address.port}` };
 }
 
 it("answers the proxy's certificate question for an exact published name, and 404 for anything else", async () => {
@@ -43,7 +45,7 @@ it("answers the proxy's certificate question for an exact published name, and 40
     expect(await ask(l.port, domain(`${appOriginKey(unknown)}.${suffix}`), { host: l.own })).toBe(
       404,
     );
-    expect(l.eligible).toHaveBeenCalledTimes(2);
+    expect(l.eligible).toHaveBeenCalledTimes(1);
     // Malformed names are refused before any read.
     for (const name of [
       suffix,
@@ -65,7 +67,7 @@ it("answers the proxy's certificate question for an exact published name, and 40
       ),
     ).toBe(404);
     expect(await ask(l.port, "", { host: l.own })).toBe(404);
-    expect(l.eligible).toHaveBeenCalledTimes(2);
+    expect(l.eligible).toHaveBeenCalledTimes(1);
   } finally {
     await l.app.close();
   }
@@ -104,34 +106,54 @@ it("answers it only to a raw loopback peer that names the listener exactly and w
   }
 });
 
-it("bounds the reads a flood of well-shaped unknown names costs, and never says yes on a failed read", async () => {
+it("answers a real app yes through any flood of unknown names, at one read a second (the reviewer's probe)", async () => {
   const l = await listener({ suffix });
   try {
-    const statuses: number[] = [];
-    for (let n = 0; n < 40; n++) {
+    const name = (id: string) => `domain=${appOriginKey(id)}.${suffix}`;
+    for (let n = 0; n < 25; n++) {
       const id = `app_${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
-      statuses.push(await ask(l.port, `domain=${appOriginKey(id)}.${suffix}`, { host: l.own }));
+      expect(await ask(l.port, name(id), { host: l.own })).toBe(404);
     }
-    // The burst is read; the rest are answered without a read, never with a 2xx.
-    expect(l.eligible.mock.calls.length).toBeLessThanOrEqual(25);
-    expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(0);
-    expect(statuses.every((status) => status === 404 || status === 429)).toBe(true);
+    expect(await ask(l.port, name(published), { host: l.own })).toBe(204);
+    expect(l.eligible.mock.calls.length).toBeLessThanOrEqual(2);
+    // Asks that arrive together share one read.
+    const reads = l.eligible.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const together = await Promise.all(
+      Array.from({ length: 10 }, (_, n) =>
+        ask(l.port, name(n % 2 ? published : unknown), { host: l.own }),
+      ),
+    );
+    expect(together.filter((status) => status === 204)).toHaveLength(5);
+    expect(l.eligible.mock.calls.length).toBe(reads + 1);
+    // A deleted app stops being eligible within the second; a published one starts.
+    l.names.delete(published);
+    l.names.add(unknown);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(await ask(l.port, name(published), { host: l.own })).toBe(404);
+    expect(await ask(l.port, name(unknown), { host: l.own })).toBe(204);
   } finally {
     await l.app.close();
   }
+});
+
+it("never says yes on a failed read, and keeps nothing of it", async () => {
+  let fail = true;
   const failing = Fastify();
   registerAppCertificateRoute(failing, {
     suffix,
     eligible: async () => {
-      throw new Error("database unavailable");
+      if (fail) throw new Error("database unavailable");
+      return new Set([published]);
     },
   });
   await failing.listen({ host: "127.0.0.1", port: 0 });
   try {
     const port = (failing.server.address() as { port: number }).port;
-    expect(
-      await ask(port, `domain=${appOriginKey(published)}.${suffix}`, { host: `127.0.0.1:${port}` }),
-    ).toBe(503);
+    const query = `domain=${appOriginKey(published)}.${suffix}`;
+    expect(await ask(port, query, { host: `127.0.0.1:${port}` })).toBe(503);
+    fail = false;
+    expect(await ask(port, query, { host: `127.0.0.1:${port}` })).toBe(204);
   } finally {
     await failing.close();
   }

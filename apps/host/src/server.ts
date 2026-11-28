@@ -441,10 +441,10 @@ export interface HostServerDependencies {
   /** A networked Home's app host suffix; see `AppGateway`. */
   readonly appHostSuffix?: string;
   /**
-   * Whether an app id names a published app or an active plugin page of this Home: what the
-   * Home's proxy asks before it obtains a certificate for that app's address.
+   * The ids of this Home's published apps and active plugin pages: what the Home's proxy asks
+   * about before it obtains a certificate for an app's address (`appCertificateNames`).
    */
-  readonly appCertificateEligible?: (appId: string) => Promise<boolean>;
+  readonly appCertificateNames?: () => Promise<ReadonlySet<string>>;
   /** This Home's own origins (canonical, current route): the only ones its web app runs at. */
   readonly homeOrigins?: () => readonly string[];
   /** Which forwarding headers to believe; absent keeps the loopback tunnel connector's. */
@@ -840,7 +840,7 @@ export async function createHostServer(
   app.get("/healthz", async () => ({ ok: true }));
   registerAppCertificateRoute(app, {
     ...(dependencies.appHostSuffix ? { suffix: dependencies.appHostSuffix } : {}),
-    eligible: dependencies.appCertificateEligible ?? (async () => false),
+    eligible: dependencies.appCertificateNames ?? (async () => new Set<string>()),
   });
   app.get("/ready", async (request, reply) => {
     const remote = request.socket.remoteAddress ?? "";

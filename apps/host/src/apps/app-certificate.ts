@@ -14,23 +14,44 @@ import { appIdFromAppHost, appOriginKey } from "@opensteer/shared/appFrame";
 export const appCertificatePath = "/internal/app-certificate";
 
 /**
- * Reads of the database the question may cost: a burst of 20, then 10 a second. A flood of
- * well-shaped names that name nothing (each one new, so no cache of answers would hold it) is
- * answered 429 from here, without a read; the proxy asks again at the next handshake.
+ * How long the Home's eligible set answers before it is read again. The suffix is public, so a
+ * flood of well-shaped names can come from anyone: it costs at most one read a second, keeps no
+ * state per name, and never stands between a real app and its yes. A just-published app is seen
+ * at the next ask (asks are rare: at once, or under a flood within the second).
  */
-const lookupBurst = 20;
-const lookupsPerSecond = 10;
+const eligibleFor = 1_000;
 
 export function registerAppCertificateRoute(
   app: FastifyInstance,
   options: {
     /** A Home without an app host suffix has no app address to certify. */
     readonly suffix?: string;
-    readonly eligible: (appId: string) => Promise<boolean>;
+    /** The ids this Home certifies now: `appCertificateNames`. */
+    readonly eligible: () => Promise<ReadonlySet<string>>;
   },
 ): void {
-  let tokens = lookupBurst;
-  let filledAt = Date.now();
+  let held: { readonly ids: ReadonlySet<string>; readonly at: number } | undefined;
+  let reading: Promise<ReadonlySet<string>> | undefined;
+  // Asks that arrive together share one read; a failed read keeps nothing.
+  const current = (): Promise<ReadonlySet<string>> => {
+    if (held && Date.now() - held.at < eligibleFor) return Promise.resolve(held.ids);
+    reading ??= options
+      .eligible()
+      .then(
+        (ids) => {
+          held = { ids, at: Date.now() };
+          return ids;
+        },
+        (error: unknown) => {
+          held = undefined;
+          throw error;
+        },
+      )
+      .finally(() => {
+        reading = undefined;
+      });
+    return reading;
+  };
   app.get(appCertificatePath, async (request, reply) => {
     void reply.header("cache-control", "no-store");
     const domain = (request.query as { readonly domain?: unknown }).domain;
@@ -42,19 +63,14 @@ export function registerAppCertificateRoute(
     // Exactly as the gateway hands the name out: lower case, no port, no trailing dot.
     if (appId === null || domain !== `${appOriginKey(appId)}.${suffix}`)
       return reply.code(404).send();
-    const now = Date.now();
-    tokens = Math.min(lookupBurst, tokens + ((now - filledAt) / 1_000) * lookupsPerSecond);
-    filledAt = now;
-    if (tokens < 1) return reply.code(429).send();
-    tokens -= 1;
-    let eligible = false;
+    let ids: ReadonlySet<string>;
     try {
-      eligible = await options.eligible(appId);
+      ids = await current();
     } catch (error) {
       request.log.warn({ err: error }, "App certificate question was not answered");
       return reply.code(503).send();
     }
-    return reply.code(eligible ? 204 : 404).send();
+    return reply.code(ids.has(appId) ? 204 : 404).send();
   });
 }
 
@@ -78,38 +94,35 @@ function fromLoopbackListener(request: FastifyRequest): boolean {
 }
 
 /**
- * One indexed read: a published app that is not being deleted, or, when the plugin engine has
- * ever kept state, the plugin's active version. A plugin has a page when the package recorded for
- * that version says so; the engine itself stays asleep.
+ * The ids this Home certifies: its published apps that are not being deleted, and, when the plugin
+ * engine has ever kept state, its active plugins whose package recorded for that version has a
+ * page. A handful of ids, read at most once a second; the engine itself stays asleep.
  */
-export function appCertificateEligibility(
+export function appCertificateNames(
   database: Kysely<DatabaseSchema>,
   pluginPage: (plugin: string, activeVersion: string) => Promise<boolean>,
-): (appId: string) => Promise<boolean> {
-  return async (appId) => {
-    const found = await database
-      .selectNoFrom((eb) => [
-        eb
-          .exists(
-            eb
-              .selectFrom("apps")
-              .select("apps.id")
-              .where("apps.id", "=", appId)
-              .where("apps.latestVersion", ">", 0)
-              .where("apps.deleting", "=", false),
-          )
-          .as("app"),
-        sql<boolean>`to_regclass('plugin_engine.plugin_engine_apps') is not null`.as("plugins"),
-      ])
-      .executeTakeFirstOrThrow();
-    if (found.app) return true;
-    if (!found.plugins) return false;
-    const { rows } = await sql<{
-      version: string | null;
-    }>`select active_deployment as version from plugin_engine.plugin_engine_apps where id = ${appId}`.execute(
+): () => Promise<ReadonlySet<string>> {
+  return async () => {
+    const apps = await database
+      .selectFrom("apps")
+      .select("apps.id")
+      .where("apps.latestVersion", ">", 0)
+      .where("apps.deleting", "=", false)
+      .execute();
+    const ids = new Set<string>(apps.map(({ id }) => id));
+    const { rows: present } = await sql<{
+      present: boolean;
+    }>`select to_regclass('plugin_engine.plugin_engine_apps') is not null as present`.execute(
       database,
     );
-    const version = rows[0]?.version;
-    return version ? pluginPage(appId, version) : false;
+    if (!present[0]?.present) return ids;
+    const { rows } = await sql<{
+      id: string;
+      version: string;
+    }>`select id, active_deployment as version from plugin_engine.plugin_engine_apps where active_deployment is not null`.execute(
+      database,
+    );
+    for (const { id, version } of rows) if (await pluginPage(id, version)) ids.add(id);
+    return ids;
   };
 }

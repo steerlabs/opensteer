@@ -216,7 +216,7 @@ import {
 } from "../attachments/attachment-service.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
-import { appCertificateEligibility } from "../apps/app-certificate.js";
+import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService } from "../apps/app-service.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
@@ -3862,7 +3862,7 @@ export async function createHostRuntime(
           .digest(),
         appRealOrigins: hostAppRealOrigins(config),
         ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
-        appCertificateEligible: appCertificateEligibility(
+        appCertificateNames: appCertificateNames(
           store.database,
           async (plugin, version) =>
             (await pluginService?.skillCache.current(plugin, version))?.hasPage === true,
