@@ -402,6 +402,59 @@ describe("DeploymentCatalogStore", () => {
     ]);
   });
 
+  it("learns a Home's app host suffix when it is gained, changed or lost, from the directory or a direct route", async () => {
+    const store = new DeploymentCatalogStore({
+      filePath: catalogPath,
+      privateFiles: new MemoryPrivateFilesystem(),
+      now: () => new Date("2026-08-11T10:00:00.000Z"),
+    });
+    const listed = deploymentInput({ kind: "personal", name: "Cloud" });
+    const id = listed.authority.document.deploymentId;
+    const suffixOf = async () =>
+      (await store.load()).deployments.find((d) => d.authority.document.deploymentId === id)
+        ?.appHostSuffix;
+    const reconcile = (appHostSuffix?: string) => {
+      const connection = DeploymentConnectionInputSchema.parse({
+        ...listed,
+        ...(appHostSuffix ? { appHostSuffix } : {}),
+      });
+      return reconcileAccountDeployments(store, {
+        connections: [connection],
+        directoryDeployments: [accountDeployment(connection)],
+      });
+    };
+    await reconcile();
+    expect(await suffixOf()).toBeUndefined();
+    // The reviewer's three probes: gained, changed, lost.
+    await reconcile("cc-1234.apps.example.net");
+    expect(await suffixOf()).toBe("cc-1234.apps.example.net");
+    await reconcile("cc-1234.apps.example.org");
+    expect(await suffixOf()).toBe("cc-1234.apps.example.org");
+    await reconcile();
+    expect(await suffixOf()).toBeUndefined();
+    // A verified direct route says what the Home says now: set, then cleared.
+    const direct = (appHostSuffix?: string) =>
+      store.addVerifiedDirectEndpoint({
+        deploymentId: id,
+        verified: {
+          bootstrapMethods: ["password"],
+          capabilities: [],
+          ...(appHostSuffix ? { appHostSuffix } : {}),
+          discovery: listed.authority.document,
+          discoveryEnvelope: listed.authority,
+          endpoint: {
+            kind: "direct",
+            origin: "https://home.tailnet.example",
+            verifiedAt: "2026-08-11T10:01:00.000Z",
+          },
+        },
+      });
+    await direct("cc-1234.apps.example.net");
+    expect(await suffixOf()).toBe("cc-1234.apps.example.net");
+    await direct();
+    expect(await suffixOf()).toBeUndefined();
+  });
+
   it("preserves an explicitly verified direct route across Account directory refreshes", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({

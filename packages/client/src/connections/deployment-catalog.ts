@@ -864,8 +864,11 @@ export class DeploymentCatalogStore {
       );
       endpoints.push(endpoint);
       const deployments = [...catalog.deployments];
+      // The suffix is what the Home's verified descriptor says now: set, changed or cleared.
+      const { appHostSuffix: _previous, ...current } = existing;
       deployments[index] = DeploymentConnectionSchema.parse({
-        ...existing,
+        ...current,
+        ...(input.verified.appHostSuffix ? { appHostSuffix: input.verified.appHostSuffix } : {}),
         bootstrapMethods: input.verified.bootstrapMethods,
         capabilities: input.verified.capabilities,
         endpoints,
@@ -1203,6 +1206,7 @@ function sameConnectionDefinition(
   if (
     JSON.stringify(stored.bootstrapMethods) !== JSON.stringify(candidate.bootstrapMethods) ||
     stored.kind !== candidate.kind ||
+    stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
     stored.name !== candidate.name ||
     stored.accountAccess !== candidate.accountAccess ||
