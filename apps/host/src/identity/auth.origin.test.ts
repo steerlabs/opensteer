@@ -122,6 +122,18 @@ describe("a cookie's request comes from the Home's own page, in every scope (q1)
         await refused({ cookie, "sec-fetch-site": site }, false, at);
   });
 
+  it("lets a request with neither header through only at a loopback Home's own bare loopback Host (the reviewer's probes)", async () => {
+    const hosted = "https://home.example.com";
+    // An HTTPS Home behind a proxy that does not forward Host, or a Host written as a URL.
+    for (const host of ["127.0.0.1:4310", "evil.com@127.0.0.1", "localhost"])
+      await refused({ cookie, host }, false, hosted);
+    // A loopback Home: only a bare loopback host with an optional port.
+    for (const host of ["evil.com@127.0.0.1:4310", "127.0.0.1:4310/x", "127.0.0.1:4310#", ""])
+      await refused({ cookie, host });
+    for (const host of ["127.0.0.1:4310", "localhost:4310", "[::1]:4310", "localhost"])
+      await accepted({ cookie, host });
+  });
+
   it("refuses every request of an app that is same-site with the Home (a Connect route's, a sibling name's)", async () => {
     const hosted = "https://cc-1234.home-trial.example.com";
     const app = "https://abcdefghijklmnopqrstuvwxyz.cc-1234.home-trial.example.com";
