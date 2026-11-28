@@ -236,9 +236,40 @@ export class UntrackedPoolProfileDiskError extends Error {
 /** OPENSTEER_POOL_HOME_CIDR is not the Homes' subnet's range: the provisioner does not start. */
 export class PoolNetworkMismatchError extends Error {}
 
+/**
+ * Account sent an `appHostSuffix` that does not match this provisioner's configured
+ * `OPENSTEER_HOME_APPS_DOMAIN` (or apps domain is unset). The Home's canonical DNS record is still
+ * written and the wildcard is skipped (degraded to apps-off) rather than causing an outage.
+ */
+export class AppHostSuffixMismatchError extends Error {
+  readonly computerId: string | undefined;
+  readonly appHostSuffix: string;
+  readonly configuredAppsDomain: string | undefined;
+
+  constructor(input: {
+    readonly computerId?: string | undefined;
+    readonly appHostSuffix: string;
+    readonly configuredAppsDomain?: string | undefined;
+    readonly message: string;
+  }) {
+    super(input.message);
+    this.computerId = input.computerId;
+    this.appHostSuffix = input.appHostSuffix;
+    this.configuredAppsDomain = input.configuredAppsDomain;
+  }
+}
+
 export function provisionerFailure(error: unknown) {
   if (error instanceof PoolNetworkMismatchError)
     return { event: "home-provisioner.pool.network-mismatch", message: error.message };
+  if (error instanceof AppHostSuffixMismatchError)
+    return {
+      event: "home-provisioner.dns.app-host-suffix-mismatch",
+      ...(error.computerId ? { computerId: error.computerId } : {}),
+      appHostSuffix: error.appHostSuffix,
+      ...(error.configuredAppsDomain ? { configuredAppsDomain: error.configuredAppsDomain } : {}),
+      message: error.message,
+    };
   if (error instanceof ObservationFailed) return provisionerFailure(error.cause);
   if (error instanceof ProviderPlacementError)
     return { event: "home-provisioner.provider.wrong-zone", message: error.message };

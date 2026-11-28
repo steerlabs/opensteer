@@ -125,6 +125,118 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     }).cloudComputers;
     expect(watched?.notReadyAfterMinutes).toBe(45);
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
+    expect(config.cloudComputers?.appsDomain).toBeUndefined();
+    expect(config.cloudComputers?.appsDomainTrial).toBe(false);
+    // M1: non-public-suffix apps domain is refused without OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL=1.
+    expect(() =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.example-usercontent.com",
+      }),
+    ).toThrow(/OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL/u);
+    // M1: trial opt-in accepts a disjoint non-public-suffix apps domain and marks appsDomainTrial=true.
+    const trialConfig = loadControlPlaneConfig({
+      ...environment,
+      OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.example-usercontent.com",
+      OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL: "1",
+    }).cloudComputers;
+    expect(trialConfig?.appsDomain).toBe("apps.example-usercontent.com");
+    expect(trialConfig?.appsDomainTrial).toBe(true);
+    // M1: a private public suffix (in the PSL private section) works without the trial flag.
+    const pslConfig = loadControlPlaneConfig({
+      ...environment,
+      OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "pages.dev",
+    }).cloudComputers;
+    expect(pslConfig?.appsDomain).toBe("pages.dev");
+    expect(pslConfig?.appsDomainTrial).toBe(false);
+    // Invalid trial flag values are rejected.
+    expect(() =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.example-usercontent.com",
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL: "true",
+      }),
+    ).toThrow("OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL");
+    for (const badAppsDomain of [
+      "",
+      "localhost",
+      "apps.localhost",
+      "apps.local",
+      "apps.internal",
+      "apps.home.arpa",
+      "apps.arpa",
+      "apps.invalid",
+      "apps.test",
+      "apps.example",
+      "example.net",
+      "apps.example.net",
+      "apps.onion",
+      "apps.alt",
+      "apps.nonexistenttld",
+      ".apps.example-usercontent.com",
+      "https://apps.example-usercontent.com",
+      "apps.example-usercontent.com:443",
+      "Apps.Example.Com",
+      `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(65)}.com`,
+      // ICANN public suffixes are always refused, even with TRIAL=1.
+      "com",
+      "co.uk",
+      // M1: same registrable domain (PSL site) as Account, portal, website, Connect, or Homes.
+      "accounts.opensteer.com",
+      "apps.accounts.opensteer.com",
+      "app.opensteer.com",
+      "apps.app.opensteer.com",
+      "opensteer.com",
+      "apps.opensteer.com",
+      "connect-route.opensteer.com",
+      "apps.connect-route.opensteer.com",
+      // Same site as Homes' domain (computers.example.com -> example.com).
+      "computers.example.com",
+      "apps.example.com",
+    ]) {
+      expect(
+        () =>
+          loadControlPlaneConfig({
+            ...environment,
+            OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: badAppsDomain,
+            OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL: "1",
+          }),
+        badAppsDomain,
+      ).toThrow();
+    }
+    // Same registrable site as an independent Connect or Website domain is also refused.
+    for (const extra of [
+      {
+        OPENSTEER_CONNECT_DOMAIN: "opensteerapp.com",
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "cc-apps.opensteerapp.com",
+      },
+      {
+        OPENSTEER_WEBSITE_ORIGIN: "https://www.opensteer-site.org",
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.opensteer-site.org",
+      },
+      {
+        OPENSTEER_PORTAL_ORIGIN: "https://portal.opensteer-portal.org",
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.opensteer-portal.org",
+      },
+    ]) {
+      expect(() =>
+        loadControlPlaneConfig({
+          ...environment,
+          ...extra,
+          OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL: "1",
+        }),
+      ).toThrow();
+    }
+    // M1: with no default app host suffix, OPENSTEER_CLOUD_COMPUTER_DOMAIN up to 214 chars works without an apps domain.
+    const longDomain = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(10)}.com`;
+    expect(longDomain.length).toBeGreaterThan(186);
+    expect(longDomain.length).toBeLessThanOrEqual(214);
+    expect(
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_DOMAIN: longDomain,
+      }).cloudComputers?.domain,
+    ).toBe(longDomain);
     for (const [name, value] of [
       ["OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES", "2"],
       // Below the provisioner's own readiness deadline and a normal first set-up's margin.

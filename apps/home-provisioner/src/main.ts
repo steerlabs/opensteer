@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import {
   accountClient,
@@ -171,6 +172,15 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (config.appsZone && config.appsDomainTrial) {
+    console.warn(
+      JSON.stringify({
+        event: "home-provisioner.apps_domain_trial",
+        appsDomain: config.appsZone.domain,
+        message: appsDomainTrialWarningMessage(config.appsZone.domain),
+      }),
+    );
+  }
   const http = { timeoutMs: config.timeoutMs };
   const account = accountClient(
     config.accountOrigin,
@@ -203,6 +213,8 @@ async function main(): Promise<void> {
       token: config.cloudflareToken,
       zoneId: config.zoneId,
       domain: config.domain,
+      ...(config.appsZone ? { appsZone: config.appsZone } : {}),
+      ...(config.retiringAppsZone ? { retiringZones: [config.retiringAppsZone] } : {}),
     }),
     discover: discoverHome(http),
     accountOrigin: config.accountOrigin,

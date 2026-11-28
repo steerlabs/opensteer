@@ -1888,6 +1888,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../integration-core
+      tldts:
+        specifier: 6.1.86
+        version: 6.1.86
       zod:
         specifier: 'catalog:'
         version: 4.6.7

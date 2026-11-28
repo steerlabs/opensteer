@@ -151,12 +151,21 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     throw new Error(
       "The browser pool's agent and relay ports must differ and must not be 25, 465, 587 or the pool's admin port",
     );
+  const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
+  const appsDomain = has("APPS_DOMAIN")
+    ? read("APPS_DOMAIN", CloudComputerHostnameSchema.max(186))
+    : undefined;
+  const appsDomainTrial = has("APPS_DOMAIN_TRIAL")
+    ? read("APPS_DOMAIN_TRIAL", z.enum(["0", "1"])) === "1"
+    : false;
   return {
     provisionerEmail: read(
       "PROVISIONER_EMAIL",
       z.email().refine((value) => value.endsWith(".iam.gserviceaccount.com")),
     ),
-    domain: read("DOMAIN", CloudComputerHostnameSchema.max(214)),
+    domain,
+    ...(appsDomain !== undefined ? { appsDomain } : {}),
+    appsDomainTrial: appsDomain !== undefined && appsDomainTrial,
     region,
     browserPool,
     ...(env[`${prefix}REGION_LABEL`] !== undefined ||

@@ -330,6 +330,7 @@ restore_home() {
   publish_file "$staging/volumes.env" "$stage_env"
   save_secret "$stage_dir/auth_secret" < "$restored/auth_secret"
   save_secret "$stage_dir/environment_id" < "$restored/environment_id"
+  [[ -f "$home_dir/Caddyfile" ]] || write_caddyfile
   volume_env="$stage_env" stage_project="$stage_id" compose create --no-build
   volume_env="$stage_env" stage_project="$stage_id" compose up -d --wait --wait-timeout 240 --pull never postgres
   volume_env="$stage_env" stage_project="$stage_id" postgres_tool pg_restore --single-transaction --exit-on-error < "$restored/database.dump"

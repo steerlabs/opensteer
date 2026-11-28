@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cloudComputerReleaseFeedPath,
   CloudComputerReleaseFeedResponseSchema,
+  CloudComputerBootResponseSchema,
   BrowserPoolNetworkCidrSchema,
   CloudComputerBrowserPoolNetworkSchema,
   CloudComputerLeaseSchema,
@@ -303,4 +304,97 @@ it("names a Home's release feed route and answers only an allowed feed address",
     expect(
       CloudComputerReleaseFeedResponseSchema.safeParse({ releaseManifestUrl, recipe: bad }).success,
     ).toBe(false);
+});
+
+it("carries optional appHostSuffix on desired state, boot response, and release feed", () => {
+  const suffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
+  expect(CloudComputerDesiredSchema.parse({ ...desired, appHostSuffix: suffix })).toEqual({
+    ...desired,
+    appHostSuffix: suffix,
+  });
+  expect(
+    CloudComputerReleaseFeedResponseSchema.parse({
+      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+      appHostSuffix: suffix,
+    }),
+  ).toEqual({
+    releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+    appHostSuffix: suffix,
+  });
+  const boot = {
+    hostname: desired.hostname,
+    appHostSuffix: suffix,
+    accountOrigin: "https://account.example.com",
+    setupCodeDigest: "a".repeat(64),
+    release: {
+      version: "1.2.3",
+      images: Object.fromEntries(
+        ["host", "runner", "browser-runtime", "browser-egress", "channel-runtime", "gateway"].map(
+          (service) => [service, `registry.example.com/${service}@sha256:${"b".repeat(64)}`],
+        ),
+      ),
+    },
+    ipv6Enabled: false,
+    backup: {
+      endpoint: "https://s3.example.com",
+      bucket: "opensteer-backups",
+      prefix: "slot-1",
+      repository: "s3:https://s3.example.com/opensteer-backups/slot-1",
+      accessKeyId: "AKIAEXAMPLE",
+      secretAccessKey: "secret",
+      password: "password",
+    },
+  };
+  expect(CloudComputerBootResponseSchema.parse(boot)).toEqual(boot);
+  // S5: explicit null turns app addresses off on boot and release-feed.
+  expect(CloudComputerBootResponseSchema.parse({ ...boot, appHostSuffix: null })).toEqual({
+    ...boot,
+    appHostSuffix: null,
+  });
+  expect(
+    CloudComputerReleaseFeedResponseSchema.parse({
+      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+      appHostSuffix: null,
+    }),
+  ).toEqual({
+    releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+    appHostSuffix: null,
+  });
+
+  // Duplicate appHostSuffix across two Cloud Computers is rejected.
+  expect(
+    CloudComputerDesiredResponseSchema.safeParse({
+      computers: [
+        { ...desired, appHostSuffix: suffix },
+        {
+          ...desired,
+          id: "cc_00000000-0000-4000-8000-000000000002",
+          hostname: "home-2.example.com",
+          appHostSuffix: suffix,
+        },
+      ],
+    }).success,
+  ).toBe(false);
+
+  for (const bad of [
+    "",
+    ".apps.example.net",
+    "https://apps.example.net",
+    "apps.example.net:443",
+    "Apps.Example.Net",
+    `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(45)}.com`,
+  ]) {
+    expect(CloudComputerDesiredSchema.safeParse({ ...desired, appHostSuffix: bad }).success).toBe(
+      false,
+    );
+    expect(
+      CloudComputerReleaseFeedResponseSchema.safeParse({
+        releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+        appHostSuffix: bad,
+      }).success,
+    ).toBe(false);
+    expect(CloudComputerBootResponseSchema.safeParse({ ...boot, appHostSuffix: bad }).success).toBe(
+      false,
+    );
+  }
 });

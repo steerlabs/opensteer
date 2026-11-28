@@ -206,7 +206,10 @@ fi
 
 if [[ -f "$home_dir/config.env" ]]; then
   configured_host=$(compose config --format json | jq -er .services.gateway.environment.OPENSTEER_HOME_HOSTNAME)
-  if [[ -n $managed ]]; then hostname=$(jq -er .hostname "$managed"); fi
+  if [[ -n $managed ]]; then
+    hostname=$(jq -er .hostname "$managed")
+    follow_account_app_host_suffix "$result"
+  fi
   [[ $hostname == "$configured_host" ]] || fail "This installation already uses $configured_host."
 else
   if [[ -n $managed ]]; then
@@ -265,6 +268,7 @@ else
     for item in repository password accessKeyId secretAccessKey; do
       jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"
     done
+    OPENSTEER_HOME_APP_HOST_SUFFIX=$(account_app_host_suffix "$result")
     # A Cloud Computer's Home is claimed by its Account and signs its owner in with it.
     # shellcheck disable=SC2034 # Written to config.env through ${!key} below.
     if jq -e '.managedHome != null' "$result" >/dev/null; then
@@ -291,8 +295,12 @@ else
       [[ $COMPOSE_PROJECT_NAME =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail 'Invalid Compose project name.'
       printf "COMPOSE_PROJECT_NAME='%s'\n" "$COMPOSE_PROJECT_NAME"
     fi
+    if [[ -n ${OPENSTEER_HOME_APP_HOST_SUFFIX:-} ]]; then
+      valid_app_host_suffix "$OPENSTEER_HOME_APP_HOST_SUFFIX" ||
+        fail "OPENSTEER_HOME_APP_HOST_SUFFIX must be a lowercase DNS name without scheme, leading dot or port."
+    fi
     for suffix in BIND_IP HTTP_PORT HTTPS_PORT RUNNER_CPUS RUNNER_MEMORY BROWSER_CPUS BROWSER_MEMORY RELEASE_MANIFEST_URL \
-      LOCAL_PASSWORD_ENABLED MANAGED_ID MANAGED_GENERATION ACCOUNT_ORIGIN OIDC_CLIENT_ID PORTAL_ORIGIN; do
+      LOCAL_PASSWORD_ENABLED MANAGED_ID MANAGED_GENERATION ACCOUNT_ORIGIN OIDC_CLIENT_ID PORTAL_ORIGIN APP_HOST_SUFFIX; do
       key="OPENSTEER_HOME_$suffix"
       value=${!key:-}
       if [[ -n $value ]]; then
@@ -318,6 +326,7 @@ if [[ -f "$staging/config.env" ]]; then
   sync -f "$home_dir"
   publish_file "$staging/config.env" "$home_dir/config.env"
 fi
+write_caddyfile
 if $prepare; then
   install_sandbox_policies
 else
