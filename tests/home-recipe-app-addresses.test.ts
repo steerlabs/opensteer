@@ -119,7 +119,7 @@ it("renders the Caddyfile byte-for-byte identical to today when OPENSTEER_HOME_A
   expect(statSync(join(home, "Caddyfile")).mode & 0o777).toBe(0o444);
 });
 
-it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Origin stripping, and ticket redaction when suffix is set", () => {
+it("renders on-demand TLS, strict SNI/Host, the certificate question withheld, X-Opensteer-App-Origin stripping, and ticket redaction when suffix is set", () => {
   writeConfig([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
   writeFileSync(join(home, "tls.caddy"), "# Automatic public TLS\n");
   const publicResult = runCommon("render_caddyfile");
@@ -164,25 +164,25 @@ it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Ori
   const appHeader = `https://*.${separateSuffix} {`;
   expect(publicText).toContain(appHeader);
 
-  // Home site keeps its certificate policy, blocks /internal/*, strips X-Opensteer-App-Origin.
+  // Home site keeps its certificate policy, withholds only the certificate question, strips X-Opensteer-App-Origin.
   const homeSite = publicText.slice(
     publicText.indexOf("https://{$OPENSTEER_HOME_HOSTNAME} {"),
     publicText.indexOf(appHeader),
   );
   expect(homeSite).toContain("\timport /etc/caddy/tls.caddy\n");
-  expect(homeSite).toContain("path /internal /internal/*");
+  expect(homeSite).toContain("@certificate_question path /internal/app-certificate\n");
   expect(homeSite).toContain("respond 404");
   expect(homeSite).toContain("header_up -X-Opensteer-App-Origin");
   expect(homeSite).toContain("stream_close_delay 5m");
   expect(homeSite).not.toContain("on_demand");
 
-  // Wildcard app site uses tls { on_demand }, blocks /internal/*, strips X-Opensteer-App-Origin, preserves Host.
+  // Wildcard app site uses tls { on_demand }, withholds only the certificate question, strips X-Opensteer-App-Origin, preserves Host.
   const appSite = publicText.slice(
     publicText.indexOf(appHeader),
     publicText.indexOf("http://127.0.0.1:8080 {"),
   );
   expect(appSite).toContain("\ttls {\n\t\ton_demand\n\t}\n");
-  expect(appSite).toContain("path /internal /internal/*");
+  expect(appSite).toContain("@certificate_question path /internal/app-certificate\n");
   expect(appSite).toContain("respond 404");
   expect(appSite).toContain("reverse_proxy 127.0.0.1:4310 {");
   expect(appSite).toContain("header_up -X-Opensteer-App-Origin");
@@ -835,10 +835,25 @@ server.listen(4310, "127.0.0.1");
         appOriginHeader: null,
       });
 
-      // 2. Ask path and /internal are unreachable through BOTH public sites (with and without forwarding headers).
+      // 2. The certificate question is unreachable through BOTH public sites (with and without
+      // forwarding headers), and it is the ONLY path withheld: the Home's own routes under
+      // /internal/v1 (connected agents' MCP, Runners and devices dialing the Home, the app
+      // tunnel) are part of its public surface and reach the Host; an app owns its whole path.
+      for (const site of [homeHost, acceptedApp]) {
+        for (const path of ["/internal/v1/mcp", "/internal/v1/runners", "/internal"]) {
+          const through = await rawTlsRequest({
+            port: httpsPort,
+            servername: site,
+            hostHeader: site,
+            path,
+          });
+          expect(through.statusCode, `${site} ${path}`).toBe(200);
+          expect(JSON.parse(through.body), `${site} ${path}`).toMatchObject({ path, host: site });
+        }
+      }
       for (const site of [homeHost, acceptedApp]) {
         for (const blockedPath of [
-          "/internal",
+          `/internal/app-certificate`,
           `/internal/app-certificate?domain=${acceptedApp}`,
         ]) {
           for (const extraHeaders of [

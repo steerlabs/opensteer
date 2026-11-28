@@ -364,8 +364,11 @@ CADDYFILE
 
 https://{$OPENSTEER_HOME_HOSTNAME} {
 	import /etc/caddy/tls.caddy
-	@internal path /internal /internal/*
-	handle @internal {
+	# The certificate question is the proxy's alone. It is the ONLY path withheld: the Home's own
+	# routes under /internal/v1 (connected agents, Runners and devices that dial the Home) are part
+	# of its public surface.
+	@certificate_question path /internal/app-certificate
+	handle @certificate_question {
 		respond 404
 	}
 	handle {
@@ -380,8 +383,8 @@ CADDYFILE_TOP
   printf 'https://*.%s {\n' "$suffix"
   printf '%s\n' "$tls_block"
   cat <<'CADDYFILE_BOTTOM'
-	@internal path /internal /internal/*
-	handle @internal {
+	@certificate_question path /internal/app-certificate
+	handle @certificate_question {
 		respond 404
 	}
 	handle {
