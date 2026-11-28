@@ -1510,6 +1510,7 @@ export async function createHostRuntime(
       deploymentId: deployment.id,
       browser,
       canonicalOrigin: config.canonicalOrigin.origin,
+      appHostSuffix: config.appHostSuffix,
       extensionDirectory: config.personal?.browserExtensionDirectory ?? null,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       sign: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
@@ -1531,6 +1532,7 @@ export async function createHostRuntime(
       },
       requests: store.requests,
       canonicalOrigin: config.canonicalOrigin.origin,
+      appHostSuffix: config.appHostSuffix,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       onError: (error) => reportBrowserSignInError(error),
       onLoginSaved: async (offer) => {

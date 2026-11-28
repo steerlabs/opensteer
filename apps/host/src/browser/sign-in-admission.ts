@@ -2,6 +2,7 @@ import { OpensteerError, isLoopbackHostname } from "@opensteer/core";
 import { browserSiteDomain, browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
 import { BrowserSessionIdSchema, type BrowserSessionId } from "@opensteer/protocol";
 import type { PersonalHostAccessRouteEnvelope } from "@opensteer/deployment-authority";
+import { isUnderAppHostSuffix } from "@opensteer/shared/homeAddress";
 import { thisHomeAddresses } from "./home-addresses.js";
 
 /**
@@ -9,15 +10,25 @@ import { thisHomeAddresses } from "./home-addresses.js";
  * are not scoped by port, so on a Personal Deployment every loopback site holds this Host's own
  * session cookie (and every local dev server's), not only the ports the Home listens on; the
  * sites of the Deployment's canonical origin and remote route hold it everywhere else. An agent
- * signed in there could approve its own Requests.
+ * signed in there could approve its own Requests. So are the sites that hold a networked Home's
+ * apps (the site of every name under its app host suffix): each app's cookie lets a browser
+ * open that app as the person.
  */
 export function signInSiteRefusal(options: {
   readonly canonicalOrigin: string;
   readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
+  readonly appHostSuffix?: string | undefined;
 }): (site: string) => Promise<boolean> {
+  const apps = options.appHostSuffix;
   return async (site) => {
     const host = browserSiteDomain(site);
     if (isLoopbackHostname(host) || host === "0.0.0.0" || host === "[::]") return true;
+    // The apps' site is the suffix, a parent of it, or (under a private suffix) a name beneath it.
+    if (
+      apps &&
+      (host === apps || isUnderAppHostSuffix(apps, host) || isUnderAppHostSuffix(host, apps))
+    )
+      return true;
     const route = await options.currentRoute();
     const home = thisHomeAddresses({
       canonicalOrigin: options.canonicalOrigin,

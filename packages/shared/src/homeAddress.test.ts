@@ -211,6 +211,14 @@ describe("a networked Home's apps, under its app host suffix", () => {
   });
 });
 
+it("names the app gateway's cookie among the Home's own, so no import carries it", async () => {
+  const { isHomeSessionCookieName } = await import("./homeAddress.js");
+  for (const name of ["__Host-opensteer-app", "opensteer-app"])
+    expect(isHomeSessionCookieName(name), name).toBe(true);
+  for (const name of ["__Host-opensteer-apple", "opensteer-app2", "__Host-login"])
+    expect(isHomeSessionCookieName(name), name).toBe(false);
+});
+
 it("has one wire form, which keeps the app host suffix and says nothing for a Home that has none", async () => {
   const { homeAddressesOnWire } = await import("./homeAddress.js");
   expect(homeAddressesOnWire({ origins: [], loopbackPorts: [] })).toBeUndefined();
