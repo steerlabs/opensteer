@@ -438,14 +438,19 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
     join(work, "release.json"),
     JSON.stringify({ version: "1.2.3", images, recipe: pin }),
   );
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost, recipe: pin });
-  const updated = runCommon(`
+  // The Home's main unit is named as running or stopped here: update.sh asks systemd, and a
+  // machine that has systemd (a Linux build machine) answers "inactive" for a unit it never had.
+  const scheduledUpdate = (unit: "active" | "inactive") =>
+    runCommon(`
     source "${join(recipe, "update.sh")}"
+    main_state() { echo ${unit}; }
     fetch_manifest() { cp "${work}/release.json" "$2"; }
     start_pod() { write_caddyfile && printf 'restarted:%s\\n' "$(configured_app_host_suffix)" > "${work}/restarted"; }
     record_update_result() { :; }
     ${asOpensteerHomeCallsUpdate("scheduled-update")}
   `);
+  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost, recipe: pin });
+  const updated = scheduledUpdate("active");
   expect(updated.status, updated.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${homeHost}'`]);
   expect(readFileSync(join(work, "restarted"), "utf8")).toBe(`restarted:${homeHost}\n`);
@@ -453,17 +458,19 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
 
   // S5: explicit null on same release removes the suffix, restarts Host+Caddy, and restores unset Caddyfile.
   stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: null, recipe: pin });
-  const turnedOff = runCommon(`
-    source "${join(recipe, "update.sh")}"
-    fetch_manifest() { cp "${work}/release.json" "$2"; }
-    start_pod() { write_caddyfile && printf 'restarted:%s\\n' "$(configured_app_host_suffix)" > "${work}/restarted"; }
-    record_update_result() { :; }
-    ${asOpensteerHomeCallsUpdate("scheduled-update")}
-  `);
+  const turnedOff = scheduledUpdate("active");
   expect(turnedOff.status, turnedOff.stderr).toBe(0);
   expect(suffixLines()).toEqual([]);
   expect(readFileSync(join(work, "restarted"), "utf8")).toBe("restarted:\n");
   expect(readFileSync(join(home, "Caddyfile"), "utf8")).toBe(baseCaddyfile);
+
+  // A Home a person stopped learns the suffix and stays stopped: its next start reads it.
+  rmSync(join(work, "restarted"));
+  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: separateSuffix, recipe: pin });
+  const stopped = scheduledUpdate("inactive");
+  expect(stopped.status, stopped.stderr).toBe(0);
+  expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
+  expect(existsSync(join(work, "restarted"))).toBe(false);
 
   // remove_home_files cleans up the generated Caddyfile.
   expect(existsSync(join(home, "Caddyfile"))).toBe(true);
