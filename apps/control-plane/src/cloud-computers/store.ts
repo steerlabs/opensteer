@@ -1540,6 +1540,7 @@ export class CloudComputerStore {
             : {}),
           state: row.state,
           hostname: row.hostname,
+          appHostSuffix: this.#appHostSuffix(row),
           region: row.region,
           serverType: provider === "google" && row.serverType === "default" ? null : row.serverType,
           release: row.release,
@@ -1904,6 +1905,7 @@ export class CloudComputerStore {
         ipv6Enabled: row.ipv6Enabled,
         ...(row.restoreSnapshot ? { restoreSnapshot: row.restoreSnapshot } : {}),
         hostname: row.hostname,
+        appHostSuffix: this.#appHostSuffix(row),
         accountOrigin: this.#options.accountOrigin.origin,
         ...this.#portal(),
         setupCodeDigest: row.setupCodeDigest,
@@ -2087,14 +2089,24 @@ export class CloudComputerStore {
     return portal?.protocol === "https:" ? { portalOrigin: portal.origin } : {};
   }
 
+  /**
+   * Derives a managed Home's app host suffix once from its stored identity and deployment config:
+   * `<cc-label>.<appsDomain>` when a separate apps base domain is configured, otherwise its hostname.
+   */
+  #appHostSuffix(row: Pick<Computer, "id" | "hostname">): string {
+    const { appsDomain } = this.#options.config;
+    return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : row.hostname;
+  }
+
   /** The feed this account gives now, to a booted Home that proves its credentials. */
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
-      await this.#requireBootedHome(tx, id, authorization, "share");
+      const row = await this.#requireBootedHome(tx, id, authorization, "share");
       const { installerSha256, installerUrl } = this.#options.config.release;
       return {
         releaseManifestUrl: this.#options.config.releaseManifestUrl,
         ...this.#portal(),
+        appHostSuffix: this.#appHostSuffix(row),
         recipe: { url: installerUrl, sha256: installerSha256 },
       };
     });

@@ -203,6 +203,8 @@ async function main(): Promise<void> {
       token: config.cloudflareToken,
       zoneId: config.zoneId,
       domain: config.domain,
+      ...(config.appsZone ? { appsZone: config.appsZone } : {}),
+      ...(config.retiringAppsZone ? { retiringZones: [config.retiringAppsZone] } : {}),
     }),
     discover: discoverHome(http),
     accountOrigin: config.accountOrigin,

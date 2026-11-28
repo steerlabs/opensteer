@@ -16,6 +16,8 @@ export const CloudComputerHostnameSchema = z
   .string()
   .max(253)
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u);
+/** Lowercase DNS suffix for per-app origins (`<26-char-appkey>.<suffix>` <= 253 chars). */
+export const CloudComputerAppHostSuffixSchema = CloudComputerHostnameSchema.max(226);
 export const CloudComputerLocationSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u);
 export const CloudComputerGenerationSchema = z.number().int().positive();
 export const CloudComputerBootstrapTokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,2048}$/u);
@@ -80,6 +82,7 @@ export const CloudComputerDesiredSchema = z
     revision: CloudComputerDesiredRevisionSchema,
     state: z.enum(["active", "suspended", "deleted"]),
     hostname: CloudComputerHostnameSchema,
+    appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
     // Null selects the provisioner's configured default.
     region: CloudComputerLocationSchema.nullable(),
     serverType: CloudComputerLocationSchema.nullable(),
@@ -118,10 +121,17 @@ export const CloudComputerDesiredResponseSchema = z.object({
     .array(CloudComputerDesiredSchema)
     .max(10_000)
     .refine(
-      (computers) =>
-        new Set(computers.map(({ id }) => id)).size === computers.length &&
-        new Set(computers.map(({ hostname }) => hostname)).size === computers.length,
-      { message: "Cloud Computer IDs and hostnames must be unique" },
+      (computers) => {
+        const suffixes = computers
+          .map(({ appHostSuffix }) => appHostSuffix)
+          .filter((value): value is string => value !== undefined);
+        return (
+          new Set(computers.map(({ id }) => id)).size === computers.length &&
+          new Set(computers.map(({ hostname }) => hostname)).size === computers.length &&
+          new Set(suffixes).size === suffixes.length
+        );
+      },
+      { message: "Cloud Computer IDs, hostnames and app host suffixes must be unique" },
     ),
 });
 export type CloudComputerDesiredResponse = z.infer<typeof CloudComputerDesiredResponseSchema>;
@@ -354,6 +364,8 @@ export const CloudComputerReleaseFeedResponseSchema = z.strictObject({
   releaseManifestUrl: CloudComputerReleaseManifestUrlSchema,
   /** The account's portal, as at boot: a Home made before it was in its boot answer gets it here. */
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
+  /** The Home's app host suffix (`<appkey>.<appHostSuffix>`), learned at boot or next update. */
+  appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
   /**
    * The Home's recipe (its scripts and Compose files) for the account's current release: the
    * standalone installer and its SHA-256, pinned in the account's own release config. A managed
@@ -422,6 +434,7 @@ export type CloudComputerManagedHome = z.infer<typeof CloudComputerManagedHomeSc
 
 export const CloudComputerBootResponseSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
+  appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
   accountOrigin: httpsUrl.refine((value) => new URL(value).origin === value),
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
   setupCodeDigest: CloudComputerInstallerSha256Schema,

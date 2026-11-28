@@ -109,14 +109,20 @@ export interface DnsProvider {
     signal: AbortSignal,
     check?: () => Promise<void>,
     publish?: PublishDnsWrite,
+    appHostSuffix?: string,
   ): Promise<void>;
   removeRecords(
     hostname: string,
     signal: AbortSignal,
     check?: () => Promise<void>,
     observed?: (token: string) => Promise<void>,
+    appHostSuffix?: string,
   ): Promise<void>;
-  observeWrites?(hostname: string, signal: AbortSignal): Promise<readonly string[]>;
+  observeWrites?(
+    hostname: string,
+    signal: AbortSignal,
+    appHostSuffix?: string,
+  ): Promise<readonly string[]>;
   listManaged(signal: AbortSignal): Promise<readonly { id: CloudComputerId; hostname: string }[]>;
 }
 

@@ -125,7 +125,7 @@ export class Reconciler {
     );
     signal.throwIfAborted();
     if (this.#now() >= this.#nextSweep) {
-      await this.#sweep(ids, signal);
+      await this.#sweep(desired, signal);
       this.#nextSweep = this.#now() + 60_000;
     }
     if (failed)
@@ -138,7 +138,8 @@ export class Reconciler {
     signal.throwIfAborted();
   }
 
-  async #sweep(active: ReadonlySet<CloudComputerId>, signal: AbortSignal) {
+  async #sweep(desired: readonly CloudComputerDesired[], signal: AbortSignal) {
+    const desiredById = new Map(desired.map((computer) => [computer.id, computer]));
     const { provider, dns, orphanGraceMs = 5 * 60_000 } = this.#options;
     const [servers, records, addresses] = await Promise.all([
       provider.listManaged(signal),
@@ -146,20 +147,21 @@ export class Reconciler {
       provider.listManagedAddresses?.(signal) ?? [],
     ]);
     const present = new Set<string>();
-    const clean = async (
+    const cleanAfterGrace = async (
       key: string,
       id: CloudComputerId,
-      action: (signal: AbortSignal) => Promise<void>,
+      checkOp: CloudComputerCheck,
+      action: (signal: AbortSignal, check: () => Promise<void>) => Promise<void>,
     ) => {
-      if (active.has(id)) return;
       present.add(key);
       const now = this.#now();
       if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, now);
       if (now - this.#orphanSeen.get(key)! < orphanGraceMs) return;
       const job = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+      const check = () => this.#check(id, checkOp, job);
       try {
-        await this.#check(id, { operation: "orphan" }, job);
-        await action(job);
+        await check();
+        await action(job, check);
       } catch (error) {
         if (accountRefused(error)) throw error;
         const limited = rateLimited(error);
@@ -167,10 +169,34 @@ export class Reconciler {
         if (!(error instanceof Superseded)) this.#options.onError?.(error);
       }
     };
-    for (const { id, hostname } of records)
-      await clean(`dns:${hostname}`, id, (job) =>
-        dns.removeRecords(hostname, job, () => this.#check(id, { operation: "orphan" }, job)),
-      );
+    const clean = async (
+      key: string,
+      id: CloudComputerId,
+      action: (signal: AbortSignal) => Promise<void>,
+    ) => {
+      if (desiredById.has(id)) return;
+      await cleanAfterGrace(key, id, { operation: "orphan" }, (job) => action(job));
+    };
+    for (const { id, hostname } of records) {
+      const live = desiredById.get(id);
+      if (!live) {
+        await clean(`dns:${hostname}`, id, (job) =>
+          dns.removeRecords(hostname, job, () => this.#check(id, { operation: "orphan" }, job)),
+        );
+      } else if (
+        hostname.startsWith("*.") &&
+        live.state === "active" &&
+        hostname !== (live.appHostSuffix ? `*.${live.appHostSuffix}` : undefined)
+      ) {
+        // Stale managed wildcard from an old domain after a domain cutover: remove after grace.
+        await cleanAfterGrace(
+          `dns:${hostname}`,
+          id,
+          { operation: "mutate", revision: live.revision },
+          (job, check) => dns.removeRecords(hostname, job, check),
+        );
+      }
+    }
     for (const { id, server } of servers) {
       if (server.status !== "deleting")
         await clean(`vm:${server.id}`, id, (job) =>
@@ -194,7 +220,7 @@ export class Reconciler {
     signal: AbortSignal,
   ): Promise<CloudComputerReport | undefined> {
     const { account, provider, dns, discover } = this.#options;
-    const { id, generation, revision, state, hostname } = computer;
+    const { id, generation, revision, state, hostname, appHostSuffix } = computer;
     let current: VmServer | undefined;
     const report = (
       phase: CloudComputerReport["phase"],
@@ -293,7 +319,8 @@ export class Reconciler {
       await check();
       return action(job, check);
     };
-    const withdraw = () => act((job, check) => dns.removeRecords(hostname, job, check, observe));
+    const withdraw = () =>
+      act((job, check) => dns.removeRecords(hostname, job, check, observe, appHostSuffix));
     const releaseAddresses = async (beforeGeneration?: number) => {
       if (!provider.listManagedAddresses || !provider.releaseAddress) return true;
       let settled = true;
@@ -415,7 +442,8 @@ export class Reconciler {
       if ([...pending.values()].some(({ kind }) => kind === "dns-a" || kind === "dns-aaaa")) {
         failure = "The Cloud Computer DNS operation failed.";
         if (dns.observeWrites) {
-          for (const token of await dns.observeWrites(hostname, signal)) await observe(token);
+          for (const token of await dns.observeWrites(hostname, signal, appHostSuffix))
+            await observe(token);
           for (const write of pending.values()) {
             if (write.kind === "dns-a" || write.kind === "dns-aaaa") await recover(write);
           }
@@ -564,11 +592,17 @@ export class Reconciler {
       }
       failure = "The Cloud Computer DNS operation failed.";
       await act((job, check) =>
-        dns.ensureRecords(hostname, addresses, job, check, (type, publish) =>
-          journal(type === "A" ? "dns-a" : "dns-aaaa", async (token, send) => {
-            await send(job);
-            return publish(token);
-          }),
+        dns.ensureRecords(
+          hostname,
+          addresses,
+          job,
+          check,
+          (type, publish) =>
+            journal(type === "A" ? "dns-a" : "dns-aaaa", async (token, send) => {
+              await send(job);
+              return publish(token);
+            }),
+          appHostSuffix,
         ),
       );
       if (!replies.length || replies.some((identity) => !identity)) return unready("booting");

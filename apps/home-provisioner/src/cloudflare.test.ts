@@ -224,3 +224,260 @@ it("refuses every read and write for a name outside its Cloud Computer domain", 
     () => new CloudflareDns({ token, zoneId, domain: "not a domain", timeoutMs: 2000 }),
   ).toThrow("Invalid Cloud Computer DNS domain");
 });
+
+it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks conflicts before writing, observes tokens at both, and withdraws both", async () => {
+  const ccHost = "cc-00000000-0000-4000-8000-000000000001.example.com";
+  const wildcard = `*.${ccHost}`;
+  const token1 = "11111111-1111-4111-8111-111111111111";
+  const token2 = "22222222-2222-4222-8222-222222222222";
+  const token3 = "33333333-3333-4333-8333-333333333333";
+  const token4 = "44444444-4444-4444-8444-444444444444";
+  const tokens = [token1, token2, token3, token4];
+  const publishCalls: string[] = [];
+  const w4Id = "3".repeat(32);
+  const w6Id = "4".repeat(32);
+
+  await withServer(
+    [
+      // Conflict + existing lookup for canonical and wildcard.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([]),
+      },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
+        response: success([]),
+      },
+      // A canonical then A wildcard.
+      {
+        method: "POST",
+        path: dnsPath,
+        matches: (_url, body) =>
+          expect(body).toEqual({
+            type: "A",
+            content: addresses.ipv4,
+            name: ccHost,
+            ttl: 1,
+            proxied: false,
+            comment: `Opensteer Cloud Computer:${token1}`,
+          }),
+        response: success({
+          id: v4Id,
+          name: ccHost,
+          type: "A",
+          content: addresses.ipv4,
+          proxied: false,
+          comment: `Opensteer Cloud Computer:${token1}`,
+        }),
+      },
+      {
+        method: "POST",
+        path: dnsPath,
+        matches: (_url, body) =>
+          expect(body).toEqual({
+            type: "A",
+            content: addresses.ipv4,
+            name: wildcard,
+            ttl: 1,
+            proxied: false,
+            comment: `Opensteer Cloud Computer:${token2}`,
+          }),
+        response: success({
+          id: w4Id,
+          name: wildcard,
+          type: "A",
+          content: addresses.ipv4,
+          proxied: false,
+          comment: `Opensteer Cloud Computer:${token2}`,
+        }),
+      },
+      // AAAA canonical then AAAA wildcard.
+      {
+        method: "POST",
+        path: dnsPath,
+        matches: (_url, body) =>
+          expect(body).toEqual({
+            type: "AAAA",
+            content: addresses.ipv6,
+            name: ccHost,
+            ttl: 1,
+            proxied: false,
+            comment: `Opensteer Cloud Computer:${token3}`,
+          }),
+        response: success({
+          id: v6Id,
+          name: ccHost,
+          type: "AAAA",
+          content: addresses.ipv6,
+          proxied: false,
+          comment: `Opensteer Cloud Computer:${token3}`,
+        }),
+      },
+      {
+        method: "POST",
+        path: dnsPath,
+        matches: (_url, body) =>
+          expect(body).toEqual({
+            type: "AAAA",
+            content: addresses.ipv6,
+            name: wildcard,
+            ttl: 1,
+            proxied: false,
+            comment: `Opensteer Cloud Computer:${token4}`,
+          }),
+        response: success({
+          id: w6Id,
+          name: wildcard,
+          type: "AAAA",
+          content: addresses.ipv6,
+          proxied: false,
+          comment: `Opensteer Cloud Computer:${token4}`,
+        }),
+      },
+      // observeWrites inspects both canonical and wildcard.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([
+          {
+            id: v4Id,
+            name: ccHost,
+            type: "A",
+            content: addresses.ipv4,
+            comment: `Opensteer Cloud Computer:${token1}`,
+          },
+        ]),
+      },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
+        response: success([
+          {
+            id: w4Id,
+            name: wildcard,
+            type: "A",
+            content: addresses.ipv4,
+            comment: `Opensteer Cloud Computer:${token2}`,
+          },
+        ]),
+      },
+      // removeRecords withdraws both canonical and wildcard and reports observed tokens.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([
+          {
+            id: v4Id,
+            name: ccHost,
+            type: "A",
+            content: addresses.ipv4,
+            comment: `Opensteer Cloud Computer:${token1}`,
+          },
+        ]),
+      },
+      { method: "DELETE", path: `${dnsPath}/${v4Id}`, response: success({ id: v4Id }) },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
+        response: success([
+          {
+            id: w4Id,
+            name: wildcard,
+            type: "A",
+            content: addresses.ipv4,
+            comment: `Opensteer Cloud Computer:${token2}`,
+          },
+        ]),
+      },
+      { method: "DELETE", path: `${dnsPath}/${w4Id}`, response: success({ id: w4Id }) },
+    ],
+    async (origin) => {
+      const api = cloudflare(origin);
+      await api.ensureRecords(
+        ccHost,
+        addresses,
+        signal,
+        undefined,
+        async (type, send) => {
+          publishCalls.push(type);
+          await send(tokens.shift()!);
+        },
+        ccHost,
+      );
+      expect(publishCalls).toEqual(["A", "A", "AAAA", "AAAA"]);
+      expect(await api.observeWrites(ccHost, signal, ccHost)).toEqual([token1, token2]);
+      const removedTokens: string[] = [];
+      await api.removeRecords(
+        ccHost,
+        signal,
+        undefined,
+        async (t) => {
+          removedTokens.push(t);
+        },
+        ccHost,
+      );
+      expect(removedTokens).toEqual([token1, token2]);
+    },
+  );
+});
+
+it("fails closed on a foreign record at the wildcard before writing canonical, and rejects wildcard apex or foreign domains", async () => {
+  const ccHost = "cc-00000000-0000-4000-8000-000000000001.example.com";
+  const wildcard = `*.${ccHost}`;
+  await withServer(
+    [
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(ccHost),
+        response: success([]),
+      },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
+        response: success([
+          { id: v4Id, name: wildcard, type: "A", content: "198.51.100.1", comment: null },
+        ]),
+      },
+    ],
+    async (origin) => {
+      const api = cloudflare(origin);
+      await expect(
+        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, ccHost),
+      ).rejects.toThrow("DNS name is already in use");
+      // Apex wildcard or mismatched Home label or foreign suffix rejected before any API call.
+      await expect(
+        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, "example.com"),
+      ).rejects.toThrow();
+      await expect(
+        api.ensureRecords(
+          ccHost,
+          addresses,
+          signal,
+          undefined,
+          undefined,
+          "cc-00000000-0000-4000-8000-000000000002.example.com",
+        ),
+      ).rejects.toThrow();
+      await expect(
+        api.ensureRecords(
+          ccHost,
+          addresses,
+          signal,
+          undefined,
+          undefined,
+          "cc-00000000-0000-4000-8000-000000000001.other.net",
+        ),
+      ).rejects.toThrow("outside its domain");
+    },
+  );
+});

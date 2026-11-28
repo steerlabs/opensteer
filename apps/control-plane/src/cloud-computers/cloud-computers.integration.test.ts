@@ -1677,11 +1677,61 @@ integration("Cloud Computer Account service", () => {
     expect(CloudComputerReleaseFeedResponseSchema.parse(answer.json())).toEqual({
       releaseManifestUrl,
       portalOrigin: portalOrigin.origin,
+      appHostSuffix: computer.hostname,
       recipe: { url: "https://releases.example.test/install.sh", sha256: digest },
     });
     expect((await read()).statusCode).toBe(401);
     expect((await read(credentials("ocs_" + "A".repeat(43)))).statusCode).toBe(401);
     expect((await read(`Bearer ${computer.bootstrapToken}`)).statusCode).toBe(401);
+  });
+
+  it("derives appHostSuffix once for desired, boot, and release-feed with and without a separate apps domain", async () => {
+    const { id } = await buy();
+    const desiredDefault = (await getDesired(id))!;
+    expect(desiredDefault.appHostSuffix).toBe(desiredDefault.hostname);
+    const bootedDefault = await bootable(desiredDefault);
+    expect(bootedDefault.appHostSuffix).toBe(desiredDefault.hostname);
+    expect((await complete(desiredDefault)).statusCode).toBe(200);
+    const oidc = bootedDefault.managedHome!.oidc;
+    const auth = `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`;
+    const feedDefault = await http({
+      method: "GET",
+      url: cloudComputerReleaseFeedPath(id),
+      headers: { authorization: auth },
+    });
+    expect(feedDefault.statusCode).toBe(200);
+    expect(CloudComputerReleaseFeedResponseSchema.parse(feedDefault.json()).appHostSuffix).toBe(
+      desiredDefault.hostname,
+    );
+
+    // With OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN configured, the same stored Home derives
+    // <cc-label>.<appsDomain> in desired, boot, and release-feed without any DB migration.
+    const separateConfig = { ...config, appsDomain: "home-apps.example.test" };
+    const separateStore = new CloudComputerStore(database, {
+      config: separateConfig,
+      accountOrigin: publicOrigin,
+      portalOrigin,
+      cipher,
+      stripe,
+      now: () => now,
+      backupKeyVault: vault,
+      purgeBackupStep: purge,
+    });
+    const expectedSuffix = `${id.replace("_", "-")}.home-apps.example.test`;
+    const separateDesired = (await separateStore.desired()).computers.find((c) => c.id === id)!;
+    expect(separateDesired.appHostSuffix).toBe(expectedSuffix);
+    expect((await separateStore.releaseFeedForHome(id, auth)).appHostSuffix).toBe(expectedSuffix);
+
+    // Reissue to obtain a fresh bootstrap token and verify boot() also returns the separate suffix
+    // while accepting the existing boot request shape unchanged.
+    await separateStore.mutate(id, "reissue");
+    const reissued = (await separateStore.desired()).computers.find((c) => c.id === id)!;
+    expect(reissued.appHostSuffix).toBe(expectedSuffix);
+    const separateBoot = await separateStore.boot(id, {
+      hostname: reissued.hostname,
+      bootstrapToken: reissued.bootstrapToken!,
+    });
+    expect(CloudComputerBootResponseSchema.parse(separateBoot).appHostSuffix).toBe(expectedSuffix);
   });
 
   it("keeps each Cloud Computer's latest health report for its operator, and takes no report from anyone else", async () => {

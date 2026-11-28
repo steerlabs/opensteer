@@ -125,6 +125,64 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     }).cloudComputers;
     expect(watched?.notReadyAfterMinutes).toBe(45);
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
+    expect(config.cloudComputers?.appsDomain).toBeUndefined();
+    expect(
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.example-usercontent.com",
+      }).cloudComputers?.appsDomain,
+    ).toBe("apps.example-usercontent.com");
+    for (const badAppsDomain of [
+      "",
+      "localhost",
+      "apps.localhost",
+      "apps.local",
+      "apps.internal",
+      "apps.home.arpa",
+      "apps.arpa",
+      "apps.invalid",
+      ".apps.example-usercontent.com",
+      "https://apps.example-usercontent.com",
+      "apps.example-usercontent.com:443",
+      "Apps.Example.Com",
+      `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(65)}.com`,
+      // Equal to, sub-name of, or parent of anything Account itself serves.
+      "accounts.opensteer.com",
+      "apps.accounts.opensteer.com",
+      "app.opensteer.com",
+      "apps.app.opensteer.com",
+      "opensteer.com",
+      "apps.opensteer.com",
+      "connect-route.opensteer.com",
+      "apps.connect-route.opensteer.com",
+    ]) {
+      expect(
+        () =>
+          loadControlPlaneConfig({
+            ...environment,
+            OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: badAppsDomain,
+          }),
+        badAppsDomain,
+      ).toThrow();
+    }
+    // Without a separate apps domain, OPENSTEER_CLOUD_COMPUTER_DOMAIN must leave room for
+    // <26-char-appkey>.cc-<36-char-uuid>.<domain> <= 253 (domain <= 186).
+    const longDomain = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(10)}.com`;
+    expect(longDomain.length).toBeGreaterThan(186);
+    expect(longDomain.length).toBeLessThanOrEqual(214);
+    expect(() =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_DOMAIN: longDomain,
+      }),
+    ).toThrow();
+    expect(
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_DOMAIN: longDomain,
+        OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN: "apps.example-usercontent.com",
+      }).cloudComputers?.appsDomain,
+    ).toBe("apps.example-usercontent.com");
     for (const [name, value] of [
       ["OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES", "2"],
       // Below the provisioner's own readiness deadline and a normal first set-up's margin.

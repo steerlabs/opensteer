@@ -1,4 +1,5 @@
 import {
+  CloudComputerAppHostSuffixSchema,
   CloudComputerIdSchema,
   CloudComputerHostnameSchema,
 } from "@opensteer/control-plane-protocol";
@@ -41,33 +42,70 @@ const savedResponse = z.object({ success: z.literal(true), result: recordSchema 
 const deletedResponse = z.object({ success: z.literal(true) });
 type RecordEntry = z.infer<typeof recordSchema>;
 
+export interface ManagedDnsZone {
+  readonly zoneId: string;
+  readonly domain: string;
+}
+
 interface CloudflareOptions extends HttpOptions {
   readonly token: string;
   readonly zoneId: string;
   /**
    * The Cloud Computer domain (Account's `OPENSTEER_CLOUD_COMPUTER_DOMAIN`). A zone's token can
    * edit every record in it, and another environment may keep its Cloud Computers in the same
-   * zone: only names under this domain are ever listed, written or deleted.
+   * zone: only names under this domain (and any configured apps/retiring domains) are ever listed,
+   * written or deleted.
    */
   readonly domain: string;
+  /** Optional separate apps base domain and zone for `*.<home-label>.<domain>` wildcard records. */
+  readonly appsZone?: ManagedDnsZone;
+  /** Optional retiring apps domain(s)/zone(s) kept in the managed sweep during a domain cutover. */
+  readonly retiringZones?: readonly ManagedDnsZone[];
   readonly baseUrl?: URL;
+}
+
+interface ZoneScope {
+  readonly zoneId: string;
+  readonly domain: string;
+  readonly suffix: string;
+  readonly recordsUrl: URL;
+}
+
+interface DnsTarget {
+  readonly name: string;
+  readonly scope: ZoneScope;
 }
 
 export class CloudflareDns implements DnsProvider {
   readonly #options: CloudflareOptions;
-  readonly #records: URL;
-  readonly #suffix: string;
+  readonly #homeScope: ZoneScope;
+  readonly #appsScope: ZoneScope | undefined;
+  readonly #retiringScopes: readonly ZoneScope[];
+  readonly #allScopes: readonly ZoneScope[];
 
   constructor(options: CloudflareOptions) {
-    if (!CloudComputerHostnameSchema.safeParse(options.domain).success) {
-      throw refused("bad_request", "Invalid Cloud Computer DNS domain");
-    }
+    const baseUrl = options.baseUrl ?? new URL("https://api.cloudflare.com/client/v4/");
+    const makeScope = (zone: ManagedDnsZone): ZoneScope => {
+      if (!CloudComputerHostnameSchema.safeParse(zone.domain).success) {
+        throw refused("bad_request", "Invalid Cloud Computer DNS domain");
+      }
+      return {
+        zoneId: zone.zoneId,
+        domain: zone.domain,
+        suffix: `.${zone.domain}`,
+        recordsUrl: new URL(`zones/${encodeURIComponent(zone.zoneId)}/dns_records`, baseUrl),
+      };
+    };
     this.#options = options;
-    this.#suffix = `.${options.domain}`;
-    this.#records = new URL(
-      `zones/${encodeURIComponent(options.zoneId)}/dns_records`,
-      options.baseUrl ?? new URL("https://api.cloudflare.com/client/v4/"),
-    );
+    this.#homeScope = makeScope({ zoneId: options.zoneId, domain: options.domain });
+    this.#appsScope = options.appsZone ? makeScope(options.appsZone) : undefined;
+    this.#retiringScopes = (options.retiringZones ?? []).map(makeScope);
+    // Most specific domain first so nested domains match their exact scope.
+    this.#allScopes = [
+      this.#homeScope,
+      ...(this.#appsScope ? [this.#appsScope] : []),
+      ...this.#retiringScopes,
+    ].sort((a, b) => b.suffix.length - a.suffix.length);
   }
 
   async ensureRecords(
@@ -76,57 +114,74 @@ export class CloudflareDns implements DnsProvider {
     signal: AbortSignal,
     check?: () => Promise<void>,
     publish?: PublishDnsWrite,
+    appHostSuffix?: string,
   ): Promise<void> {
-    const existing = await this.#list(hostname, signal);
-    if (
-      existing.some(
-        ({ type, comment }) =>
-          type === "CNAME" || ((type === "A" || type === "AAAA") && !managed(comment)),
-      )
-    ) {
-      throw refused("conflict", "The Cloud Computer DNS name is already in use");
+    const targets = this.#writeTargets(hostname, appHostSuffix);
+    // Read existing records sequentially (canonical then wildcard) and fail closed on a foreign
+    // conflict at EITHER name before any write.
+    const existingByTarget: { target: DnsTarget; existing: RecordEntry[] }[] = [];
+    for (const target of targets) {
+      existingByTarget.push({ target, existing: await this.#list(target, signal) });
+    }
+    for (const { existing } of existingByTarget) {
+      if (
+        existing.some(
+          ({ type, comment }) =>
+            type === "CNAME" || ((type === "A" || type === "AAAA") && !managed(comment)),
+        )
+      ) {
+        throw refused("conflict", "The Cloud Computer DNS name is already in use");
+      }
     }
 
+    // Write canonical name then wildcard sequentially per family, reusing dns-a / dns-aaaa.
     for (const [type, content] of [
       ["A", addresses.ipv4],
       ["AAAA", addresses.ipv6],
     ] as const) {
-      const matching = existing.filter((record) => record.type === type);
-      const current =
-        matching.find((record) => sameAddress(type, record.content, content)) ?? matching[0];
-      for (const record of matching) {
-        if (content === null || record.id !== current?.id) {
-          await check?.();
-          await this.#delete(record.id, signal);
+      for (const { target, existing } of existingByTarget) {
+        const matching = existing.filter((record) => record.type === type);
+        const current =
+          matching.find((record) => sameAddress(type, record.content, content)) ?? matching[0];
+        for (const record of matching) {
+          if (content === null || record.id !== current?.id) {
+            await check?.();
+            await this.#delete(target.scope, record.id, signal);
+          }
         }
-      }
-      if (content === null) continue;
-      const body = { type, content, name: hostname, ttl: 1, proxied: false, comment: owner };
-      if (!current || current.proxied !== false || !sameAddress(type, current.content, content)) {
-        await check?.();
-        const url = current ? this.#record(current.id) : this.#records;
-        const method = current ? "PATCH" : "POST";
-        if (publish) {
-          await publish(type, async (token) => {
-            await confirmProviderAcceptance(
-              this.#request(url, savedResponse, signal, method, {
-                ...body,
-                comment: taggedOwner + token,
-              }),
-            );
-          });
-        } else {
-          await this.#request(url, savedResponse, signal, method, body);
+        if (content === null) continue;
+        const body = { type, content, name: target.name, ttl: 1, proxied: false, comment: owner };
+        if (!current || current.proxied !== false || !sameAddress(type, current.content, content)) {
+          await check?.();
+          const url = current ? this.#record(target.scope, current.id) : target.scope.recordsUrl;
+          const method = current ? "PATCH" : "POST";
+          if (publish) {
+            await publish(type, async (token) => {
+              await confirmProviderAcceptance(
+                this.#request(url, savedResponse, signal, method, {
+                  ...body,
+                  comment: taggedOwner + token,
+                }),
+              );
+            });
+          } else {
+            await this.#request(url, savedResponse, signal, method, body);
+          }
         }
       }
     }
   }
 
-  async observeWrites(hostname: string, signal: AbortSignal) {
-    return (await this.#list(hostname, signal)).flatMap((entry) => {
-      const token = writeToken(entry.comment);
-      return token ? [token] : [];
-    });
+  async observeWrites(hostname: string, signal: AbortSignal, appHostSuffix?: string) {
+    const targets = this.#readTargets(hostname, appHostSuffix);
+    const tokens: string[] = [];
+    for (const target of targets) {
+      for (const entry of await this.#list(target, signal)) {
+        const token = writeToken(entry.comment);
+        if (token) tokens.push(token);
+      }
+    }
+    return tokens;
   }
 
   async removeRecords(
@@ -134,51 +189,157 @@ export class CloudflareDns implements DnsProvider {
     signal: AbortSignal,
     check?: () => Promise<void>,
     observed?: (token: string) => Promise<void>,
+    appHostSuffix?: string,
   ): Promise<void> {
-    for (const record of await this.#list(hostname, signal)) {
-      if ((record.type === "A" || record.type === "AAAA") && managed(record.comment)) {
-        await check?.();
-        const token = writeToken(record.comment);
-        if (token) await observed?.(token);
-        await this.#delete(record.id, signal);
+    const targets = this.#removeTargets(hostname, appHostSuffix);
+    for (const target of targets) {
+      for (const record of await this.#list(target, signal)) {
+        if ((record.type === "A" || record.type === "AAAA") && managed(record.comment)) {
+          await check?.();
+          const token = writeToken(record.comment);
+          if (token) await observed?.(token);
+          await this.#delete(target.scope, record.id, signal);
+        }
       }
     }
   }
 
-  /** A name under the domain, on a label boundary: `x.home.example.com`, never `xhome.example.com`. */
-  #owns(name: string) {
-    return name.length > this.#suffix.length && name.endsWith(this.#suffix);
+  /** A name under the scope's domain on a label boundary: `x.home.example.com`, never `xhome.example.com`. */
+  #owns(scope: ZoneScope, baseName: string) {
+    return baseName.length > scope.suffix.length && baseName.endsWith(scope.suffix);
   }
 
-  async #list(hostname: string, signal: AbortSignal) {
+  #canonicalTarget(hostname: string): DnsTarget {
     if (!CloudComputerHostnameSchema.safeParse(hostname).success) {
       throw refused("bad_request", "Invalid Cloud Computer DNS name");
     }
-    if (!this.#owns(hostname)) {
+    if (!this.#owns(this.#homeScope, hostname)) {
       throw refused("bad_request", "The Cloud Computer DNS name is outside its domain");
     }
-    return (await this.#lookup({ "name.exact": hostname }, signal)).filter(
-      (entry) => entry.name === hostname,
+    return { name: hostname, scope: this.#homeScope };
+  }
+
+  #wildcardTarget(hostname: string, appHostSuffix: string, allowRetiring: boolean): DnsTarget {
+    if (!CloudComputerAppHostSuffixSchema.safeParse(appHostSuffix).success) {
+      throw refused("bad_request", "Invalid Cloud Computer app host suffix");
+    }
+    const homeLabel = hostname.split(".")[0];
+    if (!homeLabel || appHostSuffix.split(".")[0] !== homeLabel) {
+      throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
+    }
+    const scopes = allowRetiring
+      ? this.#allScopes
+      : [
+          ...(this.#appsScope ? [this.#appsScope] : []),
+          ...(!this.#appsScope || appHostSuffix === hostname ? [this.#homeScope] : []),
+        ].sort((a, b) => b.suffix.length - a.suffix.length);
+    const scope = scopes.find((candidate) => this.#owns(candidate, appHostSuffix));
+    if (!scope) {
+      throw refused("bad_request", "The Cloud Computer DNS name is outside its domain");
+    }
+    return { name: `*.${appHostSuffix}`, scope };
+  }
+
+  #writeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+    const canonical = this.#canonicalTarget(hostname);
+    return appHostSuffix === undefined
+      ? [canonical]
+      : [canonical, this.#wildcardTarget(hostname, appHostSuffix, false)];
+  }
+
+  #readTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+    const canonical = this.#canonicalTarget(hostname);
+    return appHostSuffix === undefined
+      ? [canonical]
+      : [canonical, this.#wildcardTarget(hostname, appHostSuffix, true)];
+  }
+
+  #removeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+    if (hostname.startsWith("*.")) {
+      const suffix = hostname.slice(2);
+      if (!CloudComputerAppHostSuffixSchema.safeParse(suffix).success) {
+        throw refused("bad_request", "Invalid Cloud Computer DNS name");
+      }
+      const scope = this.#allScopes.find((candidate) => this.#owns(candidate, suffix));
+      if (!scope) {
+        throw refused("bad_request", "The Cloud Computer DNS name is outside its domain");
+      }
+      return [{ name: hostname, scope }];
+    }
+    const targets: DnsTarget[] = [...this.#readTargets(hostname, appHostSuffix)];
+    const seen = new Set(targets.map((target) => `${target.scope.zoneId}:${target.name}`));
+    // During a cutover from the Home domain to a separate apps domain, withdrawing also removes
+    // any remaining managed wildcard at *.<hostname> in the Home zone immediately.
+    if (appHostSuffix !== undefined && appHostSuffix !== hostname) {
+      const homeWildcard = `*.${hostname}`;
+      const key = `${this.#homeScope.zoneId}:${homeWildcard}`;
+      if (!seen.has(key) && CloudComputerAppHostSuffixSchema.safeParse(hostname).success) {
+        seen.add(key);
+        targets.push({ name: homeWildcard, scope: this.#homeScope });
+      }
+    }
+    const label = hostname.split(".")[0] ?? "";
+    if (CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_")).success) {
+      for (const retiring of this.#retiringScopes) {
+        const name = `*.${label}.${retiring.domain}`;
+        const key = `${retiring.zoneId}:${name}`;
+        if (!seen.has(key) && CloudComputerAppHostSuffixSchema.safeParse(name.slice(2)).success) {
+          seen.add(key);
+          targets.push({ name, scope: retiring });
+        }
+      }
+    }
+    return targets;
+  }
+
+  async #list(target: DnsTarget, signal: AbortSignal) {
+    return (await this.#lookup(target.scope, { "name.exact": target.name }, signal)).filter(
+      (entry) => entry.name === target.name,
     );
   }
 
   async listManaged(signal: AbortSignal) {
-    const records = await this.#lookup({ "comment.startswith": owner }, signal);
-    return records.flatMap((record) => {
-      const label = record.name.split(".")[0] ?? "";
-      const id = CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_"));
-      return this.#owns(record.name) &&
-        managed(record.comment) &&
-        (record.type === "A" || record.type === "AAAA") &&
-        id.success
-        ? [{ id: id.data, hostname: record.name }]
-        : [];
-    });
+    // Query each unique Cloudflare zone once, matching against every managed domain in that zone.
+    const scopesByZone = new Map<string, ZoneScope[]>();
+    for (const scope of this.#allScopes) {
+      const list = scopesByZone.get(scope.zoneId) ?? [];
+      list.push(scope);
+      scopesByZone.set(scope.zoneId, list);
+    }
+    const seen = new Set<string>();
+    const managedEntries: { id: z.infer<typeof CloudComputerIdSchema>; hostname: string }[] = [];
+    for (const scopes of scopesByZone.values()) {
+      const records = await this.#lookup(scopes[0]!, { "comment.startswith": owner }, signal);
+      for (const record of records) {
+        const isWildcard = record.name.startsWith("*.");
+        const baseName = isWildcard ? record.name.slice(2) : record.name;
+        const label = baseName.split(".")[0] ?? "";
+        const id = CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_"));
+        if (
+          !id.success ||
+          !managed(record.comment) ||
+          (record.type !== "A" && record.type !== "AAAA")
+        ) {
+          continue;
+        }
+        // Only canonical names under the Home domain, or wildcard names under any managed domain.
+        const owned = isWildcard
+          ? scopes.some((scope) => this.#owns(scope, baseName))
+          : this.#owns(this.#homeScope, baseName) &&
+            scopes.some((scope) => scope.zoneId === this.#homeScope.zoneId);
+        if (!owned) continue;
+        const key = `${id.data}:${record.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        managedEntries.push({ id: id.data, hostname: record.name });
+      }
+    }
+    return managedEntries;
   }
 
-  async #lookup(filter: Record<string, string>, signal: AbortSignal) {
+  async #lookup(scope: ZoneScope, filter: Record<string, string>, signal: AbortSignal) {
     const result: RecordEntry[] = [];
-    const url = new URL(this.#records);
+    const url = new URL(scope.recordsUrl);
     const perPage = 100;
     for (let page = 1; ; page++) {
       url.search = new URLSearchParams({
@@ -197,13 +358,13 @@ export class CloudflareDns implements DnsProvider {
     }
   }
 
-  #record(id: string): URL {
-    return new URL(`${this.#records.pathname}/${id}`, this.#records);
+  #record(scope: ZoneScope, id: string): URL {
+    return new URL(`${scope.recordsUrl.pathname}/${id}`, scope.recordsUrl);
   }
 
-  async #delete(id: string, signal: AbortSignal) {
+  async #delete(scope: ZoneScope, id: string, signal: AbortSignal) {
     try {
-      await this.#request(this.#record(id), deletedResponse, signal, "DELETE");
+      await this.#request(this.#record(scope, id), deletedResponse, signal, "DELETE");
     } catch (error) {
       if (!(error instanceof RemoteRequestError) || error.status !== 404) throw error;
     }

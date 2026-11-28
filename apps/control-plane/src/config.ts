@@ -1,4 +1,5 @@
 import {
+  assertAppsDomainDisjoint,
   loadCloudComputerConfig,
   withManagedHomeConfigFiles,
   type CloudComputerConfig,
@@ -345,6 +346,14 @@ export function loadControlPlaneConfig(
     );
   if (cloudComputers && parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.protocol !== "https:") {
     throw new Error("Cloud Computers require an HTTPS Account origin");
+  }
+  if (cloudComputers?.appsDomain) {
+    assertAppsDomainDisjoint(cloudComputers.appsDomain, [
+      parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.hostname,
+      parsed.OPENSTEER_PORTAL_ORIGIN.hostname,
+      parsed.OPENSTEER_WEBSITE_ORIGIN.hostname,
+      parsed.OPENSTEER_CONNECT_DOMAIN,
+    ]);
   }
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),

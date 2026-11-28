@@ -56,3 +56,49 @@ it("gives a Cloud Computer a 4 GB e2-medium by default, its browser being in the
     "OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN",
   );
 });
+
+it("loads optional separate apps domain and retiring sweep zone settings", () => {
+  expect(loadConfig({ ...google, ...pool }).appsZone).toBeUndefined();
+  expect(loadConfig({ ...google, ...pool }).retiringAppsZone).toBeUndefined();
+
+  const sameZoneApps = loadConfig({
+    ...google,
+    ...pool,
+    OPENSTEER_HOME_APPS_DOMAIN: "apps.example.test",
+  });
+  expect(sameZoneApps.appsZone).toEqual({
+    domain: "apps.example.test",
+    zoneId: google.OPENSTEER_HOME_CLOUDFLARE_ZONE_ID,
+  });
+
+  const separateZoneId = "1".repeat(32);
+  const retiringZoneId = "2".repeat(32);
+  const cutover = loadConfig({
+    ...google,
+    ...pool,
+    OPENSTEER_HOME_APPS_DOMAIN: "apps.example-usercontent.com",
+    OPENSTEER_HOME_APPS_CLOUDFLARE_ZONE_ID: separateZoneId,
+    OPENSTEER_HOME_RETIRING_APPS_DOMAIN: "old-apps.example.net",
+    OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID: retiringZoneId,
+  });
+  expect(cutover.appsZone).toEqual({
+    domain: "apps.example-usercontent.com",
+    zoneId: separateZoneId,
+  });
+  expect(cutover.retiringAppsZone).toEqual({
+    domain: "old-apps.example.net",
+    zoneId: retiringZoneId,
+  });
+
+  // Zone ID without its domain is rejected.
+  expect(() =>
+    loadConfig({ ...google, ...pool, OPENSTEER_HOME_APPS_CLOUDFLARE_ZONE_ID: separateZoneId }),
+  ).toThrow("OPENSTEER_HOME_APPS_DOMAIN");
+  expect(() =>
+    loadConfig({
+      ...google,
+      ...pool,
+      OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID: retiringZoneId,
+    }),
+  ).toThrow("OPENSTEER_HOME_RETIRING_APPS_DOMAIN");
+});
