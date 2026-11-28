@@ -546,8 +546,13 @@ function isHomeCookie(name: string, domain: string, home: ThisHomeAddressSet): b
     `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}/`,
   );
   if (loopback) return home.loopbackPorts.length > 0 && isHomeSessionCookieName(name);
-  // Every name under a networked Home's app host suffix is the Home's: its apps' cookies too.
-  if (home.appHostSuffix && isUnderAppHostSuffix(host, home.appHostSuffix)) return true;
+  // Every name under a networked Home's app host suffix is the Home's: its apps' cookies too. So
+  // is the suffix itself: a cookie set for it is sent to every app of the Home.
+  if (
+    home.appHostSuffix &&
+    (host === home.appHostSuffix || isUnderAppHostSuffix(host, home.appHostSuffix))
+  )
+    return true;
   return home.origins.some((origin) => new URL(origin).hostname === host);
 }
 

@@ -864,6 +864,8 @@ describe("a networked Home's apps are the Home's in a shared Chrome tab too", ()
       cookies: [
         { name: "__Host-opensteer-app", domain: appHost, value: "s" },
         { name: "__Host-login", domain: `x.${appHost}`, value: "s" },
+        // A cookie for the suffix itself is sent to every app of the Home.
+        { name: "tossed", domain: `.${suffix}`, value: "s" },
         { name: "theirs", domain: "web.test", value: "kept" },
       ],
     }));
@@ -880,6 +882,7 @@ describe("a networked Home's apps are the Home's in a shared Chrome tab too", ()
       ["Network.setCookie", { name: "a", value: "x", url: `https://${appHost}/` }],
       ["Network.deleteCookies", { name: "__Host-opensteer-app", domain: appHost }],
       ["Network.setCookies", { cookies: [{ name: "a", value: "b", domain: `.${appHost}` }] }],
+      ["Network.setCookie", { name: "tossed", value: "x", domain: `.${suffix}` }],
     ] as const)
       await expect(page.send(method, params), method).rejects.toMatchObject({ code: "forbidden" });
     expect(peer.commands.length).toBe(sent);

@@ -206,11 +206,7 @@ export class AppGateway {
         if (!this.#isolated(request.raw, mode.origin, false))
           throw new Error("App request refused");
         const { identity, cookie, path, entry } = await this.#admit(request.raw, mode);
-        if (
-          entry &&
-          this.#options.appHostSuffix !== undefined &&
-          (request.method === "GET" || request.method === "HEAD")
-        ) {
+        if (entry && this.#options.appHostSuffix !== undefined && request.method === "GET") {
           // A networked Home's entry: the ticket is spent here and leaves the address before the
           // app's document, or any request of it, exists; the app loads with its cookie alone. A
           // frame whose browser withholds that cookie fails at once, and its view offers to retry.
