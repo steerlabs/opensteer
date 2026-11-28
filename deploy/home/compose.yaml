@@ -146,7 +146,12 @@ services:
     volumes:
       - caddy-data:/data
       - caddy-config:/config
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
       - ./tls.caddy:/etc/caddy/tls.caddy:ro
     healthcheck:
       <<: *health

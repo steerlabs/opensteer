@@ -206,7 +206,10 @@ fi
 
 if [[ -f "$home_dir/config.env" ]]; then
   configured_host=$(compose config --format json | jq -er .services.gateway.environment.OPENSTEER_HOME_HOSTNAME)
-  if [[ -n $managed ]]; then hostname=$(jq -er .hostname "$managed"); fi
+  if [[ -n $managed ]]; then
+    hostname=$(jq -er .hostname "$managed")
+    follow_account_app_host_suffix "$result"
+  fi
   [[ $hostname == "$configured_host" ]] || fail "This installation already uses $configured_host."
 else
   if [[ -n $managed ]]; then

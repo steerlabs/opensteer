@@ -134,9 +134,14 @@ it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Ori
   expect(publicText).toContain("opensteer-ticket");
   expect(publicText).toContain("/v1/browser/connect/");
 
-  // Verify the log redaction regexp redacts both browser connect tickets and opensteer-ticket query params.
+  // Verify the log redaction regexp redacts both browser connect tickets and opensteer-ticket query params
+  // in both request>uri and request>headers>Referer (S2).
   const regexpMatch = /request>uri regexp "([^"]+)" "([^"]+)"/u.exec(publicText);
   expect(regexpMatch).not.toBeNull();
+  const refererMatch = /request>headers>Referer regexp "([^"]+)" "([^"]+)"/u.exec(publicText);
+  expect(refererMatch).not.toBeNull();
+  expect(refererMatch![1]).toBe(regexpMatch![1]);
+  expect(refererMatch![2]).toBe(regexpMatch![2]);
   const re = new RegExp(regexpMatch![1]!, "gu");
   const redact = (uri: string) =>
     uri.replace(re, (_m, g1 = "", g2 = "") =>
@@ -150,11 +155,19 @@ it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Ori
   expect(redact("/v1/browser/connect/sec1?opensteer-ticket=tok2")).toBe(
     "/v1/browser/connect/REDACTED?opensteer-ticket=REDACTED",
   );
+  expect(
+    redact(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-ticket=ref_tok`),
+  ).toBe(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-ticket=REDACTED`);
+
+  // S3: literal validated suffix in generated Caddyfile (no {$OPENSTEER_HOME_APP_HOST_SUFFIX} placeholder).
+  expect(publicText).not.toContain("{$OPENSTEER_HOME_APP_HOST_SUFFIX}");
+  const appHeader = `https://*.${separateSuffix} {`;
+  expect(publicText).toContain(appHeader);
 
   // Home site keeps its certificate policy, blocks /internal/*, strips X-Opensteer-App-Origin.
   const homeSite = publicText.slice(
     publicText.indexOf("https://{$OPENSTEER_HOME_HOSTNAME} {"),
-    publicText.indexOf("https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {"),
+    publicText.indexOf(appHeader),
   );
   expect(homeSite).toContain("\timport /etc/caddy/tls.caddy\n");
   expect(homeSite).toContain("path /internal /internal/*");
@@ -165,7 +178,7 @@ it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Ori
 
   // Wildcard app site uses tls { on_demand }, blocks /internal/*, strips X-Opensteer-App-Origin, preserves Host.
   const appSite = publicText.slice(
-    publicText.indexOf("https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {"),
+    publicText.indexOf(appHeader),
     publicText.indexOf("http://127.0.0.1:8080 {"),
   );
   expect(appSite).toContain("\ttls {\n\t\ton_demand\n\t}\n");
@@ -181,17 +194,17 @@ it("renders on-demand TLS, strict SNI/Host, /internal/* 404, X-Opensteer-App-Ori
   const localResult = runCommon("render_caddyfile");
   expect(localResult.status, localResult.stderr).toBe(0);
   const localAppSite = localResult.stdout.slice(
-    localResult.stdout.indexOf("https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {"),
+    localResult.stdout.indexOf(appHeader),
     localResult.stdout.indexOf("http://127.0.0.1:8080 {"),
   );
   expect(localAppSite).toContain("\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}\n");
 });
 
-it("passes OPENSTEER_HOME_APP_HOST_SUFFIX to Host and Caddy together in compose.yaml and mounts the generated Caddyfile", () => {
+it("passes OPENSTEER_HOME_APP_HOST_SUFFIX to Host and Caddy together in compose.yaml and mounts the generated Caddyfile with create_host_path: false", () => {
   const compose = parse(readFileSync(join(recipe, "compose.yaml"), "utf8")) as {
     services: {
       host: { environment: Record<string, string> };
-      gateway: { environment: Record<string, string>; volumes: string[] };
+      gateway: { environment: Record<string, string>; volumes: unknown[] };
     };
   };
   expect(compose.services.host.environment.OPENSTEER_HOME_APP_HOST_SUFFIX).toBe(
@@ -200,7 +213,17 @@ it("passes OPENSTEER_HOME_APP_HOST_SUFFIX to Host and Caddy together in compose.
   expect(compose.services.gateway.environment.OPENSTEER_HOME_APP_HOST_SUFFIX).toBe(
     "${OPENSTEER_HOME_APP_HOST_SUFFIX:-}",
   );
-  expect(compose.services.gateway.volumes).toContain("./Caddyfile:/etc/caddy/Caddyfile:ro");
+  expect(compose.services.gateway.volumes).not.toContain("./Caddyfile:/etc/caddy/Caddyfile:ro");
+  expect(compose.services.gateway.volumes).toContainEqual({
+    type: "bind",
+    source: "./Caddyfile",
+    target: "/etc/caddy/Caddyfile",
+    read_only: true,
+    bind: { create_host_path: false },
+  });
+  // S6: backup.sh writes the Caddyfile before staging `compose create` so create_host_path: false never fails.
+  const backupScript = readFileSync(join(recipe, "backup.sh"), "utf8");
+  expect(backupScript).toContain("write_caddyfile");
 });
 
 it("validates OPENSTEER_HOME_APP_HOST_SUFFIX in config.env (quoted or bare) and rejects malformed values", () => {
@@ -230,6 +253,31 @@ it("validates OPENSTEER_HOME_APP_HOST_SUFFIX in config.env (quoted or bare) and 
     const result = runCommon("configured_app_host_suffix");
     expect(result.status, bad).not.toBe(0);
   }
+
+  // S3: duplicate OPENSTEER_HOME_APP_HOST_SUFFIX lines in config.env fail closed.
+  writeConfig([
+    `OPENSTEER_HOME_APP_HOST_SUFFIX='${homeHost}'`,
+    `OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`,
+  ]);
+  const dupResult = runCommon("configured_app_host_suffix");
+  expect(dupResult.status).not.toBe(0);
+  expect(dupResult.stderr).toContain("multiple");
+
+  // S3: compose() hands the validated config.env suffix to docker compose via env -i so an invoking
+  // shell's OPENSTEER_HOME_APP_HOST_SUFFIX cannot desync Host from the generated Caddyfile.
+  writeConfig([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
+  const composeStub = runCommon(`
+    env() {
+      local arg suffix='__UNSET__'
+      for arg in "$@"; do
+        case $arg in OPENSTEER_HOME_APP_HOST_SUFFIX=*) suffix=\${arg#*=} ;; esac
+      done
+      printf '%s\\n' "$suffix" > "${work}/compose-suffix"
+    }
+    OPENSTEER_HOME_APP_HOST_SUFFIX='shell-override.example.test' compose up
+  `);
+  expect(composeStub.status, composeStub.stderr).toBe(0);
+  expect(readFileSync(join(work, "compose-suffix"), "utf8").trim()).toBe(separateSuffix);
 });
 
 it("validates optional appHostSuffix in managed-boot.sh boot responses", () => {
@@ -344,6 +392,18 @@ it("learns appHostSuffix from release-feed and rejects invalid values", () => {
   const moved = runCommon("managed_feed");
   expect(moved.status, moved.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
+
+  // S5: absent key (older Account) keeps the configured suffix untouched.
+  stubAccount({ releaseManifestUrl: feedUrl });
+  const absent = runCommon("managed_feed");
+  expect(absent.status, absent.stderr).toBe(0);
+  expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
+
+  // S5: explicit null removes OPENSTEER_HOME_APP_HOST_SUFFIX from config.env.
+  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: null });
+  const cleared = runCommon("managed_feed");
+  expect(cleared.status, cleared.stderr).toBe(0);
+  expect(suffixLines()).toEqual([]);
 });
 
 it("restarts Host and Caddy together when scheduled-update learns a new appHostSuffix and cleans up Caddyfile", () => {
@@ -389,9 +449,21 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
   expect(updated.status, updated.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${homeHost}'`]);
   expect(readFileSync(join(work, "restarted"), "utf8")).toBe(`restarted:${homeHost}\n`);
-  expect(readFileSync(join(home, "Caddyfile"), "utf8")).toContain(
-    "https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {",
-  );
+  expect(readFileSync(join(home, "Caddyfile"), "utf8")).toContain(`https://*.${homeHost} {`);
+
+  // S5: explicit null on same release removes the suffix, restarts Host+Caddy, and restores unset Caddyfile.
+  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: null, recipe: pin });
+  const turnedOff = runCommon(`
+    source "${join(recipe, "update.sh")}"
+    fetch_manifest() { cp "${work}/release.json" "$2"; }
+    start_pod() { write_caddyfile && printf 'restarted:%s\\n' "$(configured_app_host_suffix)" > "${work}/restarted"; }
+    record_update_result() { :; }
+    ${asOpensteerHomeCallsUpdate("scheduled-update")}
+  `);
+  expect(turnedOff.status, turnedOff.stderr).toBe(0);
+  expect(suffixLines()).toEqual([]);
+  expect(readFileSync(join(work, "restarted"), "utf8")).toBe("restarted:\n");
+  expect(readFileSync(join(home, "Caddyfile"), "utf8")).toBe(baseCaddyfile);
 
   // remove_home_files cleans up the generated Caddyfile.
   expect(existsSync(join(home, "Caddyfile"))).toBe(true);
@@ -695,8 +767,6 @@ server.listen(4310, "127.0.0.1");
           `--network=container:${hostContainer}`,
           "-e",
           `OPENSTEER_HOME_HOSTNAME=${homeHost}`,
-          "-e",
-          `OPENSTEER_HOME_APP_HOST_SUFFIX=${suffix}`,
           "-e",
           `CADDYFILE_B64=${caddyfileB64}`,
           pinnedCaddyImage,

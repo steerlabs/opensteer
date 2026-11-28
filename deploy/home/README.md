@@ -129,7 +129,9 @@ machine, no DNS-01, no wildcard certificate, and no extra container or process.
 On a `--local` Home, the wildcard site uses Caddy's internal CA on demand.
 Public sites answer `404` for `/internal/*`, strip inbound
 `X-Opensteer-App-Origin`, enforce strict SNI/Host matching, and redact
-`opensteer-ticket` in proxy logs.
+`opensteer-ticket` in proxy log URIs and `Referer` headers. The validated
+suffix is written literally into the generated Caddyfile and handed to Host
+through `config.env` together; duplicate lines in `config.env` fail closed.
 
 **Operator notes.** Per-app certificates count against the certificate
 authority's weekly issuance limit per registered domain (for example, Let's

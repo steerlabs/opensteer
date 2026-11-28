@@ -25,7 +25,7 @@ compose() {
   project=$(sed -n "s/^COMPOSE_PROJECT_NAME='\([^']*\)'$/\1/p" "$home_dir/config.env") || return
   local args=(--project-directory "$home_dir" --env-file "$home_dir/config.env"
     --env-file "${release_env:-$release_dir/images.env}" -f "$release_dir/compose.yaml")
-  local apparmor='' oidc_path=''
+  local apparmor='' oidc_path='' app_host_suffix=''
   if [[ -s "$home_dir/runner-apparmor.name" ]]; then
     apparmor=$(cat "$home_dir/runner-apparmor.name") || return
     args+=(-f "$release_dir/compose.apparmor.yaml")
@@ -35,6 +35,10 @@ compose() {
   # its services' limits come from the machine it is on.
   local limits=() sized line
   if [[ -f "$home_dir/browser-pool" ]]; then args+=(-f "$release_dir/compose.browser-pool.yaml"); fi
+  if [[ " up create start restart run " == *" ${1:-} "* ]]; then
+    # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
+    app_host_suffix=$(configured_app_host_suffix) || return
+  fi
   if [[ -f "$home_dir/browser-pool" ]]; then
     # Only what creates or starts containers needs this machine's limits: an operator can stop,
     # inspect, back up or uninstall a Home on any machine, so the rest gets placeholders that
@@ -62,7 +66,7 @@ compose() {
   args+=(--project-name "${stage_project:-${project:-opensteer-home}}")
   env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
     OPENSTEER_HOME_RUNNER_APPARMOR="$apparmor" OPENSTEER_HOME_OIDC_CLIENT_SECRET_PATH="$oidc_path" \
-    OPENSTEER_HOME_RELEASE_DIR="$release_dir" \
+    OPENSTEER_HOME_RELEASE_DIR="$release_dir" OPENSTEER_HOME_APP_HOST_SUFFIX="$app_host_suffix" \
     "${limits[@]}" docker compose "${args[@]}" "$@"
 }
 
@@ -260,16 +264,16 @@ valid_app_host_suffix() {
 }
 
 # The app host suffix in config.env, quoted ('apps.example.com') or bare; empty when unset or empty.
+# Rejects duplicate lines so Host and the generated Caddyfile can never disagree.
 configured_app_host_suffix() {
-  local line status=0 value=''
-  line=$(grep -m1 '^OPENSTEER_HOME_APP_HOST_SUFFIX=' "$home_dir/config.env") || status=$?
+  local matches count line status=0 value=''
+  matches=$(grep -E '^[[:space:]]*[^#]*OPENSTEER_HOME_APP_HOST_SUFFIX' "$home_dir/config.env") || status=$?
   ((status <= 1)) || fail "config.env could not be read."
-  if ((status == 1)); then
-    status=0
-    grep -qE '^[[:space:]]*[^#]*OPENSTEER_HOME_APP_HOST_SUFFIX' "$home_dir/config.env" || status=$?
-    ((status == 1)) && return 0
-    ((status == 0)) || fail "config.env could not be read."
-  fi
+  ((status == 1)) && return 0
+  count=$(printf '%s\n' "$matches" | wc -l)
+  ((count == 1)) ||
+    fail "config.env has multiple OPENSTEER_HOME_APP_HOST_SUFFIX lines; keep only one."
+  line=$matches
   if [[ $line =~ ^OPENSTEER_HOME_APP_HOST_SUFFIX=\'([^\']*)\'$ ||
     $line =~ ^OPENSTEER_HOME_APP_HOST_SUFFIX=([^[:space:]\"\']*)$ ]]; then
     value=${BASH_REMATCH[1]}
@@ -352,6 +356,7 @@ CADDYFILE
 		format filter {
 			fields {
 				request>uri regexp "(/v1/browser/connect/)[^? ]+|([?&]opensteer-ticket=)[^&# ]*" "${1}${2}REDACTED"
+				request>headers>Referer regexp "(/v1/browser/connect/)[^? ]+|([?&]opensteer-ticket=)[^&# ]*" "${1}${2}REDACTED"
 			}
 		}
 	}
@@ -371,8 +376,8 @@ https://{$OPENSTEER_HOME_HOSTNAME} {
 	}
 }
 
-https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {
 CADDYFILE_TOP
+  printf 'https://*.%s {\n' "$suffix"
   printf '%s\n' "$tls_block"
   cat <<'CADDYFILE_BOTTOM'
 	@internal path /internal /internal/*
@@ -572,6 +577,17 @@ follow_account_portal() {
     echo "This Home now links to its Opensteer account's portal: $portal" >&2
 }
 
+# remove_config_line KEY: removes KEY=... lines from config.env by one rename.
+remove_config_line() {
+  local tmp status=0
+  tmp=$(mktemp "$home_dir/config.env.XXXXXX") || return
+  grep -v "^$1=" "$home_dir/config.env" > "$tmp" || status=$?
+  if ((status > 1)) || ! publish_file "$tmp" "$home_dir/config.env"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 # account_app_host_suffix ANSWER: the Home's app host suffix in a boot or release-feed answer,
 # when it is a valid lowercase DNS name with room for a 26-character app key; nothing otherwise.
 account_app_host_suffix() {
@@ -581,12 +597,19 @@ account_app_host_suffix() {
 }
 
 # follow_account_app_host_suffix ANSWER: config.env names the app host suffix the account's
-# answer gives, so Host and Caddy start with it together. An answer that names none changes nothing.
+# answer gives, so Host and Caddy start with it together. An explicit null removes it; an absent
+# key (older account) or invalid value changes nothing.
 follow_account_app_host_suffix() {
   local suffix
+  if jq -e 'has("appHostSuffix") and .appHostSuffix == null' "$1" >/dev/null 2>&1; then
+    grep -q '^OPENSTEER_HOME_APP_HOST_SUFFIX=' "$home_dir/config.env" || return 0
+    remove_config_line OPENSTEER_HOME_APP_HOST_SUFFIX &&
+      echo "This Home no longer serves apps under an app host suffix." >&2
+    return
+  fi
   suffix=$(account_app_host_suffix "$1")
   [[ -n $suffix ]] || return 0
-  grep -qxF "OPENSTEER_HOME_APP_HOST_SUFFIX='$suffix'" "$home_dir/config.env" && return 0
+  [[ $(configured_app_host_suffix 2>/dev/null || :) == "$suffix" ]] && return 0
   set_config_line OPENSTEER_HOME_APP_HOST_SUFFIX "$suffix" &&
     echo "This Home now serves apps under: $suffix" >&2
 }
