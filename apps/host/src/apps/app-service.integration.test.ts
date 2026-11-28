@@ -434,7 +434,7 @@ describeStore("published app HTML", (it) => {
     if (!address || typeof address === "string") throw new Error("No gateway listener");
     // Each ask follows a change: past the second the Home's eligible set answers for.
     const ask = async (domain: string) => {
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      vi.setSystemTime(Date.now() + 1_100);
       return new Promise<number>((resolve, reject) => {
         const sent = request(
           {
@@ -452,6 +452,7 @@ describeStore("published app HTML", (it) => {
       });
     };
     const nameOf = (id: string) => `${appOriginKey(id)}.${suffix}`;
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       // The entry flow: a ticket from the Home's canonical surface, redeemed at the app's name.
       const entry = new URL(
@@ -538,6 +539,7 @@ describeStore("published app HTML", (it) => {
         (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
       ).toBe(403);
     } finally {
+      vi.useRealTimers();
       await app.close();
     }
   });

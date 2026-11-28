@@ -107,6 +107,7 @@ it("answers it only to a raw loopback peer that names the listener exactly and w
 });
 
 it("answers a real app yes through any flood of unknown names, at one read a second (the reviewer's probe)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   const l = await listener({ suffix });
   try {
     const name = (id: string) => `domain=${appOriginKey(id)}.${suffix}`;
@@ -118,7 +119,7 @@ it("answers a real app yes through any flood of unknown names, at one read a sec
     expect(l.eligible.mock.calls.length).toBeLessThanOrEqual(2);
     // Asks that arrive together share one read.
     const reads = l.eligible.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    vi.setSystemTime(Date.now() + 1_100);
     const together = await Promise.all(
       Array.from({ length: 10 }, (_, n) =>
         ask(l.port, name(n % 2 ? published : unknown), { host: l.own }),
@@ -129,10 +130,11 @@ it("answers a real app yes through any flood of unknown names, at one read a sec
     // A deleted app stops being eligible within the second; a published one starts.
     l.names.delete(published);
     l.names.add(unknown);
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    vi.setSystemTime(Date.now() + 1_100);
     expect(await ask(l.port, name(published), { host: l.own })).toBe(404);
     expect(await ask(l.port, name(unknown), { host: l.own })).toBe(204);
   } finally {
+    vi.useRealTimers();
     await l.app.close();
   }
 });
