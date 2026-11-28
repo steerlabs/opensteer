@@ -524,7 +524,9 @@ function rawTlsRequest(options: {
       ].join("\r\n");
       socket.write(headerLines);
     });
-    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("data", (chunk) =>
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk),
+    );
     socket.on("error", (error) => {
       clearTimeout(timer);
       reject(error);
@@ -825,8 +827,13 @@ server.listen(4310, "127.0.0.1");
       // 6. WebSocket upgrade through the wildcard app site works, preserving Host and stripping X-Opensteer-App-Origin.
       const wsMessage = await new Promise<string>((resolve, reject) => {
         const ws = new WebSocket(`wss://127.0.0.1:${httpsPort}/ws`, {
-          servername: acceptedApp,
-          rejectUnauthorized: false,
+          createConnection: () =>
+            tls.connect({
+              host: "127.0.0.1",
+              port: httpsPort,
+              servername: acceptedApp,
+              rejectUnauthorized: false,
+            }),
           headers: {
             Host: acceptedApp,
             "X-Opensteer-App-Origin": "https://spoofed.example",
