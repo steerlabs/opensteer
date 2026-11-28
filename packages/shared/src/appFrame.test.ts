@@ -125,8 +125,12 @@ it("matches a networked Home's app host exactly: its suffix, one canonical key, 
     "a_b.example.com",
     `${"a".repeat(64)}.example.com`,
     `${"a.".repeat(113)}com`,
+    // The machine's rule (deploy/home `valid_hostname`): the last label starts with a letter.
+    "127.0.0.1",
+    "1.2",
+    "apps.example.1com",
   ])
-    expect(isAppHostSuffix(value)).toBe(false);
+    expect(isAppHostSuffix(value), value).toBe(false);
 });
 
 it("keeps same-origin links in a real-origin app and hides the ticket before app code runs", async () => {

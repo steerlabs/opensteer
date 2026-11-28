@@ -218,7 +218,7 @@ function PluginContent({
   );
 }
 
-function PluginPageView({
+export function PluginPageView({
   pluginId,
   title,
   onClose,
@@ -234,6 +234,7 @@ function PluginPageView({
     <Dialog title={title} wide onClose={onClose}>
       {view ? (
         <AppFrame
+          key={view.url}
           title={title}
           url={view.url}
           theme={theme}

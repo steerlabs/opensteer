@@ -516,8 +516,9 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
       const entry = (host: string, agent = "Version/18 Safari/605") =>
         f.gateway.entryUrl(appId, session, "light", { host, "user-agent": agent });
       const home = new URL(layout.canonical).host;
-      // Safari too: the loopback Safari exception is about `*.localhost`, not HTTPS names.
-      for (const host of [home, home.toUpperCase()])
+      // Safari too: the loopback Safari exception is about `*.localhost`, not HTTPS names; and
+      // the Home's own name with HTTPS's default port is the same name.
+      for (const host of [home, home.toUpperCase(), `${home}:443`])
         expect(entry(host)).toMatch(
           new RegExp(
             `^https://${key}\\.${layout.suffix.replaceAll(".", "\\.")}/\\?opensteer-ticket=[A-Za-z0-9_-]{43}$`,
@@ -643,6 +644,11 @@ it("answers everything under a Home's app host suffix itself: exact names, never
       `evil.test:x.${cloud.suffix}`,
       `anything.${cloud.suffix}`,
       `${key}.localhost:1234`,
+      // A Host that is a list, or ends in more than one dot, still names a name under the suffix.
+      `${f.appHost}..`,
+      `${f.appHost}...:443`,
+      `${f.appHost}, ${new URL(cloud.canonical).host}`,
+      `${new URL(cloud.canonical).host}, ${f.appHost}`,
     ]) {
       const refused = await f.inject("/v1/rpc/bootstrap.get", cookie, { host });
       expect(refused.statusCode, host).toBe(404);

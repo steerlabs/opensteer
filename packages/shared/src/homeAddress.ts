@@ -305,13 +305,14 @@ function isLoopbackUrlHostname(hostname: string): boolean {
  * bundles this file; `appFrame.ts` holds the matcher and re-exports them.)
  *
  * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): a lowercase DNS name of
- * two or more labels, with no scheme, port or leading or trailing dot, short enough that
+ * two or more labels whose last starts with a letter (so never an address; the machine's
+ * `valid_hostname` in deploy/home), with no scheme, port or leading or trailing dot, short enough that
  * `<appkey>.<suffix>` is still a DNS name.
  */
 export function isAppHostSuffix(value: string): boolean {
   return (
     value.length <= 253 - 27 &&
-    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
   );
 }
 

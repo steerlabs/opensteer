@@ -64,7 +64,13 @@ export function hasAppAuthority(
   return (
     (home.realOrigins && suffix === undefined && headers[appOriginHeader] !== undefined) ||
     /^[a-z2-7]{26}\.localhost(?::\d+)?$/iu.test(headers.host ?? "") ||
-    (suffix !== undefined && isUnderAppHostSuffix(headers.host ?? "", suffix))
+    (suffix !== undefined &&
+      // Any element of a list, with any port and any number of trailing dots: the gateway answers.
+      (headers.host ?? "")
+        .split(",")
+        .some((part) =>
+          isUnderAppHostSuffix(part.trim().replace(/:\d*$/u, "").replace(/\.+$/u, ""), suffix),
+        ))
   );
 }
 
@@ -149,7 +155,8 @@ export class AppGateway {
     let origin: string;
     if (suffix !== undefined) {
       // Only on the Home's own canonical surface, the one address a networked Home has.
-      if (host.toLowerCase() !== canonical.host) return undefined;
+      // The Home's own name, with HTTPS's default port or without it.
+      if (host.toLowerCase().replace(/:443$/u, "") !== canonical.host) return undefined;
       origin = `https://${appOriginKey(appId)}.${suffix}`;
     } else if (connect)
       origin = `https://${appOriginKey(appId)}-${connect[1]!.replaceAll("-", "")}.${connect[2]}`;
