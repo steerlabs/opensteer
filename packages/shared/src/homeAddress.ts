@@ -1,5 +1,3 @@
-import { isAppHostSuffix, isUnderAppHostSuffix } from "./appFrame.js";
-
 /**
  * The addresses of one Home, as data. The Host is the authority for them (`apps/host`
  * `home-addresses.ts`): the Home's canonical origin, its current remote route's origin, the
@@ -284,4 +282,34 @@ function canonicalOrigin(value: string): string | null {
  */
 function isLoopbackUrlHostname(hostname: string): boolean {
   return loopbackHostname.test(hostname);
+}
+
+/**
+ * (The app host matcher's parts live here, where nothing is imported, because the Chrome extension
+ * bundles this file; `appFrame.ts` holds the matcher and re-exports them.)
+ *
+ * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): a lowercase DNS name of
+ * two or more labels, with no scheme, port or leading or trailing dot, short enough that
+ * `<appkey>.<suffix>` is still a DNS name.
+ */
+export function isAppHostSuffix(value: string): boolean {
+  return (
+    value.length <= 253 - 27 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+  );
+}
+
+/** A host as a request, a certificate question or a URL names it: lower case, one trailing dot dropped. */
+export function appHostName(authority: string): string {
+  const host = authority.toLowerCase();
+  return host.endsWith(".") ? host.slice(0, -1) : host;
+}
+
+/**
+ * Whether a host is addressed under a Home's app host suffix at all, whatever follows: such a
+ * request is the app gateway's to answer or refuse, never one of the Home's own routes, and a
+ * browser the Home owns does not load it as an ordinary page.
+ */
+export function isUnderAppHostSuffix(authority: string, suffix: string): boolean {
+  return appHostName(authority.replace(/:\d*$/u, "")).endsWith(`.${suffix}`);
 }
