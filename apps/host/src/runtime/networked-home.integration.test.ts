@@ -578,8 +578,8 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-networked-home-"));
   const port = await freePort();
-  // The trial layout: the Home's own name is the suffix.
-  const suffix = new URL(home).hostname;
+  // The apps' domain is a site apart from the Home's.
+  const suffix = "home.apps.example.net";
   const config = homeConfig({
     databaseUrl: database.url,
     directory,
@@ -621,7 +621,11 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
 
     // A request for a name under the suffix is the gateway's, never one of the Home's routes,
     // even with the owner's session: the Home's discovery, its API and its sign-in answer nothing.
-    for (const name of [appName, `x.${appName}`, `anything.${suffix}`])
+    for (const [name, status] of [
+      [appName, 403],
+      [`x.${appName}`, 404],
+      [`anything.${suffix}`, 404],
+    ] as const)
       for (const url of [
         "/.well-known/opensteer",
         "/v1/rpc/auth.config?input=%7B%7D",
@@ -637,7 +641,7 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
             "sec-fetch-site": "same-origin",
           },
         });
-        expect(answered.statusCode).toBe(403);
+        expect(answered.statusCode).toBe(status);
         expect(answered.headers["content-type"]).toMatch(/^text\/html/u);
         expect(answered.body).toContain("Open this app from Opensteer.");
       }
@@ -674,6 +678,22 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
     );
     expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();
     expect(preflight.headers["access-control-allow-credentials"]).toBeUndefined();
+
+    // A Home session is exchanged only for its own one-use proof, which this Home offers none of:
+    // an app's ticket is no such proof, on the Home's name or on the app's.
+    for (const name of [throughProxy.host, appName]) {
+      const exchanged = await host.app.inject({
+        method: "POST",
+        url: "/v1/auth/session-exchange",
+        headers: { ...throughProxy, host: name, "content-type": "application/json" },
+        payload: {
+          credential: { kind: "personal-pairing-code", code: "opensteer-ticket" },
+          credentialDelivery: "cookie",
+        },
+      });
+      expect([403, 404]).toContain(exchanged.statusCode);
+      expect(exchanged.headers["set-cookie"]).toBeUndefined();
+    }
 
     // The proxy's certificate question: over the loopback listener by its own name only.
     const ask = (headers: Record<string, string>, domain = appName) =>

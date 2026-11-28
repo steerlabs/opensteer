@@ -577,7 +577,10 @@ export async function createHostServer(
       disableRequestLogging: (request) => {
         const path = (request.url ?? "").split("?", 1)[0] ?? "";
         return (
-          hasAppAuthority(request.headers, dependencies.appHostSuffix) ||
+          hasAppAuthority(request.headers, {
+            realOrigins: dependencies.appRealOrigins,
+            appHostSuffix: dependencies.appHostSuffix,
+          }) ||
           path.startsWith("/media/") ||
           path.startsWith(standardCdpConnectPrefix) ||
           path.startsWith("/hooks/v1/") ||

@@ -49,7 +49,7 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
         "-subj",
         "/CN=home.test",
         "-addext",
-        "subjectAltName=DNS:home.test,DNS:site.test,DNS:*.home.test",
+        "subjectAltName=DNS:home.test,DNS:site.test,DNS:*.home.test,DNS:*.apps.test",
         "-keyout",
         join(directory, "key.pem"),
         "-out",
@@ -97,7 +97,30 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
           return;
         }
         const home = `https://home.test:${port}`;
-        // An app at its own name under the Home's (the trial layout of a Cloud Computer).
+        // A networked Home's app at its own name on the apps' domain, a site apart from the Home's,
+        // entered as the gateway enters it: the ticket is spent by a 303 that sets the app's cookie
+        // with the gateway's attributes (`app-gateway.test.ts` pins them).
+        if (host?.endsWith(".apps.test")) {
+          const ticketed = url.includes("opensteer-ticket=");
+          if (ticketed) {
+            response.writeHead(303, {
+              location: "/",
+              "set-cookie":
+                "__Host-opensteer-app=signed; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=60",
+            });
+            response.end();
+            return;
+          }
+          const has = /(?:^|; )__Host-opensteer-app=signed(?:;|$)/u.test(
+            request.headers.cookie ?? "",
+          );
+          siteHits.push(`cross-site-app:${has ? "cookie" : "none"}`);
+          response.writeHead(has ? 200 : 403, { "content-type": "text/html" });
+          response.end(has ? "<p>app</p>" : "<p>Open this app from Opensteer.</p>");
+          return;
+        }
+        // An app same-site with the Home: a name under the Home's (as a Connect route's app hosts
+        // are beside its route), which the Home's own defences must hold off.
         if (host?.endsWith(".home.test")) {
           siteHits.push(`app:${url}`);
           response.writeHead(url === "/app" ? 200 : 404, { "content-type": "text/html" });
@@ -147,6 +170,10 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
             `self.addEventListener("activate", (e) => e.waitUntil(fetch("${home}/service-worker", { credentials: "include" }).catch(() => {}).then(() => fetch("/done-service-worker"))));`,
           ],
           "/popup": ["text/html", `<p>popup</p>`],
+          "/framing": [
+            "text/html",
+            `<iframe src="https://abcdefghijklmnopqrstuvwxyz.apps.test:${port}/?opensteer-ticket=one"></iframe>`,
+          ],
         };
         const page = pages[url];
         response.writeHead(page ? 200 : 404, { "content-type": page?.[0] ?? "text/plain" });
@@ -200,6 +227,25 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
     await page.evaluate(`location.href = ${JSON.stringify(`${home}/top`)}`);
     await page.waitForURL(`${home}/top`);
     expect(homeHits.find(({ path }) => path === "/top")?.cookie).toContain("opensteer.session");
+    await context.close();
+  }, 60_000);
+
+  it("keeps a networked Home's app cookie in a frame of another site, partitioned and host-only", async () => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+    // The Home's page, framing the app on the apps' domain (a site apart from the Home's).
+    await page.goto(`https://site.test:${port}/framing`);
+    await told("cross-site-app:cookie");
+    expect(siteHits).not.toContain("cross-site-app:none");
+    const app = `https://abcdefghijklmnopqrstuvwxyz.apps.test:${port}`;
+    const cookies = await context.cookies(app);
+    expect(cookies.map(({ name, partitionKey }) => [name, partitionKey])).toEqual([
+      ["__Host-opensteer-app", `https://site.test`],
+    ]);
+    // Another app's name never receives it.
+    expect(await context.cookies(`https://bbbbbbbbbbbbbbbbbbbbbbbbbb.apps.test:${port}`)).toEqual(
+      [],
+    );
     await context.close();
   }, 60_000);
 

@@ -31,7 +31,7 @@ export function AppTab({
   const origin = useApp(hostClient, place.tab.appId ?? null)?.taskId ?? null;
   const unavailable = place.unavailableReason;
   // A stopped or failed server is never started by viewing it; its tab says why.
-  const { view, failed, retry } = useAppView(hostClient, appId, theme, !unavailable);
+  const { view, failed, retry, reopen } = useAppView(hostClient, appId, theme, !unavailable);
   return (
     <section
       aria-label={place.title}
@@ -58,6 +58,7 @@ export function AppTab({
           fill
           key={view.url}
           retry={retry}
+          reopen={reopen}
           theme={theme}
           title={place.title}
           url={view.url}

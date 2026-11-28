@@ -229,11 +229,18 @@ function PluginPageView({
 }) {
   const { hostClient } = useShell();
   const theme = useAppTheme();
-  const { view, failed, retry } = useAppView(hostClient, pluginId, theme, true, "plugin");
+  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme, true, "plugin");
   return (
     <Dialog title={title} wide onClose={onClose}>
       {view ? (
-        <AppFrame title={title} url={view.url} theme={theme} retry={retry} workspaceLinks={false} />
+        <AppFrame
+          title={title}
+          url={view.url}
+          theme={theme}
+          retry={retry}
+          reopen={reopen}
+          workspaceLinks={false}
+        />
       ) : failed ? (
         <AppLoadFailure retry={retry} />
       ) : (

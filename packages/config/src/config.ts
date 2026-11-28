@@ -434,10 +434,14 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     // Apps of a Home on loopback are at `<appkey>.localhost`, beside it.
     if (!networkedPersonal) throw new Error("Only a networked Home has an app host suffix");
     const canonical = config.canonicalOrigin.hostname.toLowerCase();
-    // Every name under the suffix is an app's, so the Home's own name is not one of them.
+    // Every name under the suffix is an app's, so the Home's own name is not one of them; and an
+    // app is never a name under the Home's (the apps domain is a site apart from the Homes').
+    const suffix = config.appHostSuffix;
     if (
-      !isAppHostSuffix(config.appHostSuffix) ||
-      canonical.endsWith(`.${config.appHostSuffix}`) ||
+      !isAppHostSuffix(suffix) ||
+      canonical === suffix ||
+      canonical.endsWith(`.${suffix}`) ||
+      suffix.endsWith(`.${canonical}`) ||
       appIdFromHostname(canonical) !== null
     )
       throw new Error("The app host suffix must not name the Home's own address");

@@ -12,7 +12,7 @@ import {
 } from "@opensteer/shared/appFrame";
 import { useEffect, useRef, useState } from "react";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
-import { noteAppPress, openAppLink, type AppLinkPlaces } from "./app-links.js";
+import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
 export function useAppTheme(): AppTheme {
   const [theme, setTheme] = useState<AppTheme>(currentTheme);
@@ -43,23 +43,37 @@ function currentTheme(): AppTheme {
 export function AppLoadFailure({
   fill = false,
   retry,
+  reopen,
 }: {
   readonly fill?: boolean;
   readonly retry: () => void;
+  /** A fresh entry address: offered as a page of its own, where a frame of it could not load. */
+  readonly reopen?: (() => Promise<string>) | undefined;
 }) {
+  const outside = reopen ? (
+    <button
+      className={fill ? "btn" : "btn btn--small"}
+      type="button"
+      onClick={() => openAppOutside(reopen)}
+    >
+      Open in a new window
+    </button>
+  ) : null;
   return fill ? (
     <div className="place-state" role="alert">
       <p className="place-state__title">Could not load this app</p>
       <button className="btn" onClick={retry} type="button">
         Try again
       </button>
+      {outside}
     </div>
   ) : (
     <p role="alert">
       Could not load this app.{" "}
       <button className="btn btn--small" type="button" onClick={retry}>
         Retry
-      </button>
+      </button>{" "}
+      {outside}
     </p>
   );
 }
@@ -91,6 +105,7 @@ export function useAppLinkPlaces(inWorkspace = true): { readonly current: AppLin
 export function AppFrame({
   fill = false,
   retry,
+  reopen,
   theme,
   title,
   url,
@@ -103,6 +118,8 @@ export function AppFrame({
    */
   readonly workspaceLinks?: boolean;
   readonly retry: () => void;
+  /** A fresh entry address; see `AppLoadFailure`. */
+  readonly reopen?: () => Promise<string>;
   readonly theme: AppTheme;
   readonly title: string;
   readonly url: string;
@@ -172,7 +189,13 @@ export function AppFrame({
   return (
     <div className={fill ? "app-frame app-frame--fill" : "app-frame"}>
       {failed ? (
-        <AppLoadFailure fill={fill} retry={retry} />
+        <AppLoadFailure
+          fill={fill}
+          retry={retry}
+          // An app at an HTTPS address of its own is a frame of another site, whose cookie a
+          // browser may keep from it there; as a page of its own, the cookie is its site's.
+          reopen={origin.startsWith("https:") ? reopen : undefined}
+        />
       ) : !loaded ? (
         <AppLoading fill={fill} />
       ) : null}

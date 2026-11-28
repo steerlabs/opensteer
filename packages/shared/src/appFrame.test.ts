@@ -74,6 +74,8 @@ it("matches a networked Home's app host exactly: its suffix, one canonical key, 
   expect(appIdFromAppHost(`${key}.${suffix}`, suffix)).toBe(appId);
   expect(appIdFromAppHost(`${key}.${suffix}`.toUpperCase(), suffix)).toBe(appId);
   expect(appIdFromAppHost(`${key}.${suffix}.`, suffix)).toBe(appId);
+  // HTTPS's default port, as a proxy forwards a Host a client wrote with it.
+  expect(appIdFromAppHost(`${key}.${suffix}:443`, suffix)).toBe(appId);
   expect(isAppOriginUrl(`https://${key}.${suffix}/?opensteer-ticket=x`)).toBe(true);
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
   const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];
@@ -91,9 +93,10 @@ it("matches a networked Home's app host exactly: its suffix, one canonical key, 
     `x.${key}.${suffix}`,
     `${key}.x.${suffix}`,
     `${key}-${"a".repeat(32)}.${suffix}`,
-    // Malformed authorities.
-    `${key}.${suffix}:443`,
+    // Malformed authorities: another port, an empty one, userinfo, two dots.
     `${key}.${suffix}:8443`,
+    `${key}.${suffix}:`,
+    `${key}.${suffix}:443:443`,
     `user@${key}.${suffix}`,
     `${key}.${suffix}..`,
     `.${key}.${suffix}`,

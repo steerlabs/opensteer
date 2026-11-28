@@ -49,7 +49,10 @@ it("answers the proxy's certificate question for an exact published name, and 40
       suffix,
       `x.${appOriginKey(published)}.${suffix}`,
       `${appOriginKey(published)}.cc-5678.home-trial.example.test`,
+      // Only the spelling the gateway hands out: no case, port or trailing dot of another kind.
       `${appOriginKey(published)}.${suffix}:443`,
+      `${appOriginKey(published)}.${suffix}`.toUpperCase(),
+      `${appOriginKey(published)}.${suffix}.`,
       `${appOriginKey(published)}.localhost`,
       "",
     ])
@@ -82,6 +85,7 @@ it("answers it only to a raw loopback peer that names the listener exactly and w
       { "x-forwarded-proto": "https" },
       { forwarded: "for=203.0.113.9" },
       { via: "1.1 caddy" },
+      { "x-real-ip": "203.0.113.9" },
     ])
       expect(await ask(l.port, query, { host: l.own, ...forwarded })).toBe(404);
     // The peer guard: a peer that is not this machine's loopback, whatever it says.
@@ -97,6 +101,39 @@ it("answers it only to a raw loopback peer that names the listener exactly and w
     expect(await ask(l.port, query, { host: l.own })).toBe(204);
   } finally {
     await l.app.close();
+  }
+});
+
+it("bounds the reads a flood of well-shaped unknown names costs, and never says yes on a failed read", async () => {
+  const l = await listener({ suffix });
+  try {
+    const statuses: number[] = [];
+    for (let n = 0; n < 40; n++) {
+      const id = `app_${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
+      statuses.push(await ask(l.port, `domain=${appOriginKey(id)}.${suffix}`, { host: l.own }));
+    }
+    // The burst is read; the rest are answered without a read, never with a 2xx.
+    expect(l.eligible.mock.calls.length).toBeLessThanOrEqual(25);
+    expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(0);
+    expect(statuses.every((status) => status === 404 || status === 429)).toBe(true);
+  } finally {
+    await l.app.close();
+  }
+  const failing = Fastify();
+  registerAppCertificateRoute(failing, {
+    suffix,
+    eligible: async () => {
+      throw new Error("database unavailable");
+    },
+  });
+  await failing.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const port = (failing.server.address() as { port: number }).port;
+    expect(
+      await ask(port, `domain=${appOriginKey(published)}.${suffix}`, { host: `127.0.0.1:${port}` }),
+    ).toBe(503);
+  } finally {
+    await failing.close();
   }
 });
 

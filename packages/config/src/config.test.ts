@@ -647,7 +647,7 @@ describe("configuration", () => {
       ...networkedHostEnvironment,
       OPENSTEER_HOSTING_ENVIRONMENT_ID: createId("environment"),
     };
-    for (const suffix of ["opensteer.example.com", "cc-1234.apps.example.net"])
+    for (const suffix of ["cc-1234.apps.example.net", "opensteer.example-apps.com"])
       expect(
         parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: suffix }).appHostSuffix,
       ).toBe(suffix);
@@ -665,10 +665,12 @@ describe("configuration", () => {
       expect(() =>
         parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: suffix }),
       ).toThrow(/OPENSTEER_HOME_APP_HOST_SUFFIX/u);
-    // Every name under the suffix is an app's: the Home's own address cannot be one of them.
-    expect(() =>
-      parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: "example.com" }),
-    ).toThrow(/Home's own address/u);
+    // Every name under the suffix is an app's: the Home's own address cannot be one of them, and
+    // no app is a name under the Home's.
+    for (const suffix of ["example.com", "opensteer.example.com", "apps.opensteer.example.com"])
+      expect(() =>
+        parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: suffix }),
+      ).toThrow(/Home's own address/u);
     // A Home on loopback keeps its apps at `<appkey>.localhost`.
     expect(() =>
       parseHostConfig({ ...hostEnvironment, OPENSTEER_HOME_APP_HOST_SUFFIX: "apps.example.net" }),

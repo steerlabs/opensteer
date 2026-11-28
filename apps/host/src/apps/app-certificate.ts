@@ -1,16 +1,25 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
-import { appIdFromAppHost } from "@opensteer/shared/appFrame";
+import { appIdFromAppHost, appOriginKey } from "@opensteer/shared/appFrame";
 
 /**
  * The question the Home's own proxy asks before it obtains a certificate for an app's address:
  * `?domain=<host>` is answered 204 when that exact host names a published app or an active plugin
  * page of this Home, and 404 for anything else. It is the proxy's alone: asked over the loopback
  * listener by name, never through a proxy. A certificate can outlive the app, so the gateway still
- * decides each request on its own.
+ * decides each request on its own. The proxy takes any 2xx as yes, so every other outcome, a
+ * failed read among them, is not one.
  */
 export const appCertificatePath = "/internal/app-certificate";
+
+/**
+ * Reads of the database the question may cost: a burst of 20, then 10 a second. A flood of
+ * well-shaped names that name nothing (each one new, so no cache of answers would hold it) is
+ * answered 429 from here, without a read; the proxy asks again at the next handshake.
+ */
+const lookupBurst = 20;
+const lookupsPerSecond = 10;
 
 export function registerAppCertificateRoute(
   app: FastifyInstance,
@@ -20,14 +29,32 @@ export function registerAppCertificateRoute(
     readonly eligible: (appId: string) => Promise<boolean>;
   },
 ): void {
+  let tokens = lookupBurst;
+  let filledAt = Date.now();
   app.get(appCertificatePath, async (request, reply) => {
     void reply.header("cache-control", "no-store");
     const domain = (request.query as { readonly domain?: unknown }).domain;
+    const suffix = options.suffix;
     const appId =
-      options.suffix !== undefined && fromLoopbackListener(request) && typeof domain === "string"
-        ? appIdFromAppHost(domain, options.suffix)
+      suffix !== undefined && fromLoopbackListener(request) && typeof domain === "string"
+        ? appIdFromAppHost(domain, suffix)
         : null;
-    return reply.code(appId !== null && (await options.eligible(appId)) ? 204 : 404).send();
+    // Exactly as the gateway hands the name out: lower case, no port, no trailing dot.
+    if (appId === null || domain !== `${appOriginKey(appId)}.${suffix}`)
+      return reply.code(404).send();
+    const now = Date.now();
+    tokens = Math.min(lookupBurst, tokens + ((now - filledAt) / 1_000) * lookupsPerSecond);
+    filledAt = now;
+    if (tokens < 1) return reply.code(429).send();
+    tokens -= 1;
+    let eligible = false;
+    try {
+      eligible = await options.eligible(appId);
+    } catch (error) {
+      request.log.warn({ err: error }, "App certificate question was not answered");
+      return reply.code(503).send();
+    }
+    return reply.code(eligible ? 204 : 404).send();
   });
 }
 
@@ -42,7 +69,11 @@ function fromLoopbackListener(request: FastifyRequest): boolean {
   if (peer !== "127.0.0.1" && peer !== "::ffff:127.0.0.1") return false;
   if (request.headers.host !== `127.0.0.1:${socket.localPort}`) return false;
   return !Object.keys(request.headers).some(
-    (name) => name === "forwarded" || name === "via" || name.startsWith("x-forwarded-"),
+    (name) =>
+      name === "forwarded" ||
+      name === "via" ||
+      name === "x-real-ip" ||
+      name.startsWith("x-forwarded-"),
   );
 }
 

@@ -122,7 +122,7 @@ describe("a cookie's request comes from the Home's own page, in every scope (q1)
         await refused({ cookie, "sec-fetch-site": site }, false, at);
   });
 
-  it("refuses every request of an app on the Home's app host suffix, which is same-site with it", async () => {
+  it("refuses every request of an app that is same-site with the Home (a Connect route's, a sibling name's)", async () => {
     const hosted = "https://cc-1234.home-trial.example.com";
     const app = "https://abcdefghijklmnopqrstuvwxyz.cc-1234.home-trial.example.com";
     // A read with no Origin (an image, a frame, a no-cors fetch), a CORS read, a change, a

@@ -531,12 +531,16 @@ ticket, before its first page loads, and as `home.addresses` when the route chan
   Home frames itself.
 - **An app** never runs on the signed-in Home's origin: each has one of its own, `<appkey>.localhost`
   beside a Mac Home, a Connect route's app host, or `https://<appkey>.<suffix>` on a networked Home
-  told `OPENSTEER_HOME_APP_HOST_SUFFIX` (served by the Home; its proxy asks
-  `/internal/app-certificate` on the loopback listener before it obtains a name's certificate). The
-  gateway answers everything under the suffix and nothing else reaches the Home's routes there; a
-  one-use ticket grants only the app's own `__Host-` cookie. Every cookie that takes part in issuing
-  a Home session is `__Host-` over HTTPS, so no app can plant or shadow one. A browser the Home owns
-  opens an app only in its app view (a `kind: "app"` tab), never as an ordinary page.
+  told `OPENSTEER_HOME_APP_HOST_SUFFIX`, on an apps domain that is a site apart from every Home's
+  (served by the Home; its proxy asks `/internal/app-certificate` on the loopback listener before it
+  obtains a name's certificate). The gateway answers everything under the suffix and nothing else
+  reaches the Home's routes there; the Connect edge's header counts only on a Mac Home. A one-use
+  ticket, spent by a 303 that takes it out of the address, grants only the app's own `__Host-`,
+  `Partitioned` cookie, which a frame of the Home's page keeps; where a browser keeps none, the view
+  settles to its retry and offers the app as a page of its own with a fresh ticket. Every cookie
+  that takes part in issuing a Home session is `__Host-` over HTTPS, so no app can plant or shadow
+  one. A browser the Home owns opens an app only in its app view (a `kind: "app"` tab), never as an
+  ordinary page.
   A command a Run's relay sends to a session's root that needs a page names a page session: nothing
   falls back to whatever page a browser would pick. A dev server on another loopback port is not this
   Home. What this costs, by decision: nobody, the person included, opens the Home's own web pages in a

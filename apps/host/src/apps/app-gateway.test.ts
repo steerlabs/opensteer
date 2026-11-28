@@ -34,10 +34,10 @@ const deadline = <T>(promise: Promise<T>) =>
   withTimeout(promise, 3_000, { timeoutError: () => new Error("Gateway event did not arrive") });
 afterEach(() => vi.useRealTimers());
 
-/** A networked Home whose apps are at `https://<appkey>.<suffix>`. */
+/** A networked Home whose apps are at `https://<appkey>.<suffix>`, a site apart from its own. */
 const cloud = {
   canonical: "https://cc-1234.home-trial.example.test",
-  suffix: "cc-1234.home-trial.example.test",
+  suffix: "cc-1234.apps.example.net",
 } as const;
 
 async function fixture(networked?: { readonly canonical: string; readonly suffix: string }) {
@@ -154,7 +154,8 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
       }),
     },
     logController: new LogController({
-      disableRequestLogging: (req) => hasAppAuthority(req.headers, networked?.suffix),
+      disableRequestLogging: (req) =>
+        hasAppAuthority(req.headers, { realOrigins: true, appHostSuffix: networked?.suffix }),
     }),
   });
   const makeGateway = () =>
@@ -507,7 +508,7 @@ it("keeps the loopback and Connect entry URLs and their framing byte for byte", 
 it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonical surface only", async () => {
   for (const layout of [
     cloud,
-    { canonical: "https://cc-1234.example.test", suffix: "cc-1234.apps.example.net" },
+    { canonical: "https://home.example.org", suffix: "home.example-apps.com" },
   ]) {
     const f = await fixture(layout);
     try {
@@ -533,18 +534,37 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
       ])
         expect(entry(host)).toBeUndefined();
       const url = new URL(entry(home)!);
-      const first = await f.inject(url.pathname + url.search);
-      expect(first.statusCode).toBe(200);
+      // The ticket is spent at the door and leaves the address before the app's document exists:
+      // nothing of the app is asked, and no Referer can carry it.
+      const before = f.seen.length;
+      const first = await f.inject(`/x/y?a=1&${url.search.slice(1)}&b=2`);
+      expect(first.statusCode).toBe(303);
+      expect(first.headers.location).toBe("/x/y?a=1&b=2");
+      expect(first.headers["referrer-policy"]).toBe("no-referrer");
+      expect(first.headers["cache-control"]).toBe("private, no-store");
+      expect(first.body).toBe("");
+      expect(f.seen.length).toBe(before);
       expect(first.headers["content-security-policy"]).toBe(
         `frame-ancestors ${layout.canonical} app://opensteer`,
       );
-      // The app's own cookie is host-only on the app's host: `__Host-`, no Domain.
+      // The app's own cookie works in a cross-site frame (partitioned, CHIPS) and stays host-only
+      // on the app's host: `__Host-`, Secure, SameSite=None, Partitioned, Path=/, no Domain.
       const set = [first.headers["set-cookie"]].flat().join("\n");
       expect(set).toMatch(
         /^__Host-opensteer-app=[^;]+; HttpOnly; Secure; SameSite=None; Partitioned; Path=\/; Max-Age=\d+$/mu,
       );
       expect(set).not.toMatch(/Domain=/iu);
+      const loaded = await f.inject("/x/y?a=1&b=2", cookieOf(first));
+      expect(loaded.statusCode).toBe(200);
+      expect(loaded.headers["content-security-policy"]).toBe(
+        `frame-ancestors ${layout.canonical} app://opensteer`,
+      );
+      expect(loaded.headers["referrer-policy"]).toBe("same-origin");
+      expect(f.seen.at(-1)?.path).toBe("/x/y?a=1&b=2");
       expect(f.seen.at(-1)?.headers.host).toMatch(/^127\.0\.0\.1:\d+$/u);
+      // A path that would leave for another host is sent to the app's root instead.
+      const away = new URL(entry(home)!);
+      expect((await f.inject(`//evil.test/${away.search}`)).headers.location).toBe("/");
     } finally {
       await f.close();
     }
@@ -559,37 +579,54 @@ it("answers everything under a Home's app host suffix itself: exact names, never
     const served = await f.inject("/v1/rpc/bootstrap.get", cookie);
     expect(served.statusCode).toBe(200);
     expect(served.headers["x-host-only"]).toBeUndefined();
-    // Case and one trailing dot name the same app.
-    for (const host of [f.appHost.toUpperCase(), `${f.appHost}.`])
+    // Case, one trailing dot and HTTPS's default port, as a proxy forwards them, name the app.
+    for (const host of [f.appHost.toUpperCase(), `${f.appHost}.`, `${f.appHost}:443`])
       expect((await f.inject("/", cookie, { host })).statusCode).toBe(200);
     const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
     const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];
+    // No app has these names: 404, and never one of the Home's routes.
     for (const host of [
-      // Extra labels, a non-canonical key, another app, a port, a malformed authority.
       `x.${f.appHost}`,
       `${key}.x.${cloud.suffix}`,
       `${alias}.${cloud.suffix}`,
-      `${appOriginKey(otherApp)}.${cloud.suffix}`,
-      `${f.appHost}:443`,
       `${f.appHost}:8443`,
+      `${f.appHost}:`,
       `evil.test:x.${cloud.suffix}`,
       `anything.${cloud.suffix}`,
-      // `<appkey>.localhost` is no address of this Home's.
       `${key}.localhost:1234`,
     ]) {
       const refused = await f.inject("/v1/rpc/bootstrap.get", cookie, { host });
-      expect(refused.statusCode).toBe(403);
+      expect(refused.statusCode, host).toBe(404);
       expect(refused.headers["x-host-only"]).toBeUndefined();
+      expect(refused.body).not.toContain("opensteer-app:ready");
     }
-    // The Connect edge's header names no app here: with the exact host, or with the Home's own.
-    for (const host of [f.appHost, new URL(cloud.canonical).host])
-      for (const forged of [
-        `https://${f.appHost}`,
-        `https://${key}-${"a".repeat(32)}.example.test`,
-      ])
-        expect((await f.inject("/", cookie, { host, [appOriginHeader]: forged })).statusCode).toBe(
-          403,
-        );
+    // Another app's name: its own session decides, and this app's cookie is none of it.
+    const other = await f.inject("/v1/rpc/bootstrap.get", cookie, {
+      host: `${appOriginKey(otherApp)}.${cloud.suffix}`,
+    });
+    expect(other.statusCode).toBe(403);
+    expect(other.body).not.toContain("opensteer-app:ready");
+    // The Connect edge's header means nothing on a networked Home, whatever it names, however its
+    // name is spelt: the Host alone decides, and the Home's own name stays the Home's.
+    for (const forged of [
+      `https://${f.appHost}`,
+      `https://${key}-${"a".repeat(32)}.example.test`,
+    ]) {
+      expect((await f.inject("/", cookie, { [appOriginHeader]: forged })).statusCode).toBe(200);
+      const home = await f.app.inject({
+        url: "/missing",
+        headers: { host: new URL(cloud.canonical).host, [appOriginHeader]: forged },
+      });
+      expect(home.headers["x-host-only"]).toBe("yes");
+    }
+    const underscored = await f.app.inject({
+      url: "/missing",
+      headers: {
+        host: new URL(cloud.canonical).host,
+        x_opensteer_app_origin: `https://${f.appHost}`,
+      },
+    });
+    expect(underscored.headers["x-host-only"]).toBe("yes");
     expect(f.hostRoute).not.toHaveBeenCalled();
     // The Home's own name is the Home's.
     const ordinary = await f.app.inject({
@@ -620,7 +657,16 @@ it("gives an app on a suffix Home only its own cookie: replay, expiry, another a
     expect(
       (await f.inject(loopback.pathname + loopback.search, undefined, { host: authority }))
         .statusCode,
-    ).toBe(403);
+    ).toBe(404);
+    // A browser that withholds the cookie in a frame: after the entry, nothing opens the app, and
+    // the refusal never says it is ready, so the view settles to its retry.
+    const withheld = new URL(f.entry());
+    const redeemed = await f.inject(withheld.pathname + withheld.search);
+    expect(redeemed.statusCode).toBe(303);
+    const without = await f.inject(redeemed.headers.location as string);
+    expect(without.statusCode).toBe(403);
+    expect(without.body).toContain("Open this app from Opensteer.");
+    expect(without.body).not.toContain("opensteer-app:ready");
     // An app's cookie opens no other app, and the Home's session opens no app.
     expect(
       (await f.inject("/", cookie, { host: `${appOriginKey(otherApp)}.${cloud.suffix}` }))
@@ -720,9 +766,11 @@ it("opens no app on a networked Home, which has no address apart from its own", 
   );
   const app = Fastify();
   gateway.installHttp(app);
+  app.get("/", async () => ({ home: true }));
   try {
-    // A header steering the request at an app origin is refused, not served.
-    const refused = await app.inject({
+    // A header steering the request at an app origin means nothing here, where any process on
+    // the machine could send it: the Home answers as itself, and no app is served.
+    const ignored = await app.inject({
       method: "GET",
       url: "/",
       headers: {
@@ -730,7 +778,7 @@ it("opens no app on a networked Home, which has no address apart from its own", 
         [appOriginHeader]: `https://${key}-${"a".repeat(32)}.example.test`,
       },
     });
-    expect(refused.statusCode).toBe(403);
+    expect(ignored.json()).toEqual({ home: true });
     expect(response).not.toHaveBeenCalled();
   } finally {
     await app.close();

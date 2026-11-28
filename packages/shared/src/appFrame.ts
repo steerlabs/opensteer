@@ -101,10 +101,11 @@ export function isUnderAppHostSuffix(authority: string, suffix: string): boolean
 
 /**
  * The one exact test for a networked Home's app address: `<appkey>.<suffix>` with the canonical
- * key of one app, no other label, no port and no userinfo. Null for anything else.
+ * key of one app, no other label and no userinfo, at HTTPS's default port (named or not; a proxy
+ * forwards Host as the client sent it). Null for anything else.
  */
 export function appIdFromAppHost(authority: string, suffix: string): string | null {
-  const host = suffixHost(authority);
+  const host = suffixHost(authority.endsWith(":443") ? authority.slice(0, -4) : authority);
   if (host.length !== 27 + suffix.length || !host.endsWith(`.${suffix}`)) return null;
   return appIdFromHostname(host);
 }

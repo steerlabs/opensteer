@@ -379,7 +379,7 @@ describeStore("published app HTML", (it) => {
       .execute();
     const { service, store: apps } = serviceFor(database, f.agentHome);
     const home = "https://cc-1234.home-trial.example.test";
-    const suffix = "cc-1234.home-trial.example.test";
+    const suffix = "cc-1234.apps.example.net";
     const published = await apps.commit({
       scope: runScope(f),
       name: "Suffix app",
@@ -459,12 +459,13 @@ describeStore("published app HTML", (it) => {
         url: entry.pathname + entry.search,
         headers: { host: entry.host },
       });
-      expect(first.statusCode).toBe(200);
-      expect(first.body).toContain("Suffix app");
+      // The ticket is spent at the door and leaves the address; the app loads with its cookie.
+      expect(first.statusCode).toBe(303);
+      expect(first.headers.location).toBe("/");
       const cookie = String([first.headers["set-cookie"]].flat()[0]).split(";")[0]!;
-      expect(
-        (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
-      ).toBe(200);
+      const loaded = await app.inject({ url: "/", headers: { host: entry.host, cookie } });
+      expect(loaded.statusCode).toBe(200);
+      expect(loaded.body).toContain("Suffix app");
       expect(
         (await app.inject({ url: entry.pathname + entry.search, headers: { host: entry.host } }))
           .statusCode,
