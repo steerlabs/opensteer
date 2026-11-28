@@ -1,9 +1,9 @@
 import {
-  assertAppsDomainDisjoint,
   loadCloudComputerConfig,
   withManagedHomeConfigFiles,
   type CloudComputerConfig,
 } from "./cloud-computers/config.js";
+import { validateCloudComputerAppsDomain } from "@opensteer/control-plane-protocol/app-host-domain";
 import {
   HostedOAuthProviderRegistrySchema,
   type HostedOAuthProviderApplication,
@@ -348,12 +348,20 @@ export function loadControlPlaneConfig(
     throw new Error("Cloud Computers require an HTTPS Account origin");
   }
   if (cloudComputers?.appsDomain) {
-    assertAppsDomainDisjoint(cloudComputers.appsDomain, [
-      parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.hostname,
-      parsed.OPENSTEER_PORTAL_ORIGIN.hostname,
-      parsed.OPENSTEER_WEBSITE_ORIGIN.hostname,
-      parsed.OPENSTEER_CONNECT_DOMAIN,
-    ]);
+    const checked = validateCloudComputerAppsDomain({
+      appsDomain: cloudComputers.appsDomain,
+      otherDomains: [
+        parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.hostname,
+        parsed.OPENSTEER_PORTAL_ORIGIN.hostname,
+        parsed.OPENSTEER_WEBSITE_ORIGIN.hostname,
+        parsed.OPENSTEER_CONNECT_DOMAIN,
+        cloudComputers.domain,
+      ],
+      trial: cloudComputers.appsDomainTrial,
+      envName: "OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN",
+      trialEnvName: "OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL",
+    });
+    cloudComputers.appsDomainTrial = checked.isTrial;
   }
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),

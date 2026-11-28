@@ -57,26 +57,58 @@ it("gives a Cloud Computer a 4 GB e2-medium by default, its browser being in the
   );
 });
 
-it("loads optional separate apps domain and retiring sweep zone settings", () => {
+it("enforces PSL site isolation and private-suffix/trial rules on optional apps domain and retiring sweep zone", () => {
   expect(loadConfig({ ...google, ...pool }).appsZone).toBeUndefined();
   expect(loadConfig({ ...google, ...pool }).retiringAppsZone).toBeUndefined();
 
-  const sameZoneApps = loadConfig({
+  // M1: non-public-suffix apps domain is refused without OPENSTEER_HOME_APPS_DOMAIN_TRIAL=1.
+  expect(() =>
+    loadConfig({
+      ...google,
+      ...pool,
+      OPENSTEER_HOME_APPS_DOMAIN: "apps.example-usercontent.com",
+    }),
+  ).toThrow(/OPENSTEER_HOME_APPS_DOMAIN_TRIAL/u);
+
+  // M1: same registrable site as Home domain or Account origin is refused even with TRIAL=1.
+  for (const sameSite of [
+    "apps.example.test", // same site (example.test) as computers.example.test
+    "computers.example.test",
+    "sub.account.test", // same site (account.test) as https://account.test
+    "co.uk", // ICANN public suffix is always refused
+  ]) {
+    expect(
+      () =>
+        loadConfig({
+          ...google,
+          ...pool,
+          OPENSTEER_HOME_APPS_DOMAIN: sameSite,
+          OPENSTEER_HOME_APPS_DOMAIN_TRIAL: "1",
+        }),
+      sameSite,
+    ).toThrow();
+  }
+
+  // M1: a private public suffix (in the PSL private section) works without the trial flag.
+  const privateSuffix = loadConfig({
     ...google,
     ...pool,
-    OPENSTEER_HOME_APPS_DOMAIN: "apps.example.test",
+    OPENSTEER_HOME_APPS_DOMAIN: "pages.dev",
   });
-  expect(sameZoneApps.appsZone).toEqual({
-    domain: "apps.example.test",
+  expect(privateSuffix.appsZone).toEqual({
+    domain: "pages.dev",
     zoneId: google.OPENSTEER_HOME_CLOUDFLARE_ZONE_ID,
   });
+  expect(privateSuffix.appsDomainTrial).toBe(false);
 
+  // M1: trial opt-in accepts a disjoint non-public-suffix apps domain and marks appsDomainTrial=true.
   const separateZoneId = "1".repeat(32);
   const retiringZoneId = "2".repeat(32);
   const cutover = loadConfig({
     ...google,
     ...pool,
     OPENSTEER_HOME_APPS_DOMAIN: "apps.example-usercontent.com",
+    OPENSTEER_HOME_APPS_DOMAIN_TRIAL: "1",
     OPENSTEER_HOME_APPS_CLOUDFLARE_ZONE_ID: separateZoneId,
     OPENSTEER_HOME_RETIRING_APPS_DOMAIN: "old-apps.example.net",
     OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID: retiringZoneId,
@@ -85,6 +117,7 @@ it("loads optional separate apps domain and retiring sweep zone settings", () =>
     domain: "apps.example-usercontent.com",
     zoneId: separateZoneId,
   });
+  expect(cutover.appsDomainTrial).toBe(true);
   expect(cutover.retiringAppsZone).toEqual({
     domain: "old-apps.example.net",
     zoneId: retiringZoneId,

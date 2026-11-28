@@ -152,49 +152,55 @@ export class Reconciler {
       id: CloudComputerId,
       checkOp: CloudComputerCheck,
       action: (signal: AbortSignal, check: () => Promise<void>) => Promise<void>,
-    ) => {
+    ): Promise<boolean> => {
       present.add(key);
       const now = this.#now();
       if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, now);
-      if (now - this.#orphanSeen.get(key)! < orphanGraceMs) return;
+      if (now - this.#orphanSeen.get(key)! < orphanGraceMs) return false;
       const job = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
       const check = () => this.#check(id, checkOp, job);
       try {
         await check();
         await action(job, check);
+        return true;
       } catch (error) {
         if (accountRefused(error)) throw error;
         const limited = rateLimited(error);
         if (limited) throw limited;
         if (!(error instanceof Superseded)) this.#options.onError?.(error);
+        return false;
       }
     };
     const clean = async (
       key: string,
       id: CloudComputerId,
       action: (signal: AbortSignal) => Promise<void>,
-    ) => {
-      if (desiredById.has(id)) return;
-      await cleanAfterGrace(key, id, { operation: "orphan" }, (job) => action(job));
+    ): Promise<boolean> => {
+      if (desiredById.has(id)) return true;
+      return cleanAfterGrace(key, id, { operation: "orphan" }, (job) => action(job));
     };
+    // M3(c): never release an orphan address while any managed DNS record (canonical or wildcard)
+    // for that Home's ID has not yet been confirmed removed.
+    const remainingDnsIds = new Set<CloudComputerId>();
     for (const { id, hostname } of records) {
       const live = desiredById.get(id);
       if (!live) {
-        await clean(`dns:${hostname}`, id, (job) =>
+        const removed = await clean(`dns:${hostname}`, id, (job) =>
           dns.removeRecords(hostname, job, () => this.#check(id, { operation: "orphan" }, job)),
         );
-      } else if (
-        hostname.startsWith("*.") &&
-        live.state === "active" &&
-        hostname !== (live.appHostSuffix ? `*.${live.appHostSuffix}` : undefined)
-      ) {
-        // Stale managed wildcard from an old domain after a domain cutover: remove after grace.
-        await cleanAfterGrace(
-          `dns:${hostname}`,
-          id,
-          { operation: "mutate", revision: live.revision },
-          (job, check) => dns.removeRecords(hostname, job, check),
-        );
+        if (!removed) remainingDnsIds.add(id);
+      } else {
+        // M3(b): stale-wildcard sweep runs for EVERY state (active, suspended, deleted).
+        const expectedWildcard =
+          live.state === "active" && live.appHostSuffix ? `*.${live.appHostSuffix}` : undefined;
+        if (hostname.startsWith("*.") && hostname !== expectedWildcard) {
+          await cleanAfterGrace(
+            `dns:${hostname}`,
+            id,
+            { operation: "mutate", revision: live.revision },
+            (job, check) => dns.removeRecords(hostname, job, check),
+          );
+        }
       }
     }
     for (const { id, server } of servers) {
@@ -205,6 +211,7 @@ export class Reconciler {
     }
     for (const address of addresses) {
       const { id, generation } = address;
+      if (remainingDnsIds.has(id)) continue;
       await clean(`address:${id}/${generation}`, id, async (job) => {
         await provider.releaseAddress?.(address, job, () =>
           this.#check(id, { operation: "orphan" }, job),
@@ -323,6 +330,18 @@ export class Reconciler {
       act((job, check) => dns.removeRecords(hostname, job, check, observe, appHostSuffix));
     const releaseAddresses = async (beforeGeneration?: number) => {
       if (!provider.listManagedAddresses || !provider.releaseAddress) return true;
+      // M3(c): refuse to release a machine's addresses until every managed DNS record for this
+      // Home's label (canonical and wildcards across all managed zones on delete, or any stale
+      // wildcard on replacement cleanup) is confirmed absent.
+      const expectedWildcard =
+        state === "active" && appHostSuffix ? `*.${appHostSuffix}` : undefined;
+      const remaining = (await dns.listManaged(signal)).filter(
+        (entry) =>
+          entry.id === id &&
+          (state !== "active" ||
+            (entry.hostname.startsWith("*.") && entry.hostname !== expectedWildcard)),
+      );
+      if (remaining.length > 0) return false;
       let settled = true;
       for (const address of await provider.listManagedAddresses(signal)) {
         if (

@@ -225,9 +225,14 @@ it("refuses every read and write for a name outside its Cloud Computer domain", 
   ).toThrow("Invalid Cloud Computer DNS domain");
 });
 
-it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks conflicts before writing, observes tokens at both, and withdraws both", async () => {
-  const ccHost = "cc-00000000-0000-4000-8000-000000000001.example.com";
-  const wildcard = `*.${ccHost}`;
+it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family in appsZone, checks conflicts before writing, observes tokens at both, and withdraws across all managed zones", async () => {
+  const appsZoneId = "5".repeat(32);
+  const appsDnsPath = `/client/v4/zones/${appsZoneId}/dns_records`;
+  const ccLabel = "cc-00000000-0000-4000-8000-000000000001";
+  const ccHost = `${ccLabel}.example.com`;
+  const appSuffix = `${ccLabel}.apps.example.net`;
+  const wildcard = `*.${appSuffix}`;
+  const homeWildcard = `*.${ccHost}`;
   const token1 = "11111111-1111-4111-8111-111111111111";
   const token2 = "22222222-2222-4222-8222-222222222222";
   const token3 = "33333333-3333-4333-8333-333333333333";
@@ -248,7 +253,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
       },
       {
         method: "GET",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
         response: success([]),
       },
@@ -276,7 +281,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
       },
       {
         method: "POST",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (_url, body) =>
           expect(body).toEqual({
             type: "A",
@@ -319,7 +324,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
       },
       {
         method: "POST",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (_url, body) =>
           expect(body).toEqual({
             type: "AAAA",
@@ -338,7 +343,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
           comment: `Opensteer Cloud Computer:${token4}`,
         }),
       },
-      // observeWrites inspects both canonical and wildcard.
+      // observeWrites inspects canonical + every managed wildcard scope for this Home's label.
       {
         method: "GET",
         path: dnsPath,
@@ -355,7 +360,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
       },
       {
         method: "GET",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
         response: success([
           {
@@ -367,7 +372,13 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
           },
         ]),
       },
-      // removeRecords withdraws both canonical and wildcard and reports observed tokens.
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(homeWildcard),
+        response: success([]),
+      },
+      // M3(a) Probe 1: removeRecords with NO appHostSuffix STILL removes managed wildcards in every managed zone.
       {
         method: "GET",
         path: dnsPath,
@@ -385,7 +396,7 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
       { method: "DELETE", path: `${dnsPath}/${v4Id}`, response: success({ id: v4Id }) },
       {
         method: "GET",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
         response: success([
           {
@@ -397,10 +408,23 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
           },
         ]),
       },
-      { method: "DELETE", path: `${dnsPath}/${w4Id}`, response: success({ id: w4Id }) },
+      { method: "DELETE", path: `${appsDnsPath}/${w4Id}`, response: success({ id: w4Id }) },
+      {
+        method: "GET",
+        path: dnsPath,
+        matches: (url) => expect(url.searchParams.get("name.exact")).toBe(homeWildcard),
+        response: success([]),
+      },
     ],
     async (origin) => {
-      const api = cloudflare(origin);
+      const api = new CloudflareDns({
+        token,
+        zoneId,
+        domain: "example.com",
+        appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
+        timeoutMs: 2000,
+        baseUrl: new URL("/client/v4/", origin),
+      });
       await api.ensureRecords(
         ccHost,
         addresses,
@@ -410,28 +434,27 @@ it("writes DNS-only IPv4 and IPv6 for canonical then wildcard per family, checks
           publishCalls.push(type);
           await send(tokens.shift()!);
         },
-        ccHost,
+        appSuffix,
       );
       expect(publishCalls).toEqual(["A", "A", "AAAA", "AAAA"]);
-      expect(await api.observeWrites(ccHost, signal, ccHost)).toEqual([token1, token2]);
+      expect(await api.observeWrites(ccHost, signal, appSuffix)).toEqual([token1, token2]);
       const removedTokens: string[] = [];
-      await api.removeRecords(
-        ccHost,
-        signal,
-        undefined,
-        async (t) => {
-          removedTokens.push(t);
-        },
-        ccHost,
-      );
+      // M3(a): pass NO appHostSuffix on withdrawal; wildcard in appsZone is still removed.
+      await api.removeRecords(ccHost, signal, undefined, async (t) => {
+        removedTokens.push(t);
+      });
       expect(removedTokens).toEqual([token1, token2]);
     },
   );
 });
 
-it("fails closed on a foreign record at the wildcard before writing canonical, and rejects wildcard apex or foreign domains", async () => {
-  const ccHost = "cc-00000000-0000-4000-8000-000000000001.example.com";
-  const wildcard = `*.${ccHost}`;
+it("S1: requires exact <label>.<appsDomain> in configured appsZone and fails closed on foreign wildcard records", async () => {
+  const appsZoneId = "5".repeat(32);
+  const appsDnsPath = `/client/v4/zones/${appsZoneId}/dns_records`;
+  const ccLabel = "cc-00000000-0000-4000-8000-000000000001";
+  const ccHost = `${ccLabel}.example.com`;
+  const appSuffix = `${ccLabel}.apps.example.net`;
+  const wildcard = `*.${appSuffix}`;
   await withServer(
     [
       {
@@ -442,7 +465,7 @@ it("fails closed on a foreign record at the wildcard before writing canonical, a
       },
       {
         method: "GET",
-        path: dnsPath,
+        path: appsDnsPath,
         matches: (url) => expect(url.searchParams.get("name.exact")).toBe(wildcard),
         response: success([
           { id: v4Id, name: wildcard, type: "A", content: "198.51.100.1", comment: null },
@@ -450,34 +473,45 @@ it("fails closed on a foreign record at the wildcard before writing canonical, a
       },
     ],
     async (origin) => {
-      const api = cloudflare(origin);
+      // With no appsZone configured, ANY appHostSuffix write (including ccHost or extra labels) is refused.
+      const withoutApps = cloudflare(origin);
+      for (const bad of [
+        ccHost,
+        `${ccLabel}.cc-00000000-0000-4000-8000-000000000002.example.com`,
+        appSuffix,
+      ]) {
+        await expect(
+          withoutApps.ensureRecords(ccHost, addresses, signal, undefined, undefined, bad),
+          bad,
+        ).rejects.toThrow();
+      }
+
+      const api = new CloudflareDns({
+        token,
+        zoneId,
+        domain: "example.com",
+        appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
+        timeoutMs: 2000,
+        baseUrl: new URL("/client/v4/", origin),
+      });
+      // Foreign record at wildcard fails closed before writing canonical.
       await expect(
-        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, ccHost),
+        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, appSuffix),
       ).rejects.toThrow("DNS name is already in use");
-      // Apex wildcard or mismatched Home label or foreign suffix rejected before any API call.
-      await expect(
-        api.ensureRecords(ccHost, addresses, signal, undefined, undefined, "example.com"),
-      ).rejects.toThrow();
-      await expect(
-        api.ensureRecords(
-          ccHost,
-          addresses,
-          signal,
-          undefined,
-          undefined,
-          "cc-00000000-0000-4000-8000-000000000002.example.com",
-        ),
-      ).rejects.toThrow();
-      await expect(
-        api.ensureRecords(
-          ccHost,
-          addresses,
-          signal,
-          undefined,
-          undefined,
-          "cc-00000000-0000-4000-8000-000000000001.other.net",
-        ),
-      ).rejects.toThrow("outside its domain");
+      // S1: extra labels, Home-domain suffix, apex, wrong Home label, or foreign domain are all refused before any API call.
+      for (const bad of [
+        `${ccLabel}.extra.apps.example.net`,
+        `${ccLabel}.cc-00000000-0000-4000-8000-000000000002.example.com`,
+        ccHost,
+        "apps.example.net",
+        "cc-00000000-0000-4000-8000-000000000002.apps.example.net",
+        `${ccLabel}.other.net`,
+      ]) {
+        await expect(
+          api.ensureRecords(ccHost, addresses, signal, undefined, undefined, bad),
+          bad,
+        ).rejects.toThrow();
+      }
     },
   );
 });

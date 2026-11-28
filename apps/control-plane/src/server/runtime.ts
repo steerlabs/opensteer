@@ -1,4 +1,5 @@
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
+import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
@@ -207,6 +208,12 @@ export async function startControlPlane(
     await server.listen({ host: config.listenHost, port: config.listenPort });
 
     server.log.info({ apns: Boolean(apns), fcm: Boolean(fcm) }, "Push providers configured");
+    if (cloud?.appsDomain && cloud.appsDomainTrial) {
+      server.log.warn(
+        { event: "account.cloud_computer.apps_domain_trial", appsDomain: cloud.appsDomain },
+        appsDomainTrialWarningMessage(cloud.appsDomain),
+      );
+    }
 
     const notificationDelivery =
       apns || fcm

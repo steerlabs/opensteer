@@ -346,6 +346,20 @@ it("carries optional appHostSuffix on desired state, boot response, and release 
     },
   };
   expect(CloudComputerBootResponseSchema.parse(boot)).toEqual(boot);
+  // S5: explicit null turns app addresses off on boot and release-feed.
+  expect(CloudComputerBootResponseSchema.parse({ ...boot, appHostSuffix: null })).toEqual({
+    ...boot,
+    appHostSuffix: null,
+  });
+  expect(
+    CloudComputerReleaseFeedResponseSchema.parse({
+      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+      appHostSuffix: null,
+    }),
+  ).toEqual({
+    releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+    appHostSuffix: null,
+  });
 
   // Duplicate appHostSuffix across two Cloud Computers is rejected.
   expect(

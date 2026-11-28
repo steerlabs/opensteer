@@ -1304,10 +1304,13 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
     return { records, fetch };
   }
 
+  const ccLabel = "cc-00000000-0000-4000-8000-000000000001";
+  const appsZoneId = "1".repeat(32);
+  const retiringZoneId = "2".repeat(32);
   const ccHome = CloudComputerDesiredSchema.parse({
     ...home,
-    hostname: "cc-00000000-0000-4000-8000-000000000001.home.example.com",
-    appHostSuffix: "cc-00000000-0000-4000-8000-000000000001.home.example.com",
+    hostname: `${ccLabel}.home.example.com`,
+    appHostSuffix: `${ccLabel}.apps.example.net`,
     ipv6Enabled: true,
   });
 
@@ -1326,6 +1329,7 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
       token: "cloudflare-test-token",
       zoneId: "0".repeat(32),
       domain: "home.example.com",
+      appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
       timeoutMs: 2000,
       baseUrl: new URL("https://cloudflare.test/client/v4/"),
       fetch: cf.fetch,
@@ -1415,12 +1419,11 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
   });
 
   it("fails closed on a foreign record at the wildcard and sweeps stale old-domain wildcards during a separate-domain cutover", async () => {
-    const appsZoneId = "1".repeat(32);
     const foreign = multiZoneCloudflare({
       initial: [
         {
           id: "a".repeat(32),
-          zoneId: "0".repeat(32),
+          zoneId: appsZoneId,
           name: `*.${ccHome.appHostSuffix}`,
           type: "CNAME",
           content: "elsewhere.example.net",
@@ -1433,6 +1436,7 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
       token: "cloudflare-test-token",
       zoneId: "0".repeat(32),
       domain: "home.example.com",
+      appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
       timeoutMs: 2000,
       baseUrl: new URL("https://cloudflare.test/client/v4/"),
       fetch: foreign.fetch,
@@ -1457,7 +1461,7 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
     // new wildcard is written in appsZoneId and stale old wildcard in home zone is swept after grace.
     const movedHome = CloudComputerDesiredSchema.parse({
       ...ccHome,
-      appHostSuffix: "cc-00000000-0000-4000-8000-000000000001.apps.example.net",
+      appHostSuffix: `${ccLabel}.apps.example.net`,
       ipv6Enabled: false,
       bootCompleted: true,
       observedIdentity: identity,
@@ -1506,6 +1510,181 @@ describe("wildcard app DNS lifecycle with Cloudflare", () => {
       `${"0".repeat(32)}:${movedHome.hostname}`,
       `${appsZoneId}:*.${movedHome.appHostSuffix}`,
     ]);
+  });
+
+  it("M3: withdraws wildcards across every managed zone with no suffix or rolled-back cutover, sweeps stale wildcards in every state, and refuses address release while any wildcard remains", async () => {
+    const homeZoneId = "0".repeat(32);
+    // Probe 1: desired state has NO appHostSuffix (e.g. Account rolled back or apps domain turned off),
+    // yet wildcards exist in the Home zone, apps zone, and retiring zone. Withdrawal must remove ALL of them.
+    const cf1 = multiZoneCloudflare({
+      initial: [
+        {
+          id: "1".repeat(32),
+          zoneId: homeZoneId,
+          name: ccHome.hostname,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+        {
+          id: "2".repeat(32),
+          zoneId: homeZoneId,
+          name: `*.${ccHome.hostname}`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+        {
+          id: "3".repeat(32),
+          zoneId: appsZoneId,
+          name: `*.${ccLabel}.apps.example.net`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+        {
+          id: "4".repeat(32),
+          zoneId: retiringZoneId,
+          name: `*.${ccLabel}.old-apps.example.org`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+      ],
+    });
+    const dns1 = new CloudflareDns({
+      token: "cloudflare-test-token",
+      zoneId: homeZoneId,
+      domain: "home.example.com",
+      appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
+      retiringZones: [{ zoneId: retiringZoneId, domain: "old-apps.example.org" }],
+      timeoutMs: 2000,
+      baseUrl: new URL("https://cloudflare.test/client/v4/"),
+      fetch: cf1.fetch,
+    });
+    const h1 = harness({ zone: dns1 });
+    h1.put(ccHome, "running");
+    const { appHostSuffix: _omit, ...withoutSuffix } = ccHome;
+    h1.status.desired = [
+      { ...withoutSuffix, revision: 2, state: "suspended", bootstrapToken: undefined },
+    ];
+    await h1.pass();
+    expect(h1.last()?.phase).toBe("suspended");
+    expect(cf1.records).toEqual([]);
+
+    // Probe 2: rolled-back cutover (desired reverted back to apps-a, while retiring apps-b and home still hold wildcards)
+    // followed by delete removes wildcards in ALL zones.
+    const cf2 = multiZoneCloudflare({
+      initial: [
+        {
+          id: "5".repeat(32),
+          zoneId: homeZoneId,
+          name: ccHome.hostname,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+        {
+          id: "6".repeat(32),
+          zoneId: appsZoneId,
+          name: `*.${ccLabel}.apps.example.net`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+        {
+          id: "7".repeat(32),
+          zoneId: retiringZoneId,
+          name: `*.${ccLabel}.old-apps.example.org`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+      ],
+    });
+    const dns2 = new CloudflareDns({
+      token: "cloudflare-test-token",
+      zoneId: homeZoneId,
+      domain: "home.example.com",
+      appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
+      retiringZones: [{ zoneId: retiringZoneId, domain: "old-apps.example.org" }],
+      timeoutMs: 2000,
+      baseUrl: new URL("https://cloudflare.test/client/v4/"),
+      fetch: cf2.fetch,
+    });
+    const h2 = harness({ zone: dns2 });
+    h2.put(ccHome, "running");
+    h2.status.desired = [{ ...ccHome, revision: 3, state: "deleted", bootstrapToken: undefined }];
+    await h2.pass();
+    expect(h2.last()?.phase).toBe("deleted");
+    expect(cf2.records).toEqual([]);
+
+    // M3(b): stale-wildcard sweep runs for suspended (non-active) state too, not only active.
+    const cfSweep = multiZoneCloudflare({
+      initial: [
+        {
+          id: "8".repeat(32),
+          zoneId: appsZoneId,
+          name: `*.${ccLabel}.extra.apps.example.net`,
+          type: "A",
+          content: "192.0.2.1",
+          proxied: false,
+          comment: "Opensteer Cloud Computer",
+        },
+      ],
+    });
+    const dnsSweep = new CloudflareDns({
+      token: "cloudflare-test-token",
+      zoneId: homeZoneId,
+      domain: "home.example.com",
+      appsZone: { zoneId: appsZoneId, domain: "apps.example.net" },
+      timeoutMs: 2000,
+      baseUrl: new URL("https://cloudflare.test/client/v4/"),
+      fetch: cfSweep.fetch,
+    });
+    const hSweep = harness({ zone: dnsSweep });
+    hSweep.put(ccHome, "off");
+    hSweep.status.desired = [
+      { ...withoutSuffix, revision: 2, state: "suspended", bootstrapToken: undefined },
+    ];
+    await hSweep.pass();
+    expect(cfSweep.records).toHaveLength(1);
+    hSweep.status.now += 120_000;
+    await hSweep.pass();
+    expect(cfSweep.records).toEqual([]);
+
+    // Probe 3 — M3(c): address release is REFUSED while any managed wildcard remains for that Home's label.
+    const releaseAddress = vi.fn(async () => true);
+    const listManagedAddresses = vi.fn(async () => [{ id: ccHome.id, generation: 1 }]);
+    let wildcardPresent = true;
+    const lingeringDns: DnsProvider = {
+      ensureRecords: vi.fn(async () => {}),
+      removeRecords: vi.fn(async () => {}),
+      listManaged: vi.fn(async () =>
+        wildcardPresent ? [{ id: ccHome.id, hostname: `*.${ccLabel}.apps.example.net` }] : [],
+      ),
+    };
+    const hRelease = harness({ zone: lingeringDns });
+    Object.assign(hRelease.provider, { listManagedAddresses, releaseAddress });
+    hRelease.status.desired = [
+      { ...withoutSuffix, revision: 4, state: "deleted", bootstrapToken: undefined },
+    ];
+    await hRelease.pass();
+    expect(releaseAddress).not.toHaveBeenCalled();
+    expect(hRelease.last()?.phase).toBe("deleting");
+
+    // Once the wildcard is confirmed absent across all managed zones, address release proceeds and settles.
+    wildcardPresent = false;
+    await hRelease.pass();
+    expect(releaseAddress).toHaveBeenCalledOnce();
+    expect(hRelease.last()?.phase).toBe("deleted");
   });
 });
 

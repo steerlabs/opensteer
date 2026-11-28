@@ -153,19 +153,11 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     );
   const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
   const appsDomain = has("APPS_DOMAIN")
-    ? read(
-        "APPS_DOMAIN",
-        CloudComputerHostnameSchema.max(186).refine(
-          isPublicDnsDomain,
-          "Expected a public DNS domain",
-        ),
-      )
+    ? read("APPS_DOMAIN", CloudComputerHostnameSchema.max(186))
     : undefined;
-  if (!appsDomain && domain.length > 186) {
-    throw new Error(
-      `Missing or invalid ${prefix}DOMAIN: must be at most 186 characters when ${prefix}APPS_DOMAIN is unset`,
-    );
-  }
+  const appsDomainTrial = has("APPS_DOMAIN_TRIAL")
+    ? read("APPS_DOMAIN_TRIAL", z.enum(["0", "1"])) === "1"
+    : false;
   return {
     provisionerEmail: read(
       "PROVISIONER_EMAIL",
@@ -173,6 +165,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ),
     domain,
     ...(appsDomain !== undefined ? { appsDomain } : {}),
+    appsDomainTrial: appsDomain !== undefined && appsDomainTrial,
     region,
     browserPool,
     ...(env[`${prefix}REGION_LABEL`] !== undefined ||
@@ -262,43 +255,6 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
 }
 
 export type CloudComputerConfig = NonNullable<ReturnType<typeof loadCloudComputerConfig>>;
-
-const reservedNonPublicSuffixes = [
-  ".localhost",
-  ".local",
-  ".internal",
-  ".home.arpa",
-  ".arpa",
-  ".invalid",
-];
-
-function isPublicDnsDomain(domain: string): boolean {
-  return (
-    domain !== "localhost" && !reservedNonPublicSuffixes.some((suffix) => domain.endsWith(suffix))
-  );
-}
-
-function sameOrSubdomain(candidate: string, base: string): boolean {
-  return candidate === base || candidate.endsWith(`.${base}`);
-}
-
-/**
- * Ensures a separate apps base domain is disjoint from every domain Account itself serves
- * (neither equal to, a sub-name of, nor a parent of Account, portal, website, or Connect).
- */
-export function assertAppsDomainDisjoint(
-  appsDomain: string,
-  servedDomains: readonly string[],
-): void {
-  for (const served of servedDomains) {
-    const normalized = served.toLowerCase();
-    if (sameOrSubdomain(appsDomain, normalized) || sameOrSubdomain(normalized, appsDomain)) {
-      throw new Error(
-        `OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN (${appsDomain}) must not overlap a domain served by Account (${normalized})`,
-      );
-    }
-  }
-}
 
 const googleRegionLabels = new Map([
   ["us-central1", "Council Bluffs, IA"],

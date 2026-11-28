@@ -364,8 +364,8 @@ export const CloudComputerReleaseFeedResponseSchema = z.strictObject({
   releaseManifestUrl: CloudComputerReleaseManifestUrlSchema,
   /** The account's portal, as at boot: a Home made before it was in its boot answer gets it here. */
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
-  /** The Home's app host suffix (`<appkey>.<appHostSuffix>`), learned at boot or next update. */
-  appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
+  /** The Home's app host suffix (`<appkey>.<appHostSuffix>`), or null when app addresses are off. */
+  appHostSuffix: CloudComputerAppHostSuffixSchema.nullable().optional(),
   /**
    * The Home's recipe (its scripts and Compose files) for the account's current release: the
    * standalone installer and its SHA-256, pinned in the account's own release config. A managed
@@ -434,7 +434,7 @@ export type CloudComputerManagedHome = z.infer<typeof CloudComputerManagedHomeSc
 
 export const CloudComputerBootResponseSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
-  appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
+  appHostSuffix: CloudComputerAppHostSuffixSchema.nullable().optional(),
   accountOrigin: httpsUrl.refine((value) => new URL(value).origin === value),
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
   setupCodeDigest: CloudComputerInstallerSha256Schema,

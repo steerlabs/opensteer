@@ -6,6 +6,7 @@ import {
   CloudComputerHostnameSchema,
   defaultBrowserPoolAdminPort,
 } from "@opensteer/control-plane-protocol";
+import { validateCloudComputerAppsDomain } from "@opensteer/control-plane-protocol/app-host-domain";
 import { heartbeatUrl } from "@opensteer/shared/heartbeat";
 import { z } from "zod";
 
@@ -18,6 +19,7 @@ const envSchema = z.object({
   OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN: CloudComputerHostnameSchema.max(214),
   // Optional separate base domain and zone for wildcard app records (*.<home-label>.<domain>).
   OPENSTEER_HOME_APPS_DOMAIN: CloudComputerHostnameSchema.max(186).optional(),
+  OPENSTEER_HOME_APPS_DOMAIN_TRIAL: z.enum(["0", "1"]).default("0"),
   OPENSTEER_HOME_APPS_CLOUDFLARE_ZONE_ID: zoneIdSchema.optional(),
   // Optional old apps domain and zone kept in the managed sweep during a domain cutover.
   OPENSTEER_HOME_RETIRING_APPS_DOMAIN: CloudComputerHostnameSchema.max(186).optional(),
@@ -127,6 +129,25 @@ function sharedConfig(parsed: z.infer<typeof envSchema>, env: NodeJS.ProcessEnv)
       "OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID requires OPENSTEER_HOME_RETIRING_APPS_DOMAIN",
     );
   }
+  const accountOrigin = new URL(parsed.OPENSTEER_ACCOUNT_URL);
+  let appsDomainTrial = false;
+  if (parsed.OPENSTEER_HOME_APPS_DOMAIN) {
+    try {
+      const checked = validateCloudComputerAppsDomain({
+        appsDomain: parsed.OPENSTEER_HOME_APPS_DOMAIN,
+        otherDomains: [accountOrigin.hostname, parsed.OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN],
+        trial: parsed.OPENSTEER_HOME_APPS_DOMAIN_TRIAL === "1",
+        envName: "OPENSTEER_HOME_APPS_DOMAIN",
+        trialEnvName: "OPENSTEER_HOME_APPS_DOMAIN_TRIAL",
+      });
+      appsDomainTrial = checked.isTrial;
+    } catch (error) {
+      throw refused(
+        "bad_request",
+        error instanceof Error ? error.message : "Invalid OPENSTEER_HOME_APPS_DOMAIN",
+      );
+    }
+  }
   const appsZone = parsed.OPENSTEER_HOME_APPS_DOMAIN
     ? {
         domain: parsed.OPENSTEER_HOME_APPS_DOMAIN,
@@ -143,11 +164,12 @@ function sharedConfig(parsed: z.infer<typeof envSchema>, env: NodeJS.ProcessEnv)
       }
     : undefined;
   return {
-    accountOrigin: new URL(parsed.OPENSTEER_ACCOUNT_URL),
+    accountOrigin,
     cloudflareToken: readSecret(env, "OPENSTEER_HOME_CLOUDFLARE_TOKEN"),
     zoneId: parsed.OPENSTEER_HOME_CLOUDFLARE_ZONE_ID,
     domain: parsed.OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN,
     ...(appsZone ? { appsZone } : {}),
+    appsDomainTrial,
     ...(retiringAppsZone ? { retiringAppsZone } : {}),
     intervalMs: parsed.OPENSTEER_HOME_INTERVAL_MS,
     timeoutMs: parsed.OPENSTEER_HOME_REQUEST_TIMEOUT_MS,

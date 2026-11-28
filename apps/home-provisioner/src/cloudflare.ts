@@ -219,39 +219,74 @@ export class CloudflareDns implements DnsProvider {
     return { name: hostname, scope: this.#homeScope };
   }
 
-  #wildcardTarget(hostname: string, appHostSuffix: string, allowRetiring: boolean): DnsTarget {
+  #wildcardTarget(hostname: string, appHostSuffix: string): DnsTarget {
     if (!CloudComputerAppHostSuffixSchema.safeParse(appHostSuffix).success) {
       throw refused("bad_request", "Invalid Cloud Computer app host suffix");
     }
     const homeLabel = hostname.split(".")[0];
-    if (!homeLabel || appHostSuffix.split(".")[0] !== homeLabel) {
-      throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
-    }
-    const scopes = allowRetiring
-      ? this.#allScopes
-      : [
-          ...(this.#appsScope ? [this.#appsScope] : []),
-          ...(!this.#appsScope || appHostSuffix === hostname ? [this.#homeScope] : []),
-        ].sort((a, b) => b.suffix.length - a.suffix.length);
-    const scope = scopes.find((candidate) => this.#owns(candidate, appHostSuffix));
-    if (!scope) {
+    if (!homeLabel || !this.#appsScope) {
       throw refused("bad_request", "The Cloud Computer DNS name is outside its domain");
     }
-    return { name: `*.${appHostSuffix}`, scope };
+    // S1: require exact <home-label>.<configured-apps-domain> (no extra labels, never Home domain).
+    if (appHostSuffix !== `${homeLabel}.${this.#appsScope.domain}`) {
+      throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
+    }
+    return { name: `*.${appHostSuffix}`, scope: this.#appsScope };
   }
 
   #writeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
     const canonical = this.#canonicalTarget(hostname);
     return appHostSuffix === undefined
       ? [canonical]
-      : [canonical, this.#wildcardTarget(hostname, appHostSuffix, false)];
+      : [canonical, this.#wildcardTarget(hostname, appHostSuffix)];
+  }
+
+  /**
+   * Canonical target plus EVERY managed wildcard name for this Home's `cc-<uuid>` label across
+   * EVERY managed zone (apps zone, Home zone, retiring zones), regardless of what desired state
+   * says (M3(a)). Used by both withdrawal and write-token observation so a rollback or aborted
+   * cutover never orphans a wildcard or leaves a pending write unobserved.
+   */
+  #allTargetsForHome(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
+    const targets: DnsTarget[] = [this.#canonicalTarget(hostname)];
+    const seen = new Set<string>([`${this.#homeScope.zoneId}:${hostname}`]);
+    const addWildcard = (suffix: string, scope: ZoneScope) => {
+      if (!CloudComputerAppHostSuffixSchema.safeParse(suffix).success) return;
+      const name = `*.${suffix}`;
+      const key = `${scope.zoneId}:${name}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      targets.push({ name, scope });
+    };
+    const label = hostname.split(".")[0] ?? "";
+    if (appHostSuffix !== undefined) {
+      if (!CloudComputerAppHostSuffixSchema.safeParse(appHostSuffix).success) {
+        throw refused("bad_request", "Invalid Cloud Computer app host suffix");
+      }
+      if (!label || appHostSuffix.split(".")[0] !== label) {
+        throw refused("bad_request", "The Cloud Computer app host suffix does not match its Home");
+      }
+      const matchingScope = this.#allScopes.find(
+        (scope) => appHostSuffix === `${label}.${scope.domain}`,
+      );
+      if (matchingScope) addWildcard(appHostSuffix, matchingScope);
+    }
+    if (CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_")).success) {
+      // Order: apps zone (if configured), Home zone, retiring zones — every managed scope checked.
+      const orderedScopes = [
+        ...(this.#appsScope ? [this.#appsScope] : []),
+        this.#homeScope,
+        ...this.#retiringScopes,
+      ];
+      for (const scope of orderedScopes) {
+        addWildcard(`${label}.${scope.domain}`, scope);
+      }
+    }
+    return targets;
   }
 
   #readTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
-    const canonical = this.#canonicalTarget(hostname);
-    return appHostSuffix === undefined
-      ? [canonical]
-      : [canonical, this.#wildcardTarget(hostname, appHostSuffix, true)];
+    return this.#allTargetsForHome(hostname, appHostSuffix);
   }
 
   #removeTargets(hostname: string, appHostSuffix?: string): readonly DnsTarget[] {
@@ -266,30 +301,7 @@ export class CloudflareDns implements DnsProvider {
       }
       return [{ name: hostname, scope }];
     }
-    const targets: DnsTarget[] = [...this.#readTargets(hostname, appHostSuffix)];
-    const seen = new Set(targets.map((target) => `${target.scope.zoneId}:${target.name}`));
-    // During a cutover from the Home domain to a separate apps domain, withdrawing also removes
-    // any remaining managed wildcard at *.<hostname> in the Home zone immediately.
-    if (appHostSuffix !== undefined && appHostSuffix !== hostname) {
-      const homeWildcard = `*.${hostname}`;
-      const key = `${this.#homeScope.zoneId}:${homeWildcard}`;
-      if (!seen.has(key) && CloudComputerAppHostSuffixSchema.safeParse(hostname).success) {
-        seen.add(key);
-        targets.push({ name: homeWildcard, scope: this.#homeScope });
-      }
-    }
-    const label = hostname.split(".")[0] ?? "";
-    if (CloudComputerIdSchema.safeParse(label.replace(/^cc-/u, "cc_")).success) {
-      for (const retiring of this.#retiringScopes) {
-        const name = `*.${label}.${retiring.domain}`;
-        const key = `${retiring.zoneId}:${name}`;
-        if (!seen.has(key) && CloudComputerAppHostSuffixSchema.safeParse(name.slice(2)).success) {
-          seen.add(key);
-          targets.push({ name, scope: retiring });
-        }
-      }
-    }
-    return targets;
+    return this.#allTargetsForHome(hostname, appHostSuffix);
   }
 
   async #list(target: DnsTarget, signal: AbortSignal) {

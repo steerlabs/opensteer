@@ -1540,7 +1540,9 @@ export class CloudComputerStore {
             : {}),
           state: row.state,
           hostname: row.hostname,
-          appHostSuffix: this.#appHostSuffix(row),
+          ...(this.#appHostSuffix(row) !== null
+            ? { appHostSuffix: this.#appHostSuffix(row)! }
+            : {}),
           region: row.region,
           serverType: provider === "google" && row.serverType === "default" ? null : row.serverType,
           release: row.release,
@@ -2091,11 +2093,12 @@ export class CloudComputerStore {
 
   /**
    * Derives a managed Home's app host suffix once from its stored identity and deployment config:
-   * `<cc-label>.<appsDomain>` when a separate apps base domain is configured, otherwise its hostname.
+   * `<cc-label>.<appsDomain>` when a separate apps base domain is configured, or `null` when app
+   * addresses are disabled (never defaulting to the Home's own domain).
    */
-  #appHostSuffix(row: Pick<Computer, "id" | "hostname">): string {
+  #appHostSuffix(row: Pick<Computer, "id">): string | null {
     const { appsDomain } = this.#options.config;
-    return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : row.hostname;
+    return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : null;
   }
 
   /** The feed this account gives now, to a booted Home that proves its credentials. */
