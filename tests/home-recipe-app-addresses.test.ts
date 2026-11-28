@@ -1,7 +1,8 @@
 // Cloud Computer and self-hosted Home app host suffix: config.env validation, boot and
 // release-feed uptake, Compose wiring to Host and Caddy together, and generated Caddyfile
 // (deploy/home/common.sh, managed-boot.sh, install.sh, update.sh, compose.yaml, Caddyfile).
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -14,9 +15,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import * as tls from "node:tls";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import { parse } from "yaml";
 import { asOpensteerHomeCallsUpdate } from "./home-update.test-support.js";
 
@@ -299,10 +303,10 @@ it("validates optional appHostSuffix in managed-boot.sh boot responses", () => {
   }
 });
 
-it("learns appHostSuffix from release-feed on update, rejects invalid values, and restarts Host and Caddy together", () => {
+it("learns appHostSuffix from release-feed and rejects invalid values", () => {
   writeConfig();
   const before = readFileSync(join(home, "config.env"), "utf8");
-  for (const bad of [
+  const badPayloads = [
     undefined,
     "",
     ".apps.example.net",
@@ -312,12 +316,22 @@ it("learns appHostSuffix from release-feed on update, rejects invalid values, an
     "apps.example.net'\nOPENSTEER_HOME_HOSTNAME='evil.test",
     "apps.example.net\nother.example.net",
     7,
-  ]) {
-    stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: bad });
-    const result = runCommon("managed_feed");
-    expect(result.status, String(bad)).toBe(0);
-    expect(readFileSync(join(home, "config.env"), "utf8"), String(bad)).toBe(before);
+  ];
+  const badDir = join(work, "bad-feeds");
+  mkdirSync(badDir, { recursive: true });
+  for (const [index, bad] of badPayloads.entries()) {
+    writeFileSync(
+      join(badDir, `${index}.json`),
+      JSON.stringify({ releaseManifestUrl: feedUrl, appHostSuffix: bad }),
+    );
   }
+  const rejected = runCommon(`
+    for payload in "${badDir}"/*.json; do
+      follow_account_app_host_suffix "$payload" || exit 1
+    done
+  `);
+  expect(rejected.status, rejected.stderr).toBe(0);
+  expect(readFileSync(join(home, "config.env"), "utf8")).toBe(before);
 
   // Valid suffix is written to config.env on managed_feed.
   stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost });
@@ -330,7 +344,9 @@ it("learns appHostSuffix from release-feed on update, rejects invalid values, an
   const moved = runCommon("managed_feed");
   expect(moved.status, moved.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
+});
 
+it("restarts Host and Caddy together when scheduled-update learns a new appHostSuffix and cleans up Caddyfile", () => {
   // Same-release scheduled-update that brings a suffix where there was none starts the pod with
   // the generated Caddyfile and updated config.env.
   writeConfig();
@@ -461,3 +477,390 @@ it("wires OPENSTEER_HOME_APP_HOST_SUFFIX through install.sh and keeps packaged i
   `);
   expect(unpack.status, unpack.stderr).toBe(0);
 });
+
+const pinnedCaddyImage =
+  "caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d";
+const pinnedNodeImage =
+  "node:24.22.2-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c";
+
+function hasPinnedCaddyRuntime(): boolean {
+  for (const image of [pinnedCaddyImage, pinnedNodeImage]) {
+    if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function rawTlsRequest(options: {
+  port: number;
+  servername: string;
+  hostHeader: string;
+  path: string;
+  extraHeaders?: Record<string, string>;
+}): Promise<{ statusCode: number; headers: Record<string, string>; body: string; san: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({
+      host: "127.0.0.1",
+      port: options.port,
+      servername: options.servername,
+      rejectUnauthorized: false,
+    });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`TLS request timed out for SNI=${options.servername} ${options.path}`));
+    }, 10_000);
+    let san = "";
+    const chunks: Buffer[] = [];
+    socket.on("secureConnect", () => {
+      san = socket.getPeerCertificate().subjectaltname ?? "";
+      const headerLines = [
+        `GET ${options.path} HTTP/1.1`,
+        `Host: ${options.hostHeader}`,
+        "Connection: close",
+        ...Object.entries(options.extraHeaders ?? {}).map(([k, v]) => `${k}: ${v}`),
+        "",
+        "",
+      ].join("\r\n");
+      socket.write(headerLines);
+    });
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("end", () => {
+      clearTimeout(timer);
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const sep = raw.indexOf("\r\n\r\n");
+      const head = sep === -1 ? raw : raw.slice(0, sep);
+      let body = sep === -1 ? "" : raw.slice(sep + 4);
+      const [statusLine = "", ...rest] = head.split("\r\n");
+      const statusCode = Number(statusLine.split(" ")[1] ?? "0");
+      const headers: Record<string, string> = {};
+      for (const line of rest) {
+        const idx = line.indexOf(":");
+        if (idx > 0) headers[line.slice(0, idx).toLowerCase()] = line.slice(idx + 1).trim();
+      }
+      if (headers["transfer-encoding"]?.toLowerCase().includes("chunked")) {
+        let decoded = "";
+        let pos = 0;
+        while (pos < body.length) {
+          const lineEnd = body.indexOf("\r\n", pos);
+          if (lineEnd === -1) break;
+          const size = Number.parseInt(body.slice(pos, lineEnd), 16);
+          if (!Number.isFinite(size) || size <= 0) break;
+          decoded += body.slice(lineEnd + 2, lineEnd + 2 + size);
+          pos = lineEnd + 2 + size + 2;
+        }
+        body = decoded;
+      }
+      resolve({ statusCode, headers, body, san });
+    });
+  });
+}
+
+function rawHttpRequest(
+  port: number,
+  hostHeader: string,
+  path: string,
+): Promise<{ statusCode: number; location: string | undefined }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, path, headers: { Host: hostHeader } },
+      (res) => {
+        res.resume();
+        resolve({ statusCode: res.statusCode ?? 0, location: res.headers.location });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+it.runIf(hasPinnedCaddyRuntime())(
+  "enforces ask isolation, on-demand issuance/refusal, strict SNI/Host, header stripping, HTTP redirect, and WebSocket upgrade with the pinned Caddy binary",
+  async () => {
+    const suffix = separateSuffix;
+    const acceptedApp = `aaaaaaaaaaaaaaaaaaaaaaaaaa.${suffix}`;
+    const refusedApp = `bbbbbbbbbbbbbbbbbbbbbbbbbb.${suffix}`;
+    writeConfig([`OPENSTEER_HOME_APP_HOST_SUFFIX='${suffix}'`]);
+    writeFileSync(join(home, "tls.caddy"), "tls internal\n");
+    const rendered = runCommon("render_caddyfile");
+    expect(rendered.status, rendered.stderr).toBe(0);
+    const caddyfileB64 = Buffer.from(rendered.stdout, "utf8").toString("base64");
+
+    // Mock Host listening on 127.0.0.1:4310 inside the shared network namespace (matching compose.yaml).
+    const mockHostScript = `
+const http = require("node:http");
+const crypto = require("node:crypto");
+const accepted = ${JSON.stringify(acceptedApp)};
+const askHits = [];
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, "http://127.0.0.1:4310");
+  if (url.pathname === "/ready") {
+    res.writeHead(200).end("ok");
+    return;
+  }
+  if (url.pathname === "/internal/app-certificate") {
+    askHits.push({
+      domain: url.searchParams.get("domain"),
+      host: req.headers.host,
+      forwarded: Boolean(
+        req.headers["x-forwarded-for"] ||
+        req.headers["x-forwarded-host"] ||
+        req.headers["x-forwarded-proto"] ||
+        req.headers["forwarded"]
+      ),
+    });
+    const ok =
+      req.headers.host === "127.0.0.1:4310" &&
+      !req.headers["x-forwarded-for"] &&
+      !req.headers["x-forwarded-host"] &&
+      !req.headers["x-forwarded-proto"] &&
+      !req.headers["forwarded"] &&
+      url.searchParams.get("domain") === accepted;
+    res.writeHead(ok ? 204 : 404).end();
+    return;
+  }
+  if (url.pathname === "/__ask_hits") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(askHits));
+    return;
+  }
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+    path: req.url,
+    host: req.headers.host,
+    appOriginHeader: req.headers["x-opensteer-app-origin"] ?? null,
+  }));
+});
+server.on("upgrade", (req, socket) => {
+  const key = req.headers["sec-websocket-key"];
+  const accept = crypto
+    .createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\\r\\n" +
+    "Upgrade: websocket\\r\\n" +
+    "Connection: Upgrade\\r\\n" +
+    "Sec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n"
+  );
+  const payload = Buffer.from(JSON.stringify({
+    host: req.headers.host,
+    appOriginHeader: req.headers["x-opensteer-app-origin"] ?? null,
+  }));
+  const header = payload.length < 126
+    ? Buffer.from([0x81, payload.length])
+    : Buffer.from([0x81, 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
+  socket.write(Buffer.concat([header, payload]));
+  socket.end();
+});
+server.listen(4310, "127.0.0.1");
+`;
+    const runId = randomUUID().slice(0, 8);
+    const hostContainer = `os-caddy-test-host-${runId}`;
+    const caddyContainer = `os-caddy-test-gw-${runId}`;
+    try {
+      execFileSync(
+        "docker",
+        [
+          "run",
+          "-d",
+          "--rm",
+          "--name",
+          hostContainer,
+          "-p",
+          "127.0.0.1:0:80",
+          "-p",
+          "127.0.0.1:0:443",
+          "-p",
+          "127.0.0.1:0:8080",
+          pinnedNodeImage,
+          "node",
+          "-e",
+          mockHostScript,
+        ],
+        { stdio: "pipe" },
+      );
+      execFileSync(
+        "docker",
+        [
+          "run",
+          "-d",
+          "--rm",
+          "--name",
+          caddyContainer,
+          `--network=container:${hostContainer}`,
+          "-e",
+          `OPENSTEER_HOME_HOSTNAME=${homeHost}`,
+          "-e",
+          `OPENSTEER_HOME_APP_HOST_SUFFIX=${suffix}`,
+          "-e",
+          `CADDYFILE_B64=${caddyfileB64}`,
+          pinnedCaddyImage,
+          "sh",
+          "-c",
+          'printf "%s" "$CADDYFILE_B64" | base64 -d > /tmp/Caddyfile && printf "tls internal\\n" > /etc/caddy/tls.caddy && exec caddy run --config /tmp/Caddyfile --adapter caddyfile',
+        ],
+        { stdio: "pipe" },
+      );
+
+      const portOf = (internalPort: number) => {
+        const mapped = execFileSync("docker", ["port", hostContainer, `${internalPort}/tcp`], {
+          encoding: "utf8",
+        }).trim();
+        return Number(mapped.split(":").at(-1));
+      };
+      const httpPort = portOf(80);
+      const httpsPort = portOf(443);
+      const readyPort = portOf(8080);
+
+      // Wait until Caddy's readiness listener answers 200 on /ready.
+      await vi.waitFor(
+        async () => {
+          const ready = await rawHttpRequest(readyPort, "127.0.0.1:8080", "/ready");
+          expect(ready.statusCode).toBe(200);
+        },
+        { timeout: 4_000, interval: 100 },
+      );
+
+      // 1. Accepted app name gets a local-issuer certificate, preserves original Host, and strips X-Opensteer-App-Origin.
+      const appOk = await rawTlsRequest({
+        port: httpsPort,
+        servername: acceptedApp,
+        hostHeader: acceptedApp,
+        path: "/hello?opensteer-ticket=secret_ticket_value",
+        extraHeaders: { "X-Opensteer-App-Origin": "https://spoofed.example" },
+      });
+      expect(appOk.statusCode).toBe(200);
+      expect(appOk.san).toContain(`DNS:${acceptedApp}`);
+      expect(JSON.parse(appOk.body)).toEqual({
+        path: "/hello?opensteer-ticket=secret_ticket_value",
+        host: acceptedApp,
+        appOriginHeader: null,
+      });
+
+      // Home site also strips X-Opensteer-App-Origin and preserves its Host.
+      const homeOk = await rawTlsRequest({
+        port: httpsPort,
+        servername: homeHost,
+        hostHeader: homeHost,
+        path: "/ping",
+        extraHeaders: { "X-Opensteer-App-Origin": "https://spoofed.example" },
+      });
+      expect(homeOk.statusCode).toBe(200);
+      expect(homeOk.san).toContain(`DNS:${homeHost}`);
+      expect(JSON.parse(homeOk.body)).toEqual({
+        path: "/ping",
+        host: homeHost,
+        appOriginHeader: null,
+      });
+
+      // 2. Ask path and /internal are unreachable through BOTH public sites (with and without forwarding headers).
+      for (const site of [homeHost, acceptedApp]) {
+        for (const blockedPath of [
+          "/internal",
+          `/internal/app-certificate?domain=${acceptedApp}`,
+        ]) {
+          for (const extraHeaders of [
+            {},
+            {
+              "X-Forwarded-For": "127.0.0.1",
+              "X-Forwarded-Host": "127.0.0.1:4310",
+              "X-Forwarded-Proto": "http",
+              Forwarded: "for=127.0.0.1",
+            },
+          ]) {
+            const blocked = await rawTlsRequest({
+              port: httpsPort,
+              servername: site,
+              hostHeader: site,
+              path: blockedPath,
+              extraHeaders,
+            });
+            expect(blocked.statusCode, `${site} ${blockedPath}`).toBe(404);
+          }
+        }
+      }
+
+      // 3. Odd Host with valid SNI rejected with 421 Misdirected Request (strict_sni_host on).
+      const oddHost = await rawTlsRequest({
+        port: httpsPort,
+        servername: homeHost,
+        hostHeader: "127.0.0.1:4310",
+        path: `/internal/app-certificate?domain=${acceptedApp}`,
+      });
+      expect(oddHost.statusCode).toBe(421);
+
+      const crossHost = await rawTlsRequest({
+        port: httpsPort,
+        servername: homeHost,
+        hostHeader: acceptedApp,
+        path: "/ping",
+      });
+      expect(crossHost.statusCode).toBe(421);
+
+      // 4. Refused app name (ask -> 404) and odd SNI get NO certificate (TLS handshake fails).
+      for (const badSni of [refusedApp, `a.b.${suffix}`, "unmanaged.example.test"]) {
+        await expect(
+          rawTlsRequest({
+            port: httpsPort,
+            servername: badSni,
+            hostHeader: badSni,
+            path: "/ping",
+          }),
+          badSni,
+        ).rejects.toThrow();
+      }
+
+      // 5. HTTP on port 80 redirects (308) to HTTPS for both the Home site and the wildcard app site.
+      const homeRedirect = await rawHttpRequest(httpPort, homeHost, "/setup");
+      expect(homeRedirect.statusCode).toBe(308);
+      expect(homeRedirect.location).toBe(`https://${homeHost}/setup`);
+
+      const appRedirect = await rawHttpRequest(httpPort, acceptedApp, "/app?x=1");
+      expect(appRedirect.statusCode).toBe(308);
+      expect(appRedirect.location).toBe(`https://${acceptedApp}/app?x=1`);
+
+      // 6. WebSocket upgrade through the wildcard app site works, preserving Host and stripping X-Opensteer-App-Origin.
+      const wsMessage = await new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(`wss://127.0.0.1:${httpsPort}/ws`, {
+          servername: acceptedApp,
+          rejectUnauthorized: false,
+          headers: {
+            Host: acceptedApp,
+            "X-Opensteer-App-Origin": "https://spoofed.example",
+          },
+        });
+        ws.once("message", (data) => {
+          ws.close();
+          resolve(data.toString());
+        });
+        ws.once("error", reject);
+      });
+      expect(JSON.parse(wsMessage)).toEqual({
+        host: acceptedApp,
+        appOriginHeader: null,
+      });
+
+      // Verify every /internal/app-certificate hit seen by the mock Host came strictly from Caddy's loopback ask.
+      const hitsRes = await rawTlsRequest({
+        port: httpsPort,
+        servername: homeHost,
+        hostHeader: homeHost,
+        path: "/__ask_hits",
+      });
+      const hits = JSON.parse(hitsRes.body) as {
+        domain: string;
+        host: string;
+        forwarded: boolean;
+      }[];
+      expect(hits.length).toBeGreaterThanOrEqual(2);
+      expect(hits.every((h) => h.host === "127.0.0.1:4310" && !h.forwarded)).toBe(true);
+      expect(hits.map((h) => h.domain)).toContain(acceptedApp);
+      expect(hits.map((h) => h.domain)).toContain(refusedApp);
+    } finally {
+      spawnSync("docker", ["rm", "-f", caddyContainer, hostContainer], { stdio: "ignore" });
+    }
+  },
+);
