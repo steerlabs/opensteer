@@ -85,6 +85,8 @@ services:
       OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: ${OPENSTEER_HOME_ACCOUNT_ORIGIN:-}
       # The account's portal, which the Home's own pages link to; empty on a bring-your-own Home.
       OPENSTEER_PORTAL_ORIGIN: ${OPENSTEER_HOME_PORTAL_ORIGIN:-}
+      # Suffix for per-app HTTPS origins (<appkey>.<suffix>); empty disables networked app addresses.
+      OPENSTEER_HOME_APP_HOST_SUFFIX: ${OPENSTEER_HOME_APP_HOST_SUFFIX:-}
       OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: ${OPENSTEER_HOME_OIDC_CLIENT_ID:-}
       OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET_FILE: ${OPENSTEER_HOME_OIDC_CLIENT_SECRET_PATH:-}
       # The operator's own collector for this Home's health report; setting it is the consent.
@@ -140,9 +142,11 @@ services:
     image: ${OPENSTEER_HOME_GATEWAY_IMAGE:?Gateway image required}
     environment:
       OPENSTEER_HOME_HOSTNAME: ${OPENSTEER_HOME_HOSTNAME}
+      OPENSTEER_HOME_APP_HOST_SUFFIX: ${OPENSTEER_HOME_APP_HOST_SUFFIX:-}
     volumes:
       - caddy-data:/data
       - caddy-config:/config
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./tls.caddy:/etc/caddy/tls.caddy:ro
     healthcheck:
       <<: *health

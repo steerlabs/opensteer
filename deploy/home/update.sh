@@ -62,11 +62,12 @@ settled() {
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
-  local feed named old_version new_version bundle_version change identity remembered since why first unit pod pinned=false unwritten='The release could not be written. Nothing was changed.'
+  local feed named old_version new_version bundle_version change identity remembered since why first unit pod old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
     [[ $# == 1 ]] || fail 'Managed Homes update only from the Account feed.'
   fi
+  old_suffix=$(configured_app_host_suffix 2>/dev/null || :)
   from=$(current_release) || fail 'This Home has no current release.'
   # One switch at a time: a switch the last start could not finish is finished first.
   [[ ! -e "$home_dir/update.pending" ]] ||
@@ -123,6 +124,9 @@ update_home() (
     same)
       if [[ ! -s "$manifest.recipe" || $(jq -r .sha256 "$manifest.recipe") == "$(cat "$from/recipe.sha256" 2>/dev/null)" ]]; then
         rm -f -- "$home_dir/update.waiting"
+        if [[ $(configured_app_host_suffix 2>/dev/null || :) != "$old_suffix" && $(main_state) == active ]]; then
+          start_pod || fail 'The Home could not restart with its updated app host suffix.'
+        fi
         echo "Already on this release ($old_version)."
         settled "$old_version"
         return 0

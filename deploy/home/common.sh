@@ -254,6 +254,171 @@ valid_hostname() {
   [[ ${labels[-1]} =~ ^[a-z] ]]
 }
 
+# A lowercase DNS name with room for a 26-character base32 app key label plus its dot (<= 253).
+valid_app_host_suffix() {
+  [[ ${#1} -le 226 ]] && valid_hostname "$1"
+}
+
+# The app host suffix in config.env, quoted ('apps.example.com') or bare; empty when unset or empty.
+configured_app_host_suffix() {
+  local line status=0 value=''
+  line=$(grep -m1 '^OPENSTEER_HOME_APP_HOST_SUFFIX=' "$home_dir/config.env") || status=$?
+  ((status <= 1)) || fail "config.env could not be read."
+  if ((status == 1)); then
+    status=0
+    grep -qE '^[[:space:]]*[^#]*OPENSTEER_HOME_APP_HOST_SUFFIX' "$home_dir/config.env" || status=$?
+    ((status == 1)) && return 0
+    ((status == 0)) || fail "config.env could not be read."
+  fi
+  if [[ $line =~ ^OPENSTEER_HOME_APP_HOST_SUFFIX=\'([^\']*)\'$ ||
+    $line =~ ^OPENSTEER_HOME_APP_HOST_SUFFIX=([^[:space:]\"\']*)$ ]]; then
+    value=${BASH_REMATCH[1]}
+    if [[ -z $value ]]; then return 0; fi
+    valid_app_host_suffix "$value" ||
+      fail "config.env has an invalid OPENSTEER_HOME_APP_HOST_SUFFIX: use a lowercase DNS name without scheme, leading dot or port."
+    printf '%s\n' "$value"
+    return
+  fi
+  fail "config.env has an OPENSTEER_HOME_APP_HOST_SUFFIX line this Home cannot read. Write it as OPENSTEER_HOME_APP_HOST_SUFFIX='apps.example.com'."
+}
+
+# render_caddyfile: prints the Caddyfile for this Home. With OPENSTEER_HOME_APP_HOST_SUFFIX unset
+# or empty, it is byte-for-byte identical to deploy/home/Caddyfile. With a suffix set, it adds
+# on-demand TLS backed by the loopback ask endpoint, strict SNI/Host matching, /internal/* 404s,
+# X-Opensteer-App-Origin stripping on both public sites, and opensteer-ticket log redaction.
+render_caddyfile() {
+  local suffix tls_block
+  suffix=$(configured_app_host_suffix) || return
+  if [[ -z $suffix ]]; then
+    cat <<'CADDYFILE'
+{
+	admin off
+	skip_install_trust
+	log {
+		format filter {
+			fields {
+				request>uri regexp "/v1/browser/connect/[^? ]+" /v1/browser/connect/REDACTED
+			}
+		}
+	}
+}
+
+https://{$OPENSTEER_HOME_HOSTNAME} {
+	import /etc/caddy/tls.caddy
+	reverse_proxy 127.0.0.1:4310 {
+		stream_close_delay 5m
+	}
+}
+
+http://127.0.0.1:8080 {
+	@direct_ready {
+		path /ready
+		not header X-Forwarded-For *
+		not header X-Forwarded-Host *
+		not header X-Forwarded-Proto *
+		not header Forwarded *
+	}
+	handle @direct_ready {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -Forwarded
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+CADDYFILE
+    return 0
+  fi
+  if [[ -f "$home_dir/tls.caddy" ]] && grep -qx 'tls internal' "$home_dir/tls.caddy"; then
+    tls_block=$'\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}'
+  else
+    tls_block=$'\ttls {\n\t\ton_demand\n\t}'
+  fi
+  cat <<'CADDYFILE_TOP'
+{
+	admin off
+	skip_install_trust
+	on_demand_tls {
+		ask http://127.0.0.1:4310/internal/app-certificate
+	}
+	servers {
+		strict_sni_host on
+	}
+	log {
+		format filter {
+			fields {
+				request>uri regexp "(/v1/browser/connect/)[^? ]+|([?&]opensteer-ticket=)[^&# ]*" "${1}${2}REDACTED"
+			}
+		}
+	}
+}
+
+https://{$OPENSTEER_HOME_HOSTNAME} {
+	import /etc/caddy/tls.caddy
+	@internal path /internal /internal/*
+	handle @internal {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Opensteer-App-Origin
+			stream_close_delay 5m
+		}
+	}
+}
+
+https://*.{$OPENSTEER_HOME_APP_HOST_SUFFIX} {
+CADDYFILE_TOP
+  printf '%s\n' "$tls_block"
+  cat <<'CADDYFILE_BOTTOM'
+	@internal path /internal /internal/*
+	handle @internal {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Opensteer-App-Origin
+			stream_close_delay 5m
+		}
+	}
+}
+
+http://127.0.0.1:8080 {
+	@direct_ready {
+		path /ready
+		not header X-Forwarded-For *
+		not header X-Forwarded-Host *
+		not header X-Forwarded-Proto *
+		not header Forwarded *
+	}
+	handle @direct_ready {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -Forwarded
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+CADDYFILE_BOTTOM
+}
+
+write_caddyfile() {
+  local tmp
+  tmp=$(mktemp "$home_dir/Caddyfile.XXXXXX") || return
+  if ! { render_caddyfile > "$tmp" && chmod 0444 "$tmp" && publish_file "$tmp" "$home_dir/Caddyfile"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 managed_feed_resolution() {
   timeout 10s python3 -I - "$1" <<'PY'
 import ipaddress
@@ -352,6 +517,7 @@ managed_feed() {
           > "$recipe" 2>/dev/null || rm -f -- "$recipe"
       fi
       follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
+      follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
       rm -f -- "$answer"
       if [[ $asked != "$configured" ]]; then
         set_configured_feed "$asked" || return
@@ -404,6 +570,25 @@ follow_account_portal() {
   grep -qxF "OPENSTEER_HOME_PORTAL_ORIGIN='$portal'" "$home_dir/config.env" && return 0
   set_config_line OPENSTEER_HOME_PORTAL_ORIGIN "$portal" &&
     echo "This Home now links to its Opensteer account's portal: $portal" >&2
+}
+
+# account_app_host_suffix ANSWER: the Home's app host suffix in a boot or release-feed answer,
+# when it is a valid lowercase DNS name with room for a 26-character app key; nothing otherwise.
+account_app_host_suffix() {
+  local suffix
+  suffix=$(jq -r '.appHostSuffix | select(type == "string")' "$1" 2>/dev/null) || return 0
+  if [[ $suffix != *$'\n'* ]] && valid_app_host_suffix "$suffix"; then printf '%s\n' "$suffix"; fi
+}
+
+# follow_account_app_host_suffix ANSWER: config.env names the app host suffix the account's
+# answer gives, so Host and Caddy start with it together. An answer that names none changes nothing.
+follow_account_app_host_suffix() {
+  local suffix
+  suffix=$(account_app_host_suffix "$1")
+  [[ -n $suffix ]] || return 0
+  grep -qxF "OPENSTEER_HOME_APP_HOST_SUFFIX='$suffix'" "$home_dir/config.env" && return 0
+  set_config_line OPENSTEER_HOME_APP_HOST_SUFFIX "$suffix" &&
+    echo "This Home now serves apps under: $suffix" >&2
 }
 
 # release_change <active selection> <candidate selection>: same (this exact release), rebuild (the
@@ -699,6 +884,7 @@ start_pod() {
   local pid namespace host stranded joined=()
   # The next maintenance pass asks for the pool network again.
   rm -f -- "$home_dir/pool-network-asked"
+  write_caddyfile || return
   prepare_runner_apparmor || return
   if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
     pid=$(host_pid) && namespace=$(readlink "/proc/$pid/ns/net") &&
@@ -814,8 +1000,8 @@ compose_down_home() {
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
-  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,setup-link.pending,operation.lock,egress.pending,host.pid,managed,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile}.??????
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,egress.pending,host.pid,managed,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.
@@ -1040,7 +1226,10 @@ prepare_release() {
   # A managed Home follows what its account gives now, which this release's containers read when
   # its gate starts them (a Home whose running code predates that learns it here).
   if [[ -f "$home_dir/managed" ]] && answer=$(mktemp "$home_dir/feed.XXXXXX"); then
-    if ask_account release-feed "$answer"; then follow_account_portal "$answer" || :; fi
+    if ask_account release-feed "$answer"; then
+      follow_account_portal "$answer" || :
+      follow_account_app_host_suffix "$answer" || :
+    fi
     rm -f -- "$answer"
   fi
   plan_inventory "$(uses_local_images)" || fail "The release's images could not be recorded."
