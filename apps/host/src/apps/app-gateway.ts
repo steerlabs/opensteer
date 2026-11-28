@@ -28,6 +28,7 @@ import {
   appOriginLoopbackHeaders,
   appOriginRequestHeaders,
   appOriginResponseHeaders,
+  appRequestPath,
   type AppOriginMode,
 } from "./app-proxy.js";
 import type { AppService } from "./app-service.js";
@@ -69,6 +70,20 @@ export function hasAppAuthority(
 
 /** A name under the app host suffix that is no app's: answered 404, never by the Home. */
 class NoAppAddress extends Error {}
+
+/**
+ * Where an entry goes once its ticket is spent: the path it named, if a browser reads it as an
+ * address of this app (cleaned as every app path is, `appRequestPath`); else the app's root. A
+ * browser reads `/\elsewhere` as `//elsewhere`, another host.
+ */
+function ownPath(path: string, origin: string): string {
+  try {
+    appRequestPath(path);
+    return new URL(path, origin).origin === origin ? path : "/";
+  } catch {
+    return "/";
+  }
+}
 
 interface AppGatewayOptions {
   apps: Pick<AppService, "get" | "response" | "connect" | "onRevoked">;
@@ -194,8 +209,7 @@ export class AppGateway {
           // frame whose browser withholds that cookie fails at once, and its view offers to retry.
           reply.raw.writeHead(303, {
             ...appOriginHeaders(mode),
-            // The app's own path, never another host's (`//elsewhere`).
-            location: path.startsWith("/") && !path.startsWith("//") ? path : "/",
+            location: ownPath(path, mode.origin),
             "cache-control": "private, no-store",
             "referrer-policy": "no-referrer",
             "content-length": "0",
@@ -423,6 +437,10 @@ export class AppGateway {
   async #admit(request: IncomingMessage, mode: AppOriginMode & { appId: string }) {
     const url = new URL(request.url ?? "/", mode.origin);
     const ticket = url.searchParams.get(appOriginTicketParameter);
+    // On a networked Home a ticket is an entry, and an entry is a GET that spends it: any other
+    // request naming one neither spends it nor goes on with the cookie as if it were an entry.
+    const entryOnly = this.#options.appHostSuffix !== undefined && ticket !== null;
+    if (entryOnly && request.method !== "GET") throw new Error("An entry is a GET");
     const entry = ticket ? this.#tickets.get(ticket) : undefined;
     if (ticket) this.#tickets.delete(ticket);
     let identity =
@@ -433,6 +451,7 @@ export class AppGateway {
         ? entry.identity
         : undefined;
     const fromTicket = identity !== undefined;
+    if (entryOnly && !fromTicket) throw new Error("App ticket is not current");
     if (!identity) {
       const cookie = (request.headers.cookie ?? "")
         .split(/; ?/u)

@@ -571,6 +571,55 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
   }
 });
 
+it("enters an app on a suffix Home only by a GET that spends its ticket, and only to the app's own address", async () => {
+  const f = await fixture(cloud);
+  try {
+    const home = new URL(cloud.canonical).host;
+    const ticketOf = () => new URL(f.gateway.entryUrl(appId, session, "light", { host: home })!);
+    const cookie = cookieOf(await f.inject(ticketOf().pathname + ticketOf().search));
+    // Paths a browser reads as another host's, sent raw as a browser or a link would: the 303
+    // sends them to the app's root.
+    const raw = (target: string) =>
+      new Promise<string>((resolve, reject) => {
+        const socket = connect({ host: "127.0.0.1", port: f.hostPort }, () =>
+          socket.write(`GET ${target} HTTP/1.1\r\nHost: ${f.appHost}\r\nConnection: close\r\n\r\n`),
+        );
+        let answer = "";
+        socket.on("data", (chunk) => (answer += String(chunk)));
+        socket.on("end", () => resolve(answer));
+        socket.on("error", reject);
+      });
+    for (const path of ["/\\evil.test/x", "/\\\\evil.test", "//evil.test/", "/%5Cevil.test"]) {
+      const answer = await raw(`${path}${ticketOf().search}`);
+      expect(answer, path).toMatch(/^HTTP\/1\.1 303 /u);
+      const location = /\r\nlocation: ([^\r]*)\r\n/iu.exec(answer)?.[1] ?? "";
+      expect(new URL(location, `https://${f.appHost}`).origin, path).toBe(`https://${f.appHost}`);
+    }
+    // An empty or spent ticket is no entry: no 303 for it, whatever cookie comes with it.
+    for (const query of ["?opensteer-ticket=", "?opensteer-ticket", "?opensteer-ticket=spent"]) {
+      const refused = await f.inject(`/\\evil.test/${query}`, cookie);
+      expect(refused.statusCode, query).toBe(403);
+      expect(refused.headers.location).toBeUndefined();
+    }
+    // A HEAD, or any request but a GET, neither spends a ticket nor enters with it.
+    const kept = ticketOf();
+    for (const method of ["HEAD", "POST"] as const) {
+      const other = await f.app.inject({
+        method,
+        url: kept.pathname + kept.search,
+        headers: { host: f.appHost, cookie, origin: `https://${f.appHost}` },
+      });
+      expect(other.statusCode, method).toBe(403);
+    }
+    const seen = f.seen.length;
+    const entered = await f.inject(kept.pathname + kept.search);
+    expect(entered.statusCode).toBe(303);
+    expect(f.seen.length).toBe(seen);
+  } finally {
+    await f.close();
+  }
+});
+
 it("answers everything under a Home's app host suffix itself: exact names, never the Home's routes, never the Connect header", async () => {
   const f = await fixture(cloud);
   try {
