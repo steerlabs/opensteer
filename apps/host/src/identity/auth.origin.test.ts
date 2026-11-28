@@ -51,10 +51,14 @@ function home(publicOrigin = loopbackHome) {
   });
 }
 
+/** Addressed as a browser addresses the Home at `at`, unless the headers say otherwise. */
+const addressed = (headers: RequestHeaders, at: string) => ({ host: new URL(at).host, ...headers });
 const accepted = async (headers: RequestHeaders, mutation = false, at = loopbackHome) =>
-  expect(home(at).authenticateSession(headers, { mutation })).resolves.toEqual(session);
+  expect(home(at).authenticateSession(addressed(headers, at), { mutation })).resolves.toEqual(
+    session,
+  );
 const refused = async (headers: RequestHeaders, mutation = false, at = loopbackHome) =>
-  expect(home(at).authenticateSession(headers, { mutation })).rejects.toMatchObject({
+  expect(home(at).authenticateSession(addressed(headers, at), { mutation })).rejects.toMatchObject({
     code: "forbidden",
     message: "Request origin is not allowed",
   });
@@ -94,8 +98,45 @@ describe("a cookie's request comes from the Home's own page, in every scope (q1)
     await accepted({ cookie, origin: loopbackHome, "sec-fetch-site": "none" }, true);
     await accepted({ cookie, origin: loopbackHome }, true);
     await accepted({ cookie, origin: loopbackHome });
-    // A browser that sends neither header (an older Safari) is answered as before.
+    // A browser that sends neither header (an older Safari, which a Mac Home on loopback never
+    // gives an app address) is answered as before there.
     await accepted({ cookie });
+  });
+
+  it("refuses over HTTPS a cookie that says neither where it comes from, as an app's page could send it", async () => {
+    // An app is same-site with its Home (and on a Cloud Computer with every other Home) and the
+    // session cookie is `SameSite=Lax`: a request with neither Origin nor Sec-Fetch-Site cannot be
+    // told from one such a page made. Every browser that runs the Home's pages sends Fetch
+    // Metadata over HTTPS, and the desktop app's main process states the Home's Origin.
+    const hosted = "https://home.example.com";
+    await refused({ cookie }, false, hosted);
+    // A Mac Home's Remote access route is HTTPS too, whatever the Home's own address.
+    await refused({ cookie: "__Host-opensteer.session=r", host: new URL(route).host });
+    await refused({ cookie, host: new URL(route).host });
+    await accepted({ cookie, "sec-fetch-site": "same-origin" }, false, hosted);
+    await accepted({ cookie, "sec-fetch-site": "none" }, false, hosted);
+    await accepted({ cookie, origin: hosted }, false, hosted);
+    await accepted({ cookie, origin: hosted }, true, hosted);
+    for (const at of [loopbackHome, hosted])
+      for (const site of ["same-site", "cross-site", "", "same-origin, none"])
+        await refused({ cookie, "sec-fetch-site": site }, false, at);
+  });
+
+  it("refuses every request of an app on the Home's app host suffix, which is same-site with it", async () => {
+    const hosted = "https://cc-1234.home-trial.example.com";
+    const app = "https://abcdefghijklmnopqrstuvwxyz.cc-1234.home-trial.example.com";
+    // A read with no Origin (an image, a frame, a no-cors fetch), a CORS read, a change, a
+    // preflight's actual request: whatever the app sends, it is not the Home's page.
+    await refused({ cookie, "sec-fetch-site": "same-site" }, false, hosted);
+    await refused({ cookie, origin: app, "sec-fetch-site": "same-site" }, false, hosted);
+    await refused({ cookie, origin: app, "sec-fetch-site": "same-site" }, true, hosted);
+    await refused({ cookie, origin: app }, true, hosted);
+    // A cookie an app's page could plant beside the Home's on the parent name changes nothing.
+    await refused(
+      { cookie: `${cookie}; __Host-opensteer.session=planted`, origin: app },
+      false,
+      hosted,
+    );
   });
 
   it("keeps working on an HTTPS Home and on its remote route", async () => {

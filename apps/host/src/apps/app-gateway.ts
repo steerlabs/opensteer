@@ -11,11 +11,13 @@ import {
 } from "@opensteer/core";
 import type { IdentityService } from "@opensteer/identity";
 import {
+  appIdFromAppHost,
   appIdFromHostname,
   appOriginHeader,
   appOriginKey,
   appOriginTicketParameter,
   isAppOriginUrl,
+  isUnderAppHostSuffix,
   prepareAppHtml,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
@@ -47,10 +49,15 @@ type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) 
 /** Said when a Host has no address apart from its own to open an app on. */
 export const appAddressUnavailableReason = "app-address-unavailable";
 
-export function hasAppAuthority(headers: IncomingHttpHeaders): boolean {
+/**
+ * Whether a request is the app gateway's, to serve or refuse, before any of the Home's own routes
+ * see it: on a Home with an app host suffix, that is everything addressed under the suffix.
+ */
+export function hasAppAuthority(headers: IncomingHttpHeaders, appHostSuffix?: string): boolean {
   return (
     headers[appOriginHeader] !== undefined ||
-    /^[a-z2-7]{26}\.localhost(?::\d+)?$/iu.test(headers.host ?? "")
+    /^[a-z2-7]{26}\.localhost(?::\d+)?$/iu.test(headers.host ?? "") ||
+    (appHostSuffix !== undefined && isUnderAppHostSuffix(headers.host ?? "", appHostSuffix))
   );
 }
 
@@ -62,6 +69,11 @@ interface AppGatewayOptions {
   canonicalOrigin: string;
   /** A real origin holds one person's logins and storage, so shared Deployments have none. */
   realOrigins: boolean;
+  /**
+   * A networked Home's app host suffix: its apps are at `https://<appkey>.<suffix>`, decided by
+   * the request's Host alone, never by the Connect edge's header.
+   */
+  appHostSuffix?: string;
 }
 
 export class AppGateway {
@@ -105,12 +117,17 @@ export class AppGateway {
     if (!this.#options.realOrigins) return undefined;
     const canonical = new URL(this.#options.canonicalOrigin);
     const host = typeof headers.host === "string" ? headers.host : "";
+    const suffix = this.#options.appHostSuffix;
     const connect =
       /^connect-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([a-z0-9.-]+)$/u.exec(
         host,
       );
     let origin: string;
-    if (connect)
+    if (suffix !== undefined) {
+      // Only on the Home's own canonical surface, the one address a networked Home has.
+      if (host.toLowerCase() !== canonical.host) return undefined;
+      origin = `https://${appOriginKey(appId)}.${suffix}`;
+    } else if (connect)
       origin = `https://${appOriginKey(appId)}-${connect[1]!.replaceAll("-", "")}.${connect[2]}`;
     else if (
       canonical.protocol === "http:" &&
@@ -144,7 +161,7 @@ export class AppGateway {
 
   installHttp(app: FastifyInstance): void {
     app.addHook("onRequest", async (request, reply) => {
-      if (!hasAppAuthority(request.headers)) return;
+      if (!hasAppAuthority(request.headers, this.#options.appHostSuffix)) return;
       // Fastify still runs post-response hooks after a hijacked response finishes.
       reply.hijack();
       const controller = new AbortController();
@@ -219,7 +236,7 @@ export class AppGateway {
     const inherited = server.listeners("upgrade") as UpgradeListener[];
     server.removeAllListeners("upgrade");
     server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      if (!hasAppAuthority(request.headers)) {
+      if (!hasAppAuthority(request.headers, this.#options.appHostSuffix)) {
         for (const listener of inherited) listener.call(server, request, socket, head);
         return;
       }
@@ -314,6 +331,18 @@ export class AppGateway {
 
   #authority(headers: IncomingHttpHeaders): AppOriginMode & { appId: string } {
     if (!this.#options.realOrigins) throw new Error("This Host has no app addresses");
+    const suffix = this.#options.appHostSuffix;
+    if (suffix !== undefined) {
+      // The Host alone names the app; a Connect edge's header on this Home is a forgery.
+      if (headers[appOriginHeader] !== undefined) throw new Error("Invalid app authority");
+      const appId = appIdFromAppHost(headers.host ?? "", suffix);
+      if (appId === null) throw new Error("Invalid app authority");
+      return {
+        appId,
+        origin: `https://${appOriginKey(appId)}.${suffix}`,
+        parents: [new URL(this.#options.canonicalOrigin).origin, "app://opensteer"],
+      };
+    }
     const forwarded = headers[appOriginHeader];
     const origin =
       forwarded === undefined

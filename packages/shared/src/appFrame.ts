@@ -72,6 +72,43 @@ export function appIdFromHostname(hostname: string): string | null {
   return appOriginKey(appId) === key ? appId : null;
 }
 
+/**
+ * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): a lowercase DNS name of
+ * two or more labels, with no scheme, port or leading or trailing dot, short enough that
+ * `<appkey>.<suffix>` is still a DNS name.
+ */
+export function isAppHostSuffix(value: string): boolean {
+  return (
+    value.length <= 253 - 27 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+  );
+}
+
+/** A host as a request, a certificate question or a URL names it: lower case, one trailing dot dropped. */
+function suffixHost(authority: string): string {
+  const host = authority.toLowerCase();
+  return host.endsWith(".") ? host.slice(0, -1) : host;
+}
+
+/**
+ * Whether a host is addressed under a Home's app host suffix at all, whatever follows: such a
+ * request is the app gateway's to answer or refuse, never one of the Home's own routes, and a
+ * browser the Home owns does not load it as an ordinary page.
+ */
+export function isUnderAppHostSuffix(authority: string, suffix: string): boolean {
+  return suffixHost(authority.replace(/:\d*$/u, "")).endsWith(`.${suffix}`);
+}
+
+/**
+ * The one exact test for a networked Home's app address: `<appkey>.<suffix>` with the canonical
+ * key of one app, no other label, no port and no userinfo. Null for anything else.
+ */
+export function appIdFromAppHost(authority: string, suffix: string): string | null {
+  const host = suffixHost(authority);
+  if (host.length !== 27 + suffix.length || !host.endsWith(`.${suffix}`)) return null;
+  return appIdFromHostname(host);
+}
+
 export function isAppOriginUrl(value: string): boolean {
   try {
     const { hostname, protocol } = new URL(value);

@@ -858,6 +858,151 @@ integration("IdentityService", () => {
     }
   });
 
+  it("keeps an HTTPS Home's sign-in cookies `__Host-`, so an app beside it can neither plant nor shadow one", async () => {
+    let expectedCodeChallenge: string | null = null;
+    const issuer = createServer((request, response) => {
+      void (async () => {
+        const origin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
+        response.setHeader("content-type", "application/json");
+        if (request.url === "/.well-known/openid-configuration") {
+          response.end(
+            JSON.stringify({
+              authorization_endpoint: `${origin}/authorize`,
+              issuer: origin,
+              jwks_uri: `${origin}/jwks`,
+              token_endpoint: `${origin}/token`,
+              userinfo_endpoint: `${origin}/userinfo`,
+            }),
+          );
+          return;
+        }
+        if (request.method === "POST" && request.url === "/token") {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(Buffer.from(chunk));
+          const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+          const challenge = createHash("sha256")
+            .update(body.get("code_verifier") ?? "")
+            .digest("base64url");
+          if (challenge !== expectedCodeChallenge) {
+            response.statusCode = 400;
+            response.end(JSON.stringify({ error: "invalid_grant" }));
+            return;
+          }
+          response.end(
+            JSON.stringify({
+              access_token: "account-access",
+              expires_in: 600,
+              token_type: "Bearer",
+            }),
+          );
+          return;
+        }
+        if (request.url === "/userinfo") {
+          response.end(
+            JSON.stringify({
+              email: "acct_bound_subject@example.test",
+              email_verified: true,
+              name: "Account Person",
+              sub: "acct_bound_subject",
+            }),
+          );
+          return;
+        }
+        response.statusCode = 404;
+        response.end();
+      })().catch((error: unknown) =>
+        response.destroy(error instanceof Error ? error : new Error("Issuer failed")),
+      );
+    });
+    await new Promise<void>((resolve) => issuer.listen(0, "127.0.0.1", resolve));
+    try {
+      const issuerOrigin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
+      const publicOrigin = "https://cc-1234.home-trial.example.test";
+      const setupCode = "managed-home-https-sign-in-setup-code-with-entropy";
+      const identity = identityService({
+        initialOwnerEnrollment: {
+          expiresAt: new Date(Date.now() + 3_600_000),
+          tokenDigest: digestSecret(setupCode),
+        },
+        localPasswordEnabled: false,
+        managedOwner: { providerId: "opensteer-account" },
+        oidcProviders: [{ ...accountProvider(issuerOrigin), allowPrivateNetwork: true }],
+        publicOrigin: new URL(publicOrigin),
+        signupPolicy: "closed",
+      });
+      await identity.initialize();
+      await identity.claimManagedOwner({
+        ...accountLinked("acct_bound_subject", issuerOrigin),
+        claimKey: "k",
+        owner: { displayName: "Pat Owner", email: "pat@example.test", emailVerified: true },
+        receipt: {},
+        setupCode,
+      });
+      const begin = async () => {
+        const begun = await identity.beginOidcSignIn({
+          headers: new Headers({ origin: publicOrigin }),
+          providerId: "opensteer-account",
+          returnPath: "/",
+        });
+        const authorization = new URL(begun.data.redirectUrl);
+        expectedCodeChallenge = authorization.searchParams.get("code_challenge");
+        return { begun, state: authorization.searchParams.get("state") ?? "" };
+      };
+      const callback = (state: string, cookie: string) =>
+        identity.handleOidcCallback(
+          new Request(
+            `${publicOrigin}/v1/auth/oidc/callback?code=fixture-code&state=${encodeURIComponent(state)}`,
+            { headers: { accept: "text/html", cookie, "sec-fetch-mode": "navigate" } },
+          ),
+        );
+      const sessionOf = (response: Response) =>
+        response.headers
+          .getSetCookie()
+          .map((value) => value.split(";", 1)[0]!)
+          .find((value) => value.startsWith("__Host-opensteer.session="));
+
+      // Every cookie the sign-in sets is `__Host-`: Secure, Path=/, and no Domain.
+      const first = await begin();
+      const issued = first.begun.headers.getSetCookie();
+      expect(issued.length).toBeGreaterThan(0);
+      for (const cookie of issued) {
+        expect(cookie).toMatch(/^__Host-opensteer\./u);
+        expect(cookie).toMatch(/;\s*Secure/iu);
+        expect(cookie).toMatch(/;\s*Path=\/(?:;|$)/iu);
+        expect(cookie).not.toMatch(/;\s*Domain=/iu);
+      }
+      // The same state under a name an app could set for the Home's parent name is not read: the
+      // callback finishes no sign-in from it.
+      const planted = cookieHeader(first.begun.headers).replaceAll("__Host-opensteer.", "");
+      const plantedAs = [
+        planted.replace(/(^|; )/gu, "$1better-auth."),
+        planted.replace(/(^|; )/gu, "$1opensteer."),
+      ];
+      for (const cookie of plantedAs) {
+        const refused = await callback(first.state, cookie).catch(() => null);
+        expect(refused === null || sessionOf(refused) === undefined).toBe(true);
+      }
+      // Its own `__Host-` state finishes it, with a `__Host-` session.
+      const second = await begin();
+      const finished = await callback(second.state, cookieHeader(second.begun.headers));
+      const session = sessionOf(finished);
+      expect(session).toBeDefined();
+      await expect(identity.authenticate(new Headers({ cookie: session! }))).resolves.toMatchObject(
+        { user: { email: "pat@example.test" } },
+      );
+      // A cookie an app planted beside it under the unprefixed name is never the session.
+      await expect(
+        identity.authenticate(
+          new Headers({ cookie: `opensteer.session=${session!.split("=")[1]}` }),
+        ),
+      ).resolves.toBeNull();
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        issuer.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
   it("starts a Home sign-in whose state lapsed again once, and ends every other failure on the Home's own page", async () => {
     let expectedCodeChallenge: string | null = null;
     const issuer = createServer((request, response) => {
@@ -1887,6 +2032,35 @@ integration("IdentityService", () => {
       }),
       expect.objectContaining({ clientId: "retired-desktop", disabled: true }),
     ]);
+  });
+
+  it("binds an HTTPS Home's setup admission to a `__Host-` cookie, which no app beside it can plant", async () => {
+    const token = "https-admission-owner-token-with-entropy";
+    const publicOrigin = "https://cc-1234.home-trial.example.test";
+    const identity = identityService({
+      initialOwnerEnrollment: {
+        expiresAt: new Date(Date.now() + 3_600_000),
+        tokenDigest: digestSecret(token),
+      },
+      publicOrigin: new URL(publicOrigin),
+    });
+    await identity.initialize();
+    const admitted = await identity.exchangeInitialOwnerEnrollment(token);
+    const [cookie] = admitted.headers.getSetCookie();
+    expect(cookie).toMatch(
+      /^__Host-opensteer\.admission=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/u,
+    );
+    const value = cookie!.split(";", 1)[0]!.split("=")[1]!;
+    const claim = (planted: string) =>
+      identity.claimInitialOwner(
+        { email: "owner@example.test", password: "owner-password-123" },
+        new Headers({ cookie: planted, origin: publicOrigin }),
+      );
+    // The same admission under the name an app could set for the Home's parent name admits nothing.
+    await expect(claim(`opensteer.admission=${value}`)).rejects.toBeDefined();
+    await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([]);
+    const claimed = await claim(`__Host-opensteer.admission=${value}`);
+    expect(claimed.headers.getSetCookie().join("\n")).toMatch(/^__Host-opensteer\.admission=;/mu);
   });
 
   it("creates a Home's owner only in the claim's own transaction, and never by sign-up", async () => {

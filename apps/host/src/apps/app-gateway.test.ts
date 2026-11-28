@@ -34,7 +34,13 @@ const deadline = <T>(promise: Promise<T>) =>
   withTimeout(promise, 3_000, { timeoutError: () => new Error("Gateway event did not arrive") });
 afterEach(() => vi.useRealTimers());
 
-async function fixture() {
+/** A networked Home whose apps are at `https://<appkey>.<suffix>`. */
+const cloud = {
+  canonical: "https://cc-1234.home-trial.example.test",
+  suffix: "cc-1234.home-trial.example.test",
+} as const;
+
+async function fixture(networked?: { readonly canonical: string; readonly suffix: string }) {
   const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
   const upstream = createServer((req, res) => {
     seen.push({ path: req.url!, headers: req.headers });
@@ -148,7 +154,7 @@ async function fixture() {
       }),
     },
     logController: new LogController({
-      disableRequestLogging: (req) => hasAppAuthority(req.headers),
+      disableRequestLogging: (req) => hasAppAuthority(req.headers, networked?.suffix),
     }),
   });
   const makeGateway = () =>
@@ -156,8 +162,9 @@ async function fixture() {
       apps,
       identity: { isSessionCurrent: async (sessionId) => !ended.has(sessionId) },
       signingKey,
-      canonicalOrigin: "http://127.0.0.1:1234",
+      canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       realOrigins: true,
+      ...(networked ? { appHostSuffix: networked.suffix } : {}),
     });
   const gateway = makeGateway();
   gateway.installHttp(app);
@@ -197,12 +204,14 @@ async function fixture() {
   await app.listen({ port: 0, host: "127.0.0.1" });
   const hostAddress = app.server.address();
   if (!hostAddress || typeof hostAddress === "string") throw new Error("No Host port");
+  const homeHost = networked ? new URL(networked.canonical).host : "127.0.0.1:1234";
+  const appHost = networked ? `${key}.${networked.suffix}` : authority;
   const entry = (value = session, id = appId) =>
-    gateway.entryUrl(id, value, "dark", { host: "127.0.0.1:1234" })!;
+    gateway.entryUrl(id, value, "dark", { host: homeHost })!;
   const inject = (path: string, cookie?: string, extra: IncomingHttpHeaders = {}) =>
     app.inject({
       url: path,
-      headers: { host: authority, ...(cookie ? { cookie } : {}), ...extra },
+      headers: { host: appHost, ...(cookie ? { cookie } : {}), ...extra },
     });
   return {
     app,
@@ -216,6 +225,7 @@ async function fixture() {
     hostRoute,
     completed,
     hostPort: hostAddress.port,
+    appHost,
     makeGateway,
     removeMember: () => {
       member = false;
@@ -489,6 +499,197 @@ it("keeps the loopback and Connect entry URLs and their framing byte for byte", 
     expect(connected.headers["content-security-policy"]).toBe(
       "frame-ancestors app://opensteer https://connect-11111111-2222-4333-8444-555555555555.example.test",
     );
+  } finally {
+    await f.close();
+  }
+});
+
+it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonical surface only", async () => {
+  for (const layout of [
+    cloud,
+    { canonical: "https://cc-1234.example.test", suffix: "cc-1234.apps.example.net" },
+  ]) {
+    const f = await fixture(layout);
+    try {
+      expect(() => f.gateway.requireAppAddress()).not.toThrow();
+      const entry = (host: string, agent = "Version/18 Safari/605") =>
+        f.gateway.entryUrl(appId, session, "light", { host, "user-agent": agent });
+      const home = new URL(layout.canonical).host;
+      // Safari too: the loopback Safari exception is about `*.localhost`, not HTTPS names.
+      for (const host of [home, home.toUpperCase()])
+        expect(entry(host)).toMatch(
+          new RegExp(
+            `^https://${key}\\.${layout.suffix.replaceAll(".", "\\.")}/\\?opensteer-ticket=[A-Za-z0-9_-]{43}$`,
+            "u",
+          ),
+        );
+      for (const host of [
+        "127.0.0.1:1234",
+        "localhost:1234",
+        "connect-11111111-2222-4333-8444-555555555555.example.test",
+        `${key}.${layout.suffix}`,
+        `${home}:8443`,
+        "",
+      ])
+        expect(entry(host)).toBeUndefined();
+      const url = new URL(entry(home)!);
+      const first = await f.inject(url.pathname + url.search);
+      expect(first.statusCode).toBe(200);
+      expect(first.headers["content-security-policy"]).toBe(
+        `frame-ancestors ${layout.canonical} app://opensteer`,
+      );
+      // The app's own cookie is host-only on the app's host: `__Host-`, no Domain.
+      const set = [first.headers["set-cookie"]].flat().join("\n");
+      expect(set).toMatch(
+        /^__Host-opensteer-app=[^;]+; HttpOnly; Secure; SameSite=None; Partitioned; Path=\/; Max-Age=\d+$/mu,
+      );
+      expect(set).not.toMatch(/Domain=/iu);
+      expect(f.seen.at(-1)?.headers.host).toMatch(/^127\.0\.0\.1:\d+$/u);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+it("answers everything under a Home's app host suffix itself: exact names, never the Home's routes, never the Connect header", async () => {
+  const f = await fixture(cloud);
+  try {
+    const url = new URL(f.entry());
+    const cookie = cookieOf(await f.inject(url.pathname + url.search));
+    const served = await f.inject("/v1/rpc/bootstrap.get", cookie);
+    expect(served.statusCode).toBe(200);
+    expect(served.headers["x-host-only"]).toBeUndefined();
+    // Case and one trailing dot name the same app.
+    for (const host of [f.appHost.toUpperCase(), `${f.appHost}.`])
+      expect((await f.inject("/", cookie, { host })).statusCode).toBe(200);
+    const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+    const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];
+    for (const host of [
+      // Extra labels, a non-canonical key, another app, a port, a malformed authority.
+      `x.${f.appHost}`,
+      `${key}.x.${cloud.suffix}`,
+      `${alias}.${cloud.suffix}`,
+      `${appOriginKey(otherApp)}.${cloud.suffix}`,
+      `${f.appHost}:443`,
+      `${f.appHost}:8443`,
+      `evil.test:x.${cloud.suffix}`,
+      `anything.${cloud.suffix}`,
+      // `<appkey>.localhost` is no address of this Home's.
+      `${key}.localhost:1234`,
+    ]) {
+      const refused = await f.inject("/v1/rpc/bootstrap.get", cookie, { host });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.headers["x-host-only"]).toBeUndefined();
+    }
+    // The Connect edge's header names no app here: with the exact host, or with the Home's own.
+    for (const host of [f.appHost, new URL(cloud.canonical).host])
+      for (const forged of [
+        `https://${f.appHost}`,
+        `https://${key}-${"a".repeat(32)}.example.test`,
+      ])
+        expect((await f.inject("/", cookie, { host, [appOriginHeader]: forged })).statusCode).toBe(
+          403,
+        );
+    expect(f.hostRoute).not.toHaveBeenCalled();
+    // The Home's own name is the Home's.
+    const ordinary = await f.app.inject({
+      url: "/missing",
+      headers: { host: new URL(cloud.canonical).host },
+    });
+    expect(ordinary.headers["x-host-only"]).toBe("yes");
+    expect(f.logs.join("")).not.toContain(url.searchParams.get("opensteer-ticket"));
+    expect(f.logs.join("")).not.toContain(f.appHost);
+  } finally {
+    await f.close();
+  }
+});
+
+it("gives an app on a suffix Home only its own cookie: replay, expiry, another app, logout and deletion all end it", async () => {
+  const f = await fixture(cloud);
+  try {
+    const ticket = new URL(f.entry());
+    const entryPath = ticket.pathname + ticket.search;
+    const first = await f.inject(entryPath);
+    const cookie = cookieOf(first);
+    // One use.
+    expect((await f.inject(entryPath)).statusCode).toBe(403);
+    // A ticket is bound to its app's host: not another app's, not a loopback name.
+    const other = new URL(f.entry(session, otherApp));
+    expect((await f.inject(other.pathname + other.search)).statusCode).toBe(403);
+    const loopback = new URL(f.entry());
+    expect(
+      (await f.inject(loopback.pathname + loopback.search, undefined, { host: authority }))
+        .statusCode,
+    ).toBe(403);
+    // An app's cookie opens no other app, and the Home's session opens no app.
+    expect(
+      (await f.inject("/", cookie, { host: `${appOriginKey(otherApp)}.${cloud.suffix}` }))
+        .statusCode,
+    ).toBe(403);
+    expect((await f.inject("/", "__Host-opensteer.session=home")).statusCode).toBe(403);
+    // A sibling's response can set no cookie the Home or another app would read.
+    const sibling = await f.inject("/cookies", cookie);
+    for (const value of [sibling.headers["set-cookie"]].flat().filter(Boolean)) {
+      expect(String(value)).toMatch(/^__Host-/u);
+      expect(String(value)).not.toMatch(/Domain=/iu);
+      expect(String(value)).not.toMatch(/^__Host-opensteer(?:-app|\.session)=/u);
+    }
+    expect(sibling.headers["clear-site-data"]).toBeUndefined();
+    // Expiry.
+    const late = new URL(f.entry());
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_001);
+    expect((await f.inject(late.pathname + late.search)).statusCode).toBe(403);
+    vi.useRealTimers();
+    // Deletion, then logout.
+    f.removeMember();
+    expect((await f.inject("/", cookie)).statusCode).toBe(403);
+    const g = await fixture(cloud);
+    try {
+      const again = new URL(g.entry());
+      const live = cookieOf(await g.inject(again.pathname + again.search));
+      expect((await g.inject("/", live)).statusCode).toBe(200);
+      g.ended.add(session.id);
+      expect((await g.inject("/", live)).statusCode).toBe(403);
+    } finally {
+      await g.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+it("upgrades an app's sockets on a suffix Home from its own origin only, never through the Home's", async () => {
+  const f = await fixture(cloud);
+  try {
+    const url = new URL(f.entry());
+    const cookie = cookieOf(await f.inject(url.pathname + url.search));
+    const origin = `https://${f.appHost}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${f.hostPort}/v1/realtime`, {
+      headers: { host: f.appHost, cookie, origin },
+      handshakeTimeout: 3_000,
+    });
+    const initial = once(ws, "message", { signal: AbortSignal.timeout(3_000) });
+    await once(ws, "open", { signal: AbortSignal.timeout(3_000) });
+    expect(String((await initial)[0])).toBe("server-head");
+    ws.terminate();
+    for (const [host, from] of [
+      [f.appHost, cloud.canonical],
+      [f.appHost, `https://${appOriginKey(otherApp)}.${cloud.suffix}`],
+      [`x.${f.appHost}`, origin],
+    ] as const) {
+      const refused = new WebSocket(`ws://127.0.0.1:${f.hostPort}/v1/realtime`, {
+        headers: { host, cookie, origin: from },
+        handshakeTimeout: 3_000,
+      });
+      refused.on("error", () => undefined);
+      const [, response] = await once(refused, "unexpected-response", {
+        signal: AbortSignal.timeout(3_000),
+      });
+      expect(response.statusCode).toBe(403);
+      refused.terminate();
+    }
+    expect(f.inheritedUpgrades()).toBe(0);
   } finally {
     await f.close();
   }

@@ -20,6 +20,7 @@ import {
   type RunnerId,
   type RuntimeMode,
 } from "@opensteer/core";
+import { appIdFromHostname, isAppHostSuffix } from "@opensteer/shared/appFrame";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import {
@@ -235,6 +236,17 @@ const HostEnvironmentSchema = z.object({
     z.literal("root-maintenance").optional(),
   ),
   OPENSTEER_PORTAL_ORIGIN: optionalUrl,
+  /**
+   * A networked Home's app host suffix: each app it serves is at `https://<appkey>.<suffix>`.
+   * Empty or unset, a networked Home has no app addresses.
+   */
+  OPENSTEER_HOME_APP_HOST_SUFFIX: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z
+      .string()
+      .refine(isAppHostSuffix, "A lowercase DNS name with no scheme, port or leading dot")
+      .optional(),
+  ),
   /** V8's old space for the plugin engine, sized by a Cloud Computer's Home for its container. */
   OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB: optionalPositiveInteger,
   OPENSTEER_CANONICAL_ORIGIN: z.url(),
@@ -361,6 +373,11 @@ export interface HostConfig {
   /** Whether root's maintenance writes the machine status; see `OPENSTEER_MACHINE_STATUS`. */
   readonly machineStatus?: "root-maintenance";
   readonly exposure: HostExposure;
+  /**
+   * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): its apps open at
+   * `https://<appkey>.<suffix>`, served by this Home. Absent, a networked Home has no app address.
+   */
+  readonly appHostSuffix?: string;
   /** Absent means the default for the exposure: see `hostTrustedProxy`. */
   readonly trustedProxy?: TrustedProxy;
   /**
@@ -412,6 +429,18 @@ export function assertHostConfigInvariants(config: HostConfig): void {
   // In every mode: the native apps refuse a Home at plain HTTP anyway.
   if (networkedPersonal && config.canonicalOrigin.protocol !== "https:") {
     throw new Error("A networked Personal Host requires an https canonical origin");
+  }
+  if (config.appHostSuffix !== undefined) {
+    // Apps of a Home on loopback are at `<appkey>.localhost`, beside it.
+    if (!networkedPersonal) throw new Error("Only a networked Home has an app host suffix");
+    const canonical = config.canonicalOrigin.hostname.toLowerCase();
+    // Every name under the suffix is an app's, so the Home's own name is not one of them.
+    if (
+      !isAppHostSuffix(config.appHostSuffix) ||
+      canonical.endsWith(`.${config.appHostSuffix}`) ||
+      appIdFromHostname(canonical) !== null
+    )
+      throw new Error("The app host suffix must not name the Home's own address");
   }
   if (config.personal === undefined) {
     throw new Error("A Personal Host requires hosting environment and agent home settings");
@@ -705,6 +734,9 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
       ? { pluginEngineOldSpaceMb: parsed.OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB }
       : {}),
     exposure,
+    ...(parsed.OPENSTEER_HOME_APP_HOST_SUFFIX
+      ? { appHostSuffix: parsed.OPENSTEER_HOME_APP_HOST_SUFFIX }
+      : {}),
     ...(parsed.OPENSTEER_TRUSTED_PROXY === undefined
       ? {}
       : { trustedProxy: parsed.OPENSTEER_TRUSTED_PROXY }),

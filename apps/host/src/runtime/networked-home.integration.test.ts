@@ -25,6 +25,8 @@ import {
   runEventsCapability,
   runnerIntegrationsProtocolVersion,
 } from "@opensteer/protocol";
+import { request as httpRequest } from "node:http";
+import { appOriginKey } from "@opensteer/shared/appFrame";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { closed, connectPrimary } from "./private-machine-host.test-support.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -42,6 +44,7 @@ function homeConfig(input: {
   readonly port: number;
   readonly environmentId: string;
   readonly mainToken: string;
+  readonly appHostSuffix?: string;
 }): HostConfig {
   return parseHostConfig({
     OPENSTEER_MODE: "development",
@@ -58,6 +61,7 @@ function homeConfig(input: {
     OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: setupCode,
     OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN: input.mainToken,
     OPENSTEER_PERSONAL_ACCOUNT_ISSUER: accountIssuer,
+    ...(input.appHostSuffix ? { OPENSTEER_HOME_APP_HOST_SUFFIX: input.appHostSuffix } : {}),
   });
 }
 
@@ -79,11 +83,12 @@ async function rpc(
   name: string,
   payload: object,
   cookie = "",
+  origin: string = home,
 ): Promise<Awaited<ReturnType<PersonalHostRuntime["app"]["inject"]>>> {
   return host.app.inject({
     method: "POST",
     url: `/v1/rpc/${name}`,
-    headers: { ...throughProxy, ...(cookie ? { cookie } : {}) },
+    headers: { ...throughProxy, origin, ...(cookie ? { cookie } : {}) },
     payload,
   });
 }
@@ -564,6 +569,143 @@ it("boots unclaimed, is claimed once through its setup link, and enrolls its com
       await closed(socket);
     }
     await current?.close();
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("serves its apps under the app host suffix it is told, and keeps them out of its own session", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-networked-home-"));
+  const port = await freePort();
+  // The trial layout: the Home's own name is the suffix.
+  const suffix = new URL(home).hostname;
+  const config = homeConfig({
+    databaseUrl: database.url,
+    directory,
+    port,
+    environmentId: createId("environment"),
+    mainToken,
+    appHostSuffix: suffix,
+  });
+  let close: (() => Promise<void>) | undefined;
+  try {
+    const owned = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await createHostRuntime(config);
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      let closing: Promise<void> | undefined;
+      return { runtime, close: () => (closing ??= runtime.close()) };
+    });
+    close = owned.close;
+    await owned.runtime.listen();
+    const host = owned.runtime;
+    const admitted = await rpc(host, "auth.setup.exchange", { token: setupCode });
+    const claimed = await rpc(
+      host,
+      "auth.setup.claim",
+      { email: "owner@example.test", kind: "password", password },
+      cookies(admitted),
+    );
+    expect(claimed.statusCode).toBe(200);
+    const ownerCookie = cookies(claimed);
+    expect(ownerCookie).toMatch(/(?:^|; )__Host-opensteer\.session=/u);
+    const appId = `app_${randomUUID()}`;
+    const appName = `${appOriginKey(appId)}.${suffix}`;
+    const appOrigin = `https://${appName}`;
+    const { origin: _origin, ...withoutOrigin } = throughProxy;
+
+    // `apps.view` is no longer refused for want of an address: this app does not exist.
+    const view = await rpc(host, "apps.view", { appId, theme: "light" }, ownerCookie);
+    expect(view.json()).not.toMatchObject({ error: { reason: "app-address-unavailable" } });
+    expect(view.statusCode).toBe(404);
+
+    // A request for a name under the suffix is the gateway's, never one of the Home's routes,
+    // even with the owner's session: the Home's discovery, its API and its sign-in answer nothing.
+    for (const name of [appName, `x.${appName}`, `anything.${suffix}`])
+      for (const url of [
+        "/.well-known/opensteer",
+        "/v1/rpc/auth.config?input=%7B%7D",
+        "/v1/auth/session",
+      ]) {
+        const answered = await host.app.inject({
+          method: "GET",
+          url,
+          headers: {
+            ...withoutOrigin,
+            host: name,
+            cookie: ownerCookie,
+            "sec-fetch-site": "same-origin",
+          },
+        });
+        expect(answered.statusCode).toBe(403);
+        expect(answered.headers["content-type"]).toMatch(/^text\/html/u);
+        expect(answered.body).toContain("Open this app from Opensteer.");
+      }
+
+    // The Home's own API refuses an app's page, which is same-site with it and holds its cookie:
+    // a read, a CORS read, a change, a preflight and a socket.
+    const fromApp = (headers: Record<string, string>, url = "/v1/auth/session", method = "GET") =>
+      host.app.inject({
+        method: method as "GET",
+        url,
+        headers: { ...withoutOrigin, ...headers, cookie: ownerCookie },
+      });
+    for (const headers of [
+      { "sec-fetch-site": "same-site" },
+      { origin: appOrigin, "sec-fetch-site": "same-site" },
+      { origin: appOrigin },
+      // A request that says neither where it comes from, as an older browser would send it.
+      {},
+    ]) {
+      expect((await fromApp(headers)).statusCode).toBe(403);
+      expect((await fromApp(headers, "/v1/realtime")).statusCode).toBe(403);
+    }
+    expect(
+      (await rpc(host, "apps.view", { appId, theme: "light" }, ownerCookie, appOrigin)).statusCode,
+    ).toBe(403);
+    const preflight = await fromApp(
+      {
+        origin: appOrigin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+      "/v1/rpc/apps.view",
+      "OPTIONS",
+    );
+    expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();
+    expect(preflight.headers["access-control-allow-credentials"]).toBeUndefined();
+
+    // The proxy's certificate question: over the loopback listener by its own name only.
+    const ask = (headers: Record<string, string>, domain = appName) =>
+      new Promise<number>((resolve, reject) => {
+        const sent = httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            path: `/internal/app-certificate?domain=${encodeURIComponent(domain)}`,
+            headers,
+            setHost: false,
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        sent.once("error", reject);
+        sent.end();
+      });
+    // No app of this Home has that name; neither has the Home's own.
+    expect(await ask({ host: `127.0.0.1:${port}` })).toBe(404);
+    expect(await ask({ host: `127.0.0.1:${port}` }, suffix)).toBe(404);
+    // Through the public site it is never asked.
+    const viaProxy = await host.app.inject({
+      method: "GET",
+      url: `/internal/app-certificate?domain=${appName}`,
+      headers: throughProxy,
+    });
+    expect(viaProxy.statusCode).toBe(404);
+  } finally {
+    await close?.();
     await database.drop();
     await rm(directory, { recursive: true, force: true });
   }

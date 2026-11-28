@@ -71,6 +71,7 @@ import {
 } from "./mcp/connections/index.js";
 import { afterResponse } from "./server/after-response.js";
 import type { AppService } from "./apps/app-service.js";
+import { registerAppCertificateRoute } from "./apps/app-certificate.js";
 import { AppGateway, hasAppAuthority } from "./apps/app-gateway.js";
 import { createAppHandlers, registerAppRoutes } from "./apps/app-routes.js";
 
@@ -437,6 +438,13 @@ export interface HostServerDependencies {
   readonly apps: AppService;
   readonly appOriginSigningKey: Uint8Array;
   readonly appRealOrigins: boolean;
+  /** A networked Home's app host suffix; see `AppGateway`. */
+  readonly appHostSuffix?: string;
+  /**
+   * Whether an app id names a published app or an active plugin page of this Home: what the
+   * Home's proxy asks before it obtains a certificate for that app's address.
+   */
+  readonly appCertificateEligible?: (appId: string) => Promise<boolean>;
   /** This Home's own origins (canonical, current route): the only ones its web app runs at. */
   readonly homeOrigins?: () => readonly string[];
   /** Which forwarding headers to believe; absent keeps the loopback tunnel connector's. */
@@ -569,7 +577,7 @@ export async function createHostServer(
       disableRequestLogging: (request) => {
         const path = (request.url ?? "").split("?", 1)[0] ?? "";
         return (
-          hasAppAuthority(request.headers) ||
+          hasAppAuthority(request.headers, dependencies.appHostSuffix) ||
           path.startsWith("/media/") ||
           path.startsWith(standardCdpConnectPrefix) ||
           path.startsWith("/hooks/v1/") ||
@@ -601,6 +609,7 @@ export async function createHostServer(
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     realOrigins: dependencies.appRealOrigins,
+    ...(dependencies.appHostSuffix ? { appHostSuffix: dependencies.appHostSuffix } : {}),
   });
   appGateway.installHttp(app);
   dependencies.plugins?.gateway(appGateway);
@@ -826,6 +835,10 @@ export async function createHostServer(
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
 
   app.get("/healthz", async () => ({ ok: true }));
+  registerAppCertificateRoute(app, {
+    ...(dependencies.appHostSuffix ? { suffix: dependencies.appHostSuffix } : {}),
+    eligible: dependencies.appCertificateEligible ?? (async () => false),
+  });
   app.get("/ready", async (request, reply) => {
     const remote = request.socket.remoteAddress ?? "";
     const isDirectLoopback =

@@ -91,7 +91,11 @@ describe("HostAuthenticator authorization chain", () => {
     const remote = authenticatorFixture();
     remote.personalRemote.authenticateRemoteSession.mockResolvedValue(testSession());
     await expect(
-      remote.authenticator.authenticateSessionContext({ cookie: "__Host-opensteer.session=x" }),
+      // As a browser sends it over the Remote access route: HTTPS, with Fetch Metadata.
+      remote.authenticator.authenticateSessionContext({
+        cookie: "__Host-opensteer.session=x",
+        "sec-fetch-site": "same-origin",
+      }),
     ).resolves.toMatchObject({
       credentialKind: "personal-remote-cookie",
       surface: "personal-remote",

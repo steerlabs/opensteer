@@ -642,6 +642,39 @@ describe("configuration", () => {
     ).toEqual(new URL("https://portal.example.test"));
   });
 
+  it("gives a networked Home the app host suffix it is told, and none when it is empty", () => {
+    const networked = {
+      ...networkedHostEnvironment,
+      OPENSTEER_HOSTING_ENVIRONMENT_ID: createId("environment"),
+    };
+    for (const suffix of ["opensteer.example.com", "cc-1234.apps.example.net"])
+      expect(
+        parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: suffix }).appHostSuffix,
+      ).toBe(suffix);
+    expect(
+      parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: "" }).appHostSuffix,
+    ).toBe(undefined);
+    expect(parseHostConfig(networked).appHostSuffix).toBe(undefined);
+    for (const suffix of [
+      "https://apps.example.net",
+      ".apps.example.net",
+      "apps.example.net:443",
+      "Apps.example.net",
+      "localhost",
+    ])
+      expect(() =>
+        parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: suffix }),
+      ).toThrow(/OPENSTEER_HOME_APP_HOST_SUFFIX/u);
+    // Every name under the suffix is an app's: the Home's own address cannot be one of them.
+    expect(() =>
+      parseHostConfig({ ...networked, OPENSTEER_HOME_APP_HOST_SUFFIX: "example.com" }),
+    ).toThrow(/Home's own address/u);
+    // A Home on loopback keeps its apps at `<appkey>.localhost`.
+    expect(() =>
+      parseHostConfig({ ...hostEnvironment, OPENSTEER_HOME_APP_HOST_SUFFIX: "apps.example.net" }),
+    ).toThrow(/Only a networked Home/u);
+  });
+
   it("takes the plugin engine's old space a Cloud Computer's Home sized, and none when unset", () => {
     expect(
       parseHostConfig({ ...hostEnvironment, OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB: "711" })

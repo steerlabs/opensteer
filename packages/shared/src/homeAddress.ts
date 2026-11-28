@@ -217,11 +217,12 @@ export function isLoopbackUrl(value: string): boolean {
 
 /**
  * This Home's own sign-in cookies, by name: its session (`opensteer.session`, and
- * `__Host-opensteer.session` on HTTPS), its sign-in admission, and an integration authorization's
- * binding. What lets a browser act as the person at the Home; no other site's cookie is named so.
+ * `__Host-opensteer.session` on HTTPS), its sign-in admission and sign-in state (`__Host-` on
+ * HTTPS), and an integration authorization's binding. What lets a browser act as the person at
+ * the Home; no other site's cookie is named so.
  */
 export const homeSessionCookieNamePattern =
-  /^(?:__Host-|__Secure-)?opensteer(?:\.session|\.admission|_integration_authorization_[0-9a-f_]+)$/u;
+  /^(?:__Host-|__Secure-)?opensteer(?:\.session|\.admission|\.state|\.dont_remember|_integration_authorization_[0-9a-f_]+)$/u;
 
 export function isHomeSessionCookieName(name: string): boolean {
   return homeSessionCookieNamePattern.test(name.trim());
