@@ -13,13 +13,26 @@ export function pageVisible(): boolean {
   );
 }
 
+function syncPageHiddenAttribute(visible: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.pageHidden = visible ? "false" : "true";
+}
+
+/** Keeps `html[data-page-hidden]` in sync so hidden windows pause CSS animations and blur. */
+export function installPageVisibilityAttribute(): () => void {
+  syncPageHiddenAttribute(pageVisible());
+  return observePageVisibility(() => syncPageHiddenAttribute(pageVisible()));
+}
+
 export function observePageVisibility(listener: () => void): () => void {
   listeners.add(listener);
   if (stop === null) {
     let previous = pageVisible();
     let previousInputs = "";
+    syncPageHiddenAttribute(previous);
     const changed = () => {
       const visible = pageVisible();
+      syncPageHiddenAttribute(visible);
       const documentVisibility = document.visibilityState;
       const inputs = `${documentVisibility}:${nativeVisible}:${visible}`;
       if (inputs !== previousInputs) {

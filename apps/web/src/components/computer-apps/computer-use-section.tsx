@@ -2,6 +2,7 @@ import { clientScopeKey } from "@opensteer/client/connections";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { createClientRead } from "@opensteer/client/reads";
 import { Link } from "react-router";
+import { observeVisibleAnimation } from "../../lib/visible-animation.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
@@ -468,7 +469,7 @@ function appKey(connectionId: string): string {
 function ToneDot({ tone }: { readonly tone: ComputerUseTone }) {
   switch (tone) {
     case "live":
-      return <span aria-hidden className="agent-dot" />;
+      return <span ref={observeVisibleAnimation} aria-hidden className="agent-dot" />;
     case "ready":
       return <span aria-hidden className="status-dot status-dot--ok" />;
     case "attention":
@@ -867,7 +868,7 @@ function ComputerUseSessionRow({
   const stopping = stop?.phase === "stopping" || stop?.phase === "stopped";
   return (
     <div className="computer-use__session" role="status">
-      <span aria-hidden className="agent-dot" />
+      <span ref={observeVisibleAnimation} aria-hidden className="agent-dot" />
       <span className="computer-use__session-text">
         <strong>{computerUseSessionTitle(session)}</strong>
         <span aria-hidden> · </span>

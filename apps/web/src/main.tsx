@@ -13,6 +13,7 @@ import "@fontsource-variable/fraunces/wght.css";
 import "@fontsource-variable/fraunces/wght-italic.css";
 import "./styles/index.css";
 import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay.js";
+import { installPageVisibilityAttribute } from "./page-visibility.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -23,6 +24,7 @@ import {
 } from "@opensteer/client/host";
 
 document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
+installPageVisibilityAttribute();
 
 const root = document.getElementById("root");
 

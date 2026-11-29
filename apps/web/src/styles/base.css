@@ -816,9 +816,21 @@ kbd.kbd {
   }
 }
 
+/* When the window or tab is hidden/occluded, pause all CSS animations and drop glass
+   backdrop-filter readbacks so the GPU compositor stays idle. */
+html[data-page-hidden="true"] *,
+html[data-page-hidden="true"] *::before,
+html[data-page-hidden="true"] *::after {
+  animation-play-state: paused !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* An agent is acting on a computer right now. The dot is the agent's ember,
    breathing slowly enough to read as presence rather than as an alert; it
-   marks a live computer-use session wherever one is shown and nothing else. */
+   marks a live computer-use session wherever one is shown and nothing else.
+   Uses compositor-only opacity/transform instead of box-shadow to avoid
+   per-frame main-thread repaints. */
 .agent-dot {
   width: 7px;
   height: 7px;
@@ -827,17 +839,19 @@ kbd.kbd {
   background: var(--ember);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ember) 16%, transparent);
   animation: agent-dot-breathe 2.8s ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, running);
+  will-change: var(--visible-animation-will-change, auto);
 }
 
 @keyframes agent-dot-breathe {
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ember) 20%, transparent);
+    transform: scale(1);
   }
   50% {
-    opacity: 0.72;
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--ember) 0%, transparent);
+    opacity: 0.62;
+    transform: scale(0.88);
   }
 }
 

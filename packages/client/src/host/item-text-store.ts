@@ -6,14 +6,7 @@ import { utf8Tail } from "@opensteer/core";
 type LiveFrame = Omit<Extract<ScopedHostMessage, { type: "host.live" }>, "handle">;
 
 export function liveFrameKey(frame: LiveFrame) {
-  return JSON.stringify([
-    frame.liveBootId,
-    frame.runId,
-    frame.attemptId,
-    frame.bindingGeneration,
-    frame.streamId,
-    frame.itemId,
-  ]);
+  return `${frame.liveBootId}\0${frame.runId}\0${frame.attemptId}\0${frame.bindingGeneration}\0${frame.streamId}\0${frame.itemId}`;
 }
 
 export interface ItemText {
@@ -41,7 +34,14 @@ export class ItemTextStore {
   readonly #retiredBoots = new Set<string>();
   readonly #identities = new Map<
     string,
-    { key: string; binding: number; attempt: string; barrier: bigint }
+    {
+      key: string;
+      runId: string;
+      streamId: string;
+      binding: number;
+      attempt: string;
+      barrier: bigint;
+    }
   >();
   #generation = 0;
   #retiredThrough: bigint = -1n;
@@ -141,7 +141,14 @@ export class ItemTextStore {
     rememberBounded(
       this.#identities,
       frame.itemId,
-      { key, binding: frame.bindingGeneration, attempt: frame.attemptId, barrier },
+      {
+        key,
+        runId: frame.runId,
+        streamId: frame.streamId,
+        binding: frame.bindingGeneration,
+        attempt: frame.attemptId,
+        barrier,
+      },
       256,
     );
     const offset = update.totalLength - text.length;
@@ -164,11 +171,10 @@ export class ItemTextStore {
    * stream's text goes. A kept stream's text stays until the Host's replace for it arrives.
    */
   keep(open: readonly { readonly runId: string; readonly streamId: string }[]) {
-    const kept = new Set(open.map(({ runId, streamId }) => JSON.stringify([runId, streamId])));
+    const kept = new Set(open.map(({ runId, streamId }) => `${runId}\0${streamId}`));
     for (const id of this.#items.keys()) {
       const identity = this.#identities.get(id);
-      const [, runId, , , streamId] = identity ? (JSON.parse(identity.key) as string[]) : [];
-      if (kept.has(JSON.stringify([runId, streamId]))) continue;
+      if (identity && kept.has(`${identity.runId}\0${identity.streamId}`)) continue;
       this.#identities.delete(id);
       this.#delete(id);
     }

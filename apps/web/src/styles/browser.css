@@ -494,15 +494,13 @@
   overflow: hidden;
   border: 1px solid var(--rim-plate);
   border-radius: 0 var(--radius-sm) 0 0;
-  background: var(--sheen) var(--fill-glass);
+  background: var(--fill-plate, var(--surface));
   color: var(--text-soft);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
   box-shadow: var(--edge-plate), var(--lift-float);
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
 }
 
 /* The profile sheets ride the shared Dialog. A page's own dialog (alert,

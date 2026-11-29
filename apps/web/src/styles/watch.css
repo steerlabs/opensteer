@@ -264,10 +264,8 @@ button.computer-watch__picture {
   border: 1px solid var(--rim-plate);
   border-radius: var(--radius-md);
   color: var(--text-soft);
-  background: var(--sheen) var(--fill-glass);
+  background: var(--fill-plate, var(--surface));
   box-shadow: var(--edge-plate), var(--lift-float);
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
 }
 
 .computer-watch__mark .computer-use__app-mark {
