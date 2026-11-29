@@ -11341,6 +11341,9 @@ export class HostedBrowserBroker {
       );
     this.#socket = options.socket;
     this.#readyPromise = this.#waitUntilReady();
+    // A refused attach fails readiness whether or not its starter is awaiting it yet (a Run's
+    // open re-admits the agent first); ready() still hands that failure to whoever asks.
+    this.#readyPromise.catch(() => undefined);
   }
 
   removePersonTab(surfaceId: BrowserSurfaceId, generation?: number): void {
