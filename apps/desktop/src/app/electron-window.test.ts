@@ -205,6 +205,56 @@ it("leaves a frame an app embeds to the network policy", () => {
   ).toBe(false);
 });
 
+it("lets a networked Home's app entry redirect when the Host was learned after the frame started", () => {
+  // The real order on a first open: the frame starts its navigation, THEN the request resolves
+  // the attached Host (configureDesktopSession's onBeforeRequest fills the policy), THEN the
+  // Home's entry answers 303. A decision taken when the navigation started, before the policy
+  // knew the Host, cancelled that redirect and left the view at "Loading app…" for good.
+  const suffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
+  const origin = `https://${"a".repeat(26)}.${suffix}`;
+  const policy = new DesktopAppOriginPolicy();
+  const contents = {
+    focusedFrame: null,
+    setWindowOpenHandler: vi.fn(),
+    on: vi.fn(),
+    send: vi.fn(),
+    isDestroyed: () => false,
+  };
+  configureDesktopWindowNavigation(contents as unknown as WebContents, policy);
+  const handler = (name: string) => contents.on.mock.calls.find(([event]) => event === name)![1];
+  const start = handler("did-start-navigation") as (event: {
+    isMainFrame: boolean;
+    frame: { url: string };
+    url: string;
+  }) => void;
+  const redirect = handler("will-redirect") as (event: {
+    isMainFrame: boolean;
+    frame: { url: string };
+    url: string;
+    preventDefault: () => void;
+  }) => void;
+  const frame = { url: "" };
+  start({ isMainFrame: false, frame, url: `${origin}/?opensteer-ticket=${"t".repeat(43)}` });
+  policy.setAttachedHost({
+    origin: "https://cc-00000000-0000-4000-8000-000000000001.home.example.test",
+    appHostSuffix: suffix,
+  });
+  const entryRedirect = vi.fn();
+  redirect({ isMainFrame: false, frame, url: `${origin}/`, preventDefault: entryRedirect });
+  expect(entryRedirect).not.toHaveBeenCalled();
+  // A frame that started somewhere that is no app of the attached Home still may not redirect.
+  const stranger = { url: "" };
+  start({ isMainFrame: false, frame: stranger, url: "https://elsewhere.example/start" });
+  const strangerRedirect = vi.fn();
+  redirect({
+    isMainFrame: false,
+    frame: stranger,
+    url: `${origin}/`,
+    preventDefault: strangerRedirect,
+  });
+  expect(strangerRedirect).toHaveBeenCalledOnce();
+});
+
 it("keeps real-origin redirects inside the app and opens departures externally", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();

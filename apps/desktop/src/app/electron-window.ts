@@ -131,10 +131,13 @@ export function configureDesktopWindowNavigation(
   policy: DesktopAppOriginPolicy,
 ): void {
   const pendingFrames = new WeakMap<WebFrameMain, string>();
+  // Where each frame's navigation started. Only remembered here: whether that is an app of the
+  // attached Host is decided when a redirect arrives, never now. The policy learns the attached
+  // Host from the navigation's own first request, which comes after this event, so a decision
+  // taken here on a first open would cancel a networked Home's entry redirect.
   webContents.on("did-start-navigation", (event) => {
     if (!event.frame || event.isMainFrame) return;
-    if (policy.isPublishedApp(event.url)) pendingFrames.set(event.frame, event.url);
-    else pendingFrames.delete(event.frame);
+    pendingFrames.set(event.frame, event.url);
   });
   const guardNavigation = (event: Event, url: string) => {
     if (!policy.allowsNavigation(url)) event.preventDefault();
