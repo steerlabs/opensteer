@@ -401,8 +401,9 @@ it("puts your own agents' sharing through the one door, and refuses it where no 
     });
     expect((listed.structuredContent as { commands?: unknown } | undefined)?.commands).toEqual(
       expect.arrayContaining([
-        // Now for your own agents' own lineage; a connection's is asked (the listing says both).
-        expect.objectContaining({ type: "app.access.grant", answer: "now or ask" }),
+        // This caller is one of your own agents in Full access: the listing says what the door
+        // answers it, now. A connection's listing says ask.
+        expect.objectContaining({ type: "app.access.grant", answer: "now" }),
         expect.objectContaining({ type: "app.access.revoke", answer: "now" }),
       ]),
     );

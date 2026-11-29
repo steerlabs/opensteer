@@ -1067,7 +1067,6 @@ export function authorizePlaceSite(
   );
 }
 
-/** What a visitor the one decision admits is served as: the app's owner, at this revision. */
 /**
  * What a visitor the one decision admitted is served: the app's owner's page, at exactly the
  * version that was decided, and nothing read again after it.

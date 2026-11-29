@@ -357,10 +357,10 @@ export class AppGateway {
       const mode = this.#authority(request.headers);
       if (!this.#isolated(request, mode.origin, true)) throw new Error("App upgrade refused");
       const { identity, admitted, cookie, path, entry } = await this.#admit(request, mode);
-      this.#recheck(identity, controller, socket);
       // Only the owner's app has sockets: a plugin page has none, and a visitor opens only pages.
       if (identity.kind !== "app" || admitted.kind !== "owner")
         throw new Error("Only an owner's app uses app tunnels");
+      this.#recheck(identity, controller, socket);
       const { stream, port } = await this.#options.apps.connect(
         identity.appId,
         admitted.userId,

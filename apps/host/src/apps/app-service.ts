@@ -680,7 +680,6 @@ export class AppService {
     await this.#locks.run(id, () => this.#remove(record));
   }
 
-  /** Lets a viewer channel close its connections the moment an app's viewing ends. */
   /** Ending viewing: of the whole app (deletion), or of the visitors of these entries. */
   onRevoked(listener: (appId: AppId, accessIds?: readonly string[]) => void): () => void {
     this.#revocations.add(listener);
