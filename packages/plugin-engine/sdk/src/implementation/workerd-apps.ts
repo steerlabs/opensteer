@@ -19,6 +19,7 @@ import { newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   Cause,
   ConfigProvider,
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -192,14 +193,17 @@ export const workerdApps = (options: {
       if ((yield* fs.exists(directory)) && (yield* fs.readDirectory(directory)).length > 0)
         return yield* new WorkerdMigrationRequired({ directory });
     }
-    // Capture the outer scope and services once so workerd can boot lazily on the first actual
-    // runtime/workflow call (skipping the ~90 MiB workerd + compiler WASM footprint on metadata-
-    // only engine wakes like list, catalog, icons, or OAuth), while still tearing down cleanly
-    // when the owning engine Scope closes.
+    // Capture the outer startup context and construct the host callback handler once
+    // here — before any caller fiber runs — so workerd can boot lazily on the first
+    // actual runtime/workflow call (skipping the ~90 MiB workerd + compiler WASM
+    // footprint on metadata-only engine wakes like list, catalog, icons, or OAuth)
+    // without ever inheriting request-scoped Context.Reference values (such as
+    // CurrentPluginRequest) from whichever caller triggered lazy startup.
     const ownerServices = yield* Effect.context<
       Scope.Scope | FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
     >();
     const ownerScope = yield* Scope.Scope;
+    const handler = yield* workerdHostHandler(options);
     type StartedWorkerd = {
       readonly origin: URL;
       readonly headers: { readonly authorization: string };
@@ -219,7 +223,6 @@ export const workerdApps = (options: {
         // resources immediately instead of leaking finalizers into ownerScope on retry.
         const attemptScope = yield* Scope.fork(ownerScope);
         return yield* Effect.gen(function* () {
-          const handler = yield* workerdHostHandler(options);
           const artifact = yield* workerdHostArtifact;
           // The runtime reads extra V8 flags for the workerd it starts from this variable. `gc` lets each
           // app bridge collect its isolate's garbage after a call; see worker-bridge.ts. Without
@@ -368,11 +371,13 @@ export const workerdApps = (options: {
           started = created;
           return created;
         }).pipe(
-          Effect.provideContext(ownerServices),
           Effect.provideService(Scope.Scope, attemptScope),
           Effect.onError((cause) => Scope.close(attemptScope, Exit.failCause(cause))),
         );
       }).pipe(
+        // Replace the forked fiber's entire Context with ownerServices instead of merging
+        // via provideContext, so caller Context.Reference entries never leak into workerd.
+        Effect.updateContext((_: Context.Context<never>) => ownerServices),
         Effect.catchCause((cause) => {
           const error = Cause.squash(cause);
           if (Cause.hasInterrupts(cause)) return Effect.interrupt;

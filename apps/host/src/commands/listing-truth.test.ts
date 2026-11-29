@@ -177,6 +177,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // Sharing an app by link asks by rule (52 to 53): a link outlives a connection's Disconnect.
     // Starting an app left this list (75 to 74): an app is Home-wide, so a connection is never in
     // its lineage and the rule asks, before any handler is reached.
+    // Installing an AI engine asks by rule (53 to 54): it runs the vendor's installer on the
+    // work location's Runner.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

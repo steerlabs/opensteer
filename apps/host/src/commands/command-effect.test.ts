@@ -25,6 +25,8 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "harness.authentication.logout":
     "Requests logout. The authentication envelope is its own UI state.",
   "harness.authentication.cancel": "Cancels the authentication flow. Its state is the output.",
+  "harness.install":
+    "Starts installing an AI engine on the work location's Runner. Its install status is the async job's lifecycle.",
   "integration.computer.setup.set": "The setup choice was saved. Connection readiness is separate.",
   "plugin.authorization.return": "Reconciles an OAuth return. The OAuth state is the output.",
   "plugin.authorization.cancel": "Ends an OAuth attempt and returns its state.",

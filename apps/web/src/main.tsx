@@ -13,7 +13,7 @@ import "@fontsource-variable/fraunces/wght.css";
 import "@fontsource-variable/fraunces/wght-italic.css";
 import "./styles/index.css";
 import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay.js";
-import { installPageVisibilityAttribute } from "./page-visibility.js";
+import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page-visibility.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -256,6 +256,7 @@ async function renderOpensteer(): Promise<void> {
                       opensteerDesktop: { ...bridge, downloads },
                       opensteerPreviewDownloads: downloads,
                     });
+                    syncPageVisibilityBridge();
                     return client;
                   },
                 );

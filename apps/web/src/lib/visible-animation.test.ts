@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeVisibleAnimation } from "./visible-animation.js";
-import { installPageVisibilityAttribute } from "../page-visibility.js";
+import {
+  installPageVisibilityAttribute,
+  pageVisible,
+  syncPageVisibilityBridge,
+} from "../page-visibility.js";
 
 describe("observeVisibleAnimation and page visibility GPU gating", () => {
   let activeObserver: {
@@ -98,5 +102,43 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     expect(document.documentElement.dataset.pageHidden).toBe("false");
     stop();
+  });
+
+  it("subscribes to a desktop bridge attached after installPageVisibilityAttribute", async () => {
+    const stop = installPageVisibilityAttribute();
+    expect(pageVisible()).toBe(true);
+    expect(document.documentElement.dataset.pageHidden).toBe("false");
+
+    const visibilityListeners: Array<(visible: boolean) => void> = [];
+    const unsubscribe = vi.fn();
+    Object.defineProperty(window, "opensteerDesktop", {
+      configurable: true,
+      value: {
+        getLocalVisibility: vi.fn(async () => true),
+        onLocalVisibilityChanged: vi.fn((listener: (visible: boolean) => void) => {
+          visibilityListeners.push(listener);
+          return unsubscribe;
+        }),
+      },
+    });
+    try {
+      syncPageVisibilityBridge();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(pageVisible()).toBe(true);
+      expect(document.documentElement.dataset.pageHidden).toBe("false");
+
+      for (const notify of visibilityListeners) notify(false);
+      expect(pageVisible()).toBe(false);
+      expect(document.documentElement.dataset.pageHidden).toBe("true");
+
+      for (const notify of visibilityListeners) notify(true);
+      expect(pageVisible()).toBe(true);
+      expect(document.documentElement.dataset.pageHidden).toBe("false");
+    } finally {
+      stop();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      delete (window as { opensteerDesktop?: unknown }).opensteerDesktop;
+    }
   });
 });

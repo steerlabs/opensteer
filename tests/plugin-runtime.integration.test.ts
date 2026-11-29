@@ -171,10 +171,9 @@ test.skipIf(process.platform === "win32")(
       plugins.health({}, caller),
       "Packaged Host needed the compiler at startup",
     );
-    const startedWorkerd = pluginFixtureProcesses(started.pid).find(
-      (child) => basename(child.command) === "workerd",
-    );
-    if (!startedWorkerd) throw new Error("Packaged workerd process was missing at startup");
+    expect(
+      pluginFixtureProcesses(started.pid).find((child) => basename(child.command) === "workerd"),
+    ).toBeUndefined();
     const compilerEntry = join(heldCompiler, "main.js");
     await cp(heldCompiler, compiler, {
       recursive: true,
@@ -206,6 +205,10 @@ test.skipIf(process.platform === "win32")(
       status: "build-error",
       error: { message: expect.stringContaining("The packaged compiler module is unavailable.") },
     });
+    const startedWorkerd = pluginFixtureProcesses(started.pid).find(
+      (child) => basename(child.command) === "workerd",
+    );
+    if (!startedWorkerd) throw new Error("Packaged workerd process was missing after first build");
     await copyFile(compilerEntry, join(compiler, "main.js"));
     const installed = await deadline(install(), "Packaged Host did not install the fixture");
     expect(installed.status, JSON.stringify(installed)).toBe("installed");
