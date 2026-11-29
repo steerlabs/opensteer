@@ -46,6 +46,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "notification.preview.register": "Register this device's notification key",
   "harness.create": "Add an AI engine account",
   "harness.update": "Update an AI engine",
+  "harness.install": "Install an AI engine",
   "harness.delete": "Remove an AI engine account",
   "harness.model.configure": "Change a model's settings",
   "harness.rename": "Rename an AI engine account",

@@ -268,6 +268,7 @@ import { defineRpc, type RpcClient, type RpcDeclaration, type RpcHandlers } from
 import { RunnerModuleNameSchema } from "./runner-identity.js";
 import {
   HarnessAuthenticationStateViewSchema,
+  HarnessInstallStateSchema,
   HarnessInstallationSchema,
   HarnessModelSettingsMapViewSchema,
   HarnessModelSettingsSchema,
@@ -792,6 +793,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     environmentId: EnvironmentIdSchema,
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("harness.update"),
+  }),
+  z.strictObject({
+    driverKind: HarnessIdSchema,
+    environmentId: EnvironmentIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("harness.install"),
   }),
   z.strictObject({
     connectionSlot: z.string().min(1).max(100).optional(),
@@ -1403,6 +1410,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.create") }),
   z.object({ installation: HarnessInstallationSchema, type: z.literal("harness.update") }),
+  z.object({ install: HarnessInstallStateSchema, type: z.literal("harness.install") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.rename") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.model.configure") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.enabled.set") }),

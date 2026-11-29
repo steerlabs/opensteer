@@ -11,6 +11,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import readline from "node:readline";
@@ -544,6 +545,45 @@ function handleClientMethod(message) {
     }
     case "account/login/start":
       requireInitialized(message);
+      if (message.params?.type === "chatgpt") {
+        let serverPort = 1455;
+        const callbackServer = createHttpServer((req, res) => {
+          const url = new URL(req.url ?? "/", `http://127.0.0.1:${serverPort}`);
+          if (url.pathname === "/auth/callback") {
+            res.writeHead(302, { location: `http://127.0.0.1:${serverPort}/success` }).end();
+            return;
+          }
+          if (url.pathname === "/success") {
+            res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+            callbackServer.close();
+            send({
+              method: "account/login/completed",
+              params: {
+                error: null,
+                loginId: "fake-browser-login",
+                success: true,
+              },
+            });
+            return;
+          }
+          res.writeHead(404).end("not found");
+        });
+        callbackServer.unref();
+        callbackServer.listen(0, "127.0.0.1", () => {
+          const address = callbackServer.address();
+          serverPort = typeof address === "object" && address ? address.port : 1455;
+          const redirectUri = encodeURIComponent(`http://localhost:${serverPort}/auth/callback`);
+          send({
+            id: message.id,
+            result: {
+              authUrl: `https://auth.openai.com/oauth/authorize?response_type=code&state=fake-browser-state&redirect_uri=${redirectUri}`,
+              loginId: "fake-browser-login",
+              type: "chatgpt",
+            },
+          });
+        });
+        break;
+      }
       send({
         id: message.id,
         result: {

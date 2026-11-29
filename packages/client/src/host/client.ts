@@ -159,6 +159,7 @@ export type HarnessDriverSummary =
       /** The Thread access modes this engine can enforce; the Host refuses the rest. */
       accessModes: ThreadAccessMode[];
       driverKind: string;
+      install?: import("@opensteer/protocol").HarnessInstallState | undefined;
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
       note?: string | undefined;
       readiness: "configured" | "runtime-check";
@@ -166,6 +167,7 @@ export type HarnessDriverSummary =
     }
   | {
       driverKind: string;
+      install?: import("@opensteer/protocol").HarnessInstallState | undefined;
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
       readiness: "unavailable";
       reason: string;

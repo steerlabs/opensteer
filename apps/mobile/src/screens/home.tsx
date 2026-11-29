@@ -9,6 +9,7 @@ import { Screen } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { HeldNewTaskPane, NewTaskPane } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
+import { useAiSetup } from "./setup-ai.js";
 import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 
 export type HomeScreenProps = StaticScreenProps<{
@@ -44,7 +45,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       ? savedUserId
       : null;
   const setupDue = usePhoneSetup(hostClient, deploymentId);
-  useNotificationsIntro(setupDue ? null : hostClient);
+  const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);
+  useNotificationsIntro(setupDue || aiSetupDue ? null : hostClient);
   const onStarted = useCallback(
     (threadId: string): boolean => {
       if (!navigation.isFocused()) return false;

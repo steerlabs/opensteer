@@ -398,12 +398,14 @@ export class ReconnectingHostConnection {
   #work: { readonly socket: WebSocket; readonly work: RunnerWorkSession } | undefined;
   /** This Runner hung up itself to say hello again, which is not a failure. */
   #reconnectForEngines = false;
+  #engineRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ReconnectingHostConnectionOptions) {
     this.#fence = new RunnerConnectionFenceLedger(
       options.executionClock ? { now: options.executionClock.now } : {},
     );
     this.#agents = options.agents;
+    this.#agents?.runtime.onEnginesChanged(() => this.recheckEngines());
     this.#agentsStoppedSince = options.agentsStoppedSince;
     this.#browserBridge = options.browserBridge;
     this.#bootId = options.bootId;
@@ -584,15 +586,34 @@ export class ReconnectingHostConnection {
    * one is running or a command the Host sent is still queued. This check
    * runs when a caller explicitly refreshes this computer's engines.
    */
+  #clearEngineRecheckTimer(): void {
+    if (this.#engineRecheckTimer === undefined) return;
+    clearTimeout(this.#engineRecheckTimer);
+    this.#engineRecheckTimer = undefined;
+  }
+
   recheckEngines(): void {
+    this.#clearEngineRecheckTimer();
     const advertised = this.#advertisedEngines;
     const runtime = this.#agents?.runtime;
     if (!advertised || !runtime || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
     if (engineSignature(runtime.harnessDriverAvailability()) === advertised.signature) return;
-    if (runtime.activeTriggerOccurrenceIds().length > 0) return;
     const serving = this.#work;
-    if (serving?.socket === advertised.socket && !serving.work.settled()) return;
+    if (
+      runtime.activeTriggerOccurrenceIds().length > 0 ||
+      runtime.hasActiveAuthenticationAttempts() ||
+      (serving?.socket === advertised.socket && !serving.work.settled())
+    ) {
+      // Wait for in-flight trigger programs, active sign-ins, or unsettled Host
+      // commands to finish, then recheck so a post-install discovery is never lost.
+      this.#engineRecheckTimer = setTimeout(() => {
+        this.#engineRecheckTimer = undefined;
+        this.recheckEngines();
+      }, 2_000);
+      this.#engineRecheckTimer.unref?.();
+      return;
+    }
     this.#reconnectForEngines = true;
     this.#logger.info("This computer's AI engines changed; reconnecting to tell the Host");
     advertised.socket.close(1000, "Runner engines changed");
@@ -746,7 +767,10 @@ export class ReconnectingHostConnection {
       socket.off("error", absorbSocketError);
       if (this.#activeSink?.socket === socket) this.#activeSink = undefined;
       if (this.#socket === socket) this.#socket = undefined;
-      if (this.#advertisedEngines?.socket === socket) this.#advertisedEngines = undefined;
+      if (this.#advertisedEngines?.socket === socket) {
+        this.#advertisedEngines = undefined;
+        this.#clearEngineRecheckTimer();
+      }
       if (sink) {
         await this.#onDisconnected?.();
         await this.#agents?.runtime.connectionLost(sink);
@@ -2944,6 +2968,8 @@ function runnerCommandEffectScope(command: RunnerCommand): string | undefined {
       return `watch-environment:${command.environmentId}`;
     case "harness.update":
       return `harness-update:${command.environmentId}:${command.driverKind}`;
+    case "harness.install":
+      return `harness-install:${command.environmentId}:${command.driverKind}`;
   }
 }
 

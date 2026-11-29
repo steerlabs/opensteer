@@ -867,6 +867,30 @@
       }
     },
     {
+      "type": "harness.install",
+      "family": "engines",
+      "governs": "engine ← `driverKind`",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "always asks the person before running the vendor's official installer on the work location's Runner",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2350: runs the official engine installer on the work location's Runner",
+        "ongoing": false
+      }
+    },
+    {
       "type": "harness.delete",
       "family": "engines",
       "governs": "engine account ← `harnessInstanceId`",

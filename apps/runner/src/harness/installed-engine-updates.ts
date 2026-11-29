@@ -1,5 +1,6 @@
 import type { harnessCatalog } from "@opensteer/core";
-import type { InstalledEngineUpdateFacts } from "@opensteer/harness";
+import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "@opensteer/harness";
+import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 
 /** Every catalog engine a person can install themselves, as its own runtime or beside shipped bytes. */
 type InstalledEngineKind = Extract<
@@ -82,3 +83,131 @@ export const installedEngineUpdateFacts: Record<
     },
   },
 };
+
+const installEnvironmentVariables = [
+  "ALL_PROXY",
+  "APPDATA",
+  "HOME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "LANG",
+  "LOCALAPPDATA",
+  "NO_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "PATH",
+  "PATHEXT",
+  "SSL_CERT_DIR",
+  "SSL_CERT_FILE",
+  "SYSTEMROOT",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "USER",
+  "USERPROFILE",
+  "XDG_BIN_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "all_proxy",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+] as const;
+
+const officialNativeInstallers: Partial<
+  Record<
+    InstalledEngineKind,
+    {
+      readonly posix?: {
+        readonly manualCommand: string;
+        readonly shell: "/bin/bash" | "/bin/sh";
+        readonly url: string;
+      };
+      readonly win32?: { readonly command: string };
+    }
+  >
+> = {
+  claude: {
+    posix: {
+      manualCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+      shell: "/bin/bash",
+      url: "https://claude.ai/install.sh",
+    },
+    win32: { command: "irm https://claude.ai/install.ps1 | iex" },
+  },
+  codex: {
+    posix: {
+      manualCommand: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+      shell: "/bin/sh",
+      url: "https://chatgpt.com/codex/install.sh",
+    },
+    win32: { command: "irm https://chatgpt.com/codex/install.ps1 | iex" },
+  },
+  cursor: {
+    posix: {
+      manualCommand: "curl -fsSL https://cursor.com/install | bash",
+      shell: "/bin/bash",
+      url: "https://cursor.com/install",
+    },
+  },
+};
+
+function posixInstallerScript(url: string, shell: "/bin/bash" | "/bin/sh"): string {
+  // Download before executing rather than piping `curl | sh`, which exits 0 on
+  // curl failure in POSIX shells without pipefail.
+  return `tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl -fsSL '${url}' -o "$tmp" && ${shell} "$tmp"`;
+}
+
+/**
+ * Resolves how this Runner can install a missing CLI in place using the
+ * vendor's official installer, or reports `manual` where no official
+ * non-interactive installer is declared for this platform.
+ */
+export function resolveInstalledEngineInstall(
+  kind: InstalledEngineKind,
+  options?: {
+    readonly environment?: NodeJS.ProcessEnv;
+    readonly platform?: NodeJS.Platform;
+  },
+): ResolvedEngineInstall {
+  const platform = options?.platform ?? process.platform;
+  const environment = selectEnvironment(
+    options?.environment ?? process.env,
+    installEnvironmentVariables,
+    platform,
+  );
+  const spec = officialNativeInstallers[kind];
+  const extraEnvironment = kind === "codex" ? { CODEX_NON_INTERACTIVE: "1" } : {};
+  if (platform === "win32" && spec?.win32) {
+    return {
+      descriptor: { manualCommand: spec.win32.command, status: "available" },
+      plan: {
+        args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", spec.win32.command],
+        environment: { ...environment, ...extraEnvironment },
+        executable: "powershell.exe",
+        manualCommand: spec.win32.command,
+        serializationKey: `install:${kind}`,
+      },
+    };
+  }
+  if ((platform === "darwin" || platform === "linux") && spec?.posix) {
+    return {
+      descriptor: { manualCommand: spec.posix.manualCommand, status: "available" },
+      plan: {
+        args: ["-lc", posixInstallerScript(spec.posix.url, spec.posix.shell)],
+        environment: { ...environment, ...extraEnvironment },
+        executable: spec.posix.shell,
+        manualCommand: spec.posix.manualCommand,
+        serializationKey: `install:${kind}`,
+      },
+    };
+  }
+  return {
+    descriptor: {
+      detail: `Install ${installedEngineUpdateFacts[kind].executableName} from its website.`,
+      status: "manual",
+    },
+  };
+}

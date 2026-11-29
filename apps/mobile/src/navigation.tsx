@@ -39,6 +39,7 @@ import { deploymentsTitle } from "./screens/deployments-title.js";
 import { NeedsYouScreen } from "./screens/needs-you.js";
 import { HomeScreen } from "./screens/home.js";
 import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
+import { SetupAiScreen, type SetupAiParams } from "./screens/setup-ai.js";
 import { OpenAppScreen } from "./screens/open-app.js";
 import { ScheduleScreen, type ScheduleDestination } from "./screens/schedule.js";
 import { SchedulesScreen } from "./screens/schedules.js";
@@ -543,6 +544,16 @@ const RootStack = createNativeStackNavigator({
         title: `Set up this ${thisPhoneNoun}`,
       },
     },
+    SetupAi: {
+      screen: SetupAiScreen,
+      options: ({ navigation }) => ({
+        ...headerActions({
+          left: { icon: "xmark", label: "Close", onPress: () => navigation.goBack() },
+        }),
+        presentation: screenPresentations.SetupAi,
+        title: "Your AI",
+      }),
+    },
     // Asked once, over Home, the first time this phone reaches a computer. It
     // sizes to its content and is dismissed like any sheet.
     NotificationsIntro: {
@@ -644,6 +655,7 @@ type OpensteerRootParamList = {
   readonly DeploymentSwitcher: { readonly opening?: string } | undefined;
   readonly Home: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
+  readonly SetupAi: SetupAiParams;
   readonly NewThread: {
     readonly deploymentId: string;
     /** The first-message Send that opened this picker, if any. */

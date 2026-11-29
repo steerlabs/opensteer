@@ -102,6 +102,8 @@ import type {
   DesktopLocalExecutionStatus,
   DesktopLocalExecutionInput,
   DesktopDeviceSessionBinding,
+  DesktopLoopbackAuthCallbackInput,
+  DesktopLoopbackAuthCallbackResult,
   DesktopOpenExternalUrlInput,
   DesktopOpenExternalUrlResult,
   DesktopOpenInChromeResult,
@@ -158,6 +160,8 @@ import {
   DesktopHostWebSocketEventSchema,
   DesktopLocalExecutionInputSchema,
   DesktopLocalExecutionStatusSchema,
+  DesktopLoopbackAuthCallbackInputSchema,
+  DesktopLoopbackAuthCallbackResultSchema,
   DesktopOpenExternalUrlInputSchema,
   DesktopOpenExternalUrlResultSchema,
   DesktopOpenInChromeResultSchema,
@@ -937,6 +941,18 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         desktopBridgeChannels.openExternalUrl,
         DesktopOpenExternalUrlInputSchema.parse(input),
       ),
+    ),
+  receiveLoopbackAuthCallback: async (input: DesktopLoopbackAuthCallbackInput) =>
+    DesktopLoopbackAuthCallbackResultSchema.parse(
+      await invoke<DesktopLoopbackAuthCallbackResult>(
+        desktopBridgeChannels.receiveLoopbackAuthCallback,
+        DesktopLoopbackAuthCallbackInputSchema.parse(input),
+      ),
+    ),
+  cancelLoopbackAuthCallback: async (input: DesktopLoopbackAuthCallbackInput) =>
+    invoke<void>(
+      desktopBridgeChannels.cancelLoopbackAuthCallback,
+      DesktopLoopbackAuthCallbackInputSchema.parse(input),
     ),
   openInChrome: async (input: DesktopOpenExternalUrlInput) =>
     DesktopOpenInChromeResultSchema.parse(

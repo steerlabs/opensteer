@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
 import { backgroundLightModels, voiceCallSeed } from "@opensteer/core";
-import { resolveLightModel } from "@opensteer/harness";
+import {
+  forwardLoopbackOAuthCallback,
+  parseLoopbackOAuthAuthorizationUrl,
+  resolveLightModel,
+  validateLoopbackOAuthCallbackUrl,
+} from "@opensteer/harness";
 import { startRealtime } from "./voice.js";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import {
@@ -504,7 +509,10 @@ export class CodexHarnessDriver implements HarnessDriver {
       return authenticateCodexCompatibleEndpoint(config, context);
     }
     if (selection.methodId === "codex-subscription") {
-      return authenticateCodexHarness(config, context, this.#dependencies.launch);
+      return authenticateCodexHarness(config, context, this.#dependencies.launch, "chatgptDeviceCode");
+    }
+    if (selection.methodId === "codex-subscription-browser") {
+      return authenticateCodexHarness(config, context, this.#dependencies.launch, "chatgpt");
     }
     if (selection.methodId === "codex-api-key") {
       return authenticateCodexApiKey(config, context, this.#dependencies);
@@ -584,8 +592,16 @@ const codexSubscriptionSetupMethod = {
   connectionSlot: "primary",
   detail: "Use a ChatGPT subscription through Codex's official device sign-in.",
   kind: "device-code",
-  label: "ChatGPT subscription",
+  label: "ChatGPT device code",
   methodId: "codex-subscription",
+} as const;
+
+const codexBrowserSubscriptionSetupMethod = {
+  connectionSlot: "primary",
+  detail: "Sign in with a ChatGPT subscription in your browser.",
+  kind: "browser-code",
+  label: "ChatGPT in browser",
+  methodId: "codex-subscription-browser",
 } as const;
 
 const codexApiKeySetupMethod = {
@@ -639,6 +655,7 @@ async function authenticateCodexCompatibleEndpoint(
 function codexSetupMethods(providerState: HarnessProviderState) {
   return [
     codexSubscriptionSetupMethod,
+    codexBrowserSubscriptionSetupMethod,
     {
       ...codexApiKeySetupMethod,
       detail:
@@ -740,6 +757,7 @@ async function authenticateCodexHarness(
   config: CodexHarnessConfig,
   context: HarnessAuthenticationContext,
   launch: CodexLaunch,
+  mode: "chatgpt" | "chatgptDeviceCode" = "chatgptDeviceCode",
 ): Promise<HarnessAuthenticationStart> {
   if (context.signal.aborted) {
     throw context.signal.reason ?? new Error("Codex authentication was canceled");
@@ -828,13 +846,60 @@ async function authenticateCodexHarness(
       return { status: "ready" };
     }
     const started = requireObject(
-      await client.request("account/login/start", { type: "chatgptDeviceCode" }),
+      await client.request("account/login/start", { type: mode }),
       "account/login/start result",
     );
-    if (started.type !== "chatgptDeviceCode") {
+    if (started.type !== mode) {
       throw protocolError("Codex returned an unexpected authentication method");
     }
     loginId = requireString(started.loginId, "account/login/start result.loginId");
+    const cancel = async () => {
+      if (settled) return;
+      await client?.request("account/login/cancel", { loginId }).catch(() => undefined);
+      await finish({ detail: "Codex sign-in was canceled", status: "failed" });
+    };
+    // An unfinished sign-in flow must not hold the app-server open forever.
+    authenticationTimer = setTimeout(
+      () => void finish({ detail: "Codex sign-in timed out", status: "failed" }),
+      codexAuthenticationTimeoutMs,
+    );
+    authenticationTimer.unref?.();
+    if (mode === "chatgpt") {
+      const authUrl = requireString(started.authUrl, "account/login/start result.authUrl");
+      const pendingLoopback = parseLoopbackOAuthAuthorizationUrl(authUrl);
+      if (!pendingLoopback) {
+        throw protocolError("Codex returned an invalid browser sign-in URL");
+      }
+      let submitted = false;
+      return {
+        cancel,
+        challenge: {
+          authorizationUrl: pendingLoopback.authorizationUrl,
+          inputPrompt: "Paste the complete redirect address from your browser if prompted",
+          kind: "browser-code" as const,
+        },
+        result,
+        status: "pending",
+        submit: async (value: string) => {
+          if (settled || submitted) {
+            throw new OpensteerError({
+              code: "conflict",
+              message: "Codex sign-in is no longer pending",
+            });
+          }
+          const callback = validateLoopbackOAuthCallbackUrl(pendingLoopback, value, {
+            providerLabel: "ChatGPT",
+          });
+          submitted = true;
+          try {
+            await forwardLoopbackOAuthCallback(callback, lifetime.signal);
+          } catch (error) {
+            submitted = false;
+            throw error;
+          }
+        },
+      };
+    }
     const challenge = {
       kind: "device-code" as const,
       userCode: requireString(started.userCode, "account/login/start result.userCode"),
@@ -843,18 +908,8 @@ async function authenticateCodexHarness(
         "account/login/start result.verificationUrl",
       ),
     };
-    // An unfinished device flow must not hold the app-server open forever.
-    authenticationTimer = setTimeout(
-      () => void finish({ detail: "Codex sign-in timed out", status: "failed" }),
-      codexAuthenticationTimeoutMs,
-    );
-    authenticationTimer.unref?.();
     return {
-      cancel: async () => {
-        if (settled) return;
-        await client?.request("account/login/cancel", { loginId }).catch(() => undefined);
-        await finish({ detail: "Codex sign-in was canceled", status: "failed" });
-      },
+      cancel,
       challenge,
       result,
       status: "pending",

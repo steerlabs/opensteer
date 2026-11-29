@@ -80,6 +80,10 @@ export function AiSettingsController(): ReactNode {
         if (selection.deploymentId)
           navigation.navigate("NewThread", { deploymentId: selection.deploymentId });
       }}
+      onSetUpAi={() => {
+        if (selection.deploymentId)
+          navigation.navigate("SetupAi", { deploymentId: selection.deploymentId });
+      }}
       backgroundModels={backgroundModels}
       page={page}
       engineUpdates={engineUpdates}

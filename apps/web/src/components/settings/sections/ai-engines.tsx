@@ -449,6 +449,22 @@ export function AiEngineSettings({
     setAdding({ continued: false, engine });
   };
 
+  const installEngine = (engine: EngineGroup) => {
+    if (!environment || pending || !engine.install) return;
+    run(`install:${engine.driverKind}`, async () => {
+      const result = await client.dispatch({
+        driverKind: engine.driverKind,
+        environmentId: environment.id,
+        idempotencyKey: mutationIdempotencyKey(
+          `harness-install:${environment.id}:${engine.driverKind}`,
+        ),
+        type: "harness.install",
+      });
+      if (result.type !== "harness.install") throw new Error("AI engine install command mismatch.");
+      await client.refresh();
+    });
+  };
+
   const updateEngine = (engine: EngineGroup) => {
     if (!environment || pending || !engine.installation) return;
     run(`update:${engine.driverKind}`, async () => {
@@ -887,6 +903,27 @@ export function AiEngineSettings({
                     {pending === `update:${engine.driverKind}` ? "Updating…" : "Update"}
                   </button>
                 ) : null}
+                {engine.install &&
+                (engine.install.status === "installing" ||
+                  pending === `install:${engine.driverKind}`) ? (
+                  <span className="settings-engine__update-state" role="status">
+                    Installing…
+                  </span>
+                ) : null}
+                {environment.connected &&
+                environment.harnessAuthenticationAllowed &&
+                engine.install &&
+                (engine.install.status === "available" || engine.install.status === "failed") &&
+                pending !== `install:${engine.driverKind}` ? (
+                  <button
+                    className="btn btn--small settings-engine__add"
+                    disabled={pending !== null}
+                    onClick={() => installEngine(engine)}
+                    type="button"
+                  >
+                    {engine.install.status === "failed" ? "Retry install" : "Install"}
+                  </button>
+                ) : null}
                 {engine.addable ? (
                   <button
                     className="btn btn--small settings-engine__add"
@@ -898,6 +935,11 @@ export function AiEngineSettings({
                   </button>
                 ) : null}
               </header>
+              {engine.install?.status === "failed" && engine.install.detail ? (
+                <p className="settings-engine__update-detail" role="status">
+                  {engine.install.detail}
+                </p>
+              ) : null}
               {engine.installation && installationDetailLine(engine.installation) ? (
                 <p className="settings-engine__update-detail" role="status">
                   {installationDetailLine(engine.installation)}

@@ -11,6 +11,7 @@ import {
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
+import type { HarnessSetupMethod, HostApiCommandInput } from "@opensteer/protocol";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo } from "react-native";
 import { AccountSignInAside, AccountSignInSheet } from "./account-sign-in-sheet.js";
@@ -60,11 +61,13 @@ export function useAccountSignIn(
     title: string,
     whereLabel: string,
     otherSources: (() => void) | null = null,
+    selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined,
   ): void => {
     const flow = startAccountSignIn({
       client,
       errorMessage: (cause) =>
         failureWords(cause, { label: "sign in" }, "That did not finish. Try again.") ?? "",
+      ...(selectMethod ? { selectMethod } : {}),
       target,
     });
     flowRef.current = flow;
@@ -126,9 +129,25 @@ export function useAccountSignIn(
         : null,
     );
   };
+  const createAccount = (input: {
+    readonly request: Extract<HostApiCommandInput, { readonly type: "harness.create" }>;
+    readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
+    readonly title: string;
+    readonly whereLabel: string;
+  }): void => {
+    begin(
+      (nextKey.current += 1),
+      { kind: "create", request: input.request },
+      input.title,
+      input.whereLabel,
+      null,
+      input.selectMethod,
+    );
+  };
   const signIn = (input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
+    readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     readonly title: string;
     readonly whereLabel: string;
   }): void => {
@@ -141,6 +160,8 @@ export function useAccountSignIn(
       },
       input.title,
       input.whereLabel,
+      null,
+      input.selectMethod,
     );
   };
   const close = (): void => {
@@ -200,7 +221,7 @@ export function useAccountSignIn(
         whereLabel={open.whereLabel}
       />
     );
-  return { addAccount, sheet, signIn };
+  return { addAccount, createAccount, sheet, signIn };
 }
 
 /** What the sheet is called when an existing account is signed in from where it is used. */

@@ -55,6 +55,7 @@ import {
   type RunnerModuleName,
   type RunnerModuleReadiness,
   type RunnerModuleReadinessReport,
+  type RunnerOperationalReport,
   type HarnessAuthenticationState,
   type ModelServer,
   type HarnessInstanceCatalog,
@@ -324,6 +325,10 @@ export interface RunnerRegistryHooks {
   onHarnessInstallation?(
     identity: RunnerIdentity,
     installation: RunnerHarnessInstallation,
+  ): Promise<void>;
+  onHarnessInstall?(
+    identity: RunnerIdentity,
+    install: Extract<RunnerOperationalReport, { type: "runner.harness-install" }>,
   ): Promise<void>;
   onSessionBound?(identity: RunnerIdentity, binding: RunnerSessionBound): Promise<void>;
   onTriggerResult?(
@@ -3241,6 +3246,34 @@ export class RunnerRegistry {
         if (this.#hooks.onHarnessInstallation) {
           void this.#runHook(() =>
             this.#hooks.onHarnessInstallation?.(connection.identity, message),
+          ).catch(() => undefined);
+        }
+        break;
+      }
+      case "runner.harness-install": {
+        const agents = connection.identity.modules.agents;
+        if (agents) {
+          connection.identity = {
+            ...connection.identity,
+            modules: {
+              ...connection.identity.modules,
+              agents: {
+                ...agents,
+                harnessDrivers: agents.harnessDrivers.map((driver) =>
+                  driver.driverKind === message.driverKind
+                    ? {
+                        ...driver,
+                        install: message.install,
+                      }
+                    : driver,
+                ),
+              },
+            },
+          };
+        }
+        if (this.#hooks.onHarnessInstall) {
+          void this.#runHook(() =>
+            this.#hooks.onHarnessInstall?.(connection.identity, message),
           ).catch(() => undefined);
         }
         break;

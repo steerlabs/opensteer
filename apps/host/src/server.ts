@@ -2347,6 +2347,61 @@ export async function createHostServer(
           type: command.type,
         };
       }
+      case "harness.install": {
+        const environment = await admitHarnessManagement(session, command.environmentId);
+        const runner = dependencies.runners.identityForEnvironment(environment.id);
+        if (!runner) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this work location before installing an AI engine",
+            retryable: true,
+          });
+        }
+        const advertised = runner.modules.agents?.harnessDrivers.find(
+          (driver) => driver.driverKind === command.driverKind,
+        );
+        const install = advertised?.install;
+        if (!install) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This Runner does not offer in-place installation for this AI engine",
+          });
+        }
+        if (install.status === "manual") {
+          throw new OpensteerError({
+            code: "conflict",
+            message: install.detail ?? "Install this AI engine from its website.",
+          });
+        }
+        const commandId = harnessUpdateCommandId(
+          userId,
+          environment.id,
+          command.driverKind,
+          `install:${command.idempotencyKey}`,
+        );
+        await dependencies.runners.dispatch(
+          {
+            commandId: CommandIdSchema.parse(commandId),
+            correlationId: CorrelationIdSchema.parse(commandId),
+            driverKind: command.driverKind,
+            environmentId: environment.id,
+            type: "harness.install",
+          },
+          AbortSignal.timeout(30_000),
+        );
+        const current = dependencies.runners
+          .identityForEnvironment(environment.id)
+          ?.modules.agents?.harnessDrivers.find(
+            (driver) => driver.driverKind === command.driverKind,
+          )?.install;
+        return {
+          install:
+            current?.status === "installing"
+              ? current
+              : { ...install, status: "installing" as const },
+          type: command.type,
+        };
+      }
       case "harness.delete": {
         const environment = await admitHarnessManagement(session, command.environmentId);
         const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);

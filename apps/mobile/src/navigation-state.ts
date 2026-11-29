@@ -22,6 +22,7 @@ const modalWorkRoutes: ReadonlySet<string> = new Set([
   "AddServer",
   "DeploymentSwitcher",
   "NotificationsIntro",
+  "SetupAi",
   "Settings",
 ]);
 

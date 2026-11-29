@@ -54,6 +54,7 @@ vi.mock("./new-task.js", () => ({
   NewTaskPane: () => "composer",
 }));
 vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: () => undefined }));
+vi.mock("./setup-ai.js", () => ({ useAiSetup: () => false }));
 vi.mock("../phone-setup/use-phone-setup.js", () => ({ usePhoneSetup: () => false }));
 
 const { HomeScreen } = await import("./home.js");

@@ -73,6 +73,7 @@ export interface SignInsSettingsActions {
 
 export interface SettingsFormActionHandlers {
   readonly onChooseModel?: (() => void) | undefined;
+  readonly onSetUpAi?: (() => void) | undefined;
   readonly onDeploymentAction: () => void;
   readonly onEngineUpdate?: ((environmentId: string, driverKind: string) => void) | undefined;
   readonly onNotificationAction: () => void;

@@ -399,6 +399,101 @@ it("offers to get a plan's app when it is not installed, and looks again on retu
   expect(bridge.recheckLocalEngines).toHaveBeenCalled();
 });
 
+it("installs a missing CLI in place without leaving the app and handles install failure", async () => {
+  const { access, bridge } = desktopBridge();
+  onThisMac(bridge, access);
+  shell.placements = [codex()];
+  shell.snapshot.environments = [
+    mainEnvironment([
+      driver("codex", "openai"),
+      {
+        driverKind: "claude",
+        install: {
+          manualCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+          status: "available",
+        },
+        readiness: "unavailable",
+        reason: "not installed",
+      },
+    ]),
+  ];
+  shell.hostClient.dispatch.mockResolvedValue({
+    install: { status: "installing" },
+    type: "harness.install",
+  });
+  (shell.hostClient as { refresh?: ReturnType<typeof vi.fn> }).refresh = vi.fn(
+    async () => undefined,
+  );
+  await mount();
+  await act(async () => button("Install").click());
+  expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      driverKind: "claude",
+      environmentId: "env_main",
+      type: "harness.install",
+    }),
+  );
+  expect(bridge.openExternalUrl).not.toHaveBeenCalled();
+
+  // Runner reporting failed install offers both Try again and Docs fallback.
+  shell.snapshot.environments = [
+    mainEnvironment([
+      driver("codex", "openai"),
+      {
+        detail: "Installer exited with code 1.",
+        driverKind: "claude",
+        install: {
+          detail: "Installer exited with code 1.",
+          status: "failed",
+        },
+        readiness: "unavailable",
+        reason: "not installed",
+      },
+    ]),
+  ];
+  await render();
+  expect(container.textContent).toContain("Installer exited with code 1.");
+  expect(button("Try again")).toBeTruthy();
+  await act(async () => button("Docs").click());
+  expect(bridge.openExternalUrl).toHaveBeenCalledWith({
+    url: "https://code.claude.com/docs/en/setup",
+  });
+});
+
+it("prefers 1-click browser OAuth on local Mac / Desktop and device code on plain web", async () => {
+  const dualMethodCodex = codex({
+    available: false,
+    availability: "authentication-required",
+    setupMethods: [
+      { kind: "browser-code", label: "ChatGPT in browser", methodId: "codex-subscription-browser" },
+      { kind: "device-code", label: "ChatGPT device code", methodId: "codex-subscription" },
+      { kind: "secret-input", label: "OpenAI API key", methodId: "codex-api-key" },
+    ] as never,
+  });
+  shell.placements = [placement({}), dualMethodCodex];
+  shell.snapshot.environments = [
+    mainEnvironment([driver("claude", "anthropic"), driver("codex", "openai")]),
+  ];
+
+  // Plain web -> device code
+  await mount();
+  await act(async () => button("Sign in").click());
+  expect(shell.openHarnessAuthentication).toHaveBeenLastCalledWith(
+    expect.objectContaining({ harnessInstanceId: "hin_codex" }),
+    { methodId: "codex-subscription" },
+  );
+
+  // Local Mac / Desktop -> 1-click browser OAuth
+  const { access, bridge } = desktopBridge();
+  onThisMac(bridge, access);
+  await render();
+  await act(async () => button("Sign in").click());
+  expect(shell.openHarnessAuthentication).toHaveBeenLastCalledWith(
+    expect.objectContaining({ harnessInstanceId: "hin_codex" }),
+    { methodId: "codex-subscription-browser" },
+  );
+});
+
 it("waits for this computer to report its AI instead of calling it empty", async () => {
   shell.placements = [];
   shell.snapshot.environments = [mainEnvironment([])];

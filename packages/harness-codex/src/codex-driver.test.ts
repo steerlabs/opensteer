@@ -1067,6 +1067,42 @@ describe("Codex app-server harness", () => {
     );
   });
 
+  it("authenticates Codex in browser via native chatgpt login and forwards loopback callback URLs", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-browser-auth-"));
+    temporaryDirectories.push(directory);
+    const driver = new CodexHarnessDriver({
+      launch: fakeLaunch("device-auth-pending"),
+    });
+    const started = await driver.authenticate(
+      {
+        config: {},
+        environment: stringEnvironment(process.env),
+        providerState: testProviderState(directory, "isolated"),
+        signal: new AbortController().signal,
+        sourceId: "openai",
+        workingDirectory: directory,
+      },
+      { connectionSlot: "primary", methodId: "codex-subscription-browser" },
+    );
+
+    expect(started.status).toBe("pending");
+    if (started.status !== "pending" || started.challenge.kind !== "browser-code") {
+      throw new Error("Expected browser-code challenge");
+    }
+    const authUrl = new URL(started.challenge.authorizationUrl);
+    const redirectUri = authUrl.searchParams.get("redirect_uri");
+    const state = authUrl.searchParams.get("state");
+    expect(redirectUri).toMatch(/^http:\/\/localhost:\d+\/auth\/callback$/u);
+    expect(state).toBe("fake-browser-state");
+
+    await expect(
+      started.submit?.(`${redirectUri}?code=abc&state=wrong-state`),
+    ).rejects.toThrow(/does not belong/u);
+
+    await started.submit?.(`${redirectUri}?code=valid-code&state=${state}`);
+    await expect(started.result).resolves.toEqual({ status: "ready" });
+  });
+
   it("keeps an isolated profile's credentials out of the machine-wide store", async () => {
     const fixture = await setup("happy", { providerStateKind: "isolated" });
     const session = await fixture.adapter.startSession(fixture.context);

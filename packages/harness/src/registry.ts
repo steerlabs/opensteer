@@ -11,6 +11,7 @@ import {
   compareRevisionVersions,
   compareVersions,
   EngineInstallationResolver,
+  type ResolvedEngineInstall,
   type ResolvedEngineInstallation,
 } from "./engine-installation.js";
 import { meetsMinimumVersion } from "./installed-engine.js";
@@ -356,6 +357,15 @@ export class HarnessRegistry {
     if (!notice) return resolved;
     const detail = [notice, resolved.descriptor.detail].filter(Boolean).join(" ");
     return { ...resolved, descriptor: { ...resolved.descriptor, detail } };
+  }
+
+  /** Resolves how to install an uninstalled engine in place, or undefined when already present. */
+  driverInstall(kind: HarnessId): ResolvedEngineInstall | undefined {
+    const registered = this.#drivers.get(kind);
+    const installed = registered?.installed;
+    if (!registered || !installed?.install) return undefined;
+    if (registered.choice?.executable || installed.locate()) return undefined;
+    return installed.install();
   }
 
   /** Retires every cached object that could still point at the replaced bytes. */

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
@@ -1785,8 +1786,11 @@ describe("RunnerRuntime", () => {
       for (const entry of harnessCatalog) {
         const advertised = drivers.find(({ driverKind }) => driverKind === entry.kind);
         if (entry.runtime.shape === "installed") {
-          expect(advertised).toEqual({
+          expect(advertised).toMatchObject({
             driverKind: entry.kind,
+            install: expect.objectContaining({
+              status: expect.stringMatching(/^(available|manual)$/u),
+            }),
             readiness: "unavailable",
             reason: expect.stringContaining(entry.runtime.installUrl),
           });
@@ -1798,6 +1802,7 @@ describe("RunnerRuntime", () => {
           }
         } else {
           expect(advertised).toMatchObject({ readiness: "runtime-check" });
+          expect(advertised).not.toHaveProperty("install");
         }
       }
       expect(registry.driverSources(HarnessIdSchema.parse("codex"))).toEqual(
@@ -2861,6 +2866,230 @@ describe("RunnerRuntime", () => {
           installation: { latestVersion: "3.0.0", update: "available" },
         },
       ]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("installs a missing engine in place, publishes status transitions, and notifies engine listeners", async () => {
+    const driverKind = HarnessIdSchema.parse("install-in-place-test");
+    const driver = catalogDriver(driverKind);
+    const root = await mkdtemp(join(tmpdir(), "opensteer-install-success-"));
+    const markerPath = join(root, "installed-cli");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver,
+      { status: "runtime-check" },
+      {
+        create: () => driver,
+        install: () => ({
+          descriptor: { manualCommand: "install-test", status: "available" },
+          plan: {
+            args: [
+              "-e",
+              `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ok")`,
+            ],
+            environment: {},
+            executable: process.execPath,
+            manualCommand: "install-test",
+            serializationKey: "test:install-success",
+          },
+        }),
+        locate: () => (existsSync(markerPath) ? markerPath : undefined),
+        missing: "CLI not installed",
+        scope: "all",
+      },
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const onEnginesChanged = vi.fn();
+    runtime.onEnginesChanged(onEnginesChanged);
+    const commandId = createId("command");
+    try {
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId,
+            correlationId: CorrelationIdSchema.parse(commandId),
+            driverKind,
+            environmentId,
+            type: "harness.install",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() =>
+        messages.some(
+          (message) =>
+            message.type === "runner.harness-install" && message.install.status === "succeeded",
+        ),
+      );
+      expect(registry.canRunDriver(driverKind)).toBe(true);
+      expect(
+        messages.flatMap((message) =>
+          message.type === "runner.harness-install" ? [message.install.status] : [],
+        ),
+      ).toEqual(["installing", "succeeded"]);
+      expect(onEnginesChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("reports failure when the installer exits 0 without placing a locatable CLI", async () => {
+    const driverKind = HarnessIdSchema.parse("install-missing-after-exit-test");
+    const driver = catalogDriver(driverKind);
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver,
+      { status: "runtime-check" },
+      {
+        create: () => driver,
+        install: () => ({
+          descriptor: { manualCommand: "install-noop", status: "available" },
+          plan: {
+            args: ["-e", "process.exit(0)"],
+            environment: {},
+            executable: process.execPath,
+            manualCommand: "install-noop",
+            serializationKey: "test:install-missing-after-exit",
+          },
+        }),
+        locate: () => undefined,
+        missing: "CLI not installed",
+        scope: "all",
+      },
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const onEnginesChanged = vi.fn();
+    runtime.onEnginesChanged(onEnginesChanged);
+    const commandId = createId("command");
+    try {
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId,
+            correlationId: CorrelationIdSchema.parse(commandId),
+            driverKind,
+            environmentId,
+            type: "harness.install",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() =>
+        messages.some(
+          (message) =>
+            message.type === "runner.harness-install" && message.install.status === "failed",
+        ),
+      );
+      const failedReport = messages.find(
+        (message) =>
+          message.type === "runner.harness-install" && message.install.status === "failed",
+      );
+      expect(failedReport?.type === "runner.harness-install" && failedReport.install.detail).toContain(
+        "could not find the CLI on PATH",
+      );
+      expect(onEnginesChanged).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("reports failed engine installation without leaking raw output and rejects manual-only engines", async () => {
+    const failingKind = HarnessIdSchema.parse("install-fail-test");
+    const manualKind = HarnessIdSchema.parse("install-manual-test");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      catalogDriver(failingKind),
+      { status: "unavailable", reason: "Not installed" },
+      {
+        create: () => catalogDriver(failingKind),
+        install: () => ({
+          descriptor: { manualCommand: "install-fail", status: "available" },
+          plan: {
+            args: ["-e", "console.error('RAW_SECRET_STDERR'); process.exit(1)"],
+            environment: {},
+            executable: process.execPath,
+            manualCommand: "install-fail",
+            serializationKey: "test:install-fail",
+          },
+        }),
+        locate: () => undefined,
+        missing: "Not installed",
+        scope: "all",
+      },
+    );
+    registry.registerDriver(
+      catalogDriver(manualKind),
+      { status: "unavailable", reason: "Not installed" },
+      {
+        create: () => catalogDriver(manualKind),
+        install: () => ({
+          descriptor: { detail: "Install manually.", status: "manual" },
+        }),
+        locate: () => undefined,
+        missing: "Not installed",
+        scope: "all",
+      },
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const onEnginesChanged = vi.fn();
+    runtime.onEnginesChanged(onEnginesChanged);
+    try {
+      const manualCmd = createId("command");
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId: manualCmd,
+            correlationId: CorrelationIdSchema.parse(manualCmd),
+            driverKind: manualKind,
+            environmentId,
+            type: "harness.install",
+          }),
+          sink,
+        ),
+      ).resolves.toMatchObject({
+        error: { code: "conflict", message: "Install manually." },
+        status: "rejected",
+      });
+
+      const failCmd = createId("command");
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId: failCmd,
+            correlationId: CorrelationIdSchema.parse(failCmd),
+            driverKind: failingKind,
+            environmentId,
+            type: "harness.install",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() =>
+        messages.some(
+          (message) =>
+            message.type === "runner.harness-install" && message.install.status === "failed",
+        ),
+      );
+      const failedReport = messages.find(
+        (message) =>
+          message.type === "runner.harness-install" && message.install.status === "failed",
+      );
+      expect(failedReport?.type === "runner.harness-install" && failedReport.install.detail).not.toContain(
+        "RAW_SECRET_STDERR",
+      );
+      expect(onEnginesChanged).not.toHaveBeenCalled();
     } finally {
       await runtime.close();
     }

@@ -84,6 +84,7 @@ function fakeFlow(initial: AccountSignInState, tabId: TabId | null = null) {
     keepDuplicate: vi.fn(),
     removeDuplicate: vi.fn(async () => undefined),
     retry: vi.fn(),
+    startLoopbackRelay: vi.fn(async () => false),
     submit: vi.fn(async () => undefined),
     subscribe: (listener) => {
       listeners.add(listener);
@@ -102,7 +103,9 @@ const signingIn = (error: string | null = null): AccountSignInState => ({
   error,
   harnessInstanceId: "account",
   homeBrowser: null,
+  isLocalLoopback: false,
   kind: "signing-in",
+  loopbackRelay: null,
   methodId: "device",
   methods: [
     { connectionSlot: "primary", kind: "device-code", label: "Sign in", methodId: "device" },
@@ -236,7 +239,9 @@ describe("a sign-in that returns to the Home's computer", () => {
     error: null,
     harnessInstanceId: "account",
     homeBrowser: { error, opening: false, tabId: shown, url: authorizationUrl },
+    isLocalLoopback: false,
     kind: "signing-in",
+    loopbackRelay: null,
     methodId: "google",
     methods: [{ kind: "browser-code", label: "Google", methodId: "google" }],
     session: {

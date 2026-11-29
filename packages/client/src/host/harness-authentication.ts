@@ -338,6 +338,29 @@ export interface HomeBrowserSignIn {
   readonly url: string;
 }
 
+/**
+ * Local client capability (Desktop app) that catches a remote engine's
+ * loopback OAuth redirect in the person's own browser and hands the callback
+ * URL back so the flow can submit it directly to the remote Runner.
+ */
+export interface LoopbackAuthRelay {
+  receive(authorizationUrl: string): Promise<
+    | { readonly callbackUrl: string; readonly ok: true }
+    | {
+        readonly code: "busy" | "cancelled" | "failed";
+        readonly message: string;
+        readonly ok: false;
+      }
+  >;
+  cancel(authorizationUrl: string): Promise<void> | void;
+}
+
+export interface LoopbackRelaySignIn {
+  readonly error: string | null;
+  readonly status: "ready" | "active" | "submitting" | "failed";
+  readonly url: string;
+}
+
 export type AccountSignInState =
   | { readonly kind: "preparing" }
   | {
@@ -347,6 +370,14 @@ export type AccountSignInState =
       readonly methodId: string;
       readonly session: HarnessAuthenticationSession | null;
       readonly error: string | null;
+      /** True when the sign-in returns to a loopback listener on THIS computer. */
+      readonly isLocalLoopback: boolean;
+      /**
+       * Present when the sign-in returns to a remote computer's loopback and
+       * this client (Desktop) can catch that redirect locally in the person's
+       * own browser.
+       */
+      readonly loopbackRelay: LoopbackRelaySignIn | null;
       /** Null while the page, if any, opens on this device. */
       readonly homeBrowser: HomeBrowserSignIn | null;
     }
@@ -370,6 +401,11 @@ export interface AccountSignInFlow {
   chooseMethod(methodId: string): void;
   /** Opens the pending page in the engine computer's browser; answers its tab, or null. */
   openHomeBrowser(): Promise<TabId | null>;
+  /**
+   * Captures a remote loopback OAuth redirect in this computer's browser and
+   * submits it automatically to the Runner. Resolves true once submitted.
+   */
+  startLoopbackRelay(): Promise<boolean>;
   submit(value: string): Promise<void>;
   retry(): void;
   keepDuplicate(): void;
@@ -383,6 +419,7 @@ export function startAccountSignIn({
   errorMessage,
   selectMethod,
   localRunnerId = null,
+  loopbackRelay,
   now = Date.now,
   sleep,
 }: {
@@ -396,9 +433,10 @@ export function startAccountSignIn({
   /**
    * The Runner on the computer in front of the reader, when this client can
    * prove one. A page that returns to any other computer opens in that
-   * computer's browser.
+   * computer's browser (or via `loopbackRelay` when Desktop can catch it).
    */
   readonly localRunnerId?: string | null;
+  readonly loopbackRelay?: LoopbackAuthRelay | null;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
 }): AccountSignInFlow {
@@ -419,8 +457,16 @@ export function startAccountSignIn({
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
   let finishGeneration = 0;
   let finishingCatalog: object | undefined;
+  let activeRelayUrl: string | null = null;
 
+  const stopRelay = () => {
+    if (activeRelayUrl === null || !loopbackRelay) return;
+    const url = activeRelayUrl;
+    activeRelayUrl = null;
+    void Promise.resolve(loopbackRelay.cancel(url)).catch(() => undefined);
+  };
   const stopWatching = () => {
+    stopRelay();
     unsubscribe?.();
     unsubscribe = null;
     if (finishTimer !== null) clearTimeout(finishTimer);
@@ -440,6 +486,36 @@ export function startAccountSignIn({
       .getSnapshot()
       .environments.find((item) => item.id === environmentId)
       ?.harnessCatalogs.find((item) => item.harnessInstanceId === harnessInstanceId);
+  const isLocalEnvironment = (): boolean => {
+    const runnerId = client
+      .getSnapshot()
+      .environments.find((item) => item.id === environmentId)?.runnerId;
+    return runnerId !== undefined && runnerId !== null && runnerId === localRunnerId;
+  };
+  const isLocalLoopbackFor = (session: HarnessAuthenticationSession): boolean =>
+    session.view.kind === "pending" &&
+    session.view.returnsToComputer === true &&
+    session.view.verificationUrl !== undefined &&
+    isLocalEnvironment();
+  const loopbackRelayFor = (
+    session: HarnessAuthenticationSession,
+    previous: LoopbackRelaySignIn | null,
+  ): LoopbackRelaySignIn | null => {
+    const view = session.view;
+    if (
+      !loopbackRelay ||
+      view.kind !== "pending" ||
+      !view.returnsToComputer ||
+      view.verificationUrl === undefined ||
+      isLocalEnvironment()
+    ) {
+      if (activeRelayUrl !== null) stopRelay();
+      return null;
+    }
+    if (previous?.url === view.verificationUrl) return previous;
+    if (activeRelayUrl !== null && activeRelayUrl !== view.verificationUrl) stopRelay();
+    return { error: null, status: "ready", url: view.verificationUrl };
+  };
   /** Where a pending page has to open, carried across polls of the same page. */
   const homeBrowserFor = (
     session: HarnessAuthenticationSession,
@@ -448,10 +524,7 @@ export function startAccountSignIn({
     const view = session.view;
     if (view.kind !== "pending" || !view.returnsToComputer || view.verificationUrl === undefined)
       return null;
-    const runnerId = client
-      .getSnapshot()
-      .environments.find((item) => item.id === environmentId)?.runnerId;
-    if (runnerId !== undefined && runnerId !== null && runnerId === localRunnerId) return null;
+    if (isLocalEnvironment()) return null;
     return previous?.url === view.verificationUrl
       ? previous
       : { error: null, opening: false, tabId: null, url: view.verificationUrl };
@@ -537,6 +610,7 @@ export function startAccountSignIn({
   const begin = (methods: readonly HarnessSetupMethod[], methodId: string) => {
     const method = methods.find((item) => item.methodId === methodId);
     if (!method || harnessInstanceId === null || cancelling) return;
+    stopRelay();
     const token = ++generation;
     publish({
       kind: "signing-in",
@@ -545,6 +619,8 @@ export function startAccountSignIn({
       methodId,
       session: null,
       error: null,
+      isLocalLoopback: false,
+      loopbackRelay: null,
       homeBrowser: null,
     });
     if (cancelling || token !== generation) return;
@@ -569,6 +645,8 @@ export function startAccountSignIn({
           ...state,
           session,
           error: session.view.kind === "failed" ? session.view.detail : null,
+          isLocalLoopback: isLocalLoopbackFor(session),
+          loopbackRelay: loopbackRelayFor(session, state.loopbackRelay),
           homeBrowser: homeBrowserFor(session, state.homeBrowser),
         });
         if (session.view.kind === "ready") finish();
@@ -602,12 +680,16 @@ export function startAccountSignIn({
     } else if (!environment?.harnessAuthenticationAllowed || current.setupMethods.length === 0) {
       fail(new Error(current.detail ?? "This account does not offer sign-in on this computer."));
     } else {
+      const preferBrowser = isLocalEnvironment() || Boolean(loopbackRelay);
+      const defaultMethod = () =>
+        current.setupMethods.find((item) => item.kind === "local-import") ??
+        (preferBrowser
+          ? current.setupMethods.find((item) => item.kind === "browser-code")
+          : current.setupMethods.find((item) => item.kind === "device-code")) ??
+        current.setupMethods[0]!;
       const methodId = selectMethod
         ? selectMethod(current.setupMethods)
-        : (
-            current.setupMethods.find((item) => item.kind === "local-import") ??
-            current.setupMethods[0]!
-          ).methodId;
+        : defaultMethod().methodId;
       if (methodId === undefined) {
         fail(new Error(current.detail ?? "This account does not offer that sign-in here."));
       } else {
@@ -643,6 +725,7 @@ export function startAccountSignIn({
     const methods = state.methods;
     const attempt = run;
     run = null;
+    stopRelay();
     attempt?.stop();
     const token = ++generation;
     switchPromise = switchPromise
@@ -766,6 +849,69 @@ export function startAccountSignIn({
             homeBrowser: { error: errorMessage(cause), opening: false, tabId: null, url },
           });
         return null;
+      }
+    },
+    startLoopbackRelay: async () => {
+      if (
+        cancelling ||
+        !loopbackRelay ||
+        state.kind !== "signing-in" ||
+        state.loopbackRelay === null ||
+        state.loopbackRelay.status === "active" ||
+        state.loopbackRelay.status === "submitting"
+      )
+        return false;
+      const token = generation;
+      const url = state.loopbackRelay.url;
+      const current = () =>
+        !cancelling &&
+        token === generation &&
+        state.kind === "signing-in" &&
+        state.loopbackRelay?.url === url
+          ? state
+          : null;
+      activeRelayUrl = url;
+      publish({ ...state, loopbackRelay: { error: null, status: "active", url } });
+      try {
+        const result = await loopbackRelay.receive(url);
+        if (activeRelayUrl === url) activeRelayUrl = null;
+        const live = current();
+        if (live === null) return false;
+        if (!result.ok) {
+          publish({
+            ...live,
+            loopbackRelay:
+              result.code === "cancelled"
+                ? { error: null, status: "ready", url }
+                : { error: result.message, status: "failed", url },
+          });
+          return false;
+        }
+        publish({ ...live, loopbackRelay: { error: null, status: "submitting", url } });
+        try {
+          await run?.submit(result.callbackUrl);
+          return true;
+        } catch (cause) {
+          const afterSubmit = current();
+          if (afterSubmit !== null) {
+            publish({
+              ...afterSubmit,
+              error: errorMessage(cause),
+              loopbackRelay: { error: errorMessage(cause), status: "failed", url },
+            });
+          }
+          return false;
+        }
+      } catch (cause) {
+        if (activeRelayUrl === url) activeRelayUrl = null;
+        const live = current();
+        if (live !== null) {
+          publish({
+            ...live,
+            loopbackRelay: { error: errorMessage(cause), status: "failed", url },
+          });
+        }
+        return false;
       }
     },
     submit: async (value) => {

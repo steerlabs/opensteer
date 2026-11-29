@@ -28,7 +28,7 @@ import type {
   RunInitialContext,
 } from "@opensteer/protocol";
 import type { z } from "zod";
-import type { InstalledEngineUpdateFacts } from "./engine-installation.js";
+import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "./engine-installation.js";
 
 export interface HarnessCapabilities {
   readonly voiceCalls?: true;
@@ -905,6 +905,8 @@ export interface HarnessInstalledEngine {
   /** Which profiles use this executable: shipped alternatives are ambient-only. */
   readonly scope?: "ambient" | "all";
   readonly update?: InstalledEngineUpdateFacts;
+  /** How this Runner can install the missing CLI in place, when supported. */
+  readonly install?: () => ResolvedEngineInstall | undefined;
   /**
    * Every copy of the person's CLI here, in PATH order, and how to read one's
    * version. With both and `update`, the newest copy at or above the minimum

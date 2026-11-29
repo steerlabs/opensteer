@@ -16,6 +16,7 @@ export const screenPresentations = {
   QuietlyMoved: "formSheet",
   ConnectionDetails: "formSheet",
   NotificationsIntro: "formSheet",
+  SetupAi: "modal",
   Settings: "modal",
   Chrome: "modal",
   BrowserProfiles: "modal",

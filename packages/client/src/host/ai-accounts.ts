@@ -1,6 +1,7 @@
 import { harnessCatalogEntry, harnessDisplayRank, harnessDriverLabel } from "@opensteer/core";
 import type {
   HarnessInstallation,
+  HarnessInstallState,
   HarnessObservedConnection,
   HarnessSourceDescriptor,
   HarnessSourceField,
@@ -137,6 +138,7 @@ export interface EngineGroup {
   readonly addable: boolean;
   readonly driverKind: string;
   readonly engineName: string;
+  readonly install: HarnessInstallState | null;
   readonly installation: HarnessInstallation | null;
   readonly profiles: readonly HarnessSummary[];
   /** The sources a new, private account here may be added for. */
@@ -194,6 +196,7 @@ export function engineGroups(
         addable: canAddAccounts && sources.length > 0,
         driverKind,
         engineName: harnessDriverLabel(driverKind),
+        install: advertised?.install ?? null,
         installation: advertised?.installation ?? null,
         sources,
         // The default first, as the picker lists it; the rest keep the Host's

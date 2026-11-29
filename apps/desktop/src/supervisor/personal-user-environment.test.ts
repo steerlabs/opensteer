@@ -159,6 +159,28 @@ describe("Personal user environment", () => {
     expect(JSON.stringify(await environment.resolve())).not.toContain("SECRET");
   });
 
+  it("appends ~/.local/bin on macOS/Linux when it exists and is missing from the login shell PATH", async () => {
+    const probe = vi.fn(async () =>
+      Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/opt/homebrew/bin:/usr/bin\0"),
+    );
+    const environment = new NativePersonalUserEnvironment({
+      environment: { PATH: "/minimal" },
+      isDirectory: (dir) => dir === "/Users/person/.local/bin",
+      platform: "darwin",
+      probe,
+      userInfo: () => ({
+        gid: 20,
+        homedir: "/Users/person",
+        shell: "/bin/zsh",
+        uid: 501,
+        username: "alex",
+      }),
+    });
+    await expect(environment.resolve()).resolves.toMatchObject({
+      PATH: "/opt/homebrew/bin:/usr/bin:/Users/person/.local/bin",
+    });
+  });
+
   it("keeps every byte a probe wrote before it exited", async () => {
     if (process.platform === "win32") return;
     const directory = await mkdtemp(path.join(tmpdir(), "opensteer-login-shell-"));

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./loopback-oauth": "./src/loopback-oauth.ts",
     "./process-supervisor": "./src/process-supervisor.ts",
     "./test-support/windows-powershell": "./src/windows-powershell.test-support.ts"
   },

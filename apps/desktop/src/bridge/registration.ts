@@ -109,6 +109,10 @@ import {
   handleBindDeviceSession,
 } from "./methods/local-execution.js";
 import { handleGetPasswordsStatus, handleOpenPasswords } from "./methods/passwords.js";
+import {
+  handleCancelLoopbackAuthCallback,
+  handleReceiveLoopbackAuthCallback,
+} from "./methods/loopback-auth.js";
 import { handleOpenExternalUrl, handleOpenInChrome, handlePickFolder } from "./methods/window.js";
 
 /** Admits 120 records per ten seconds, answering how many it held back since the last. */
@@ -361,6 +365,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     );
   });
   register(desktopBridgeChannels.openExternalUrl, handleOpenExternalUrl(context));
+  register(
+    desktopBridgeChannels.receiveLoopbackAuthCallback,
+    handleReceiveLoopbackAuthCallback(context),
+  );
+  register(
+    desktopBridgeChannels.cancelLoopbackAuthCallback,
+    handleCancelLoopbackAuthCallback(context),
+  );
   register(desktopBridgeChannels.openInChrome, handleOpenInChrome(context));
   register(desktopBridgeChannels.getNotificationSupport, handleGetNotificationSupport(context));
   register(desktopBridgeChannels.showNotification, handleShowNotification(context));

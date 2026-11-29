@@ -2806,6 +2806,7 @@ export async function createHostRuntime(
         ),
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
         onHarnessInstallation: async () => runnerChanged(),
+        onHarnessInstall: async () => runnerChanged(),
         onHarnessCatalogInvalidated: (identity, invalidation) =>
           recaptureInvalidatedHarnessCatalog({
             catalogs: harnessCatalogs,

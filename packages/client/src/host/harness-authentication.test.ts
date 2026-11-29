@@ -6,10 +6,12 @@ import {
   harnessAuthenticationSettled,
   nextHarnessAuthenticationSession,
   releaseHarnessAuthentication,
+  startAccountSignIn,
   startHarnessAuthentication,
   type HarnessAuthenticationClient,
   type HarnessAuthenticationSession,
   type HarnessAuthenticationView,
+  type LoopbackAuthRelay,
 } from "./harness-authentication.js";
 
 function envelope(
@@ -398,3 +400,168 @@ function runHarness(
     },
   };
 }
+
+describe("startAccountSignIn loopback relay and location-aware selection", () => {
+  const loopbackAuthUrl =
+    "https://auth.openai.com/oauth/authorize?response_type=code&state=st-1&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
+
+  function makeFlowClient(runnerId: string) {
+    const dispatched: Array<{ type: string; [key: string]: unknown }> = [];
+    const pendingEnvelope: HarnessAuthenticationEnvelope = {
+      authentication: {
+        challenge: {
+          authorizationUrl: loopbackAuthUrl,
+          inputPrompt: "Paste redirect URL",
+          kind: "browser-code",
+        },
+        status: "pending",
+      },
+      environmentStatus: "connected",
+    };
+    const snapshot = {
+      environments: [
+        {
+          harnessAuthenticationAllowed: true,
+          harnessCatalogs: [
+            {
+              connections: [],
+              harnessInstanceId: "h_1",
+              setupMethods: [
+                { kind: "device-code", label: "ChatGPT device code", methodId: "codex-subscription" },
+                {
+                  kind: "browser-code",
+                  label: "ChatGPT in browser",
+                  methodId: "codex-subscription-browser",
+                },
+              ],
+              status: "authentication-required",
+            },
+          ],
+          id: "env_1",
+          runnerId,
+        },
+      ],
+      harnesses: [{ driverKind: "codex", enabled: true, environmentId: "env_1", id: "h_1" }],
+    };
+    return {
+      client: {
+        dispatch: vi.fn(async (command: { type: string; [key: string]: unknown }) => {
+          dispatched.push(command);
+          if (command.type === "harness.authentication.begin") {
+            return { ...pendingEnvelope, type: command.type };
+          }
+          if (command.type === "harness.authentication.submit") {
+            return {
+              authentication: { status: "ready" },
+              environmentStatus: "connected",
+              type: command.type,
+            };
+          }
+          if (command.type === "harness.authentication.cancel") {
+            return {
+              authentication: { status: "not-started" },
+              environmentStatus: "connected",
+              type: command.type,
+            };
+          }
+          throw new Error(`Unexpected command ${command.type}`);
+        }),
+        getSnapshot: () => snapshot as never,
+        refresh: vi.fn(async () => undefined),
+        rpc: {
+          "harness.authentication.get": vi.fn(async () => ({
+            data: pendingEnvelope,
+            ok: true as const,
+          })),
+        },
+        subscribe: () => () => undefined,
+      },
+      dispatched,
+    };
+  }
+
+  it("picks browser-code and marks isLocalLoopback when signing in on the local Mac Runner (never activating loopbackRelay)", async () => {
+    const { client, dispatched } = makeFlowClient("run_local");
+    const relay: LoopbackAuthRelay = {
+      cancel: vi.fn(),
+      receive: vi.fn(),
+    };
+    const flow = startAccountSignIn({
+      client: client as never,
+      errorMessage: (cause) => String(cause),
+      localRunnerId: "run_local",
+      loopbackRelay: relay,
+      sleep: () => new Promise(() => undefined),
+      target: { environmentId: "env_1", harnessInstanceId: "h_1", kind: "existing" },
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(dispatched[0]).toMatchObject({
+      methodId: "codex-subscription-browser",
+      type: "harness.authentication.begin",
+    });
+    const state = flow.getState();
+    expect(state.kind).toBe("signing-in");
+    if (state.kind !== "signing-in") throw new Error("Expected signing-in");
+    expect(state.isLocalLoopback).toBe(true);
+    expect(state.loopbackRelay).toBeNull();
+    expect(state.homeBrowser).toBeNull();
+    await flow.cancel();
+  });
+
+  it("uses Desktop loopbackRelay for a remote Runner and auto-submits the captured callback URL", async () => {
+    const { client, dispatched } = makeFlowClient("run_cloud");
+    const callbackUrl = "http://localhost:1455/auth/callback?code=ok-1&state=st-1";
+    const relay: LoopbackAuthRelay = {
+      cancel: vi.fn(),
+      receive: vi.fn(async () => ({ callbackUrl, ok: true as const })),
+    };
+    const flow = startAccountSignIn({
+      client: client as never,
+      errorMessage: (cause) => String(cause),
+      localRunnerId: "run_local",
+      loopbackRelay: relay,
+      sleep: () => new Promise(() => undefined),
+      target: { environmentId: "env_1", harnessInstanceId: "h_1", kind: "existing" },
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    const state = flow.getState();
+    expect(state.kind).toBe("signing-in");
+    if (state.kind !== "signing-in") throw new Error("Expected signing-in");
+    expect(state.isLocalLoopback).toBe(false);
+    expect(state.loopbackRelay).toEqual({
+      error: null,
+      status: "ready",
+      url: loopbackAuthUrl,
+    });
+
+    const ok = await flow.startLoopbackRelay();
+    expect(ok).toBe(true);
+    expect(relay.receive).toHaveBeenCalledWith(loopbackAuthUrl);
+    expect(dispatched).toContainEqual(
+      expect.objectContaining({
+        type: "harness.authentication.submit",
+        value: callbackUrl,
+      }),
+    );
+  });
+
+  it("prefers device-code on remote clients without loopbackRelay", async () => {
+    const { client, dispatched } = makeFlowClient("run_cloud");
+    const flow = startAccountSignIn({
+      client: client as never,
+      errorMessage: (cause) => String(cause),
+      localRunnerId: null,
+      sleep: () => new Promise(() => undefined),
+      target: { environmentId: "env_1", harnessInstanceId: "h_1", kind: "existing" },
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(dispatched[0]).toMatchObject({
+      methodId: "codex-subscription",
+      type: "harness.authentication.begin",
+    });
+    await flow.cancel();
+  });
+});

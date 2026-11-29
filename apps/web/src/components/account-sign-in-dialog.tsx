@@ -67,6 +67,7 @@ export function AccountSignInDialog({
 
   const [choosing, setChoosing] = useState(false);
   const [here, setHere] = useState(false);
+  const [useHomeBrowser, setUseHomeBrowser] = useState(false);
   const [opened, setOpened] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [value, setValue] = useState("");
@@ -80,6 +81,7 @@ export function AccountSignInDialog({
   useEffect(() => {
     setChoosing(false);
     setHere(false);
+    setUseHomeBrowser(false);
     setOpened(false);
     setOpenError(null);
     setValue("");
@@ -350,6 +352,67 @@ export function AccountSignInDialog({
         ) : null}
       </>
     );
+  } else if (pending && signingIn?.loopbackRelay && !here && !useHomeBrowser) {
+    const relay = signingIn.loopbackRelay;
+    const busy = relay.status === "active" || relay.status === "submitting";
+    footer = (
+      <>
+        {alternatives}
+        {cancel}
+        {relay.status === "failed" ? (
+          <>
+            {signingIn.homeBrowser && onShowTab ? (
+              <button className="btn" onClick={() => setUseHomeBrowser(true)} type="button">
+                Open in {whereLabel}’s browser
+              </button>
+            ) : null}
+            <button className="btn" onClick={() => setHere(true)} type="button">
+              Paste code or link
+            </button>
+          </>
+        ) : null}
+        <button
+          className="btn btn--primary"
+          disabled={busy}
+          onClick={() => void flow.startLoopbackRelay()}
+          type="button"
+        >
+          {relay.status === "submitting"
+            ? "Finishing…"
+            : relay.status === "active"
+              ? "Waiting for browser…"
+              : relay.status === "failed"
+                ? "Try again"
+                : "Open sign-in page"}
+        </button>
+      </>
+    );
+    body = (
+      <div className="account-sign-in__form">
+        <p className="account-sign-in__lead">
+          Sign in on the page that opens. Opensteer will finish automatically when you’re done.
+        </p>
+        {failure !== null || relay.error !== null ? (
+          <div className="notice notice--error" role="alert">
+            {failure ?? relay.error}
+          </div>
+        ) : null}
+        {relay.status === "submitting" && failure === null ? (
+          <Status>Finishing sign-in…</Status>
+        ) : relay.status === "active" && failure === null ? (
+          <>
+            <Status>Waiting for you to finish in your browser…</Status>
+            <button
+              className="btn btn--ghost btn--small account-sign-in__fallback"
+              onClick={() => setHere(true)}
+              type="button"
+            >
+              Didn’t finish automatically? Paste code or link
+            </button>
+          </>
+        ) : null}
+      </div>
+    );
   } else if (pending && signingIn?.homeBrowser && onShowTab && !here) {
     const homeBrowser = signingIn.homeBrowser;
     const show = () => {
@@ -390,6 +453,45 @@ export function AccountSignInDialog({
           <div className="notice notice--error" role="alert">
             {failure ?? homeBrowser.error}
           </div>
+        ) : null}
+      </div>
+    );
+  } else if (pending && signingIn?.isLocalLoopback && pending.verificationUrl && !here) {
+    footer = (
+      <>
+        {alternatives}
+        {cancel}
+        {failure !== null ? (
+          <button className="btn" onClick={() => flow.retry()} type="button">
+            Try again
+          </button>
+        ) : null}
+        {opened
+          ? openPage(pending.verificationUrl, "Open again", false)
+          : openPage(pending.verificationUrl, "Open sign-in page", true)}
+      </>
+    );
+    body = (
+      <div className="account-sign-in__form">
+        <p className="account-sign-in__lead">
+          Sign in on the page that opens. Opensteer will finish automatically.
+        </p>
+        {failure !== null || openError !== null ? (
+          <div className="notice notice--error" role="alert">
+            {failure ?? openError}
+          </div>
+        ) : null}
+        {opened && failure === null ? (
+          <Status>Waiting for you to finish in your browser…</Status>
+        ) : null}
+        {opened || failure !== null ? (
+          <button
+            className="btn btn--ghost btn--small account-sign-in__fallback"
+            onClick={() => setHere(true)}
+            type="button"
+          >
+            Didn’t finish automatically? Paste code or link
+          </button>
         ) : null}
       </div>
     );

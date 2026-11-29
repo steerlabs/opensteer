@@ -15,6 +15,7 @@ export * from "./pi-config.js";
 export * from "./engine-configuration.js";
 export * from "./native-images.js";
 export * from "./labels.js";
+export * from "./loopback-oauth.js";
 export * from "./model-servers.js";
 export * from "./process-supervisor.js";
 export * from "./provider-secret-file.js";

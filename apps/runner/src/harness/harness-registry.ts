@@ -10,7 +10,10 @@ import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import type { AgentExecutionConfig } from "../app-config.js";
 import type { RunnerLogger } from "../host/host-connection.js";
 import { harnessDriverFactories, type HarnessDriverRuntime } from "./harness-drivers.js";
-import { installedEngineUpdateFacts } from "./installed-engine-updates.js";
+import {
+  installedEngineUpdateFacts,
+  resolveInstalledEngineInstall,
+} from "./installed-engine-updates.js";
 
 /**
  * The Runner composes exactly one registry. It is passed to the runtime
@@ -60,13 +63,18 @@ export function createHarnessRegistry(
       entry.runtime.shape === "installed" || entry.runtime.shape === "downloaded"
         ? undefined
         : /\d+\.\d+\.\d+/u.exec(entry.runtime.expectedVersion)?.[0];
-    // How to update the person's copy, and how to read any copy's version.
+    // How to update or install the person's copy, and how to read any copy's version.
     const installedEngine = (minimumVersion: string) => {
+      const kind = entry.kind as keyof typeof installedEngineUpdateFacts;
       const update = {
-        ...installedEngineUpdateFacts[entry.kind as keyof typeof installedEngineUpdateFacts],
+        ...installedEngineUpdateFacts[kind],
         minimumVersion,
       };
-      return { update, version: (executable: string) => versions.readVersion(executable, update) };
+      return {
+        install: () => resolveInstalledEngineInstall(kind),
+        update,
+        version: (executable: string) => versions.readVersion(executable, update),
+      };
     };
     registry.registerDriver(
       factory.create(executables[entry.kind], runtime),

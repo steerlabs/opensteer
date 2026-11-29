@@ -11,6 +11,7 @@ import {
   changedTaskDraft,
   startAccountSignIn,
   type AccountSignInFlow,
+  type LoopbackAuthRelay,
   handlePersonShow,
   personShowFromCall,
 } from "@opensteer/client/host";
@@ -202,6 +203,8 @@ export interface ShellContext {
   reportActionError: (error: unknown) => void;
   /** Marks shared Done or reopens a task; a refusal is reported here. */
   setTaskDone: (threadId: string, done: boolean) => void;
+  /** The Runner id supervised on this computer, when Desktop proves one. */
+  thisMachineId?: string | null;
   /**
    * The stable projection (`sameStableHostSnapshot`) everywhere but Home and an open ask on a
    * call. A surface that shows a field it leaves out, or a thread field it does not compare,
@@ -604,6 +607,17 @@ export function AppShell({
       ),
     [snapshot.environments],
   );
+  const loopbackRelay = useMemo<LoopbackAuthRelay | null>(() => {
+    const receive = localBridge?.receiveLoopbackAuthCallback;
+    const cancel = localBridge?.cancelLoopbackAuthCallback;
+    if (!receive || !cancel) return null;
+    return {
+      cancel: async (authorizationUrl) => {
+        await cancel({ authorizationUrl });
+      },
+      receive: async (authorizationUrl) => receive({ authorizationUrl }),
+    };
+  }, [localBridge]);
   // A sign-in that cannot start says so. Dropping the request silently left the
   // reader clicking a control that appeared to do nothing.
   const openHarnessAuthentication = useCallback(
@@ -626,6 +640,7 @@ export function AppShell({
           client: hostClient,
           errorMessage: signInFailureWords,
           localRunnerId: thisMachineId,
+          ...(loopbackRelay ? { loopbackRelay } : {}),
           target: {
             environmentId: placement.environmentId,
             harnessInstanceId: placement.harnessInstanceId,
@@ -640,7 +655,7 @@ export function AppShell({
         whereLabel: placement.whereLabel,
       });
     },
-    [harnessAuthenticationEnvironmentIds, hostClient, thisMachineId, toast],
+    [harnessAuthenticationEnvironmentIds, hostClient, loopbackRelay, thisMachineId, toast],
   );
   // The flow outlives a dialog closing but not the shell: leaving this
   // Deployment must not keep signing in, or leave an account half added, unseen.
@@ -667,6 +682,7 @@ export function AppShell({
           client: hostClient,
           errorMessage: signInFailureWords,
           localRunnerId: thisMachineId,
+          ...(loopbackRelay ? { loopbackRelay } : {}),
           target: { kind: "create", request },
           ...(selectMethod ? { selectMethod } : {}),
         }),
@@ -676,7 +692,7 @@ export function AppShell({
         whereLabel,
       });
     },
-    [hostClient, thisMachineId],
+    [hostClient, loopbackRelay, thisMachineId],
   );
   const refreshHarnessCatalog = useCallback(
     async (placement: ThreadPlacementOption) => {
@@ -959,6 +975,7 @@ export function AppShell({
       reportActionError,
       setTaskDone,
       snapshot,
+      thisMachineId,
     }),
     [
       createThreadAndSend,
@@ -980,6 +997,7 @@ export function AppShell({
       reportActionError,
       setTaskDone,
       snapshot,
+      thisMachineId,
     ],
   );
 

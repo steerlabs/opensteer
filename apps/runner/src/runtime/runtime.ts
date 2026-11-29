@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { defaultRunnerMaxConcurrentTriggerPrograms, type RunnerConfig } from "@opensteer/config";
 import {
   createId,
@@ -78,6 +78,7 @@ import {
   LiveSessionDirectory,
   type HarnessGenerateTextResult,
   type HarnessDurableEvent,
+  type EngineInstallPlan,
   type EngineUpdatePlan,
   type HarnessLiveEvent,
   type HarnessInstanceDefinition,
@@ -101,6 +102,7 @@ import {
   type ProtocolError,
   type HostToRunnerMessage,
   type HarnessAuthenticationState,
+  type HarnessInstallState,
   type HarnessInstallation,
   type HarnessInstanceCatalog,
   type ModelServer,
@@ -501,7 +503,10 @@ export class RunnerRuntime {
   readonly #driverInstallationFacts = new Map<HarnessId, HarnessInstallation>();
   readonly #driverInstallationInspections = new Map<HarnessId, Promise<void>>();
   readonly #driverInstallationOperations = new Map<HarnessId, HarnessInstallation>();
+  readonly #driverInstallOperations = new Map<HarnessId, HarnessInstallState>();
   readonly #pendingDriverInstallationAdvertisements = new Map<HarnessId, HarnessInstallation>();
+  readonly #pendingDriverInstallAdvertisements = new Map<HarnessId, HarnessInstallState>();
+  readonly #enginesChangedListeners = new Set<() => void>();
   readonly #pendingHarnessCatalogInvalidations = new Set<HarnessInstanceId>();
   readonly #installationQueues = new Map<string, Promise<void>>();
   readonly #installationLifetime = new AbortController();
@@ -886,6 +891,21 @@ export class RunnerRuntime {
     }));
   }
 
+  hasActiveAuthenticationAttempts(): boolean {
+    if (this.#harnessAuthenticationStartups.size > 0) return true;
+    for (const entry of this.#harnessAuthentications.values()) {
+      if (entry.state.status === "pending") return true;
+    }
+    return false;
+  }
+
+  onEnginesChanged(listener: () => void): () => void {
+    this.#enginesChangedListeners.add(listener);
+    return () => {
+      this.#enginesChangedListeners.delete(listener);
+    };
+  }
+
   async harnessDrivers(): Promise<readonly RunnerHarnessDriver[]> {
     for (const { kind } of this.#harnesses.listDrivers()) this.#refreshDriverInstallation(kind);
     const claude = this.#harnesses.listDrivers().find(({ kind }) => kind === "claude");
@@ -895,13 +915,19 @@ export class RunnerRuntime {
       const installation =
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
       if (readiness.status === "unavailable") {
+        const install =
+          this.#driverInstallOperations.get(kind) ?? this.#harnesses.driverInstall(kind)?.descriptor;
         return {
           driverKind: kind,
           ...(installation ? { installation } : {}),
+          ...(install ? { install } : {}),
           readiness: "unavailable" as const,
           reason: readiness.reason,
         };
       }
+      // Once a driver is runnable, any earlier install status (e.g. a prior failure)
+      // is stale and the engine no longer needs installation.
+      this.#driverInstallOperations.delete(kind);
       const capabilities = this.#harnesses.driverCapabilities(kind);
       const nativeImages = capabilities?.messageAttachments?.nativeImages;
       return {
@@ -992,6 +1018,34 @@ export class RunnerRuntime {
     const current = this.#driverInstallationFacts.get(driverKind);
     if (current)
       await this.#publishDriverInstallation(driverKind, current, fallback).catch(() => undefined);
+  }
+
+  async #publishDriverInstall(
+    driverKind: HarnessId,
+    install: HarnessInstallState,
+    fallback?: RunnerMessageSink,
+  ): Promise<void> {
+    this.#pendingDriverInstallAdvertisements.set(driverKind, install);
+    const connection = this.#connection ?? fallback;
+    if (!connection) return;
+    await connection.send({ driverKind, install, type: "runner.harness-install" });
+    if (this.#pendingDriverInstallAdvertisements.get(driverKind) === install) {
+      this.#pendingDriverInstallAdvertisements.delete(driverKind);
+    }
+  }
+
+  async #publishDriverInstallOutcome(
+    driverKind: HarnessId,
+    outcome: HarnessInstallState,
+    fallback?: RunnerMessageSink,
+  ): Promise<void> {
+    try {
+      await this.#publishDriverInstall(driverKind, outcome, fallback);
+    } catch {
+      return;
+    }
+    if (this.#driverInstallOperations.get(driverKind) !== outcome) return;
+    if (outcome.status === "succeeded") this.#driverInstallOperations.delete(driverKind);
   }
 
   async #publishPendingHarnessCatalogInvalidations(fallback?: RunnerMessageSink): Promise<void> {
@@ -1926,6 +1980,8 @@ export class RunnerRuntime {
           return this.#steer(command);
         case "harness.update":
           return this.#startHarnessUpdate(command.driverKind, sink);
+        case "harness.install":
+          return this.#startHarnessInstall(command.driverKind, sink);
       }
     });
   }
@@ -2187,6 +2243,176 @@ export class RunnerRuntime {
         this.#publishPendingHarnessCatalogInvalidations(sink),
       ]);
       this.#driverMaintenance.delete(driverKind);
+    }
+  }
+
+  async #startHarnessInstall(
+    driverKind: HarnessId,
+    sink: RunnerMessageSink,
+  ): Promise<CommandDecision> {
+    if (this.#driverMaintenance.has(driverKind)) {
+      return reject("conflict", "This AI engine is already installing or updating", true);
+    }
+    this.#driverMaintenance.add(driverKind);
+    let admitted = false;
+    try {
+      const resolved = this.#harnesses.driverInstall(driverKind);
+      if (!resolved) {
+        return reject("conflict", "This AI engine is already installed on this computer", false);
+      }
+      if (!resolved.plan) {
+        return reject(
+          "conflict",
+          resolved.descriptor.detail ?? "Install this AI engine from its website.",
+          false,
+          { secrets: this.#safeMessageOptions.secrets },
+        );
+      }
+      const installing: HarnessInstallState = { ...resolved.descriptor, status: "installing" };
+      this.#driverInstallOperations.set(driverKind, installing);
+      try {
+        await this.#publishDriverInstall(driverKind, installing, sink);
+      } catch (error) {
+        this.#driverInstallOperations.delete(driverKind);
+        this.#pendingDriverInstallAdvertisements.set(driverKind, resolved.descriptor);
+        throw error;
+      }
+      const task = this.#performHarnessInstall(driverKind, resolved.plan, resolved.descriptor, sink);
+      this.#installationTasks.add(task);
+      void task.finally(() => this.#installationTasks.delete(task));
+      admitted = true;
+      return { status: "accepted" };
+    } finally {
+      if (!admitted) this.#driverMaintenance.delete(driverKind);
+    }
+  }
+
+  async #performHarnessInstall(
+    driverKind: HarnessId,
+    plan: EngineInstallPlan,
+    previous: HarnessInstallState,
+    sink: RunnerMessageSink,
+  ): Promise<void> {
+    let outcome: HarnessInstallState;
+    let notifyEnginesChanged = false;
+    try {
+      const prior = this.#installationQueues.get(plan.serializationKey) ?? Promise.resolve();
+      const operation = prior.then(async () => {
+        const child = spawnSupervised({
+          args: plan.args,
+          cwd: process.cwd(),
+          environment: plan.environment,
+          executable: plan.executable,
+          maxOutputBytes: 16 * 1_024,
+          signal: this.#installationLifetime.signal,
+        });
+        let expired = false;
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        let outputGrace: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<undefined>((resolve) => {
+          deadline = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, engineUpdateDeadlineMs);
+        });
+        const output = Promise.all([
+          collectProcessOutput(child.stdout),
+          collectProcessOutput(child.stderr),
+        ]);
+        void output.catch(() => undefined);
+        try {
+          const exit = await Promise.race([child.exited, timedOut]);
+          if (exit) {
+            await Promise.race([
+              output,
+              timedOut,
+              new Promise<void>((resolve) => {
+                outputGrace = setTimeout(resolve, engineUpdateOutputGraceMs);
+              }),
+            ]);
+          }
+          if (expired || !exit) throw new Error("The install didn't finish in time.");
+          if (exit.code !== 0) {
+            throw new Error(`Installer exited with code ${exit.code ?? "unknown"}`);
+          }
+        } finally {
+          clearTimeout(deadline);
+          clearTimeout(outputGrace);
+          try {
+            await child.terminate(0).catch((error: unknown) => {
+              if (!expired) throw error;
+            });
+          } finally {
+            child.child.stdout.destroy();
+            child.child.stderr.destroy();
+            await output.catch(() => undefined);
+          }
+        }
+      });
+      this.#installationQueues.set(
+        plan.serializationKey,
+        operation.catch(() => undefined),
+      );
+      const failure = await operation.then(
+        () => undefined,
+        (error: unknown) => ({ error }),
+      );
+      const affected = await this.#harnesses.invalidateDriver(driverKind);
+      for (const harnessInstanceId of affected) {
+        this.#pendingHarnessCatalogInvalidations.add(harnessInstanceId);
+      }
+      if (failure) throw failure.error;
+      // Official native installers (Claude Code, Cursor) place binaries in ~/.local/bin,
+      // which may not have existed when a GUI Runner captured its login-shell PATH.
+      const userHome = process.platform === "win32" ? plan.environment.USERPROFILE : plan.environment.HOME;
+      if (!this.#harnesses.canRunDriver(driverKind) && userHome) {
+        const currentPath = process.env.PATH ?? "";
+        const entries = currentPath.split(delimiter).filter(Boolean);
+        const localBin = join(userHome, ".local", "bin");
+        if (!entries.includes(localBin)) {
+          process.env.PATH = [...entries, localBin].join(delimiter);
+          await this.#harnesses.invalidateDriver(driverKind);
+        }
+      }
+      // Never claim success if the CLI is still not locatable after the installer
+      // exits — otherwise no engine change occurs and the UI stays stuck on "Getting ready…".
+      if (!this.#harnesses.canRunDriver(driverKind)) {
+        throw new OpensteerError({
+          code: "harness_error",
+          message:
+            "The installer finished, but Opensteer could not find the CLI on PATH. Restart Opensteer or install it manually.",
+        });
+      }
+      const refreshed = await this.#harnesses.driverInstallation(driverKind).catch(() => undefined);
+      if (refreshed) this.#driverInstallationFacts.set(driverKind, refreshed.descriptor);
+      outcome = {
+        ...(previous.manualCommand ? { manualCommand: previous.manualCommand } : {}),
+        detail: "Install finished.",
+        status: "succeeded",
+      };
+      notifyEnginesChanged = true;
+    } catch (error) {
+      outcome = {
+        ...previous,
+        detail: safeMessage(error, this.#safeMessageOptions).slice(0, 2_000),
+        status: "failed",
+      };
+    } finally {
+      this.#driverInstallOperations.set(driverKind, outcome!);
+      await Promise.allSettled([
+        this.#publishDriverInstallOutcome(driverKind, outcome!, sink),
+        this.#publishPendingHarnessCatalogInvalidations(sink),
+      ]);
+      this.#driverMaintenance.delete(driverKind);
+      if (notifyEnginesChanged) {
+        for (const listener of this.#enginesChangedListeners) {
+          try {
+            listener();
+          } catch {
+            // Reconnect listeners must not fail install cleanup.
+          }
+        }
+      }
     }
   }
 
@@ -2801,6 +3027,14 @@ export class RunnerRuntime {
         await this.#publishDriverInstallationOutcome(driverKind, installation, sink);
       } else {
         await this.#publishDriverInstallation(driverKind, installation, sink);
+      }
+    }
+    for (const [driverKind, install] of this.#pendingDriverInstallAdvertisements) {
+      const operation = this.#driverInstallOperations.get(driverKind);
+      if (operation === install && (install.status === "failed" || install.status === "succeeded")) {
+        await this.#publishDriverInstallOutcome(driverKind, install, sink);
+      } else {
+        await this.#publishDriverInstall(driverKind, install, sink);
       }
     }
     await this.#publishPendingHarnessCatalogInvalidations(sink);

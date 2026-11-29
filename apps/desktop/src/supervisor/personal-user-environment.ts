@@ -205,6 +205,15 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
     resolved.LOGNAME = account.username;
     resolved.USER = account.username;
     resolved.SHELL = shell;
+    // Official native CLI installers (Claude Code, Cursor) install into ~/.local/bin
+    // without editing shell profiles; include it when present so installed CLIs survive restarts.
+    if (resolved.PATH && path.posix.isAbsolute(account.homedir)) {
+      const localBin = path.posix.join(account.homedir, ".local", "bin");
+      const entries = resolved.PATH.split(":").filter(Boolean);
+      if (!entries.includes(localBin) && this.#isDirectory(localBin)) {
+        resolved.PATH = [...entries, localBin].join(":");
+      }
+    }
     return requireUsablePath(resolved, "login shell");
   }
 

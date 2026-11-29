@@ -407,6 +407,12 @@ const UpdateHarnessSchema = runnerCommandBase.extend({
   type: z.literal("harness.update"),
 });
 
+const InstallHarnessSchema = runnerCommandBase.extend({
+  driverKind: HarnessIdSchema,
+  environmentId: EnvironmentIdSchema,
+  type: z.literal("harness.install"),
+});
+
 export const runnerCommandMaxSerializedBytes = 1_024 * 1_024 - 4 * 1_024;
 
 export const RunnerCommandSchema = z
@@ -420,6 +426,7 @@ export const RunnerCommandSchema = z
     ResolveRequestSchema,
     SteerExecutionSchema,
     UpdateHarnessSchema,
+    InstallHarnessSchema,
   ])
   .refine(
     (command) =>
@@ -583,6 +590,13 @@ export const HarnessInstallationSchema = z.object({
 });
 export type HarnessInstallation = z.infer<typeof HarnessInstallationSchema>;
 
+export const HarnessInstallStateSchema = z.object({
+  detail: z.string().trim().min(1).max(2_000).optional(),
+  manualCommand: z.string().trim().min(1).max(500).optional(),
+  status: z.enum(["available", "manual", "installing", "succeeded", "failed"]),
+});
+export type HarnessInstallState = z.infer<typeof HarnessInstallStateSchema>;
+
 const runnableHarnessDriver = z.object({
   /**
    * The Thread access modes this engine can enforce for a Run. The Host refuses
@@ -624,6 +638,8 @@ const runnableHarnessDriver = z.object({
   note: z.string().trim().min(1).max(500).optional(),
   /** Absent on Runners that predate installed-engine maintenance. */
   installation: HarnessInstallationSchema.optional(),
+  /** Absent when the engine is already installed or on Runners without in-place install. */
+  install: HarnessInstallStateSchema.optional(),
   readiness: z.enum(["configured", "runtime-check"]),
   /** Absent on an older Runner and therefore treated as unsupported. */
   steering: z.boolean().optional(),
@@ -675,6 +691,8 @@ const unavailableHarnessDriver = z.object({
   driverKind: HarnessIdSchema,
   /** A below-minimum installation remains repairable while the driver is unavailable. */
   installation: HarnessInstallationSchema.optional(),
+  /** Advertises whether this Runner can install the missing CLI in place. */
+  install: HarnessInstallStateSchema.optional(),
   readiness: z.literal("unavailable"),
   reason: z.string().trim().min(1).max(500),
 });
@@ -2081,6 +2099,12 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     driverKind: HarnessIdSchema,
     installation: HarnessInstallationSchema,
     type: z.literal("runner.harness-installation"),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    driverKind: HarnessIdSchema,
+    install: HarnessInstallStateSchema,
+    type: z.literal("runner.harness-install"),
   }),
   /**
    * Every Run this Runner holds — executing, or ended with events the Host has

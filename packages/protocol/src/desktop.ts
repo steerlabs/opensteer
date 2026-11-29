@@ -493,6 +493,26 @@ export const DesktopOpenExternalUrlInputSchema = z.strictObject({
 export type DesktopOpenExternalUrlInput = z.infer<typeof DesktopOpenExternalUrlInputSchema>;
 export const DesktopOpenExternalUrlResultSchema = z.strictObject({ opened: z.literal(true) });
 export type DesktopOpenExternalUrlResult = z.infer<typeof DesktopOpenExternalUrlResultSchema>;
+export const DesktopLoopbackAuthCallbackInputSchema = z.strictObject({
+  authorizationUrl: z.url().max(16_384),
+});
+export type DesktopLoopbackAuthCallbackInput = z.infer<
+  typeof DesktopLoopbackAuthCallbackInputSchema
+>;
+export const DesktopLoopbackAuthCallbackResultSchema = z.discriminatedUnion("ok", [
+  z.strictObject({
+    callbackUrl: z.url().max(16_384),
+    ok: z.literal(true),
+  }),
+  z.strictObject({
+    code: z.enum(["busy", "cancelled", "failed"]),
+    message: z.string().trim().min(1).max(500),
+    ok: z.literal(false),
+  }),
+]);
+export type DesktopLoopbackAuthCallbackResult = z.infer<
+  typeof DesktopLoopbackAuthCallbackResultSchema
+>;
 /**
  * What an access operation answers, in place of throwing, when it refuses on purpose with words
  * written for a person: a Home gone by the time its turn came, a turn that never came. Any
@@ -2082,6 +2102,14 @@ export interface OpensteerDesktopBridge {
   setBadgeCount(input: DesktopBadgeCountInput): Promise<void>;
   setNotificationPreference?(input: DesktopNotificationPreferenceInput): Promise<void>;
   openExternalUrl(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenExternalUrlResult>;
+  /**
+   * Captures a loopback OAuth redirect in this computer's browser for an AI
+   * engine running on a remote Home (e.g. an Opensteer Cloud Computer).
+   */
+  receiveLoopbackAuthCallback?(
+    input: DesktopLoopbackAuthCallbackInput,
+  ): Promise<DesktopLoopbackAuthCallbackResult>;
+  cancelLoopbackAuthCallback?(input: DesktopLoopbackAuthCallbackInput): Promise<void>;
   /** Opens a page in Google Chrome itself, which connecting Chrome needs. */
   openInChrome?(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenInChromeResult>;
   /** Called before `begin`, because the Account seals the port into the attempt. */

@@ -109,6 +109,8 @@ export const desktopBridgeChannels = {
   completePersonalAccountLink: "opensteer.desktop.account-link.complete",
   linkPersonal: "opensteer.desktop.access.link-personal",
   openExternalUrl: "opensteer.desktop.external-url.open",
+  receiveLoopbackAuthCallback: "opensteer.desktop.loopback-auth.receive",
+  cancelLoopbackAuthCallback: "opensteer.desktop.loopback-auth.cancel",
   openInChrome: "opensteer.desktop.external-url.open-in-chrome",
   integrationAuthorizationReturn: "opensteer.desktop.integration-authorization.return",
   integrationAuthorizationSubscription: "opensteer.desktop.integration-authorization.subscription",

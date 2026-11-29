@@ -1,4 +1,4 @@
-import type { HarnessInstallation } from "@opensteer/protocol";
+import type { HarnessInstallState, HarnessInstallation } from "@opensteer/protocol";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 import { hostCommandPlatform, resolveCommand } from "@opensteer/shared/command";
@@ -48,6 +48,19 @@ export interface EngineUpdatePlan {
   readonly args: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
   readonly serializationKey: string;
+}
+
+export interface EngineInstallPlan {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+  readonly manualCommand: string;
+  readonly serializationKey: string;
+}
+
+export interface ResolvedEngineInstall {
+  readonly descriptor: HarnessInstallState;
+  readonly plan?: EngineInstallPlan;
 }
 
 export interface ResolvedEngineInstallation {
