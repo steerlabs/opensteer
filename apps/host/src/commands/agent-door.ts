@@ -8,6 +8,7 @@ import {
   type AdministrationCommand,
   type AdministrationService,
 } from "../administration/administration-service.js";
+import type { AppService } from "../apps/app-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { commandAttempts } from "./command-effect.js";
 import {
@@ -30,6 +31,16 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
   "trigger.secrets.set",
 ]);
 
+/** The app commands a handler runs for agents as well as the person: an app's access list. */
+export const agentAppTypes: ReadonlySet<CommandType> = new Set([
+  "app.access.grant",
+  "app.access.revoke",
+]);
+type AppAccessCommand = Extract<
+  HostApiCommand,
+  { readonly type: "app.access.grant" | "app.access.revoke" }
+>;
+
 export interface AgentAutomationExecutor {
   execute(
     actor: AgentCaller,
@@ -46,6 +57,7 @@ export interface AgentAutomationExecutor {
 export function agentCommandRegistry(
   administration: AdministrationService,
   automations?: AgentAutomationExecutor,
+  apps?: Pick<AppService, "grantAccess" | "revokeAccess">,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -78,7 +90,7 @@ export function agentCommandRegistry(
               );
             },
           }
-        : automations && agentAutomationTypes.has(type)
+        : apps && agentAppTypes.has(type)
           ? {
               accepts: "any" as const,
               run: async (
@@ -86,16 +98,36 @@ export function agentCommandRegistry(
                 command: unknown,
                 { authority }: { readonly authority: CommandAuthority | null },
               ) => {
-                if (actor.kind === "person")
+                if (actor.kind === "person" || !authority)
                   throw new OpensteerError({ code: "internal", message: "Not the person's door" });
-                return automations.execute(
-                  actor as AgentCaller,
-                  command as TriggerCommand,
-                  authority!,
-                );
+                // The store admits it again where it writes, as the door admitted it.
+                const access = command as AppAccessCommand;
+                return access.type === "app.access.grant"
+                  ? apps.grantAccess({ kind: "agent", authority }, access)
+                  : apps.revokeAccess({ kind: "agent", authority }, access);
               },
             }
-          : personOnly,
+          : automations && agentAutomationTypes.has(type)
+            ? {
+                accepts: "any" as const,
+                run: async (
+                  actor: { readonly kind: string },
+                  command: unknown,
+                  { authority }: { readonly authority: CommandAuthority | null },
+                ) => {
+                  if (actor.kind === "person")
+                    throw new OpensteerError({
+                      code: "internal",
+                      message: "Not the person's door",
+                    });
+                  return automations.execute(
+                    actor as AgentCaller,
+                    command as TriggerCommand,
+                    authority!,
+                  );
+                },
+              }
+            : personOnly,
     ]),
   ) as unknown as CommandRegistry;
 }

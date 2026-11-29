@@ -2172,6 +2172,7 @@ export interface DatabaseSchema {
   agentConnections: AgentConnectionTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
   apps: AppTable;
+  appAccess: AppAccessTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
   attachments: AttachmentTable;
@@ -2531,8 +2532,22 @@ export interface AppTable {
   creationKey: string | null;
   latestVersion: Generated<number>;
   deleting: Generated<boolean>;
+  /** Rises on every grant and revoke of `app_access`: a visitor's cookie names the one it saw. */
+  accessRevision: Generated<number>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+/** One entry that lets someone other than the owner open one app (`kind` today: a link). */
+export interface AppAccessTable {
+  id: string;
+  appId: import("@opensteer/core").AppId;
+  kind: "link";
+  /** Who granted it, as the command ledger records a command's sender (`authority_source`). */
+  grantedBy: JsonColumn<Readonly<Record<string, unknown>>>;
+  createdAt: Timestamp;
+  expiresAt: NullableTimestamp;
+  revokedAt: NullableTimestamp;
+  lastUsedAt: NullableTimestamp;
 }
 export interface AppServerTable {
   appId: import("@opensteer/core").AppId;

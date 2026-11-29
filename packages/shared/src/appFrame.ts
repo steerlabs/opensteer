@@ -33,6 +33,8 @@ export function appFrameAncestors(origins: readonly string[]): string {
 export const appOriginFrameSandbox =
   "allow-same-origin allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads";
 export const appOriginTicketParameter = "opensteer-ticket";
+/** A share link's entry: `<accessId>.<mac>`, a signed reference to one entry of the access list. */
+export const appOriginShareParameter = "opensteer-share";
 /** Set by the Connect edge, where the Host only sees its own hostname. */
 export const appOriginHeader = "x-opensteer-app-origin";
 

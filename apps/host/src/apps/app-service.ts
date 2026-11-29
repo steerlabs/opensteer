@@ -9,6 +9,9 @@ import {
   appFolderSegments,
   appMaxBytes,
   type App,
+  type AppAccessEntry,
+  type AppAccessGrantor,
+  type AppAccessView,
   type AppId,
   type AppListItem,
   type AppPublishInput,
@@ -18,14 +21,18 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  admitAppVisitor,
   admitCommand,
   OpensteerStore,
   TriggerStore,
   resolveResourceAccess,
   lineageAllowsPersonalContext,
+  type AppAccessRecord,
   type AppAuthorization,
   type AppRecord,
   type AppStore,
+  type AppVisitorAdmission,
+  type CommandIdentity,
   type PublishedApp,
 } from "@opensteer/database";
 import type { AppRuntimeSpec, RunnerAppState, RunnerConnectionId } from "@opensteer/protocol";
@@ -36,6 +43,7 @@ import { appFrameHeaders, prepareAppHtml, type AppTheme } from "@opensteer/share
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
+import type { CommandAuthority } from "../commands/dispatch.js";
 import type { ConnectionCaller, ProgramCaller } from "../mcp/agent-caller.js";
 import type { AppTabPort } from "../tabs/ports.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
@@ -47,6 +55,7 @@ import {
   type AppOriginMode,
 } from "./app-proxy.js";
 import { AppTunnelError, type AppRunnerConnection, type AppTunnelHub } from "./app-tunnel-hub.js";
+import type { AppShareLinks } from "./app-share.js";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
@@ -55,6 +64,17 @@ export type AppActor =
   | { readonly kind: "program"; readonly caller: ProgramCaller };
 
 type AppReader = AppActor | { kind: "connection"; caller: ConnectionCaller };
+/**
+ * Who changes an app's access list: the person on their session, or an agent the door admitted,
+ * whose authority the store admits again where it writes.
+ */
+export type AppAccessActor =
+  | { readonly kind: "person"; readonly ownerId: UserId }
+  | { readonly kind: "agent"; readonly authority: CommandAuthority };
+type AccessCommand<K extends "app.access.grant" | "app.access.revoke"> = Extract<
+  Command,
+  { readonly type: K }
+>;
 type AppPublishActor =
   | { readonly kind: "run"; readonly claims: RunToolScope }
   | { readonly kind: "program"; readonly caller: ProgramCaller };
@@ -78,6 +98,8 @@ interface AppServiceOptions {
   readonly tabs: Pick<AppTabPort, "removeTabs">;
   /** The owner's Apps page and app tabs reread these apps. */
   readonly changed: (ownerId: UserId, appIds: AppId[]) => void;
+  /** Only where other people can reach this Home's apps (an app host suffix): their links. */
+  readonly shareLinks?: AppShareLinks;
 }
 
 interface Actual {
@@ -108,7 +130,7 @@ export class AppService {
   readonly #locks = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<AppId, Actual>();
-  readonly #revocations = new Set<(appId: AppId) => void>();
+  readonly #revocations = new Set<(appId: AppId, who?: "visitors") => void>();
   readonly #directory: string;
   readonly #options: AppServiceOptions;
   constructor(options: AppServiceOptions) {
@@ -401,11 +423,139 @@ export class AppService {
     return this.#view(await this.#options.apps.get(ownerId, appId));
   }
 
+  /**
+   * The person's own read of one app: whether it is shared, and its access list with each
+   * entry's link. Only the person's session reads links.
+   */
+  async read(ownerId: UserId, appId: string): Promise<App & { access: AppAccessView }> {
+    const [app] = await this.#withAccess(ownerId, [await this.get(ownerId, appId)]);
+    return app!;
+  }
+
+  /**
+   * Whether each app is shared, for anyone who may list them; for the person, also each app's
+   * access list with its links. An agent's list never carries a link (a link is a capability:
+   * an agent that should hand one out asks through the door, and is recorded as its granter).
+   */
   async list(actor: AppReader, query?: string, lifetime: AppCallLifetime = {}): Promise<App[]> {
     await this.#admit(actor, lifetime, false, "read");
-    return (
+    const apps = (
       await this.#options.apps.list(ownerOf(actor), query, this.#authorize(actor, lifetime, "read"))
     ).map((app) => this.#view(app));
+    const listed = await this.#withAccess(ownerOf(actor), apps);
+    return actor.kind === "person" ? listed : listed.map(({ access: _access, ...app }) => app);
+  }
+
+  /** The one decision for a visitor (`admitAppVisitor`), as the app gateway asks it. */
+  admitVisitor(
+    appId: string,
+    accessId: string,
+    revision?: number,
+  ): Promise<AppVisitorAdmission | null> {
+    return admitAppVisitor(this.#options.apps.database, {
+      appId,
+      accessId,
+      ...(revision === undefined ? {} : { revision }),
+    });
+  }
+
+  /**
+   * Shares a page app with anyone who has the link, recorded with who granted it. Refused where
+   * this Home has no address other people can reach. Its visitors' open responses end, as every
+   * grant raises the revision their cookies name.
+   */
+  async grantAccess(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.access.grant">,
+  ): Promise<{ type: "app.access.grant"; appId: AppId; access: AppAccessEntry }> {
+    const links = this.#options.shareLinks;
+    if (!links)
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "app-share-unavailable",
+        message: "This Home has no address other people can reach, so its apps can't be shared.",
+      });
+    const { ownerId, identity } = accessIdentity(actor, command);
+    const grant = await this.#options.apps.grantAccess({
+      ownerId,
+      appId: command.appId,
+      kind: command.kind,
+      expiresAt: command.expiresAt ? new Date(command.expiresAt) : null,
+      identity,
+    });
+    const appId = parseAppId(command.appId);
+    this.#revokeVisitors(ownerId, appId);
+    return {
+      type: command.type,
+      appId,
+      access: {
+        accessId: grant.accessId,
+        kind: "link",
+        link: links.link(appId, grant.accessId),
+        createdAt: grant.createdAt,
+        grantedBy: grantor(identity.authoritySource, null),
+        lastUsedAt: null,
+        expiresAt: grant.expiresAt,
+      },
+    };
+  }
+
+  /** Ends one entry of an app's access list, or every one: the app is private again. */
+  async revokeAccess(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.access.revoke">,
+  ): Promise<{ type: "app.access.revoke"; appId: AppId; revoked: number }> {
+    const { ownerId, identity } = accessIdentity(actor, command);
+    const { revoked } = await this.#options.apps.revokeAccess({
+      ownerId,
+      appId: command.appId,
+      ...(command.accessId ? { accessId: command.accessId } : {}),
+      identity,
+    });
+    const appId = parseAppId(command.appId);
+    if (revoked) this.#revokeVisitors(ownerId, appId);
+    return { type: command.type, appId, revoked };
+  }
+
+  async #withAccess(
+    ownerId: UserId,
+    apps: readonly App[],
+  ): Promise<Array<App & { access: AppAccessView }>> {
+    const records = await this.#options.apps.access(
+      ownerId,
+      apps.map((app) => app.appId),
+    );
+    const links = this.#options.shareLinks;
+    const byApp = new Map<AppId, AppAccessRecord[]>();
+    for (const record of records)
+      byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
+    return apps.map((app) => {
+      const entries = byApp.get(app.appId) ?? [];
+      return {
+        ...app,
+        shared: entries.length > 0,
+        access: {
+          available: links !== undefined,
+          entries: links
+            ? entries.map((entry) => ({
+                accessId: entry.id,
+                kind: entry.kind,
+                link: links.link(entry.appId, entry.id),
+                createdAt: entry.createdAt.toISOString(),
+                grantedBy: grantor(entry.grantedBy, entry.connectionName),
+                lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
+                expiresAt: entry.expiresAt?.toISOString() ?? null,
+              }))
+            : [],
+        },
+      };
+    });
+  }
+
+  /** A grant or revoke: the app's visitors' open responses end now, and the owner's lists reread. */
+  #revokeVisitors(ownerId: UserId, appId: AppId): void {
+    for (const listener of this.#revocations) listener(appId, "visitors");
+    this.#options.changed(ownerId, [appId]);
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
@@ -516,7 +666,7 @@ export class AppService {
   }
 
   /** Lets a viewer channel close its connections the moment an app's viewing ends. */
-  onRevoked(listener: (appId: AppId) => void): () => void {
+  onRevoked(listener: (appId: AppId, who?: "visitors") => void): () => void {
     this.#revocations.add(listener);
     return () => this.#revocations.delete(listener);
   }
@@ -563,8 +713,9 @@ export class AppService {
     if (record) this.#options.changed(record.ownerId, [appId]);
   }
 
+  /** The person's view of an app: its frame's path, and the app as the person reads it. */
   async view(ownerId: UserId, appId: string, theme: AppTheme) {
-    const app = await this.get(ownerId, appId);
+    const app = await this.read(ownerId, appId);
     const pair = `${app.appId}:${ownerId}`;
     const token = this.#tokensByPair.get(pair) ?? randomBytes(32).toString("base64url");
     this.#tokensByPair.set(pair, token);
@@ -1031,10 +1182,49 @@ export class AppService {
   }
 }
 
-/** The agent-sized list entry: no server detail beyond what calling it needs. */
-export function appListItem(app: App): AppListItem {
-  const { server: _server, createdAt: _createdAt, ...item } = app;
+/** The agent-sized list entry: no server detail beyond what calling it needs, and never a link. */
+export function appListItem(app: App & { readonly access?: unknown }): AppListItem {
+  const { server: _server, createdAt: _createdAt, access: _access, ...item } = app;
   return item;
+}
+
+/**
+ * Who changes an access list, as the command ledger records it: the person's session, or the
+ * agent's identity the door made (rechecked where the store writes).
+ */
+function accessIdentity(
+  actor: AppAccessActor,
+  command: AccessCommand<"app.access.grant" | "app.access.revoke">,
+): { ownerId: UserId; identity: CommandIdentity } {
+  if (actor.kind === "agent")
+    return { ownerId: actor.authority.caller.userId, identity: actor.authority.identity };
+  const { type, idempotencyKey, ...request } = command;
+  return {
+    ownerId: actor.ownerId,
+    identity: {
+      requestedBy: actor.ownerId,
+      idempotencyKey,
+      type,
+      request,
+      authoritySource: { kind: "user-session", userId: actor.ownerId },
+    },
+  };
+}
+
+/** Who granted an entry, in the person's words, from the ledger's record of its sender. */
+function grantor(
+  source: Readonly<Record<string, unknown>>,
+  connectionName: string | null,
+): AppAccessGrantor {
+  if (source.kind !== "mcp") return { kind: "person" };
+  switch (source.callerKind) {
+    case "connection":
+      return { kind: "connected-agent", name: connectionName };
+    case "program":
+      return { kind: "automation" };
+    default:
+      return { kind: "your-own-agent" };
+  }
 }
 
 const stateMessage = {

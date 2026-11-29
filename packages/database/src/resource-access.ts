@@ -1067,6 +1067,58 @@ export function authorizePlaceSite(
   );
 }
 
+/** What a visitor the one decision admits is served as: the app's owner, at this revision. */
+export interface AppVisitorAdmission {
+  readonly ownerId: UserId;
+  readonly revision: number;
+}
+
+/**
+ * May this entry of an app's access list open that app now? The one decision for anyone other
+ * than the owner (a visitor is never a user of the Home). Yes only when the entry is that app's,
+ * not revoked and not expired; the app is published, not being deleted, and its current version
+ * is a page (a server app is a program on the person's computer: it stays closed to visitors);
+ * and, asked for a cookie, the cookie's revision is the app's current one, so every grant and
+ * revoke ends the cookies issued before it. One statement. Redeeming a link (no revision) records
+ * its use in the same statement. Anything else answers null, the same for every reason.
+ */
+export async function admitAppVisitor(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly appId: string;
+    readonly accessId: string;
+    /** From a cookie: the revision it was issued under. Absent when a link is redeemed. */
+    readonly revision?: number;
+    readonly at?: Date;
+  },
+): Promise<AppVisitorAdmission | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(input.accessId))
+    return null;
+  const at = input.at ?? new Date();
+  const admits = sql`app_access.id = ${input.accessId}::uuid
+    and app_access.app_id = ${input.appId}
+    and app_access.revoked_at is null
+    and (app_access.expires_at is null or app_access.expires_at > ${at})
+    and apps.id = app_access.app_id
+    and apps.deleting = false
+    and apps.latest_version > 0
+    and app_versions.app_id = apps.id
+    and app_versions.version = apps.latest_version
+    and app_versions.server is null`;
+  const { rows } = await (
+    input.revision === undefined
+      ? sql<{ ownerId: UserId; revision: string }>`update app_access set last_used_at = ${at}
+        from apps, app_versions where ${admits}
+        returning apps.owner_id as "ownerId", apps.access_revision as "revision"`
+      : sql<{ ownerId: UserId; revision: string }>`select apps.owner_id as "ownerId",
+          apps.access_revision as "revision"
+        from app_access, apps, app_versions
+        where ${admits} and apps.access_revision = ${input.revision}`
+  ).execute(database);
+  const row = rows[0];
+  return row ? { ownerId: row.ownerId, revision: Number(row.revision) } : null;
+}
+
 /**
  * Direct operations need a consent the person made on the grant screen. A connection that kept
  * its old `everything` at consent version 1 may delegate as before, but not act directly.

@@ -289,7 +289,8 @@ configured_app_host_suffix() {
 # render_caddyfile: prints the Caddyfile for this Home. With OPENSTEER_HOME_APP_HOST_SUFFIX unset
 # or empty, it is byte-for-byte identical to deploy/home/Caddyfile. With a suffix set, it adds
 # on-demand TLS backed by the loopback ask endpoint, strict SNI/Host matching, /internal/* 404s,
-# X-Opensteer-App-Origin stripping on both public sites, and opensteer-ticket log redaction.
+# X-Opensteer-App-Origin stripping on both public sites, and opensteer-ticket and opensteer-share
+# log redaction.
 render_caddyfile() {
   local suffix tls_block
   suffix=$(configured_app_host_suffix) || return
@@ -355,8 +356,8 @@ CADDYFILE
 	log {
 		format filter {
 			fields {
-				request>uri regexp "(/v1/browser/connect/)[^? ]+|([?&]opensteer-ticket=)[^&# ]*" "${1}${2}REDACTED"
-				request>headers>Referer regexp "(/v1/browser/connect/)[^? ]+|([?&]opensteer-ticket=)[^&# ]*" "${1}${2}REDACTED"
+				request>uri regexp "(/v1/browser/connect/)[^? ]+|([?&](?:opensteer-ticket|opensteer-share)=)[^&# ]*" "${1}${2}REDACTED"
+				request>headers>Referer regexp "(/v1/browser/connect/)[^? ]+|([?&](?:opensteer-ticket|opensteer-share)=)[^&# ]*" "${1}${2}REDACTED"
 			}
 		}
 	}

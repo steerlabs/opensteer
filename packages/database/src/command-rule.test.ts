@@ -392,8 +392,9 @@ describe("the command rule, generated from the table", () => {
       d: nowInStepA("d"),
       // b is 19, not the data file's first 22: creating (D1), changing (D0a), or removing secrets
       // on (B1, destroy) an automation needs Full access. a and c each count making a browser
-      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1).
-    }).toEqual({ a: 53, b: 19, c: 48, d: 24 });
+      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
+      // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`).
+    }).toEqual({ a: 55, b: 19, c: 50, d: 24 });
   });
 });
 

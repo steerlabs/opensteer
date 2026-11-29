@@ -618,6 +618,8 @@ export class HttpHostClient {
   readonly startApp = this.#tabsClient.startApp;
   readonly stopApp = this.#tabsClient.stopApp;
   readonly deleteApp = this.#tabsClient.deleteApp;
+  readonly shareApp = this.#tabsClient.shareApp;
+  readonly unshareApp = this.#tabsClient.unshareApp;
   /** A person's own view of a window or phone, opened by activating its tab. */
   #acceptOwnerView(view: import("@opensteer/protocol").ComputerView, wake: boolean): void {
     this.#update({

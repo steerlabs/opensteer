@@ -4196,6 +4196,8 @@ export class MockHostClient implements HostClient {
   readonly startApp: TabsClient["startApp"];
   readonly stopApp: TabsClient["stopApp"];
   readonly deleteApp: TabsClient["deleteApp"];
+  readonly shareApp: TabsClient["shareApp"];
+  readonly unshareApp: TabsClient["unshareApp"];
 
   readonly renewComputerView: HostClient["renewComputerView"];
   readonly listComputerAppWindows: HostClient["listComputerAppWindows"];
@@ -4430,6 +4432,8 @@ export class MockHostClient implements HostClient {
     this.startApp = tabs.startApp;
     this.stopApp = tabs.stopApp;
     this.deleteApp = tabs.deleteApp;
+    this.shareApp = tabs.shareApp;
+    this.unshareApp = tabs.unshareApp;
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
@@ -6257,6 +6261,41 @@ class MockHostState {
         this.tabCatalog.removeApp(app.appId);
         this.appsChanged();
         return { type: command.type, appId: app.appId, deleted: true };
+      case "app.access.grant": {
+        if (app.kind === "server")
+          throw new HostClientRequestError({
+            code: "conflict",
+            status: 409,
+            message:
+              "Only page apps can be shared for now: this app runs a server on your computer.",
+          });
+        const accessId = `00000000-0000-4000-8000-${String(++this.#appAccessCount).padStart(12, "0")}`;
+        const access = {
+          accessId,
+          kind: "link" as const,
+          link: `https://${app.appId.slice(4, 12)}.apps.example.test/?opensteer-share=${accessId}.mock`,
+          createdAt: at,
+          grantedBy: { kind: "person" as const },
+          lastUsedAt: null,
+          expiresAt: command.expiresAt ?? null,
+        };
+        const entries = [...(app.access?.entries ?? []), access];
+        put({ ...app, shared: true, access: { available: true, entries } });
+        return { type: command.type, appId: app.appId, access };
+      }
+      case "app.access.revoke": {
+        const before = app.access?.entries ?? [];
+        const entries = before.filter(
+          (entry) => command.accessId !== undefined && entry.accessId !== command.accessId,
+        );
+        if (entries.length !== before.length)
+          put({
+            ...app,
+            shared: entries.length > 0,
+            access: { available: app.access?.available ?? true, entries },
+          });
+        return { type: command.type, appId: app.appId, revoked: before.length - entries.length };
+      }
     }
   }
 
@@ -7267,6 +7306,7 @@ class MockHostState {
   readonly tabCatalog = new MockTabCatalog();
   /** The person's published apps, as the mock Host keeps them. */
   apps: App[] = [];
+  #appAccessCount = 0;
   publishedSnapshot(): PublicHostSnapshot {
     if (!this.#published) this.publishBrowser();
     return this.#published!;

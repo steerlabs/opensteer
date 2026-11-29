@@ -149,6 +149,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "app.start": "Start an app",
   "app.stop": "Stop an app",
   "app.delete": "Delete an app",
+  "app.access.grant": "Share an app with anyone who has the link",
+  "app.access.revoke": "Stop sharing an app",
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",
   "trigger.status.set": "Pause, resume or archive an automation",
@@ -267,6 +269,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Save: "saved",
   Send: "sent",
   Show: "showed",
+  Share: "shared",
   Sign: "signed",
   Start: "started",
   Stop: "stopped",
@@ -443,6 +446,8 @@ export function commandGives(
       return "Agents could use this app on that device.";
     case "integration.grant.create":
       return "That app could use this device's data.";
+    case "app.access.grant":
+      return "Anyone who has the link could open this app, without an Opensteer account, until you turn the link off.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "plugins.account.link":

@@ -9,6 +9,7 @@ import {
   AppIdSchema,
   AppNameSchema,
   OpensteerError,
+  appAccessLimit,
   appMaxBytes,
   nonTerminalRunStatuses,
   type AppId,
@@ -24,6 +25,9 @@ import {
 import { sql, type Kysely, type Transaction } from "kysely";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
+import { administrationCommand, type CommandIdentity } from "./administration-command.js";
+import { withDatabaseTransaction } from "./connection.js";
+import { jsonValue } from "./store-primitives.js";
 
 export const appPortFirst = 49_152;
 export const appPortCount = 16_384;
@@ -66,6 +70,26 @@ export interface AppReservation {
   readonly published: boolean;
 }
 export type AppAuthorization = (database: Kysely<DatabaseSchema>) => Promise<void>;
+
+/** One live entry of an app's access list, as its owner reads it. */
+export interface AppAccessRecord {
+  readonly id: string;
+  readonly appId: AppId;
+  readonly kind: "link";
+  /** The command ledger's record of who granted it (`authority_source`). */
+  readonly grantedBy: Readonly<Record<string, unknown>>;
+  /** The connected agent's name, when one granted it. */
+  readonly connectionName: string | null;
+  readonly createdAt: Date;
+  readonly expiresAt: Date | null;
+  readonly lastUsedAt: Date | null;
+}
+/** What a grant wrote, as the command ledger keeps it: never the link, which is derived. */
+export interface AppAccessGrant {
+  readonly accessId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+}
 
 export interface AppRunScope {
   readonly threadId: ThreadId;
@@ -143,6 +167,155 @@ export class AppStore {
         });
       return apps.flatMap((app) => (app.version ? [{ ...app, version: app.version }] : []));
     });
+  }
+
+  /**
+   * The live entries of these apps of the owner's access lists (not revoked, not expired), oldest
+   * first. An app with none is private.
+   */
+  async access(
+    ownerId: UserId,
+    appIds: readonly AppId[],
+    at: Date = new Date(),
+  ): Promise<AppAccessRecord[]> {
+    if (!appIds.length) return [];
+    const rows = await this.database
+      .selectFrom("appAccess")
+      .innerJoin("apps", "apps.id", "appAccess.appId")
+      .leftJoin("agentConnections", (join) =>
+        join.on(
+          sql<string>`'connection:' || agent_connections.id`,
+          "=",
+          sql<string>`app_access.granted_by->>'callerKey'`,
+        ),
+      )
+      .select([
+        "appAccess.id",
+        "appAccess.appId",
+        "appAccess.kind",
+        "appAccess.grantedBy",
+        "appAccess.createdAt",
+        "appAccess.expiresAt",
+        "appAccess.lastUsedAt",
+        "agentConnections.label as connectionName",
+      ])
+      .where("apps.ownerId", "=", ownerId)
+      .where("appAccess.appId", "in", appIds)
+      .where("appAccess.revokedAt", "is", null)
+      .where((eb) =>
+        eb.or([eb("appAccess.expiresAt", "is", null), eb("appAccess.expiresAt", ">", at)]),
+      )
+      .orderBy("appAccess.createdAt")
+      .orderBy("appAccess.id")
+      .execute();
+    return rows.map((row) => ({ ...row, connectionName: row.connectionName ?? null }));
+  }
+
+  /**
+   * Adds one entry to a page app's access list and raises its revision, recorded in the command
+   * ledger with who granted it (`identity`): a repeat of the same key answers what the first did.
+   */
+  async grantAccess(input: {
+    readonly ownerId: UserId;
+    readonly appId: string;
+    readonly kind: "link";
+    readonly expiresAt: Date | null;
+    readonly identity: CommandIdentity;
+  }): Promise<AppAccessGrant> {
+    return withDatabaseTransaction(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
+        const current = await tx
+          .selectFrom("appVersions")
+          .select("server")
+          .where("appId", "=", app.id)
+          .where("version", "=", app.latestVersion)
+          .executeTakeFirstOrThrow();
+        if (current.server)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "app-share-server",
+            message:
+              "Only page apps can be shared for now: this app runs a server on your computer.",
+          });
+        const now = new Date();
+        if (input.expiresAt && input.expiresAt <= now)
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Choose an end for this link that is still to come.",
+          });
+        const { count } = await tx
+          .selectFrom("appAccess")
+          .select((eb) => eb.fn.countAll<string>().as("count"))
+          .where("appId", "=", app.id)
+          .where("revokedAt", "is", null)
+          .where((eb) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]))
+          .executeTakeFirstOrThrow();
+        if (Number(count) >= appAccessLimit)
+          throw new OpensteerError({
+            code: "resource_exhausted",
+            message: `An app can have at most ${appAccessLimit} share links. Turn some off first.`,
+          });
+        const accessId = randomUUID();
+        await tx
+          .insertInto("appAccess")
+          .values({
+            id: accessId,
+            appId: app.id,
+            kind: input.kind,
+            grantedBy: jsonValue(input.identity.authoritySource),
+            createdAt: now,
+            expiresAt: input.expiresAt,
+          })
+          .execute();
+        await tx
+          .updateTable("apps")
+          .set((eb) => ({ accessRevision: eb("accessRevision", "+", 1) }))
+          .where("id", "=", app.id)
+          .execute();
+        return {
+          accessId,
+          createdAt: now.toISOString(),
+          expiresAt: input.expiresAt?.toISOString() ?? null,
+        };
+      }),
+    );
+  }
+
+  /**
+   * Ends one entry of an app's access list, or every entry ("make private"), and raises its
+   * revision when one ended. Revoked rows stay, and never admit again.
+   */
+  async revokeAccess(input: {
+    readonly ownerId: UserId;
+    readonly appId: string;
+    readonly accessId?: string;
+    readonly identity: CommandIdentity;
+  }): Promise<{ readonly revoked: number }> {
+    return withDatabaseTransaction(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
+        let live = tx
+          .selectFrom("appAccess")
+          .select("id")
+          .where("appId", "=", app.id)
+          .where("revokedAt", "is", null);
+        if (input.accessId !== undefined) live = live.where("id", "=", input.accessId);
+        const ids = (await live.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
+        if (!ids.length) return { revoked: 0 };
+        await tx
+          .updateTable("appAccess")
+          .set({ revokedAt: new Date() })
+          .where("id", "in", ids)
+          .execute();
+        await tx
+          .updateTable("apps")
+          .set((eb) => ({ accessRevision: eb("accessRevision", "+", 1) }))
+          .where("id", "=", app.id)
+          .execute();
+        return { revoked: ids.length };
+      }),
+    );
   }
 
   /** Server specs to reconcile on one computer, including stopped ones so the Runner fences them. */
@@ -760,6 +933,12 @@ async function createApp(
     })
     .execute();
   return appId;
+}
+
+function parseAppId(appId: string): AppId {
+  const parsed = AppIdSchema.safeParse(appId);
+  if (!parsed.success) throw missing();
+  return parsed.data;
 }
 
 async function requireOwner(database: Kysely<DatabaseSchema>, ownerId: UserId): Promise<void> {

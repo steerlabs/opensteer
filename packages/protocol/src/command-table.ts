@@ -1529,6 +1529,27 @@ export const commandTable: CommandTable = {
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
   },
+  "app.access.grant": {
+    family: "tabs-apps",
+    scope: "home",
+    step: "A",
+    // Anyone with the link may open the app: it widens who sees the person's data, and the link
+    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
+    // below it, and for a connection, the person is asked.
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["app"],
+    governs: (c) => resource("app", c.appId),
+    effect: "database",
+  },
+  "app.access.revoke": {
+    family: "tabs-apps",
+    scope: "home",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["app"],
+    governs: (c) => resource("app", c.appId),
+    effect: "database",
+  },
 
   // Automations
   "trigger.create": {

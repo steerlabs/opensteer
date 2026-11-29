@@ -985,6 +985,18 @@ export class CommandRequestService {
               .executeTakeFirst()
           )?.name,
         );
+      case "app":
+        // An app's name is its agent's words, marked as such.
+        return quoted(
+          (
+            await database
+              .selectFrom("apps")
+              .select("name")
+              .where("id", "=", id as never)
+              .where("ownerId", "=", owner)
+              .executeTakeFirst()
+          )?.name,
+        );
       case "automation":
         return quoted(
           (

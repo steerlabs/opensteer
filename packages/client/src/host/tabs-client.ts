@@ -121,5 +121,19 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     async deleteApp(appId: AppId) {
       await send({ type: "app.delete", appId });
     },
+    async shareApp(appId: AppId, input?: { readonly expiresAt?: string }) {
+      return (
+        await send({
+          type: "app.access.grant",
+          appId,
+          kind: "link",
+          ...(input?.expiresAt ? { expiresAt: input.expiresAt } : {}),
+        })
+      ).access;
+    },
+    async unshareApp(appId: AppId, accessId?: string) {
+      return (await send({ type: "app.access.revoke", appId, ...(accessId ? { accessId } : {}) }))
+        .revoked;
+    },
   };
 }

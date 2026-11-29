@@ -179,7 +179,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf | B |  |
 | `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf | — |  |
 
-## Tabs and apps (12)
+## Tabs and apps (14)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -195,6 +195,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `app.start` | an app server ← `appId` | widen-self | now | ask | now | nf | A | `AppActor` (`app-service.ts:51-53`); X11: an app server runs on, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
 | `app.stop` | same | narrow | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `app.delete` | an app ← `appId` | destroy | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `app.access.grant` | an app's access list ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
+| `app.access.revoke` | same | narrow | now | ask | now | nf | A | `app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away |
 
 ## Automations (6)
 

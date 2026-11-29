@@ -126,12 +126,14 @@ it("renders on-demand TLS, strict SNI/Host, the certificate question withheld, X
   expect(publicResult.status, publicResult.stderr).toBe(0);
   const publicText = publicResult.stdout;
 
-  // Global options: on_demand_tls ask, strict_sni_host, and redaction of both connect and opensteer-ticket.
+  // Global options: on_demand_tls ask, strict_sni_host, and redaction of connect, opensteer-ticket
+  // and opensteer-share.
   expect(publicText).toContain(
     "on_demand_tls {\n\t\task http://127.0.0.1:4310/internal/app-certificate\n\t}",
   );
   expect(publicText).toContain("servers {\n\t\tstrict_sni_host on\n\t}");
   expect(publicText).toContain("opensteer-ticket");
+  expect(publicText).toContain("opensteer-share");
   expect(publicText).toContain("/v1/browser/connect/");
 
   // Verify the log redaction regexp redacts both browser connect tickets and opensteer-ticket query params
@@ -158,6 +160,16 @@ it("renders on-demand TLS, strict SNI/Host, the certificate question withheld, X
   expect(
     redact(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-ticket=ref_tok`),
   ).toBe(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-ticket=REDACTED`);
+  // A share link's reference and mac, redacted the same way in the URI and the Referer.
+  expect(redact("/?opensteer-share=11111111-1111-4111-8111-111111111111.mac_secret")).toBe(
+    "/?opensteer-share=REDACTED",
+  );
+  expect(redact("/notes?a=1&opensteer-share=ref.mac&b=2")).toBe(
+    "/notes?a=1&opensteer-share=REDACTED&b=2",
+  );
+  expect(
+    redact(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-share=ref.mac`),
+  ).toBe(`https://aaaaaaaaaaaaaaaaaaaaaaaaaa.${separateSuffix}/?opensteer-share=REDACTED`);
 
   // S3: literal validated suffix in generated Caddyfile (no {$OPENSTEER_HOME_APP_HOST_SUFFIX} placeholder).
   expect(publicText).not.toContain("{$OPENSTEER_HOME_APP_HOST_SUFFIX}");

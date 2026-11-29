@@ -25,7 +25,7 @@ import type { AppGateway } from "./app-gateway.js";
 import type { AppService } from "./app-service.js";
 
 export function createAppHandlers(
-  apps: Pick<AppService, "get" | "list" | "view">,
+  apps: Pick<AppService, "read" | "list" | "view">,
   gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
 ) {
   return {
@@ -37,7 +37,7 @@ export function createAppHandlers(
         ),
       }),
     "apps.get": async (input: { appId: string }, context: HostApiServerContext) =>
-      rpcSuccess(await apps.get(requireSession(context).user.id, input.appId)),
+      rpcSuccess(await apps.read(requireSession(context).user.id, input.appId)),
     "apps.view": async (
       input: { appId: string; theme: AppTheme },
       context: HostApiServerContext,
@@ -53,12 +53,16 @@ export function createAppHandlers(
 
 /** The person's app commands; each one goes through `commands.dispatch`. */
 export async function handleAppCommand(
-  apps: Pick<AppService, "rename" | "start" | "stop" | "delete">,
+  apps: Pick<AppService, "rename" | "start" | "stop" | "delete" | "grantAccess" | "revokeAccess">,
   command: AppCommand,
   ownerId: UserId,
 ): Promise<AppCommandResult> {
   const actor = { kind: "person", ownerId } as const;
   switch (command.type) {
+    case "app.access.grant":
+      return apps.grantAccess(actor, command);
+    case "app.access.revoke":
+      return apps.revokeAccess(actor, command);
     case "app.rename":
       return { type: command.type, app: await apps.rename(ownerId, command.appId, command.name) };
     case "app.start":

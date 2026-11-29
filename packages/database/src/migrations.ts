@@ -1068,6 +1068,29 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              // Who other than the owner may open an app: one row per entry, today only a link.
+              // A link is a signed reference to its row, so nothing secret is stored here. The
+              // revision rises on every grant and revoke, ending every visitor cookie issued
+              // before it.
+              "0128_app_access": {
+                async up(database: Kysely<unknown>) {
+                  await sql`
+                    alter table apps add column access_revision bigint not null default 0;
+                    create table app_access (
+                      id uuid primary key,
+                      app_id text not null references apps(id) on delete cascade,
+                      kind text not null check (kind in ('link')),
+                      granted_by jsonb not null,
+                      created_at timestamptz not null,
+                      expires_at timestamptz,
+                      revoked_at timestamptz,
+                      last_used_at timestamptz,
+                      check (expires_at is null or expires_at > created_at)
+                    );
+                    create index app_access_live on app_access(app_id) where revoked_at is null;
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

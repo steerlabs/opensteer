@@ -1,5 +1,5 @@
 {
-  "source": "briefs/agent-control-table rows.json (overhaul 82c279dc7) with rows.messaging.json applied (generate.py --messaging): 136 rows. The expected answer per type, face and caller; command-table.ts is checked against it. Rows changed after the foundation review (G2) say so in their note.",
+  "source": "briefs/agent-control-table rows.json (overhaul 82c279dc7) with rows.messaging.json applied (generate.py --messaging): 138 rows. The expected answer per type, face and caller; command-table.ts is checked against it. Rows changed after the foundation review (G2) say so in their note.",
   "callers": {
     "a": "your own agent, Full access",
     "b": "your own agent below Full access",
@@ -3522,6 +3522,54 @@
       }
     },
     {
+      "type": "app.access.grant",
+      "family": "tabs-apps",
+      "governs": "an app's access list ← `appId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
+      "effect": {
+        "where": "database",
+        "why": "app-store.ts:218: one transaction, the entry, the revision and the ledger row",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "app.access.revoke",
+      "family": "tabs-apps",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away",
+      "effect": {
+        "where": "database",
+        "why": "app-store.ts:289: one transaction, the entries, the revision and the ledger row",
+        "ongoing": false
+      }
+    },
+    {
       "type": "trigger.create",
       "family": "automations",
       "governs": "an automation anchored to a task ← `input`",
@@ -3908,6 +3956,9 @@
     "trigger.secrets.set set": "face 1 (`widen-self`, Full access, own lineage, `agentMaySet`): widens in the automation's lineage (same admission as changing the script, trigger.update face 1); stripped from stored Requests and refused when the call asks",
     "personal.accountLink.unlink step": "same class: identity whatever the step, the Mac app's two unlink steps (lead's AD10 ruling)",
     "plugins.install source.name": "same class; omitted: the folder's own plugin name",
-    "plugins.install source.pluginId": "same class (widen-self): a new version of that plugin from your own agent's folder, as today's tool deploys one"
+    "plugins.install source.pluginId": "same class (widen-self): a new version of that plugin from your own agent's folder, as today's tool deploys one",
+    "app.access.grant kind": "same class (widen-self): today only `link`, anyone who has the link (packages/protocol/src/apps.ts)",
+    "app.access.grant expiresAt": "same class; omitted: the link works until it is revoked (app-store.ts grantAccess)",
+    "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)"
   }
 }

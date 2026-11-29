@@ -218,6 +218,7 @@ import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService } from "../apps/app-service.js";
+import { appShareLinks } from "../apps/app-share.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
 import { BrowserService } from "../browser/browser-service.js";
@@ -3389,7 +3390,14 @@ export async function createHostRuntime(
 
       store,
     });
+    // Signs the owner's app cookies; a share link's mac is derived from it under its own label.
+    const appOriginSigningKey = createHmac("sha256", config.authSecret)
+      .update("opensteer-app-cookie-v1")
+      .digest();
     apps = new AppService({
+      ...(config.appHostSuffix
+        ? { shareLinks: appShareLinks(appOriginSigningKey, config.appHostSuffix) }
+        : {}),
       tunnels: new AppTunnelHub(runners),
       dataDirectory,
       apps: new AppStore(database),
@@ -3634,7 +3642,7 @@ export async function createHostRuntime(
         commands: new CommandTools({
           database,
           reads: () => personReadHandlers,
-          registry: agentCommandRegistry(administration.service, triggerTools),
+          registry: agentCommandRegistry(administration.service, triggerTools, apps),
           requests: () => commandRequestsForTools,
           sessions: agentSessions,
           administration,
@@ -3865,9 +3873,7 @@ export async function createHostRuntime(
         transcriptFiles: transcriptFileServices.files,
         runFiles: runFileRelay,
         apps,
-        appOriginSigningKey: createHmac("sha256", config.authSecret)
-          .update("opensteer-app-cookie-v1")
-          .digest(),
+        appOriginSigningKey,
         appRealOrigins: hostAppRealOrigins(config),
         ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
         appCertificateNames: appCertificateNames(

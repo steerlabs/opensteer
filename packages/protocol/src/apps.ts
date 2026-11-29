@@ -33,6 +33,8 @@ export type RunnerAppResult = z.infer<typeof RunnerAppResultSchema>;
 export const appTunnelMaxFrameBytes = 64 * 1_024;
 
 import {
+  AppAccessEntrySchema,
+  AppAccessIdSchema,
   AppServerSchema,
   AppSchema,
   AppIdSchema as PublishedAppIdSchema,
@@ -92,6 +94,22 @@ export const AppCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...appCommand, type: z.literal("app.start") }),
   z.strictObject({ ...appCommand, type: z.literal("app.stop") }),
   z.strictObject({ ...appCommand, type: z.literal("app.delete") }),
+  z.strictObject({
+    ...appCommand,
+    type: z.literal("app.access.grant"),
+    kind: z.literal("link").describe("Anyone who has the link may open the app."),
+    expiresAt: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("When the link stops working. Left out, it works until it is turned off."),
+  }),
+  z.strictObject({
+    ...appCommand,
+    type: z.literal("app.access.revoke"),
+    accessId: AppAccessIdSchema.optional().describe(
+      "The one entry to end. Left out, every entry ends and the app is private.",
+    ),
+  }),
 ]);
 export type AppCommand = z.infer<typeof AppCommandSchema>;
 export const AppViewSchema = z.object({
@@ -103,6 +121,16 @@ export const AppCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("app.start"), app: AppViewSchema }),
   z.object({ type: z.literal("app.stop"), app: AppViewSchema }),
   z.object({ type: z.literal("app.delete"), appId: AppIdSchema, deleted: z.literal(true) }),
+  z.object({
+    type: z.literal("app.access.grant"),
+    appId: AppIdSchema,
+    access: AppAccessEntrySchema,
+  }),
+  z.object({
+    type: z.literal("app.access.revoke"),
+    appId: AppIdSchema,
+    revoked: z.number().int().min(0),
+  }),
 ]);
 export type AppCommandResult = z.infer<typeof AppCommandResultSchema>;
 export const AppsListInputSchema = z.strictObject({

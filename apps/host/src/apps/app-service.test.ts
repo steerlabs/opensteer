@@ -21,6 +21,8 @@ function fixture(app: PublishedApp) {
     setLastError: async () => false,
     runtimeSet: async () => [],
     deleting: async () => [],
+    // No one else may open it: its access list is empty.
+    access: async () => [],
   };
   const connectionId = `rcn_${crypto.randomUUID()}` as RunnerConnectionId;
   const sync = vi.fn(async () => ({ ok: true }));
