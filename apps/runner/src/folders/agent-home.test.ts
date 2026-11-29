@@ -67,6 +67,16 @@ describe("Agent home", () => {
     await expect(f.manager.prepare({ agentHome: f.agentHome, signal: signal() })).rejects.toThrow();
   });
 
+  it("loads instructions symlinked to a regular file inside Agent home", async () => {
+    const f = await fixture();
+    const nested = join(f.agentHome.path, "Workspaces", "main");
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, "AGENTS.md"), "MIGRATED_HOME_INSTRUCTIONS");
+    await symlink("Workspaces/main/AGENTS.md", join(f.agentHome.path, "AGENTS.md"));
+    const prepared = await f.manager.prepare({ agentHome: f.agentHome, signal: signal() });
+    expect(prepared.instructions).toContain("MIGRATED_HOME_INSTRUCTIONS");
+  });
+
   it("resolves app folders only inside Agent home, refusing a symlink that leads out", async () => {
     const f = await fixture();
     const app = join(f.agentHome.path, "dashboard");

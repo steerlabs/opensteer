@@ -967,8 +967,16 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         });
       }
       // Publishing Connect as on is the step of the person's Connect (or rotate) operation;
-      // publishing it as off narrows, and the Mac app's own cleanup does it at startup.
-      if (request.state !== "disabled") await requireRemoteAccessOperation(transaction, "connect");
+      // refreshing liveness for an already-committed Connect route (matching the exact signed
+      // route) keeps that authorized route reachable across restarts and heartbeats, and
+      // publishing it as off narrows (the Mac app's startup cleanup does it with none).
+      const alreadyCommittedConnectRoute =
+        request.state !== "disabled" &&
+        status.mode === "connect" &&
+        status.route !== null &&
+        constantTimeJsonEqual(status.route, request.expectedAccessRoute);
+      if (request.state !== "disabled" && !alreadyCommittedConnectRoute)
+        await requireRemoteAccessOperation(transaction, "connect");
       if (request.state === "disabled" && status.mode === "connect") {
         throw new OpensteerError({
           code: "conflict",

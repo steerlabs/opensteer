@@ -67,7 +67,9 @@ export class AgentHomeManager implements AgentHomeAccess {
     input.signal.throwIfAborted();
     const path = await this.#home(input.agentHome);
     const instructions =
-      input.personalContext === false ? undefined : await readInstructions(join(path, "AGENTS.md"));
+      input.personalContext === false
+        ? undefined
+        : await readInstructions(path, join(path, "AGENTS.md"));
     input.signal.throwIfAborted();
     return { path, instructions };
   }
@@ -111,8 +113,16 @@ async function assertCanonicalAncestors(path: string): Promise<void> {
     throw new Error(`Agent home path ${path} now resolves to ${canonical}. Restore it.`);
 }
 
-async function readInstructions(path: string): Promise<string | undefined> {
-  const bytes = await readBoundedRegularFile(path, maximumInstructionBytes, {
+async function readInstructions(home: string, path: string): Promise<string | undefined> {
+  const source = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!source) return undefined;
+  const inside = relative(home, source);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+    throw new Error("Agent home instructions must be a regular file");
+  const bytes = await readBoundedRegularFile(source, maximumInstructionBytes, {
     changedError: () => new Error("Agent home instructions changed during read"),
     invalidFileError: () => new Error("Agent home instructions must be a regular file"),
     missing: "null",
@@ -125,5 +135,5 @@ async function readInstructions(path: string): Promise<string | undefined> {
   } catch (cause) {
     throw new Error("Agent home instructions are not valid UTF-8", { cause });
   }
-  return `Instructions from ${path}:\n${text}`;
+  return `Instructions from ${source}:\n${text}`;
 }

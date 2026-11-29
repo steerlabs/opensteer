@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import {
   maximumSkillBytes,
   parseHarnessSkillMetadata,
@@ -33,12 +33,25 @@ export async function discoverAgentHomeSkills(
   signal?: AbortSignal,
 ): Promise<AgentHomeSkills> {
   signal?.throwIfAborted();
-  const root = join(agentHomePath, "skills");
+  let root = join(agentHomePath, "skills");
   const rootStat = await optionalLstat(root);
   signal?.throwIfAborted();
   if (!rootStat) return empty();
-  if (rootStat.isSymbolicLink()) return warned("The Agent home skills path is a symlink");
-  if (!rootStat.isDirectory()) return warned("The Agent home skills path is not a directory");
+  if (rootStat.isSymbolicLink()) {
+    const canonicalHome = await realpath(agentHomePath).catch(() => null);
+    const resolvedRoot = await realpath(root).catch(() => null);
+    signal?.throwIfAborted();
+    if (!canonicalHome || !resolvedRoot) return warned("The Agent home skills path is a symlink");
+    const inside = relative(canonicalHome, resolvedRoot);
+    if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+      return warned("The Agent home skills path is a symlink");
+    const targetStat = await optionalLstat(resolvedRoot);
+    signal?.throwIfAborted();
+    if (!targetStat?.isDirectory()) return warned("The Agent home skills path is not a directory");
+    root = resolvedRoot;
+  } else if (!rootStat.isDirectory()) {
+    return warned("The Agent home skills path is not a directory");
+  }
   const entries = await readdir(root, { withFileTypes: true });
   signal?.throwIfAborted();
   const skills: HarnessSkill[] = [];

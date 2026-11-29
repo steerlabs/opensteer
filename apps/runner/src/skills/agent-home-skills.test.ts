@@ -69,6 +69,27 @@ describe("Folder Agent Skills", () => {
     expect(discovered.warnings).toEqual(["Agent home skill linked was skipped: it is a symlink"]);
   });
 
+  it("discovers skills when Agent home skills is symlinked inside Agent home and rejects external targets", async () => {
+    const workspace = await workspaceDirectory();
+    const migrated = join(workspace, "Workspaces", "main", "skills", "migrated-skill");
+    await mkdir(migrated, { recursive: true });
+    await writeFile(join(migrated, "SKILL.md"), frontmatter("migrated-skill"));
+    await symlink("Workspaces/main/skills", join(workspace, "skills"), "dir");
+
+    const inside = await discoverAgentHomeSkills(workspace);
+    expect(inside.skills.map(({ fullName }) => fullName)).toEqual(["migrated-skill"]);
+    expect(inside.warnings).toEqual([]);
+
+    const external = await workspaceDirectory();
+    await writeSkill(external, "external-skill", frontmatter("external-skill"));
+    const escapingWorkspace = await workspaceDirectory();
+    await symlink(join(external, "skills"), join(escapingWorkspace, "skills"), "dir");
+
+    const outside = await discoverAgentHomeSkills(escapingWorkspace);
+    expect(outside.skills).toEqual([]);
+    expect(outside.warnings).toEqual(["The Agent home skills path is a symlink"]);
+  });
+
   it("rejects a symlinked SKILL.md", async () => {
     const workspace = await workspaceDirectory();
     await writeSkill(workspace, "real", frontmatter("real"));

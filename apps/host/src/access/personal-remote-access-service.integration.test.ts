@@ -198,6 +198,61 @@ describe("PersonalRemoteAccessService", () => {
     }
   });
 
+  it("refreshes projection liveness for an already-committed Connect route without a fresh operation (AD10)", async () => {
+    const issuer = "https://accounts.opensteer.test";
+    const keys = generateKeyPairSync("ed25519");
+    const route = signPersonalHostAccessRoute(keys, {
+      authority,
+      documentVersion: 2,
+      purpose: "opensteer-personal-access-route",
+      route: { generation: 1, kind: "connect", origin: "https://connect.test" },
+    });
+    const mismatchedRoute = signPersonalHostAccessRoute(keys, {
+      authority,
+      documentVersion: 2,
+      purpose: "opensteer-personal-access-route",
+      route: { generation: 2, kind: "connect", origin: "https://other.connect.test" },
+    });
+    const fetch = vi.fn(async () =>
+      Response.json({
+        accessRoute: route,
+        generation: 1,
+        lastSeenAt: "2026-11-29T20:00:00.000Z",
+        origin: "https://connect.test",
+        state: "ready",
+      }),
+    );
+    const service = new PersonalRemoteAccessService({
+      authority,
+      database: ownerAuthority(
+        projectionDatabase(
+          issuer,
+          `osc_${"h".repeat(43)}`,
+          { generation: 1, mode: "connect", routeOrigin: "https://connect.test" },
+          { intent: { action: "configure", mode: "connect" }, state: "succeeded" },
+        ),
+      ) as never,
+      fetch,
+      grantVerifier: { issuer } as never,
+      identity: fakeIdentity(),
+      keys,
+    });
+    await expect(
+      service.publishConnectProjection(ownerSession(), {
+        expectedAccessRoute: route,
+        schemaVersion: 2,
+        state: "ready",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.publishConnectProjection(ownerSession(), {
+        expectedAccessRoute: mismatchedRoute,
+        schemaVersion: 2,
+        state: "ready",
+      }),
+    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+  });
+
   it("takes Remote access away with no operation behind it, on record for the person (AD10)", async () => {
     const issuer = "https://accounts.opensteer.test";
     const keys = generateKeyPairSync("ed25519");
