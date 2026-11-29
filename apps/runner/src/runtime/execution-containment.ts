@@ -4,6 +4,12 @@ import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { runningSupervisedProcesses, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
+import {
+  discoverDelegatedCgroupRoot,
+  executionCgroupMemoryMaxVariable,
+  LinuxExecutionCgroups,
+  parsePositiveMemoryLimitBytes,
+} from "./execution-cgroup.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -247,6 +253,7 @@ export class ExecutionContainment {
   readonly #list: ProcessLister | undefined;
   readonly #probeAlive: ProcessProbe | undefined;
   readonly #terminationGraceMs: number;
+  readonly #cgroups: LinuxExecutionCgroups | null;
   /** The processes noted for each execution before its engine was told to stop. */
   readonly #noted = new Map<string, Set<string>>();
 
@@ -258,6 +265,8 @@ export class ExecutionContainment {
     readonly probeAlive?: ProcessProbe;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
+    /** Optional preconfigured cgroup manager (auto-discovered on Linux when delegated). */
+    readonly cgroups?: LinuxExecutionCgroups | null;
   }) {
     this.#bootId = options.bootId;
     this.#installation = createHash("sha256")
@@ -272,6 +281,22 @@ export class ExecutionContainment {
         ? defaultProbeAlive
         : undefined);
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
+    if (options.cgroups !== undefined) {
+      this.#cgroups = options.cgroups;
+    } else if (options.listProcesses === undefined) {
+      const cgroupRoot = discoverDelegatedCgroupRoot({ platform });
+      this.#cgroups = cgroupRoot
+        ? new LinuxExecutionCgroups({
+            installation: this.#installation,
+            memoryMaxBytes: parsePositiveMemoryLimitBytes(
+              process.env[executionCgroupMemoryMaxVariable],
+            ),
+            root: cgroupRoot,
+          })
+        : null;
+    } else {
+      this.#cgroups = null;
+    }
   }
 
   scope(executionId: string): string {
@@ -281,8 +306,14 @@ export class ExecutionContainment {
   /** Marks every process a launch starts as belonging to `executionId`. */
   wrap(executionId: string, inner: HarnessProcessLaunchWrapper): HarnessProcessLaunchWrapper {
     const scope = this.scope(executionId);
-    return (launch) =>
-      inner({ ...launch, environment: { ...launch.environment, [executionScopeVariable]: scope } });
+    const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId) ?? null;
+    return (launch) => {
+      const marked = inner({
+        ...launch,
+        environment: { ...launch.environment, [executionScopeVariable]: scope },
+      });
+      return cgroupPath && this.#cgroups ? this.#cgroups.wrapLaunch(cgroupPath, marked) : marked;
+    };
   }
 
   /** Stops whatever of `executionId` is still running and says whether all of it is gone. */
@@ -320,11 +351,15 @@ export class ExecutionContainment {
     stopEngine?: () => Promise<unknown>,
   ): Promise<TerminationProof> {
     const scope = this.scope(executionId);
-    const proof = await this.#terminate(
+    let proof = await this.#terminate(
       (candidate) => candidate === scope,
       stopEngine,
       this.#noted.get(scope),
     );
+    if (this.#cgroups) {
+      const cgroupProof = await this.#cgroups.killAndVerify(this.#bootId, executionId);
+      if (cgroupProof === "unknown") proof = "unknown";
+    }
     if (proof === "proven") this.#noted.delete(scope);
     return proof;
   }
@@ -358,18 +393,23 @@ export class ExecutionContainment {
   /** Reaps a stopped owner's boot without touching a replacement already running. */
   async reapBoot(processIdentities: readonly string[] = []): Promise<TerminationProof> {
     const prefix = `${this.#installation}.${this.#bootId}.`;
-    return this.#terminate(
+    let proof = await this.#terminate(
       (scope) => scope.startsWith(prefix),
       undefined,
       new Set([...processIdentities, ...[...this.#noted.values()].flatMap((notes) => [...notes])]),
     );
+    if (this.#cgroups) {
+      const cgroupProof = await this.#cgroups.reapBoot(this.#bootId);
+      if (cgroupProof === "unknown") proof = "unknown";
+    }
+    return proof;
   }
 
   async shutdownProof(): Promise<RunnerShutdownProof> {
     const prefix = `${this.#installation}.${this.#bootId}.`;
     const observed = new Set([...this.#noted.values()].flatMap((notes) => [...notes]));
     let remaining: readonly ListedProcess[] = [];
-    const termination = await this.#terminate(
+    let termination = await this.#terminate(
       (scope) => scope.startsWith(prefix),
       undefined,
       observed,
@@ -378,6 +418,10 @@ export class ExecutionContainment {
         for (const process of processes) observed.add(process.identity);
       },
     ).catch(() => "unknown" as const);
+    if (this.#cgroups) {
+      const cgroupProof = await this.#cgroups.reapBoot(this.#bootId).catch(() => "unknown" as const);
+      if (cgroupProof === "unknown") termination = "unknown";
+    }
     return {
       bootId: this.#bootId,
       processIdentities: [...observed],
@@ -393,7 +437,14 @@ export class ExecutionContainment {
   async reapEarlierBoots(): Promise<TerminationProof> {
     const prefix = `${this.#installation}.`;
     const current = `${prefix}${this.#bootId}.`;
-    return this.#terminate((scope) => scope.startsWith(prefix) && !scope.startsWith(current));
+    let proof = await this.#terminate(
+      (scope) => scope.startsWith(prefix) && !scope.startsWith(current),
+    );
+    if (this.#cgroups) {
+      const cgroupProof = await this.#cgroups.reapEarlierBoots(this.#bootId);
+      if (cgroupProof === "unknown") proof = "unknown";
+    }
+    return proof;
   }
 
   async #terminate(
