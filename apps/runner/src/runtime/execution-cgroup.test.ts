@@ -6,6 +6,7 @@ import {
   LinuxExecutionCgroups,
   parseCgroupV2Path,
   parsePositiveMemoryLimitBytes,
+  verifyDelegatedCgroupRoot,
   type ExecutionCgroupFs,
 } from "./execution-cgroup.js";
 import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
@@ -108,6 +109,13 @@ describe("LinuxExecutionCgroups", () => {
     expect(parsePositiveMemoryLimitBytes("1073741824")).toBe(1_073_741_824);
     expect(parsePositiveMemoryLimitBytes("1024")).toBeUndefined();
     expect(parsePositiveMemoryLimitBytes("invalid")).toBeUndefined();
+
+    // Startup self-test probes child creation and cgroup.procs write, cleaning up its throwaway leaf.
+    const probeRoot = "/custom/cgroup";
+    expect(verifyDelegatedCgroupRoot(probeRoot, { fs, runProbe: () => true })).toBe(true);
+    expect(fs.readdir(probeRoot)).toEqual([]);
+    expect(verifyDelegatedCgroupRoot(probeRoot, { fs, runProbe: () => false })).toBe(false);
+    expect(fs.readdir(probeRoot)).toEqual([]);
   });
 
   it("prepares per-execution cgroups with memory.max, wraps launch into cgroup.procs, and kills via cgroup.kill", async () => {
@@ -135,7 +143,7 @@ describe("LinuxExecutionCgroups", () => {
     expect(wrapped.executable).toBe("/bin/sh");
     expect(wrapped.args).toEqual([
       "-c",
-      'printf "%s\\n" "$$" > "$1/cgroup.procs" && shift && exec "$@"',
+      'printf "%s\\n" "$$" > "$1/cgroup.procs" 2>/dev/null || true; shift && exec "$@"',
       "--",
       dir,
       "/usr/bin/opencode",

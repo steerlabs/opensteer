@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   accessSync,
   constants as fsConstants,
@@ -118,6 +119,49 @@ export function discoverDelegatedCgroupRoot(
   return candidate;
 }
 
+/**
+ * Runs a one-time round-trip self-test against a candidate cgroup v2 root:
+ * creates a throwaway leaf, verifies a child shell can actually move itself
+ * into `cgroup.procs` (checking delegation/common-ancestor permission), and
+ * removes the throwaway leaf.
+ */
+export function verifyDelegatedCgroupRoot(
+  root: string,
+  options: {
+    readonly fs?: ExecutionCgroupFs;
+    readonly shell?: string;
+    readonly runProbe?: (cgroupPath: string, shell: string) => boolean;
+  } = {},
+): boolean {
+  const fs = options.fs ?? nodeExecutionCgroupFs;
+  const shell = options.shell ?? "/bin/sh";
+  const probeDir = path.posix.join(
+    root,
+    `opensteer-probe-${process.pid}-${randomBytes(4).toString("hex")}`,
+  );
+  try {
+    fs.mkdir(probeDir);
+    const runProbe =
+      options.runProbe ??
+      ((dir, sh) => {
+        const result = spawnSync(sh, ["-c", 'printf "%s\\n" "$$" > "$1/cgroup.procs"', "--", dir], {
+          stdio: "ignore",
+          timeout: 2_000,
+        });
+        return result.status === 0;
+      });
+    return runProbe(probeDir, shell);
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmdir(probeDir);
+    } catch {
+      // Best-effort cleanup of probe directory.
+    }
+  }
+}
+
 export function parsePositiveMemoryLimitBytes(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const parsed = Number(raw.trim());
@@ -220,7 +264,7 @@ export class LinuxExecutionCgroups {
       executable: this.#shell,
       args: [
         "-c",
-        'printf "%s\\n" "$$" > "$1/cgroup.procs" && shift && exec "$@"',
+        'printf "%s\\n" "$$" > "$1/cgroup.procs" 2>/dev/null || true; shift && exec "$@"',
         "--",
         cgroupPath,
         launch.executable,

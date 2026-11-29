@@ -4,12 +4,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { runningSupervisedProcesses, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
-import {
-  discoverDelegatedCgroupRoot,
-  executionCgroupMemoryMaxVariable,
-  LinuxExecutionCgroups,
-  parsePositiveMemoryLimitBytes,
-} from "./execution-cgroup.js";
+import type { LinuxExecutionCgroups } from "./execution-cgroup.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -281,22 +276,7 @@ export class ExecutionContainment {
         ? defaultProbeAlive
         : undefined);
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
-    if (options.cgroups !== undefined) {
-      this.#cgroups = options.cgroups;
-    } else if (options.listProcesses === undefined) {
-      const cgroupRoot = discoverDelegatedCgroupRoot({ platform });
-      this.#cgroups = cgroupRoot
-        ? new LinuxExecutionCgroups({
-            installation: this.#installation,
-            memoryMaxBytes: parsePositiveMemoryLimitBytes(
-              process.env[executionCgroupMemoryMaxVariable],
-            ),
-            root: cgroupRoot,
-          })
-        : null;
-    } else {
-      this.#cgroups = null;
-    }
+    this.#cgroups = options.cgroups ?? null;
   }
 
   scope(executionId: string): string {

@@ -42,6 +42,13 @@ import {
   type RunnerLocalActivity,
   type RunnerRuntimeOptions,
 } from "./runtime/runtime.js";
+import {
+  discoverDelegatedCgroupRoot,
+  executionCgroupMemoryMaxVariable,
+  LinuxExecutionCgroups,
+  parsePositiveMemoryLimitBytes,
+  verifyDelegatedCgroupRoot,
+} from "./runtime/execution-cgroup.js";
 import { ExecutionContainment, type RunnerShutdownProof } from "./runtime/execution-containment.js";
 import { RunnerReadinessFile } from "./runtime/readiness-file.js";
 import { describeRunnerDevice } from "./device.js";
@@ -165,7 +172,35 @@ export async function runRunnerDaemon(
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
   const agentsStoppedSince = applicationConfig.agentsStoppedSince;
-  const containment = new ExecutionContainment({ bootId, dataDirectory: config.dataDirectory });
+  let cgroups: LinuxExecutionCgroups | null = null;
+  if (process.platform === "linux") {
+    const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
+    if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
+      const memoryMaxBytes = parsePositiveMemoryLimitBytes(
+        environment[executionCgroupMemoryMaxVariable],
+      );
+      cgroups = new LinuxExecutionCgroups({
+        installation: createHash("sha256")
+          .update(config.dataDirectory)
+          .digest("base64url")
+          .slice(0, 16),
+        memoryMaxBytes,
+        root: candidateRoot,
+      });
+      logger.info("Linux execution cgroup v2 containment active", {
+        memoryMaxBytes: memoryMaxBytes ?? 0,
+      });
+    } else {
+      logger.info(
+        "Linux execution cgroup v2 containment inactive; using process-group containment",
+      );
+    }
+  }
+  const containment = new ExecutionContainment({
+    bootId,
+    cgroups,
+    dataDirectory: config.dataDirectory,
+  });
   try {
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
