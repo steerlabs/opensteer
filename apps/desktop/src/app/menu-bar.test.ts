@@ -420,3 +420,38 @@ it("refreshes the Home after Stop and Resume finish from the popover", async () 
     menuBar.dispose();
   }
 });
+
+it("destroys the hidden popover renderer after idle time and cancels destruction when reopened in time", async () => {
+  vi.useFakeTimers();
+  const { contents, menuBar, popover, service, set } = fixture();
+  try {
+    menuBar.start();
+    await menuBar.open();
+    expect(popover.isVisible()).toBe(true);
+
+    // Hide, then reopen before the 60s idle grace expires: popover stays alive.
+    await menuBar.toggle();
+    expect(popover.isVisible()).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(popover.destroy).not.toHaveBeenCalled();
+
+    await menuBar.open();
+    expect(popover.isVisible()).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(popover.destroy).not.toHaveBeenCalled();
+
+    // Hide and let the 60s idle grace expire: popover is destroyed and background pushes stop.
+    await menuBar.toggle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(popover.destroy).toHaveBeenCalledOnce();
+    contents.send.mockClear();
+    const statusCallsBefore = service.status.mock.calls.length;
+    set(status({ icon: { attention: true, unreachable: false, stopped: false } }));
+    await Promise.resolve();
+    expect(service.status.mock.calls.length).toBe(statusCallsBefore);
+    expect(contents.send).not.toHaveBeenCalled();
+  } finally {
+    menuBar.dispose();
+    vi.useRealTimers();
+  }
+});

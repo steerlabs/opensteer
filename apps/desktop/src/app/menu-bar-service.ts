@@ -1,5 +1,6 @@
 import {
   deviceAccessRows,
+  menuBarHomes,
   menuBarStatus,
   menuBarWords,
   withDeviceSwitch,
@@ -252,6 +253,7 @@ export class DesktopMenuBarService {
     ]);
     this.#hostedHome = hostedHome;
     this.#deviceHomes = deviceHomes;
+    this.#syncUnreachable();
     this.changed();
     const homes = new Set([
       ...(hostedHome ? [hostedHome.deploymentId] : []),
@@ -262,12 +264,35 @@ export class DesktopMenuBarService {
         this.#needsYou.delete(departure);
         this.#liveNeedsYou.delete(departure);
       }
-    const published = <T>(work: Promise<T>) => work.finally(() => this.changed());
+    const published = <T>(work: Promise<T>) =>
+      work.finally(() => {
+        this.#syncUnreachable();
+        this.changed();
+      });
     await Promise.allSettled([
       published(this.#readShown(hostedHome, deviceHomes)),
       published(this.#readHosted(hostedHome)),
       ...[...homes].map((deploymentId) => published(this.#readNeedsYou(deploymentId))),
     ]);
+  }
+
+  #syncUnreachable(): void {
+    const hostedHome = this.#hostedHome;
+    const homes = menuBarHomes({
+      hostedHome: hostedHome && {
+        deploymentId: hostedHome.deploymentId,
+        name: hostedHome.name,
+        state: hostedHome.state,
+      },
+      deviceHomes: this.#deviceHomes,
+      stop: this.#options.stop(),
+      thisMac: null,
+      needsYou: new Map(this.#needsYou),
+      local: this.#options.local(),
+      homeWork: null,
+      openAtLogin: this.#openAtLogin,
+    });
+    this.#unreachable = homes.length > 0 && homes.every((home) => !home.reachable);
   }
 
   async #readNeedsYou(deploymentId: string): Promise<void> {

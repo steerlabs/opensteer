@@ -134,18 +134,24 @@ export interface DesktopMenuBarOptions {
   readonly createWindow: (options: BrowserWindowConstructorOptions) => BrowserWindow;
   readonly webPreferences: WebPreferences;
   readonly log: ShutdownLog;
+  /** Destroy the hidden popover renderer after this many idle milliseconds (default 60s). */
+  readonly idleDestroyMs?: number;
 }
+
+const defaultPopoverIdleDestroyMs = 60_000;
 
 /**
  * The status item and its popover: one small frameless window of the bundled
- * UI, created on first open and kept hidden between opens so it shows at once.
- * Only that window's page may call the handlers registered here.
+ * UI, created lazily on open, kept briefly warm for rapid toggles / in-flight
+ * Stop updates, and destroyed once idle so its Chromium renderer (~165-200 MiB)
+ * is reclaimed in the background.
  */
 export class DesktopMenuBar {
   readonly #options: DesktopMenuBarOptions;
   #tray: Tray | null = null;
   #popover: BrowserWindow | null = null;
   #refreshTimer: ReturnType<typeof setInterval> | undefined;
+  #idleDestroyTimer: ReturnType<typeof setTimeout> | undefined;
   #refreshGeneration = 0;
   #loaded: Promise<void> | null = null;
   #glyph = "";
@@ -182,6 +188,7 @@ export class DesktopMenuBar {
   async open(): Promise<void> {
     const tray = this.#tray;
     if (!tray) return;
+    this.#cancelIdleDestroy();
     const popover = this.#window();
     const item = tray.getBounds();
     popover.setBounds(
@@ -216,8 +223,36 @@ export class DesktopMenuBar {
     this.#refreshTimer = undefined;
   }
 
+  #scheduleIdleDestroy(): void {
+    this.#cancelIdleDestroy();
+    const delayMs = this.#options.idleDestroyMs ?? defaultPopoverIdleDestroyMs;
+    if (delayMs <= 0) return;
+    this.#idleDestroyTimer = setTimeout(() => {
+      this.#idleDestroyTimer = undefined;
+      const popover = this.#popover;
+      if (
+        !popover ||
+        popover.isDestroyed() ||
+        popover.isVisible() ||
+        popover.webContents.isDevToolsOpened()
+      ) {
+        return;
+      }
+      this.#popover = null;
+      this.#loaded = null;
+      popover.destroy();
+    }, delayMs);
+    this.#idleDestroyTimer.unref?.();
+  }
+
+  #cancelIdleDestroy(): void {
+    clearTimeout(this.#idleDestroyTimer);
+    this.#idleDestroyTimer = undefined;
+  }
+
   dispose(): void {
     this.#stopRefreshing();
+    this.#cancelIdleDestroy();
     this.#detach?.();
     this.#detach = null;
     for (const channel of Object.values(menuBarChannels))
@@ -259,6 +294,7 @@ export class DesktopMenuBar {
     lockMenuBarNavigation(popover.webContents);
     popover.on("show", () => {
       if (this.#popover !== popover || popover.isDestroyed()) return;
+      this.#cancelIdleDestroy();
       this.#pushStatus();
       if (!popover.isVisible()) return;
       this.#refreshGeneration += 1;
@@ -268,9 +304,13 @@ export class DesktopMenuBar {
     popover.on("blur", () => {
       if (!popover.isDestroyed() && !popover.webContents.isDevToolsOpened()) popover.hide();
     });
-    popover.on("hide", () => this.#stopRefreshing());
+    popover.on("hide", () => {
+      this.#stopRefreshing();
+      this.#scheduleIdleDestroy();
+    });
     popover.once("closed", () => {
       this.#stopRefreshing();
+      this.#cancelIdleDestroy();
       if (this.#popover === popover) {
         this.#popover = null;
         this.#loaded = null;
