@@ -281,6 +281,24 @@ describe("configuration", () => {
     ).toThrow();
   });
 
+  it("accepts loopback messaging demand hook config and rejects non-loopback URLs", () => {
+    const token = "d".repeat(64);
+    const parsed = parseHostConfig({
+      ...hostEnvironment,
+      OPENSTEER_MESSAGING_DEMAND_URL: "http://127.0.0.1:43210/ensure-messaging",
+      OPENSTEER_MESSAGING_DEMAND_TOKEN: token,
+    });
+    expect(parsed.messagingDemand?.url.href).toBe("http://127.0.0.1:43210/ensure-messaging");
+    expect(parsed.messagingDemand?.token).toBe(token);
+    expect(() =>
+      parseHostConfig({
+        ...hostEnvironment,
+        OPENSTEER_MESSAGING_DEMAND_URL: "https://example.com/ensure-messaging",
+        OPENSTEER_MESSAGING_DEMAND_TOKEN: token,
+      }),
+    ).toThrow(/loopback/);
+  });
+
   it("rejects shipped placeholders instead of treating them as secrets", () => {
     expect(() =>
       parseHostConfig({

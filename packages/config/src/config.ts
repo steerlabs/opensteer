@@ -185,6 +185,17 @@ const HostEnvironmentSchema = z.object({
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST: optionalEnrollmentTokenDigest,
   OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
+  OPENSTEER_MESSAGING_DEMAND_URL: z
+    .preprocess((value) => (value === "" ? undefined : value), z.string().url().optional())
+    .refine(
+      (value) => {
+        if (!value) return true;
+        const parsed = new URL(value);
+        return parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname);
+      },
+      { message: "OPENSTEER_MESSAGING_DEMAND_URL must be an http:// loopback URL" },
+    ),
+  OPENSTEER_MESSAGING_DEMAND_TOKEN: optionalEnrollmentToken,
   OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN: optionalRunnerEnrollmentToken,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_LIFETIME_SECONDS: positiveInteger(24 * 60 * 60),
   OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: optionalLocalOwnerClaimToken,
@@ -362,6 +373,15 @@ export interface HostConfig {
   readonly portalOrigin?: URL;
   /** V8's old space for the plugin engine in MiB; unset, the engine keeps its own 1,024. */
   readonly pluginEngineOldSpaceMb?: number;
+  /**
+   * Optional loopback hook to start an on-demand messaging service (e.g.
+   * Desktop's `channel-runtime`) when a client connects or checks a non-computer
+   * messaging provider while the service is stopped.
+   */
+  readonly messagingDemand?: {
+    readonly token: string;
+    readonly url: URL;
+  };
   /** Pinned trust root for Account-signed Personal link/session grants. It is
    * separate from an Account adoption bundle because a Personal Host keeps
    * its own canonical authority. */
@@ -706,6 +726,14 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     },
     initialMessagingRunnerEnrollmentToken:
       parsed.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN,
+    ...(parsed.OPENSTEER_MESSAGING_DEMAND_URL && parsed.OPENSTEER_MESSAGING_DEMAND_TOKEN
+      ? {
+          messagingDemand: {
+            token: parsed.OPENSTEER_MESSAGING_DEMAND_TOKEN,
+            url: new URL(parsed.OPENSTEER_MESSAGING_DEMAND_URL),
+          },
+        }
+      : {}),
     ...(parsed.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN === undefined
       ? {}
       : {

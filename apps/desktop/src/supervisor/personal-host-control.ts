@@ -79,6 +79,16 @@ export interface PersonalHostControlPort {
    * be a second place for loopback request policy to drift.
    */
   waitForMessaging(origin: string, deploymentId: string, signal: AbortSignal): Promise<void>;
+  /**
+   * Whether this Deployment has any non-revoked external messaging connections
+   * (such as Slack) that require `channel-runtime` at boot. When false, the
+   * supervisor leaves `channel-runtime` stopped until demanded.
+   */
+  hasExternalMessagingConnections?(
+    origin: string,
+    deploymentId: string,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   waitForRunner(
     origin: string,
     deploymentId: string,
@@ -385,6 +395,28 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
       { kind: "browser-placement", environmentId, runtimeId },
       signal,
     );
+  }
+
+  async hasExternalMessagingConnections(
+    origin: string,
+    deploymentIdInput: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    try {
+      const result = await this.#withDeadline(signal, (deadline) =>
+        this.#hostApi(deploymentId, origin)["channels.get"]({}, { signal: deadline }),
+      );
+      if (!result.ok) return true;
+      return result.data.connections.some(
+        (connection) => connection.transportKind !== "computer" && connection.status !== "revoked",
+      );
+    } catch (error) {
+      throwIfAborted(signal, "Personal setup was cancelled.");
+      // Fail safe to starting messaging if the probe itself errored unexpectedly.
+      void error;
+      return true;
+    }
   }
 
   async #waitForReadiness(

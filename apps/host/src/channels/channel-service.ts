@@ -60,6 +60,12 @@ interface ChannelServiceOptions {
   readonly bridgeTools: () => Pick<OpensteerMcpService, "callTool">;
   /** A provider account ended: its bridges end with it, through the Disconnect worker. */
   readonly onAccountEnded?: () => void;
+  /**
+   * Optional demand hook to start an idle external messaging service (such as
+   * Desktop's `channel-runtime`) before connecting or checking a non-computer
+   * messaging provider.
+   */
+  readonly ensureRuntime?: () => Promise<void>;
 }
 
 export class ChannelService {
@@ -70,6 +76,8 @@ export class ChannelService {
   readonly #store: OpensteerStore;
   readonly #bridgeTools: () => Pick<OpensteerMcpService, "callTool">;
   readonly #onAccountEnded: () => void;
+  readonly #ensureRuntime: (() => Promise<void>) | undefined;
+  #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
   readonly #drains: DeadlineDrain;
   #nextPruneAt = 0;
@@ -82,6 +90,7 @@ export class ChannelService {
     this.#store = options.store;
     this.#bridgeTools = options.bridgeTools;
     this.#onAccountEnded = options.onAccountEnded ?? (() => {});
+    this.#ensureRuntime = options.ensureRuntime;
     this.#drains = new DeadlineDrain({
       drain: () => this.#drainIngress(),
       ...(options.onError ? { onError: options.onError } : {}),
@@ -112,6 +121,19 @@ export class ChannelService {
     this.wake();
   }
 
+  async #ensureExternalRuntime(): Promise<void> {
+    if (!this.#ensureRuntime || this.#closed) return;
+    if (!this.#ensureRuntimeInFlight) {
+      this.#ensureRuntimeInFlight = Promise.resolve()
+        .then(() => this.#ensureRuntime!())
+        .catch(() => undefined)
+        .finally(() => {
+          this.#ensureRuntimeInFlight = null;
+        });
+    }
+    await this.#ensureRuntimeInFlight;
+  }
+
   /**
    * What a person can connect. The catalog is the one description of a
    * provider — a computer never gets to describe one differently — and the
@@ -120,7 +142,8 @@ export class ChannelService {
   dashboard(ownerUserId: UserId): Promise<ChannelDashboard> {
     const providers = channelProviderCatalog.map((provider) =>
       provider.availability === "available" &&
-      !this.#relay.supports(provider.provider, provider.defaultTransportKind)
+      !this.#relay.supports(provider.provider, provider.defaultTransportKind) &&
+      !(this.#ensureRuntime && provider.defaultTransportKind !== "computer")
         ? { ...provider, availability: "unavailable" as const }
         : provider,
     );
@@ -142,7 +165,11 @@ export class ChannelService {
       });
     }
     const transportKind = manifest.defaultTransportKind;
-    const runnerId = this.#relay.selectRunner(provider, transportKind);
+    let runnerId = this.#relay.selectRunner(provider, transportKind);
+    if (!runnerId && transportKind !== "computer" && this.#ensureRuntime) {
+      await this.#ensureExternalRuntime();
+      runnerId = this.#relay.selectRunner(provider, transportKind);
+    }
     if (!runnerId) {
       throw new OpensteerError({
         code: "conflict",
@@ -313,6 +340,13 @@ export class ChannelService {
         message: "This channel connection has no credentials to replace.",
       });
     }
+    if (
+      !this.#relay.isConnected(connection.runnerId) &&
+      connection.transportKind !== "computer" &&
+      this.#ensureRuntime
+    ) {
+      await this.#ensureExternalRuntime();
+    }
     if (!this.#relay.isConnected(connection.runnerId)) {
       throw new OpensteerError({
         code: "conflict",
@@ -351,6 +385,14 @@ export class ChannelService {
     // An account that is gone is said to be gone, never "still starting".
     if (!connection)
       throw new OpensteerError({ code: "not_found", message: chatAddRefusals.accountGone });
+    if (
+      connection !== "unplaced" &&
+      connection.transportKind !== "computer" &&
+      !this.#relay.isConnected(connection.runnerId) &&
+      this.#ensureRuntime
+    ) {
+      await this.#ensureExternalRuntime();
+    }
     if (connection === "unplaced" || !this.#relay.isConnected(connection.runnerId)) {
       throw new OpensteerError({
         code: "conflict",

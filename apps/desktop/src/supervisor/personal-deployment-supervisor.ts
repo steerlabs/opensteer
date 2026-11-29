@@ -44,7 +44,8 @@ import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import { syncBrowserExtensionDirectory } from "./browser-extension-directory.js";
@@ -312,6 +313,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #messagingLaunch: PersonalMessagingLaunch | null = null;
   #messagingProcess: PersonalMessagingProcess | null = null;
   #messagingReadinessAbort: AbortController | undefined;
+  #messagingDemandEndpoint: {
+    readonly server: HttpServer;
+    readonly token: string;
+    readonly url: string;
+  } | null = null;
   readonly #mutations = new MutationQueue();
   #shutdownRequested = false;
   #startPromise: Promise<DesktopPersonalDeploymentStatus> | undefined;
@@ -989,10 +995,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       });
 
       // Last, and never gating: messaging carries Slack, and a Deployment with no
-      // messaging account connected is complete without it. Its failures are
-      // reported as a component issue on an otherwise ready stack.
+      // messaging account connected is complete without it. Leave `channel-runtime`
+      // stopped at boot when no external messaging accounts exist yet, and start it
+      // on demand if a client connects Slack later.
       await this.#startupStep("messaging", () =>
-        this.#startMessaging(release, manifest, paths, secrets, origin),
+        this.#startMessaging(release, manifest, paths, secrets, origin, signal),
       );
       throwIfAborted(signal, "Personal setup was cancelled.");
       this.#assertCompleteStack();
@@ -1049,6 +1056,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
     let renewDeadline: (() => void) | undefined;
     this.#upgradeStage = null;
+    const messagingDemand = await this.#ensureMessagingDemandEndpoint();
     const host = this.#spawn(
       hostSpec(
         release,
@@ -1063,6 +1071,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         await this.#personFullName(),
         this.#extraCertificateAuthorities,
         this.#agentHome,
+        messagingDemand,
       ),
       (line) => {
         const stage = line.startsWith(`${personalUpgradeProgressLine}: `)
@@ -1204,12 +1213,94 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return true;
   }
 
+  /**
+   * Starts `channel-runtime` on demand when a client needs a non-computer
+   * messaging provider (such as Slack) and the service was left stopped at boot.
+   */
+  async ensureMessaging(): Promise<boolean> {
+    if (!this.#desiredRunning || !this.#messagingLaunch) return false;
+    if (this.#runningMessaging() && this.#status.components.messaging.state === "ready") {
+      return true;
+    }
+    await this.#mutations.run(() => this.#launchMessaging(false));
+    return this.#status.components.messaging.state === "ready";
+  }
+
+  async #ensureMessagingDemandEndpoint(): Promise<{
+    readonly token: string;
+    readonly url: string;
+  }> {
+    if (this.#messagingDemandEndpoint) {
+      return {
+        token: this.#messagingDemandEndpoint.token,
+        url: this.#messagingDemandEndpoint.url,
+      };
+    }
+    const token = randomBytes(32).toString("hex");
+    const expectedHeader = Buffer.from(`Bearer ${token}`);
+    const server = createHttpServer((request, response) => {
+      if (request.method !== "POST" || request.url !== "/ensure-messaging") {
+        response.writeHead(404).end();
+        return;
+      }
+      const provided = Buffer.from(request.headers.authorization ?? "");
+      if (provided.length !== expectedHeader.length || !timingSafeEqual(provided, expectedHeader)) {
+        response.writeHead(401).end();
+        return;
+      }
+      void this.ensureMessaging()
+        .then((ready) => {
+          response
+            .writeHead(ready ? 200 : 503, { "content-type": "application/json" })
+            .end(JSON.stringify({ ok: ready }));
+        })
+        .catch(() => {
+          if (!response.headersSent) {
+            response
+              .writeHead(503, { "content-type": "application/json" })
+              .end(JSON.stringify({ ok: false }));
+          }
+        });
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          reject(new Error("Messaging demand listener did not bind a loopback port."));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
+    server.unref();
+    const endpoint = {
+      server,
+      token,
+      url: `http://127.0.0.1:${port}/ensure-messaging`,
+    };
+    this.#messagingDemandEndpoint = endpoint;
+    return { token: endpoint.token, url: endpoint.url };
+  }
+
+  async #closeMessagingDemandEndpoint(): Promise<void> {
+    const endpoint = this.#messagingDemandEndpoint;
+    this.#messagingDemandEndpoint = null;
+    if (!endpoint) return;
+    await new Promise<void>((resolve) => {
+      endpoint.server.close(() => resolve());
+      endpoint.server.closeAllConnections?.();
+    });
+  }
+
   async #startMessaging(
     release: VerifiedPersonalRuntimeRelease,
     manifest: PersonalDeploymentManifest,
     paths: PersonalDeploymentPreparedPaths,
     secrets: PersonalDeploymentSecrets,
     origin: string,
+    signal: AbortSignal,
   ): Promise<void> {
     this.#messagingLaunch = {
       deploymentId: manifest.deploymentId,
@@ -1219,6 +1310,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       secrets,
     };
     this.#messagingRestartPolicy.reset();
+    const needsMessaging = this.#host.hasExternalMessagingConnections
+      ? await this.#host.hasExternalMessagingConnections(origin, manifest.deploymentId, signal)
+      : true;
+    if (!needsMessaging) {
+      this.#messagingIssue = null;
+      this.#setStatus({
+        components: componentState(this.#status.components, "messaging", "stopped"),
+      });
+      return;
+    }
     await this.#launchMessaging(false);
   }
 
@@ -1819,6 +1920,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#messagingLaunch = null;
     this.#messagingProcess = null;
     this.#messagingReadinessAbort?.abort(new Error("Personal messaging readiness wait ended."));
+    await this.#closeMessagingDemandEndpoint();
     this.#runtime = null;
     // Keep the backoff across failed starts; only healthy uptime resets it.
     this.#restartPolicy.dispose();
@@ -2289,6 +2391,8 @@ export function hostSpec(
   extraCertificateAuthorities: string | null = null,
   /** A trial's own Agent home; otherwise none, and the Home uses its default. */
   agentHome: string | null = null,
+  /** Loopback wake endpoint so Host can start `channel-runtime` on demand. */
+  messagingDemand: { readonly token: string; readonly url: string } | null = null,
 ): PersonalProcessSpec {
   const fingerprint = HostKeyFingerprintSchema.parse(manifest.hostKeyFingerprint);
   const origin = `http://127.0.0.1:${manifest.hostPort}`;
@@ -2326,6 +2430,7 @@ export function hostSpec(
         ...(ownerNameSeed ? { OPENSTEER_OWNER_NAME_SEED: ownerNameSeed } : {}),
         ...(accountIssuer ? { OPENSTEER_PERSONAL_ACCOUNT_ISSUER: accountIssuer } : {}),
         ...(portalOrigin ? { OPENSTEER_PORTAL_ORIGIN: portalOrigin } : {}),
+        ...(messagingDemand ? { OPENSTEER_MESSAGING_DEMAND_URL: messagingDemand.url } : {}),
         OPENSTEER_RUNTIME_ORIGIN: origin,
         OPENSTEER_SIGNUP_POLICY: "closed",
         OPENSTEER_WEB_DISTRIBUTION_DIRECTORY: release.assets.webDistribution.directory,
@@ -2341,6 +2446,7 @@ export function hostSpec(
       // Pre-registers the enrollment this computer's messaging service redeems,
       // exactly as a managed Deployment configures its own.
       OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: secrets.messagingEnrollmentToken,
+      ...(messagingDemand ? { OPENSTEER_MESSAGING_DEMAND_TOKEN: messagingDemand.token } : {}),
       OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: ownerClaimToken,
     },
   };

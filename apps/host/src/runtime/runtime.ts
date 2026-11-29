@@ -554,7 +554,7 @@ export async function createHostRuntime(
     dataDirectory,
     config.deploymentIdentity?.hostInstanceId,
   );
-  const isPersonal = config.deploymentKind === "personal";
+  const isPersonal = config.deploymentShape.kind === "personal";
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
@@ -3269,6 +3269,7 @@ export async function createHostRuntime(
       threads: store,
     });
     let bridgeToolService: OpensteerMcpService | undefined;
+    const messagingDemand = config.messagingDemand;
     const channels = new ChannelService({
       onError: (error) => app.log.error({ err: error }, "Channel ingress failed"),
       onChanged: () => realtime.broadcast({ type: "host.connections-changed" }),
@@ -3282,6 +3283,27 @@ export async function createHostRuntime(
         return bridgeToolService;
       },
       onAccountEnded: () => void driveConnectionCleanups(),
+      ...(messagingDemand
+        ? {
+            ensureRuntime: async () => {
+              const controller = new AbortController();
+              const timeout = setTimeout(() => controller.abort(), 30_000);
+              timeout.unref?.();
+              try {
+                await fetch(messagingDemand.url, {
+                  headers: {
+                    authorization: `Bearer ${messagingDemand.token}`,
+                  },
+                  method: "POST",
+                  redirect: "error",
+                  signal: controller.signal,
+                });
+              } finally {
+                clearTimeout(timeout);
+              }
+            },
+          }
+        : {}),
       store,
     });
     channelService = channels;

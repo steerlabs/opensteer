@@ -146,4 +146,76 @@ describe("ChannelService", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps external providers connectable and wakes an on-demand messaging runtime once", async () => {
+    const runnerId = createId("runner");
+    const userId = createId("user");
+    let attached = false;
+    const ensureRuntime = vi.fn(async () => {
+      attached = true;
+    });
+    const request = vi.fn(async () => ({
+      capabilities: ["mention"],
+      identity: {
+        accountDisplayName: "Acme",
+        connectionDisplayName: "Acme Slack",
+        externalAccountId: "T-ACME",
+        externalIdentityId: "U-BOT",
+        handle: "acme",
+        metadata: {},
+      },
+      issues: [],
+      ready: true,
+    }));
+    const dashboard = vi.fn(async (_owner, providers) => ({
+      accounts: [],
+      connections: [],
+      providers,
+    }));
+    const service = new ChannelService({
+      bridgeTools: () => ({ callTool: async () => ({}) }),
+      channels: {
+        assignedRuntimeConnections: async () => [],
+        claimIngress: async () => null,
+        createConnection: async () => ({ account: { id: "cha_1" }, connection: { id: "inc_1" } }),
+        dashboard,
+        nextIngressDeadline: async () => null,
+        pruneHistory: async () => {},
+        setRuntimeConnectionHealth: async () => {},
+      } as never,
+      credentials: {
+        prepare: async () => ({ id: "crd_1" }),
+      } as never,
+      ensureRuntime,
+      relay: {
+        connectedRunnerIds: () => (attached ? [runnerId] : []),
+        isConnected: (id: string) => attached && id === runnerId,
+        request,
+        selectRunner: () => (attached ? runnerId : null),
+        supports: () => attached,
+      } as never,
+      store: {} as never,
+    });
+    try {
+      const view = await service.dashboard(userId);
+      const slack = view.providers.find((provider) => provider.provider === "slack");
+      expect(slack?.availability).toBe("available");
+      expect(ensureRuntime).not.toHaveBeenCalled();
+
+      await service.createConnection({
+        createdBy: userId,
+        credentials: { appToken: "xapp-test-token", botToken: "xoxb-test-token" },
+        provider: "slack",
+        routingMode: "shared",
+      });
+      expect(ensureRuntime).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledWith(
+        runnerId,
+        "connection.inspect",
+        expect.objectContaining({ provider: "slack" }),
+      );
+    } finally {
+      await service.close();
+    }
+  });
 });

@@ -1472,6 +1472,46 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(fixture.processes.kills).toContain("messaging:SIGTERM");
   });
 
+  it("leaves channel-runtime stopped at boot when no external messaging connections exist and starts it on demand", async () => {
+    const fixture = supervisorFixture(null);
+    fixture.host.hasExternalMessagingConnections.mockResolvedValue(false);
+
+    await expect(fixture.supervisor.start()).resolves.toMatchObject({
+      components: {
+        browser: { state: "ready" },
+        host: { state: "ready" },
+        messaging: { state: "stopped" },
+        runner: { state: "ready" },
+      },
+      issue: null,
+      state: "ready",
+    });
+    expect(specsOf(fixture, "messaging")).toEqual([]);
+    expect(fixture.host.waitForMessaging).not.toHaveBeenCalled();
+
+    const host = specsOf(fixture, "host")[0]!;
+    const demandUrl = host.environment.OPENSTEER_MESSAGING_DEMAND_URL;
+    const demandToken = host.secretEnvironment?.OPENSTEER_MESSAGING_DEMAND_TOKEN;
+    expect(demandUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ensure-messaging$/);
+    expect(demandToken).toBeTruthy();
+
+    const unauthorized = await fetch(demandUrl!, { method: "POST" });
+    expect(unauthorized.status).toBe(401);
+    expect(specsOf(fixture, "messaging")).toEqual([]);
+
+    const authorized = await fetch(demandUrl!, {
+      headers: { authorization: `Bearer ${demandToken}` },
+      method: "POST",
+    });
+    expect(authorized.status).toBe(200);
+    expect(specsOf(fixture, "messaging")).toHaveLength(1);
+    expect(fixture.host.waitForMessaging).toHaveBeenCalledOnce();
+    expect(fixture.supervisor.status.components.messaging.state).toBe("ready");
+
+    await fixture.supervisor.stop();
+    expect(fixture.processes.kills).toContain("messaging:SIGTERM");
+  });
+
   describe("crash recovery", () => {
     /**
      * The Runner keeps executing while its Host connection is down and
@@ -1965,6 +2005,9 @@ function supervisorFixture(
     waitForMessaging: vi.fn<PersonalHostControlPort["waitForMessaging"]>(async () => {
       lifecycle.push("messaging.attached");
     }),
+    hasExternalMessagingConnections: vi.fn<
+      NonNullable<PersonalHostControlPort["hasExternalMessagingConnections"]>
+    >(async () => true),
     waitForRunner: vi.fn<PersonalHostControlPort["waitForRunner"]>(async () => {
       lifecycle.push("host.waitForRunner");
     }),
@@ -2069,7 +2112,7 @@ const untrustedTrustInputs = {
   SSL_CERT_FILE: "/tmp/cert.pem",
 } as const;
 
-function specsOf(fixture: SupervisorFixture, component: "host" | "runner") {
+function specsOf(fixture: SupervisorFixture, component: "host" | "runner" | "messaging") {
   return fixture.processes.specs.filter((spec) => spec.component === component);
 }
 
