@@ -306,6 +306,10 @@ export class DesktopNotificationService {
           type: "text",
           data: JSON.stringify(attachPayload),
         });
+        this.#options.log?.("desktop.notifications.attached", {
+          deploymentId: stream.deploymentId,
+          notificationsOnly: !stream.legacyAttach,
+        });
       } catch (error) {
         this.#options.log?.("desktop.notifications.attach-failed", {
           deploymentId: stream.deploymentId,
@@ -373,7 +377,13 @@ export class DesktopNotificationService {
           if (this.#disposed || stream.generation !== generation) return;
           stream.connecting = false;
           stream.connectionId = null;
-          this.#scheduleOrStop(stream, generation, isSessionEndedError(error));
+          const terminal = isSessionEndedError(error);
+          this.#options.log?.("desktop.notifications.open-failed", {
+            deploymentId: stream.deploymentId,
+            reason: error instanceof Error ? error.name : "unknown",
+            terminal,
+          });
+          this.#scheduleOrStop(stream, generation, terminal);
         },
       );
   }
