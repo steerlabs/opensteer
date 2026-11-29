@@ -15,7 +15,10 @@ import {
   useIsFocused,
   type Theme,
 } from "@react-navigation/native";
-import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import {
+  createNativeStackNavigator,
+  type NativeStackNavigationOptions,
+} from "@react-navigation/native-stack";
 import { Platform } from "react-native";
 import type { TabRoute } from "./browser/surface-route.js";
 import type { TabId } from "@opensteer/core";
@@ -108,6 +111,56 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * platform's large title; a thread's title is the person's words and keeps the
  * bar-height title that truncates gracefully.
  */
+/**
+ * How a screen arrives, in three ways and no others.
+ *
+ * A page is pushed and needs nothing here. A sheet is a short look or choice over the screen it
+ * came from: it draws its own bar (`SheetHeader`), opens part-way and grows, and nothing is ever
+ * presented over it. A flow is a task with an end, presented apart from the stack with exactly
+ * one way out: Cancel while it can still be abandoned, Done once what it changes is already kept.
+ */
+type RoutesPresentedAs<P> = {
+  [K in keyof typeof screenPresentations]: (typeof screenPresentations)[K] extends P ? K : never;
+}[keyof typeof screenPresentations];
+
+/** Part-way with room to grow, as tall as its contents, or tall from the start. */
+type SheetHeight = "partial" | "fit" | "full";
+
+function sheetDetents(height: SheetHeight): number[] | "fitToContents" {
+  if (height === "fit") return "fitToContents";
+  return height === "full" ? [0.95] : [0.6, 0.95];
+}
+
+function sheet(
+  name: RoutesPresentedAs<"formSheet">,
+  title: string,
+  height: SheetHeight = "partial",
+): NativeStackNavigationOptions {
+  return {
+    headerShown: false,
+    presentation: screenPresentations[name],
+    sheetAllowedDetents: sheetDetents(height),
+    sheetGrabberVisible: true,
+    title,
+  };
+}
+
+function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "done") {
+  return ({
+    navigation,
+  }: {
+    readonly navigation: { readonly goBack: () => void };
+  }): NativeStackNavigationOptions => ({
+    ...headerActions(
+      way === "cancel"
+        ? { left: { label: "Cancel", onPress: () => navigation.goBack() } }
+        : { right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" } },
+    ),
+    presentation: screenPresentations[name],
+    title,
+  });
+}
+
 function ScreenLayout(props: {
   readonly children: ReactNode;
   readonly largeTitle: boolean;
@@ -204,13 +257,7 @@ const RootStack = createNativeStackNavigator({
     // The tasks just moved to Done for the reader, from "+N" on that line.
     QuietlyMoved: {
       screen: QuietlyMovedScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.QuietlyMoved,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Moved to Done for you",
-      },
+      options: sheet("QuietlyMoved", "Moved to Done for you"),
     },
     // Every tab this person may see, from the sidebar. A tab opened from here
     // is shown alone.
@@ -245,25 +292,13 @@ const RootStack = createNativeStackNavigator({
     // marked. It opens at half height and grows for many.
     BrowserTabs: {
       screen: BrowserTabsScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.BrowserTabs,
-        sheetAllowedDetents: [0.5, 0.95],
-        sheetGrabberVisible: true,
-        title: "Tabs",
-      },
+      options: sheet("BrowserTabs", "Tabs"),
     },
     // The person's own Mac apps and Agent Phones to open, from Tabs. It lists
     // by computer and opens over the screen it came from.
     OpenApp: {
       screen: OpenAppScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.OpenApp,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Open",
-      },
+      options: sheet("OpenApp", "Open"),
     },
     // The model picker starts compact and can expand for a long catalog. It
     // draws its own bar as the list's header: Android's form sheet has no
@@ -271,49 +306,33 @@ const RootStack = createNativeStackNavigator({
     // size it, so one in-content bar serves both platforms.
     ThreadSettings: {
       screen: ThreadSettingsScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadSettings,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Model",
-      },
+      options: sheet("ThreadSettings", "Model"),
     },
     // Find in conversation. It opens part-way so the conversation it searches
     // stays in view, and a result returns to it at the message it names.
     ThreadFind: {
       screen: ThreadFindScreen,
       options: ({ navigation }) => ({
+        ...sheet("ThreadFind", "Find"),
         ...headerActions({ right: { label: "Done", onPress: () => navigation.goBack() } }),
-        presentation: screenPresentations.ThreadFind,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Find",
+        headerShown: true,
       }),
     },
     NewThread: {
       screen: NewThreadScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.NewThread,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Choose AI",
-      },
+      options: sheet("NewThread", "Choose AI"),
     },
     // What a Request asks, when it's too much for its card. It opens part-way so
     // the Thread it belongs to stays in view; a long approval pins its answers
     // under its list, and only a single height keeps a pin where it was put.
     RequestSheet: {
       screen: RequestSheetScreen,
-      options: ({ route }) => ({
-        headerShown: false,
-        presentation: screenPresentations.RequestSheet,
-        sheetAllowedDetents:
-          isRecord(route.params) && route.params["full"] === true ? [0.95] : [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Request",
-      }),
+      options: ({ route }) =>
+        sheet(
+          "RequestSheet",
+          "Request",
+          isRecord(route.params) && route.params["full"] === true ? "full" : "partial",
+        ),
     },
     // A file a link named: its lines, its image or its download, over everything,
     // with its own bar. Close returns to the words that named it.
@@ -329,76 +348,40 @@ const RootStack = createNativeStackNavigator({
     // no bar; it opens part-way so the transcript it came from stays in view.
     ThreadStep: {
       screen: ThreadStepScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadStep,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Step",
-      },
+      options: sheet("ThreadStep", "Step"),
     },
     // Run details: what one of Opensteer's replies did on the way to it,
     // opened from the reply's menu or the reply under way. Like a step it names
     // itself and opens part-way, so the conversation it belongs to stays in view.
     ConversationActivity: {
       screen: ConversationActivityScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ConversationActivity,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Run details",
-      },
+      options: sheet("ConversationActivity", "Run details"),
     },
     // Around this thread: the places, tasks and schedules around a
     // conversation, from its bar. It names itself and opens part-way, so the
     // conversation stays in view; a row opens over the conversation.
     ThreadAround: {
       screen: AroundScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadAround,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Around this thread",
-      },
+      options: sheet("ThreadAround", "Around this thread"),
     },
     // What the connection pill opens, over whatever screen it was on. It is as
     // tall as what it says; other sessions in trouble are rows in it.
     ConnectionDetails: {
       screen: ConnectionSheetScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ConnectionDetails,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Connection",
-      },
+      options: sheet("ConnectionDetails", "Connection", "fit"),
     },
     // Every version of a message edited while it waited, from its "Edited"
     // mark. It is as tall as its versions, so the conversation stays in view.
     MessageHistory: {
       screen: MessageHistoryScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.MessageHistory,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Edit history",
-      },
+      options: sheet("MessageHistory", "Edit history", "fit"),
     },
     // Running now: what works for a conversation at this moment, from the
     // capsule over its composer. It opens part-way so the conversation stays
     // in view; a row opens over the conversation.
     RunningNow: {
       screen: RunningNowScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.RunningNow,
-        sheetAllowedDetents: [0.5, 0.95],
-        sheetGrabberVisible: true,
-        title: "Running now",
-      },
+      options: sheet("RunningNow", "Running now"),
     },
     // A long list opens full height like the pages it leads to: a half-height
     // detent would spend the first scroll on growing the sheet, and the next
@@ -443,13 +426,7 @@ const RootStack = createNativeStackNavigator({
     // A sheet over the plugin or the Request that asked: a sign-in returns to it.
     PluginConnect: {
       screen: PluginConnectScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.PluginConnect,
-        title: "Connect an account",
-      }),
+      options: flow("PluginConnect", "Connect an account", "done"),
     },
     SettingsDeviceDetail: { screen: DevicePageScreen, options: { title: "Device" } },
     // A device reached through a local server on one of the computers.
@@ -530,11 +507,7 @@ const RootStack = createNativeStackNavigator({
     // this phone. Leaving it answers nothing; the request expires on its own.
     AgentAuthorization: {
       screen: AgentAuthorizationScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
-        presentation: screenPresentations.AgentAuthorization,
-        title: "Connect an agent",
-      }),
+      options: flow("AgentAuthorization", "Connect an agent", "cancel"),
     },
     SetUpPhone: {
       screen: SetUpPhoneScreen,
@@ -546,25 +519,13 @@ const RootStack = createNativeStackNavigator({
     },
     SetupAi: {
       screen: SetupAiScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          left: { icon: "xmark", label: "Close", onPress: () => navigation.goBack() },
-        }),
-        presentation: screenPresentations.SetupAi,
-        title: "Your AI",
-      }),
+      options: flow("SetupAi", "Your AI", "done"),
     },
     // Asked once, over Home, the first time this phone reaches a computer. It
     // sizes to its content and is dismissed like any sheet.
     NotificationsIntro: {
       screen: NotificationsIntroScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.NotificationsIntro,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Notifications",
-      },
+      options: sheet("NotificationsIntro", "Notifications", "fit"),
     },
     DeploymentSwitcher: {
       screen: DeploymentsScreen,
@@ -594,7 +555,7 @@ const RootStack = createNativeStackNavigator({
         AddDeployment: {
           screen: AddDeploymentScreen,
           options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Close", onPress: () => navigation.goBack() } }),
+            ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
             title: "Add a deployment",
           }),
         },
