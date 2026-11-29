@@ -950,7 +950,17 @@ export function AiEngineSettings({
               )}
               {engine.profiles.length === 0 && !engine.addable ? (
                 <p className="card__empty">
-                  {engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`}
+                  {engine.install && engine.install.status !== "manual"
+                    ? engine.install.status === "installing" ||
+                      pending === `install:${engine.driverKind}`
+                      ? `Installing ${engine.engineName} on this computer…`
+                      : engine.install.status === "failed"
+                        ? engine.install.manualCommand
+                          ? `Retry above, or install manually with ${engine.install.manualCommand}.`
+                          : `Retry above to install ${engine.engineName} on this computer.`
+                        : `${engine.engineName} is not installed on this computer yet.`
+                    : (engine.unavailableReason ??
+                      `No ${engine.engineName} account on this computer.`)}
                 </p>
               ) : null}
             </section>

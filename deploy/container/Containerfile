@@ -465,8 +465,9 @@ RUN case "$TARGETARCH" in \
 FROM node-runtime AS runner
 USER root
 RUN apt-get update && \
-    apt-get install --no-install-recommends --yes libcap2 openssh-client openssl rsync socat && \
+    apt-get install --no-install-recommends --yes curl libcap2 openssh-client openssl rsync socat && \
     rm -rf /var/lib/apt/lists/* && \
+    test -x /usr/bin/curl && \
     test -x /usr/bin/socat && \
     install --directory --owner root --group root --mode 0755 /opt/opensteer/control && \
     install --owner root --group root --mode 0555 \
@@ -482,7 +483,8 @@ WORKDIR /app
 ENV OPENSTEER_BROWSER_HARNESS=/app/browser-harness/browser-harness.mjs \
     OPENSTEER_CLI=/app/cli/opensteer-cli.mjs \
     OPENSTEER_CLI_BIN_DIR=/app/bin \
-    OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor
+    OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor \
+    PATH="/home/opensteer/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 COPY --from=runner-build --chown=10001:10001 /output/runner ./
 COPY --from=package-stamps --chown=10001:10001 /output/runner/package.json ./package.json
 COPY --from=runner-native-fs-build --chmod=0555 /output/opensteer-native-fs ./native-fs-helper/opensteer-native-fs

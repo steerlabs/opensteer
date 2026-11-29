@@ -146,12 +146,14 @@ describe("container build context", () => {
     expect(runnerStart).toBeGreaterThanOrEqual(0);
     expect(runnerEnd).toBeGreaterThan(runnerStart);
     expect(runnerStage).toContain(
-      "apt-get install --no-install-recommends --yes libcap2 openssh-client openssl rsync socat",
+      "apt-get install --no-install-recommends --yes curl libcap2 openssh-client openssl rsync socat",
     );
     // Codex brings its own bubblewrap; the image ships none of its own.
     expect(containerfile).not.toContain("bubblewrap");
     expect(runnerStage).not.toContain("bwrap");
+    expect(runnerStage).toContain("test -x /usr/bin/curl");
     expect(runnerStage).toContain("test -x /usr/bin/socat");
+    expect(runnerStage).toContain('PATH="/home/opensteer/.local/bin:');
     expect(containerfile).toContain("AS process-supervisor-build");
     expect(runnerStage).toContain(
       "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",

@@ -3092,6 +3092,71 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("explains when an automatic engine installer fails because curl is missing", async () => {
+    const driverKind = HarnessIdSchema.parse("install-missing-curl-test");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      catalogDriver(driverKind),
+      { status: "unavailable", reason: "Not installed" },
+      {
+        create: () => catalogDriver(driverKind),
+        install: () => ({
+          descriptor: {
+            manualCommand: "curl -fsSL https://example.com | bash",
+            status: "available",
+          },
+          plan: {
+            args: [
+              "-e",
+              "console.error('bash: line 1: curl: command not found'); process.exit(127)",
+            ],
+            environment: {},
+            executable: process.execPath,
+            manualCommand: "curl -fsSL https://example.com | bash",
+            serializationKey: "test:install-missing-curl",
+          },
+        }),
+        locate: () => undefined,
+        missing: "Not installed",
+        scope: "all",
+      },
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const commandId = createId("command");
+    try {
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId,
+            correlationId: CorrelationIdSchema.parse(commandId),
+            driverKind,
+            environmentId,
+            type: "harness.install",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() =>
+        messages.some(
+          (message) =>
+            message.type === "runner.harness-install" && message.install.status === "failed",
+        ),
+      );
+      const failedReport = messages.find(
+        (message) =>
+          message.type === "runner.harness-install" && message.install.status === "failed",
+      );
+      expect(failedReport?.type === "runner.harness-install" && failedReport.install.detail).toBe(
+        "Could not install because curl is not available on this computer.",
+      );
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("gives an ambient and an isolated Run of one driver the same store identity", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-run-provider-state-"));
     const stateRoot = join(temporaryRoot, "private");

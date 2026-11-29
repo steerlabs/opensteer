@@ -194,4 +194,58 @@ describe("the engines a work location reports", () => {
     );
     expect(refresh).toHaveBeenCalledOnce();
   });
+
+  it("replaces manual website copy with retry and command fallback when automatic install fails", async () => {
+    const client = new MockHostClient();
+    clients.push(client);
+    const snapshot = client.getSnapshot();
+    const environment = {
+      ...snapshot.environments[0]!,
+      harnessDrivers: snapshot.environments[0]!.harnessDrivers.map((driver) =>
+        driver.driverKind === "cursor"
+          ? {
+              driverKind: "cursor",
+              install: {
+                detail: "Could not install because curl is not available on this computer.",
+                manualCommand: "curl -fsSL https://cursor.com/install | bash",
+                status: "failed" as const,
+              },
+              readiness: "unavailable" as const,
+              reason:
+                "Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install.",
+            }
+          : driver,
+      ),
+    };
+    const harnesses = snapshot.harnesses.filter((harness) => harness.driverKind !== "cursor");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <AiEngineSettings
+            client={client}
+            environments={[environment]}
+            harnesses={harnesses}
+            onAddAccount={vi.fn()}
+            onAuthenticate={vi.fn()}
+            onError={vi.fn()}
+            placements={threadPlacementOptions([environment], harnesses)}
+            updatesAvailable
+          />
+        </MemoryRouter>,
+      );
+    });
+    const card = engineCard(container, "cursor");
+    expect(card.textContent).toContain("Retry install");
+    expect(card.textContent).toContain(
+      "Could not install because curl is not available on this computer.",
+    );
+    expect(card.textContent).toContain(
+      "Retry above, or install manually with curl -fsSL https://cursor.com/install | bash.",
+    );
+    expect(card.textContent).not.toContain("Install it from https://cursor.com/install");
+  });
 });

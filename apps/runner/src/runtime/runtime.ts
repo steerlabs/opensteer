@@ -2328,17 +2328,22 @@ export class RunnerRuntime {
         void output.catch(() => undefined);
         try {
           const exit = await Promise.race([child.exited, timedOut]);
+          let collected: readonly [string, string] | undefined;
           if (exit) {
-            await Promise.race([
+            collected = await Promise.race([
               output,
               timedOut,
-              new Promise<void>((resolve) => {
-                outputGrace = setTimeout(resolve, engineUpdateOutputGraceMs);
+              new Promise<undefined>((resolve) => {
+                outputGrace = setTimeout(() => resolve(undefined), engineUpdateOutputGraceMs);
               }),
             ]);
           }
           if (expired || !exit) throw new Error("The install didn't finish in time.");
           if (exit.code !== 0) {
+            const stderr = collected?.[1] ?? "";
+            if (exit.code === 127 && /\bcurl\b[^a-z0-9]*(?:command )?not found/iu.test(stderr)) {
+              throw new Error("Could not install because curl is not available on this computer.");
+            }
             throw new Error(`Installer exited with code ${exit.code ?? "unknown"}`);
           }
         } finally {
@@ -2397,11 +2402,14 @@ export class RunnerRuntime {
         detail: "Install finished.",
         status: "succeeded",
       };
+      this.#logger?.info("AI engine install finished", { driverKind });
       notifyEnginesChanged = true;
     } catch (error) {
+      const detail = safeMessage(error, this.#safeMessageOptions).slice(0, 2_000);
+      this.#logger?.error("AI engine install failed", { detail, driverKind });
       outcome = {
         ...previous,
-        detail: safeMessage(error, this.#safeMessageOptions).slice(0, 2_000),
+        detail,
         status: "failed",
       };
     } finally {
