@@ -37,6 +37,7 @@ import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
 import { ComputerScreen } from "./screens/computer.js";
 import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
+import { DeploymentScreen } from "./screens/deployment.js";
 import { DeploymentsScreen } from "./screens/deployments.js";
 import { deploymentsTitle } from "./screens/deployments-title.js";
 import { NeedsYouScreen } from "./screens/needs-you.js";
@@ -250,7 +251,10 @@ const RootStack = createNativeStackNavigator({
     },
     // Home: the new-task composer, holding its one unsent draft.
     // The root every top-level screen of a Deployment stands on.
-    Home: { screen: HomeScreen, options: { title: "Tasks" } },
+    Home: { screen: HomeScreen, options: { title: "New task" } },
+    // One Home's own page, from the sidebar's last row: its devices, what agents may reach
+    // through it and its settings. Titled with the Home's name once it loads.
+    Deployment: { screen: DeploymentScreen, options: { headerLargeTitle: true, title: "" } },
     NeedsYou: { screen: NeedsYouScreen, options: { title: "Needs you" } },
     // Every task in Done, newest Done first, from the last line of the drawer's Tasks.
     DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
@@ -615,6 +619,7 @@ type OpensteerRootParamList = {
   /** `opening`: the Settings page a person was choosing a Home for, said on the picker. */
   readonly DeploymentSwitcher: { readonly opening?: string } | undefined;
   readonly Home: { readonly deploymentId: string };
+  readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
   readonly SetupAi: SetupAiParams;
   readonly NewThread: {
