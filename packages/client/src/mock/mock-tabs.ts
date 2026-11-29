@@ -592,6 +592,8 @@ export function seedMockApps(input: {
     computerId: input.computerId as App["computerId"],
     createdAt: at,
     updatedAt: at,
+    shared: false,
+    access: { available: true, entries: [] },
     ...value,
   });
   const server = (port: number, state: App["state"]): App["server"] => ({

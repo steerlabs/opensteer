@@ -18,6 +18,7 @@ import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
+import { AppShareButton, AppSharedMark } from "./app-share.js";
 
 const stateWords: Record<App["state"], { readonly label: string; readonly tone: string }> = {
   running: { label: "Running", tone: "ok" },
@@ -231,6 +232,7 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
         ) : null}
       </span>
       <span className="app-row__side">
+        <AppSharedMark app={app} />
         {/* An HTML app has no process to run or stop, so only a server says its state. */}
         {pending || server ? (
           <span className={`chip chip--${words.tone}`}>
@@ -246,6 +248,7 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
           >
             Open
           </button>
+          <AppShareButton appId={app.appId} hostClient={hostClient} />
           {server ? (
             app.server?.desiredState === "running" && app.state !== "failed" ? (
               <button

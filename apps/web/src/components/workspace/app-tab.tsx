@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useApp, useAppView } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
+import { AppShareButton } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
 import { useToastToolbar } from "../toast.js";
 import { useTabCloser } from "./tab-closer.js";
@@ -42,6 +43,7 @@ export function AppTab({
       {selected ? (
         <AppTabBar
           directory={directory}
+          hostClient={hostClient}
           leading={leading}
           originTaskId={origin}
           place={place}
@@ -74,12 +76,14 @@ export function AppTab({
 
 function AppTabBar({
   directory,
+  hostClient,
   leading,
   originTaskId,
   place,
   trailing,
 }: {
   readonly directory: TaskDirectory;
+  readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly originTaskId: string | null;
   readonly place: PlaceItem;
@@ -98,6 +102,7 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
+      {place.tab.appId ? <AppShareButton appId={place.tab.appId} hostClient={hostClient} /> : null}
       <button
         aria-label="Close tab"
         className="icon-btn"

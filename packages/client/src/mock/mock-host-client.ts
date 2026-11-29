@@ -3735,6 +3735,8 @@ async function executeMockCommand(
     case "app.start":
     case "app.stop":
     case "app.delete":
+    case "app.access.grant":
+    case "app.access.revoke":
       return rpcSuccess(client.appCommand(command));
     case "browser.session.close":
       await client.closeBrowser(command.sessionId);

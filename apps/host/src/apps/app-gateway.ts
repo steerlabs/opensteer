@@ -151,7 +151,7 @@ export class AppGateway {
     // grant or revoke of its access list ends its visitors' the same way.
     options.apps.onRevoked((appId, who?: "visitors") => {
       const admitted = this.#admitted.get(appId);
-      for (const entry of [...(admitted ?? [])]) {
+      for (const entry of admitted ?? []) {
         if (who === "visitors" && !entry.visitor) continue;
         entry.controller.abort();
         entry.socket.destroy();

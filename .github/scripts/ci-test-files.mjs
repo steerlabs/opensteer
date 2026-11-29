@@ -37,6 +37,7 @@ export const realBrowserTests = [
   "apps/web/src/components/apps/app-isolation.test.ts",
   "apps/web/src/ui/address-text.chromium.test.tsx",
   "apps/web/src/components/workspace/workspace-tabs-chromium.interaction.test.tsx",
+  "tests/app-share-link.chromium.test.ts",
   "tests/browser-repl.test.ts",
   "tests/editing-far-model.test.ts",
   "tests/home-samesite.chromium.test.ts",
