@@ -3,9 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createId } from "@opensteer/core";
-import type {
-  DesktopHostWebSocketEvent,
-  DesktopNotificationTarget,
+import {
+  DesktopCloseHostWebSocketInputSchema,
+  DesktopHostWebSocketCommandSchema,
+  type DesktopHostWebSocketEvent,
+  type DesktopNotificationTarget,
 } from "@opensteer/protocol/desktop";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -112,14 +114,13 @@ describe("DesktopNotificationService", () => {
         closed: boolean;
       }
     >();
-    let seq = 0;
 
     const transport: DesktopNotificationTransport = {
       openWebSocket: vi.fn(async (ownerId, input, onEvent, options) => {
         expect(ownerId).toBe(desktopNotificationSocketOwnerId);
         expect(input.path).toBe("/v1/realtime");
         expect(options?.allowBackground).toBe(true);
-        const connectionId = `sock_${++seq}`;
+        const connectionId = `desktop_host_socket_${crypto.randomUUID()}`;
         sockets.set(connectionId, {
           deploymentId: input.expectedDeploymentId,
           onEvent,
@@ -128,16 +129,24 @@ describe("DesktopNotificationService", () => {
         });
         return { connectionId };
       }),
-      sendWebSocket: vi.fn((_ownerId, connectionId, data) => {
-        sockets.get(connectionId)?.sent.push(data);
+      sendWebSocket: vi.fn((ownerId, input) => {
+        expect(ownerId).toBe(desktopNotificationSocketOwnerId);
+        const parsed = DesktopHostWebSocketCommandSchema.parse(input);
+        expect(parsed.type).toBe("text");
+        if (parsed.type === "text") {
+          sockets.get(parsed.connectionId)?.sent.push(parsed.data);
+        }
       }),
-      closeWebSocket: vi.fn((_ownerId, connectionId) => {
-        const socket = sockets.get(connectionId);
+      closeWebSocket: vi.fn((ownerId, input) => {
+        expect(ownerId).toBe(desktopNotificationSocketOwnerId);
+        const parsed = DesktopCloseHostWebSocketInputSchema.parse(input);
+        const socket = sockets.get(parsed.connectionId);
         if (socket) socket.closed = true;
       }),
     };
 
     const shown: DesktopNotificationTarget[] = [];
+    const notifiedHomes: string[] = [];
     const scheduled: Array<{ readonly run: () => void; readonly delayMs: number }> = [];
     const service = new DesktopNotificationService({
       deployments: () => [
@@ -145,6 +154,7 @@ describe("DesktopNotificationService", () => {
         { deploymentId: homeB, signedOut: false },
       ],
       selectedDeploymentId: () => selected,
+      onNotification: (deploymentId) => notifiedHomes.push(deploymentId),
       presenter: {
         show: (target) => {
           shown.push(target);
@@ -174,6 +184,7 @@ describe("DesktopNotificationService", () => {
       type: "client.attach",
       interests: [],
       installed: {},
+      notificationsOnly: true,
     });
 
     const notificationId = createId("notification");
@@ -197,6 +208,7 @@ describe("DesktopNotificationService", () => {
       type: "text",
     });
     expect(shown).toHaveLength(1);
+    expect(notifiedHomes).toEqual([homeA]);
     expect(shown[0]).toMatchObject({
       body: "Finished the build",
       deploymentId: homeA,
@@ -219,8 +231,23 @@ describe("DesktopNotificationService", () => {
       .at(-1)!;
     expect(sockA2.closed).toBe(false);
 
-    // Auth expiry (4401) stops reconnecting until a subsequent sync after sign-in.
-    sockA2.onEvent({ code: 4401, connectionId: sockA2Id, reason: "session-ended", type: "close" });
+    // Older Host rejecting `notificationsOnly` with 1008 before any frame falls back once to standard attach.
+    sockA2.onEvent({ connectionId: sockA2Id, type: "open" });
+    sockA2.onEvent({
+      code: 1008,
+      connectionId: sockA2Id,
+      reason: "Invalid realtime message",
+      type: "close",
+    });
+    await Promise.resolve();
+    const [sockA3Id, sockA3] = [...sockets.entries()]
+      .filter(([, s]) => s.deploymentId === homeA)
+      .at(-1)!;
+    sockA3.onEvent({ connectionId: sockA3Id, type: "open" });
+    expect(JSON.parse(sockA3.sent[0]!)).not.toHaveProperty("notificationsOnly");
+
+    // Unsupported version (4011) stops reconnecting rather than looping forever.
+    sockA3.onEvent({ code: 4011, connectionId: sockA3Id, reason: "unsupported", type: "close" });
     expect(scheduled).toHaveLength(0);
 
     // Transient disconnect on Home B schedules bounded backoff reconnect.

@@ -274,3 +274,72 @@ it("fences pending reads while authority changes and invalidates them on commit"
   expect(unaffected.current()).toBe(true);
   expect(hub.guardRead([first]).current()).toBe(true);
 });
+
+it("keeps notificationsOnly sockets lightweight, delivers notifications, and excludes them from showToPerson", async () => {
+  const hub = new RealtimeHub();
+  const ownerId = createId("user");
+  const messages: HostToClientMessage[] = [];
+  const snapshotReads = vi.fn();
+  const sync = new PersonalSyncSocket({
+    async read() {
+      snapshotReads();
+      throw new Error("notificationsOnly must never read a shell snapshot");
+    },
+    async send() {
+      return true;
+    },
+    close() {},
+  });
+  const unregister = hub.registerConnection({
+    userId: ownerId,
+    sessionId: createId("authSession"),
+    sync,
+    sink: {
+      id: "notif-only",
+      close: vi.fn(),
+      send: async (message) => {
+        messages.push(message);
+      },
+    },
+  });
+  sync.attach({
+    type: "client.attach",
+    apiVersion: scopedPersonalApiVersion,
+    generation: 1,
+    interests: [],
+    installed: {},
+    notificationsOnly: true,
+  });
+  expect(sync.attached).toBe(true);
+  expect(sync.notificationsOnly).toBe(true);
+  expect(snapshotReads).not.toHaveBeenCalled();
+
+  const showMessage = {
+    type: "host.show" as const,
+    runId: createId("run"),
+    threadId: createId("thread"),
+    target: { tabId: BrowserSurfaceIdSchema.parse("gmail") },
+  };
+  expect(await hub.showToPerson(ownerId, showMessage)).toBe(0);
+
+  hub.publishTriggersChanged();
+  expect(messages).toEqual([]);
+
+  const notification: HostToClientMessage = {
+    type: "host.notification",
+    notification: {
+      id: createId("notification"),
+      kind: "reply-published",
+      threadId: createId("thread"),
+      messageId: null,
+      requestId: null,
+      runId: null,
+      title: "Approval needed",
+      body: "Review command",
+      occurredAt: "2026-11-29T00:00:00.000Z",
+    },
+  };
+  hub.sendToUsers([ownerId], notification);
+  expect(messages).toEqual([notification]);
+  unregister();
+});

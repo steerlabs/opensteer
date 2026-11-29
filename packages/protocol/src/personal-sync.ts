@@ -133,6 +133,7 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     interests: PersonalResourceInterestsSchema,
     installed: InstalledResourceRevisionsSchema,
     selected: detailSubscription.extend({ scope: PersonalScopeSchema.options[1] }).optional(),
+    notificationsOnly: z.literal(true).optional(),
   }),
   z
     .strictObject({

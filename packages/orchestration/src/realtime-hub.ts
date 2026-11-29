@@ -151,8 +151,9 @@ export class RealtimeHub {
   #deliver(viewers: ReadonlySet<UserId> | null, message: HostToClientMessage): void {
     for (const observer of this.#observers) observer(message);
     for (const { sink, sync, userId } of this.#connections) {
-      if (sync.attached && (!viewers || viewers.has(userId)))
-        void sink.send(message).catch(() => sink.close(1011, "Personal notice delivery failed"));
+      if (!sync.attached || (viewers && !viewers.has(userId))) continue;
+      if (sync.notificationsOnly && message.type !== "host.notification") continue;
+      void sink.send(message).catch(() => sink.close(1011, "Personal notice delivery failed"));
     }
   }
 
@@ -161,7 +162,9 @@ export class RealtimeHub {
     message: Extract<HostToClientMessage, { type: "host.show" }>,
   ): Promise<number> {
     const deliveries = [...this.#connections]
-      .filter((entry) => entry.userId === userId && entry.sync.attached)
+      .filter(
+        (entry) => entry.userId === userId && entry.sync.attached && !entry.sync.notificationsOnly,
+      )
       .map(({ sink }) =>
         sink.send(message).then(
           () => true,

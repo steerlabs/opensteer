@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
-import { HostToClientMessageSchema } from "@opensteer/protocol";
+import { HostToClientMessageSchema, unsupportedVersionCloseCode } from "@opensteer/protocol";
 import {
   DesktopNotificationTargetSchema,
   type DesktopHostWebSocketEvent,
@@ -119,8 +119,14 @@ export interface DesktopNotificationTransport {
     onEvent: (event: DesktopHostWebSocketEvent) => void,
     options?: { readonly allowBackground?: boolean },
   ): Promise<{ readonly connectionId: string }>;
-  sendWebSocket(ownerId: number, connectionId: string, data: string): void;
-  closeWebSocket(ownerId: number, connectionId: string): void;
+  sendWebSocket(
+    ownerId: number,
+    input: { readonly connectionId: string; readonly type: "text"; readonly data: string },
+  ): void;
+  closeWebSocket(
+    ownerId: number,
+    input: { readonly connectionId: string; readonly code?: number; readonly reason?: string },
+  ): void;
 }
 
 export interface DesktopNotificationDeployment {
@@ -132,6 +138,7 @@ export interface DesktopNotificationServiceOptions {
   readonly deployments: () => readonly DesktopNotificationDeployment[];
   readonly selectedDeploymentId: () => DeploymentId | null;
   readonly isEnabled?: (deploymentId: DeploymentId) => boolean;
+  readonly onNotification?: (deploymentId: DeploymentId) => void;
   readonly presenter: Pick<DesktopNotificationPresenter, "show">;
   readonly transport: DesktopNotificationTransport;
   readonly schedule?: (run: () => void, delayMs: number) => () => void;
@@ -149,6 +156,7 @@ interface HomeStreamState {
   reconnectDelayMs: number;
   cancelReconnect: (() => void) | null;
   authStopped: boolean;
+  legacyAttach: boolean;
 }
 
 /**
@@ -223,6 +231,7 @@ export class DesktopNotificationService {
         reconnectDelayMs: initialReconnectDelayMs,
         cancelReconnect: null,
         authStopped: false,
+        legacyAttach: false,
       };
       this.#streams.set(deploymentId, stream);
       this.#connect(stream);
@@ -245,7 +254,11 @@ export class DesktopNotificationService {
     stream.connectionId = null;
     if (connectionId) {
       try {
-        this.#options.transport.closeWebSocket(desktopNotificationSocketOwnerId, connectionId);
+        this.#options.transport.closeWebSocket(desktopNotificationSocketOwnerId, {
+          connectionId,
+          code: 1_000,
+          reason: "Client closed",
+        });
       } catch {
         // Socket may already be closed.
       }
@@ -259,31 +272,59 @@ export class DesktopNotificationService {
     stream.connecting = true;
     const generation = ++stream.generation;
     let closed = false;
+    let opened = false;
+    let attached = false;
+    let receivedFrame = false;
+
+    const sendAttachIfReady = () => {
+      if (this.#disposed || stream.generation !== generation || closed || !opened || attached) {
+        return;
+      }
+      const connectionId = stream.connectionId;
+      if (!connectionId) return;
+      attached = true;
+      stream.reconnectDelayMs = initialReconnectDelayMs;
+      const attachPayload = stream.legacyAttach
+        ? {
+            type: "client.attach",
+            apiVersion: hostApiVersion,
+            generation: 1,
+            interests: [],
+            installed: {},
+          }
+        : {
+            type: "client.attach",
+            apiVersion: hostApiVersion,
+            generation: 1,
+            interests: [],
+            installed: {},
+            notificationsOnly: true,
+          };
+      try {
+        this.#options.transport.sendWebSocket(desktopNotificationSocketOwnerId, {
+          connectionId,
+          type: "text",
+          data: JSON.stringify(attachPayload),
+        });
+      } catch (error) {
+        this.#options.log?.("desktop.notifications.attach-failed", {
+          deploymentId: stream.deploymentId,
+          reason: error instanceof Error ? error.name : "unknown",
+        });
+        closed = true;
+        this.#closeAndRetry(stream, generation, false);
+      }
+    };
 
     const onEvent = (event: DesktopHostWebSocketEvent) => {
       if (this.#disposed || stream.generation !== generation) return;
       if (event.type === "open") {
-        stream.reconnectDelayMs = initialReconnectDelayMs;
-        const connectionId = stream.connectionId ?? event.connectionId;
-        try {
-          this.#options.transport.sendWebSocket(
-            desktopNotificationSocketOwnerId,
-            connectionId,
-            JSON.stringify({
-              type: "client.attach",
-              apiVersion: hostApiVersion,
-              generation: 1,
-              interests: [],
-              installed: {},
-            }),
-          );
-        } catch {
-          closed = true;
-          this.#closeAndRetry(stream, generation, false);
-        }
+        opened = true;
+        sendAttachIfReady();
         return;
       }
       if (event.type === "text") {
+        receivedFrame = true;
         this.#handleFrame(stream.deploymentId, event.data);
         return;
       }
@@ -291,8 +332,15 @@ export class DesktopNotificationService {
         closed = true;
         stream.connectionId = null;
         stream.connecting = false;
-        const authEnded = isSessionEndedClose(event.code, event.reason);
-        this.#scheduleOrStop(stream, generation, authEnded);
+        // Older Hosts reject the additive `notificationsOnly` field with 1008
+        // on the first attach before sending any frame; fall back once.
+        if (event.code === 1_008 && attached && !receivedFrame && !stream.legacyAttach) {
+          stream.legacyAttach = true;
+          this.#connect(stream);
+          return;
+        }
+        const terminal = isTerminalClose(event.code, event.reason);
+        this.#scheduleOrStop(stream, generation, terminal);
       }
     };
 
@@ -307,10 +355,11 @@ export class DesktopNotificationService {
         ({ connectionId }) => {
           if (this.#disposed || stream.generation !== generation || closed) {
             try {
-              this.#options.transport.closeWebSocket(
-                desktopNotificationSocketOwnerId,
+              this.#options.transport.closeWebSocket(desktopNotificationSocketOwnerId, {
                 connectionId,
-              );
+                code: 1_000,
+                reason: "Client closed",
+              });
             } catch {
               // Ignore already-closed sockets.
             }
@@ -318,6 +367,7 @@ export class DesktopNotificationService {
           }
           stream.connecting = false;
           stream.connectionId = connectionId;
+          sendAttachIfReady();
         },
         (error: unknown) => {
           if (this.#disposed || stream.generation !== generation) return;
@@ -334,7 +384,11 @@ export class DesktopNotificationService {
     stream.connecting = false;
     if (connectionId) {
       try {
-        this.#options.transport.closeWebSocket(desktopNotificationSocketOwnerId, connectionId);
+        this.#options.transport.closeWebSocket(desktopNotificationSocketOwnerId, {
+          connectionId,
+          code: 1_000,
+          reason: "Client closed",
+        });
       } catch {
         // Ignore already-closed sockets.
       }
@@ -367,8 +421,16 @@ export class DesktopNotificationService {
     } catch {
       return;
     }
+    if (
+      typeof parsedJson !== "object" ||
+      parsedJson === null ||
+      (parsedJson as { type?: unknown }).type !== "host.notification"
+    ) {
+      return;
+    }
     const frame = HostToClientMessageSchema.safeParse(parsedJson);
     if (!frame.success || frame.data.type !== "host.notification") return;
+    this.#options.onNotification?.(deploymentId);
     const notification = frame.data.notification;
     const target = DesktopNotificationTargetSchema.safeParse({
       body: notification.body,
@@ -391,8 +453,10 @@ export class DesktopNotificationService {
   }
 }
 
-function isSessionEndedClose(code: number | undefined, reason: string | undefined): boolean {
-  if (code === 4401 || code === 4403 || code === 1008) return true;
+function isTerminalClose(code: number | undefined, reason: string | undefined): boolean {
+  if (code === 4401 || code === 4403 || code === 1008 || code === unsupportedVersionCloseCode) {
+    return true;
+  }
   if (!reason) return false;
   return /session-ended|unauthorized|forbidden|authentication/iu.test(reason);
 }

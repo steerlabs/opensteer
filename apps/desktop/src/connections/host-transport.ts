@@ -160,6 +160,14 @@ export class DesktopHostTransport extends HostTransport {
   readonly #sockets = new Map<string, OwnedSocket>();
   readonly #browserControlListeners = new Set<(event: DesktopBrowserControlObservation) => void>();
   readonly #browserSocketListeners = new Set<(event: DesktopBrowserSocketObservation) => void>();
+  readonly #realtimeSocketListeners = new Set<
+    (event: {
+      readonly type: "opened" | "closed";
+      readonly connectionId: string;
+      readonly ownerId: number;
+      readonly deploymentId: DeploymentId;
+    }) => void
+  >();
   readonly #ownerGenerations = new Map<number, number>();
   readonly #socketGenerations = new WeakMap<HostTransport, number>();
   readonly #forwarded = new Map<string, AbortController>();
@@ -673,6 +681,22 @@ export class DesktopHostTransport extends HostTransport {
     const startedAt = performance.now();
     let closed = false;
     let admitted = false;
+    let realtimeOpened = false;
+    const observeRealtime = (type: "opened" | "closed") => {
+      if (diagnostic.kind !== "realtime") return;
+      for (const listener of this.#realtimeSocketListeners) {
+        try {
+          listener({
+            type,
+            connectionId,
+            ownerId,
+            deploymentId: selected.resolved.deploymentId,
+          });
+        } catch {
+          // An observer cannot retain or fail a socket.
+        }
+      }
+    };
     const observe = (type: DesktopBrowserSocketObservation["type"]) => {
       if (browser)
         for (const listener of this.#browserControlListeners) {
@@ -696,6 +720,10 @@ export class DesktopHostTransport extends HostTransport {
       closed = true;
       this.#sockets.delete(connectionId);
       observe("closed");
+      if (realtimeOpened) {
+        realtimeOpened = false;
+        observeRealtime("closed");
+      }
     };
     const deliver = (event: OutboundSocketEvent): boolean => {
       if (closed && event.type !== "close") return true;
@@ -818,7 +846,13 @@ export class DesktopHostTransport extends HostTransport {
               );
           },
           open: () => {
-            if (!closed) diagnose("desktop.host-socket.opened");
+            if (!closed) {
+              diagnose("desktop.host-socket.opened");
+              if (diagnostic.kind === "realtime" && !realtimeOpened) {
+                realtimeOpened = true;
+                observeRealtime("opened");
+              }
+            }
             if (!closed && !deliver({ type: "open" }))
               invalidate(
                 consumerUnavailableCloseCode,
@@ -960,6 +994,20 @@ export class DesktopHostTransport extends HostTransport {
     this.#browserSocketListeners.add(listener);
     return () => {
       this.#browserSocketListeners.delete(listener);
+    };
+  }
+
+  observeRealtimeSockets(
+    listener: (event: {
+      readonly type: "opened" | "closed";
+      readonly connectionId: string;
+      readonly ownerId: number;
+      readonly deploymentId: DeploymentId;
+    }) => void,
+  ): () => void {
+    this.#realtimeSocketListeners.add(listener);
+    return () => {
+      this.#realtimeSocketListeners.delete(listener);
     };
   }
 

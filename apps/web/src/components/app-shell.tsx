@@ -132,7 +132,10 @@ import {
 import { DeploymentOperationBanner } from "./deployment-operation.js";
 import { hostsDeployment } from "@opensteer/client/computers";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
-import { deviceNotificationsOn } from "./devices/device-preferences.js";
+import {
+  deviceNotificationsOn,
+  migrateStoredDeviceNotificationsToDesktop,
+} from "./devices/device-preferences.js";
 import { FinishSetupBar, SetUpThisMac } from "./devices/set-up-this-mac.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
 import {
@@ -809,7 +812,8 @@ export function AppShell({
 
   useEffect(() => {
     void cleanTaskStartJournals().catch(() => {});
-  }, []);
+    if (nativeDesktopBridge) migrateStoredDeviceNotificationsToDesktop();
+  }, [nativeDesktopBridge]);
 
   /* ---- Notifications ---- */
 

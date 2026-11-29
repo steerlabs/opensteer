@@ -1387,17 +1387,24 @@ async function runDesktop(
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
+  let onMainNotification: (deploymentId: DeploymentId) => void = () => undefined;
   const desktopNotifications = new DesktopNotificationService({
     deployments: () =>
       access.snapshot().deployments.map((deployment) => ({
         deploymentId: DeploymentIdSchema.parse(deployment.id),
-        signedOut: deployment.statusInfo.status !== "ready",
+        signedOut:
+          deployment.status === "needs-sign-in" ||
+          deployment.status === "authorizing" ||
+          deployment.status === "needs-remote-access" ||
+          (deployment.statusInfo.status !== "ready" &&
+            deployment.statusInfo.status !== "attention"),
       })),
     selectedDeploymentId: () => {
       const selected = access.snapshot().selectedDeploymentId;
       return selected ? DeploymentIdSchema.parse(selected) : null;
     },
     isEnabled: (deploymentId) => notificationPreferences.isEnabled(deploymentId),
+    onNotification: (deploymentId) => onMainNotification(deploymentId),
     presenter: notificationPresenter,
     transport: hostTransport,
     log: reportEvent,
@@ -1549,7 +1556,6 @@ async function runDesktop(
       const contents = window.webContents;
       workspaceContents = contents;
       appWindow = window;
-      desktopNotifications.setWindowOpen(true);
       for (const event of ["show", "hide", "minimize", "restore"] as const)
         window.on(event as "show", () => {
           background?.windowVisibility(windowVisible());
@@ -1737,6 +1743,9 @@ async function runDesktop(
   noteBadgeCount = (count, deploymentId) => {
     if (deploymentId) menuBarService.noteNeedsYou(deploymentId, count);
   };
+  onMainNotification = () => {
+    void menuBarService.refresh().catch(() => undefined);
+  };
   // Quitting and updating read what is using this Mac fresh, from one place.
   const activity = new DesktopActivity({
     hostedHome,
@@ -1851,6 +1860,27 @@ async function runDesktop(
       contents.send(desktopBridgeChannels.notificationActivated, target);
     }
   };
+  const workspaceRealtimeSockets = new Set<string>();
+  const detachNotificationRealtime = hostTransport.observeRealtimeSockets((event) => {
+    const activeWorkspace = workspaceContents;
+    if (event.type === "opened") {
+      if (
+        activeWorkspace &&
+        !activeWorkspace.isDestroyed() &&
+        event.ownerId === activeWorkspace.id
+      ) {
+        workspaceRealtimeSockets.add(event.connectionId);
+        desktopNotifications.setWindowOpen(true);
+      }
+      return;
+    }
+    if (
+      workspaceRealtimeSockets.delete(event.connectionId) &&
+      workspaceRealtimeSockets.size === 0
+    ) {
+      desktopNotifications.setWindowOpen(false);
+    }
+  });
   const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
@@ -2039,6 +2069,7 @@ async function runDesktop(
       detachPhoneAdb();
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
+      detachNotificationRealtime();
       detachNotificationAccess();
       detachNotificationPersonal();
       desktopNotifications.dispose();

@@ -225,6 +225,10 @@ export function attachPersonalSocket(options: {
       if (message.type === "client.attach") {
         if (attached) throw new Error("Already attached");
         attached = true;
+        if (message.notificationsOnly) {
+          sync.attach(message);
+          return;
+        }
         options.refreshOwner();
         if (message.interests.includes("machine")) options.probeMachines();
         if (message.expectedSessionId && message.expectedSessionId !== session.id) {
