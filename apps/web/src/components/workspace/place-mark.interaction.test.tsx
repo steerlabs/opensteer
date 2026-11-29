@@ -224,3 +224,61 @@ it("fits profile badges to their icon without a dark circular outline", async ()
   expect(getComputedStyle(badge).display).toBe("grid");
   expect(getComputedStyle(badge).boxShadow).toBe("none");
 });
+
+it("bounds concurrent tab icon reads per client and skips entries unmounted while queued", async () => {
+  let active = 0;
+  let peak = 0;
+  const pending = new Map<string, (src: string | null) => void>();
+  const read = vi.fn<HostClient["readBrowserTabIcon"]>((tabId, iconRef) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    return new Promise<string | null>((resolve) => {
+      pending.set(`${tabId}:${iconRef}`, (value) => {
+        active -= 1;
+        resolve(value);
+      });
+    });
+  });
+  const owner = host(read);
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const renderTabs = async (count: number) => {
+    await act(async () =>
+      root?.render(
+        <>
+          {Array.from({ length: count }, (_, index) => (
+            <PlaceMark
+              key={index}
+              hostClient={owner.client}
+              icon={{
+                kind: "site",
+                ref: `ref-${index}`,
+                url: "https://example.com/",
+                tabId: `tab-${index}`,
+              }}
+            />
+          ))}
+        </>,
+      ),
+    );
+  };
+
+  await renderTabs(20);
+  expect(read).toHaveBeenCalledTimes(6);
+  expect(peak).toBe(6);
+
+  // Drop tabs 10..19 while they are still queued; they must never start a read.
+  await renderTabs(10);
+  while (pending.size > 0) {
+    const batch = [...pending.entries()];
+    pending.clear();
+    await act(async () => {
+      for (const [, resolve] of batch) resolve(blue);
+    });
+  }
+
+  expect(peak).toBe(6);
+  expect(read).toHaveBeenCalledTimes(10);
+  expect(container.querySelectorAll("img")).toHaveLength(10);
+});
