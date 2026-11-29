@@ -1546,7 +1546,8 @@ async function runDesktop(
     log: reportEvent,
     policy: appOriginPolicy,
     onCreated: (window) => {
-      workspaceContents = window.webContents;
+      const contents = window.webContents;
+      workspaceContents = contents;
       appWindow = window;
       desktopNotifications.setWindowOpen(true);
       for (const event of ["show", "hide", "minimize", "restore"] as const)
@@ -1557,21 +1558,23 @@ async function runDesktop(
       window.once("closed", () => {
         if (appWindow === window) {
           appWindow = null;
-          workspaceContents = null;
         }
         background?.windowVisibility(false);
         backgroundUpdate?.evaluate();
         desktopNotifications.setWindowOpen(false);
       });
       let detachMcpAuthorization = () => {};
-      window.webContents.on("did-finish-load", () => {
+      contents.on("did-finish-load", () => {
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
-          if (!window.webContents.isDestroyed())
-            window.webContents.send(desktopBridgeChannels.mcpAuthorization, target);
+          if (!contents.isDestroyed())
+            contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
-      window.webContents.once("destroyed", () => detachMcpAuthorization());
+      contents.once("destroyed", () => {
+        if (workspaceContents === contents) workspaceContents = null;
+        detachMcpAuthorization();
+      });
       // Electron never tells main's Host route its page went away, so neither does the page's
       // cancel; what that page asked for ends with it. The bundled app runs in this one window,
       // and `did-navigate` is a committed main-frame document, never a blocked navigation.

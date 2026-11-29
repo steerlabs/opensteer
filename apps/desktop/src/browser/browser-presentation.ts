@@ -165,13 +165,16 @@ export class DesktopBrowserPresentationManager {
       autofill: null,
     };
     this.#owners.set(contents.id, owner);
-    const gone = () => {
+    const releasePresentations = () => {
       owner.hardReload = false;
       this.#navigationMenu();
       for (const presentation of this.#presentations.values())
         if (presentation.owner === owner) this.#end(presentation, "renderer-gone");
       owner.overlays.clear();
       owner.restore = null;
+    };
+    const gone = () => {
+      releasePresentations();
       this.#transport.closeSocketsForOwner(contents.id);
     };
     contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
@@ -180,7 +183,12 @@ export class DesktopBrowserPresentationManager {
     contents.on("render-process-gone", gone);
     contents.once("destroyed", gone);
     window.once("closed", () => {
-      gone();
+      // Tear down native overlays/presentations bound to the closed BaseWindow
+      // immediately, but leave Host WebSocket teardown for `contents`
+      // `"destroyed"` so `webContents.close()` does not deliver synthetic
+      // socket-close events to a closing renderer while it is tearing down.
+      releasePresentations();
+      if (contents.isDestroyed()) this.#transport.closeSocketsForOwner(contents.id);
       owner.glass?.close();
       owner.autofill?.close();
       this.#owners.delete(contents.id);

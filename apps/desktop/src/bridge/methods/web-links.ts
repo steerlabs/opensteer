@@ -27,6 +27,7 @@ export class WebLinkDeliveryOwner {
     detach: () => void;
   } | null = null;
   readonly #retired = new Set<string>();
+  readonly #seenWorkspaces = new WeakSet<DeliverySender>();
   readonly links: DesktopWebLinks;
   readonly isWorkspace: (sender: DeliverySender) => boolean;
   readonly available: (deploymentId: string) => boolean;
@@ -47,14 +48,15 @@ export class WebLinkDeliveryOwner {
       owner.userId === input.userId &&
       owner.generation === input.generation;
     if (!this.isWorkspace(sender)) {
-      // A workspace window closing/destroying clears `workspaceContents` before
-      // its renderer's unmount `ready: false` cleanup arrives; release quietly.
-      if (!input.ready && (owner?.sender === sender || sender.isDestroyed())) {
+      // A closing workspace's `ready: false` teardown IPC can land after a new
+      // workspace replaces `workspaceContents` or after `destroyed`; release quietly.
+      if (!input.ready && (this.#seenWorkspaces.has(sender) || sender.isDestroyed())) {
         if (matches) this.dispose();
         return null;
       }
       throw new Error("Only the workspace window may receive web links.");
     }
+    this.#seenWorkspaces.add(sender);
     if (owner?.generation === input.generation && !matches) return null;
     if (!input.ready) {
       if (matches) this.dispose();

@@ -134,8 +134,30 @@ it("quietly releases delivery when a closing workspace sends ready: false after 
   destroyed = true;
   expect(() => owner.handle(workspace, { ...delivery, ready: false })).not.toThrow();
 
+  // Even if available() was false when the workspace first checked in (so no owner was attached),
+  // a late ready: false from that previously seen workspace releases quietly.
+  let secondActive: typeof secondWorkspace | null = null;
+  const secondWorkspace = {
+    send: vi.fn(),
+    once: vi.fn(),
+    removeListener: vi.fn(),
+    isDestroyed: () => false,
+  };
+  secondActive = secondWorkspace;
+  const unavailableOwner = new WebLinkDeliveryOwner(
+    links,
+    (sender) => sender === secondActive,
+    () => false,
+  );
+  unavailableOwner.handle(secondWorkspace, delivery);
+  secondActive = null;
+  expect(() =>
+    unavailableOwner.handle(secondWorkspace, { ...delivery, ready: false }),
+  ).not.toThrow();
+
   // A live non-workspace panel is still refused.
   const panel = { send: vi.fn(), once: vi.fn(), removeListener: vi.fn(), isDestroyed: () => false };
   expect(() => owner.handle(panel, { ...delivery, ready: false })).toThrow(/workspace/i);
+  expect(() => unavailableOwner.handle(panel, { ...delivery, ready: false })).toThrow(/workspace/i);
   links.dispose();
 });

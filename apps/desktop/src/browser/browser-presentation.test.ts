@@ -80,6 +80,7 @@ function fixture(
   let humanInput = () => {};
   const passkeyConsumerToken = vi.fn<() => string | null>(() => null);
   const viewerConsumerToken = vi.fn<() => string | null>(() => null);
+  const closeSocketsForOwner = vi.fn();
   const manager = new DesktopBrowserPresentationManager({
     transport: {
       passkeyConsumerToken,
@@ -88,7 +89,7 @@ function fixture(
         observe = fn;
         return () => {};
       },
-      closeSocketsForOwner: vi.fn(),
+      closeSocketsForOwner,
     },
     autofillPreload: "unused",
     glassPreload: "unused",
@@ -196,6 +197,7 @@ function fixture(
     unregister,
     passkeyConsumerToken,
     viewerConsumerToken,
+    closeSocketsForOwner,
     input: () => input(),
     humanInput: () => humanInput(),
   };
@@ -868,4 +870,21 @@ it("forwards page keys once while the chooser is shown and restores page keys on
   );
   expect(preventDefault).not.toHaveBeenCalled();
   expect(f.contents.send).not.toHaveBeenCalled();
+});
+
+it("tears down presentations on window close but waits for webContents destroyed before closing Host WebSockets", async () => {
+  const f = fixture();
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  expect(f.native.unmount).not.toHaveBeenCalled();
+  expect(f.closeSocketsForOwner).not.toHaveBeenCalled();
+
+  f.window.emit("closed");
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(f.surface.release).toHaveBeenCalledOnce();
+  expect(f.closeSocketsForOwner).not.toHaveBeenCalled();
+
+  f.contents.emit("destroyed");
+  expect(f.closeSocketsForOwner).toHaveBeenCalledOnce();
+  expect(f.closeSocketsForOwner).toHaveBeenCalledWith(f.contents.id);
 });
