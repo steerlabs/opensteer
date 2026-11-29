@@ -248,7 +248,7 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
           >
             Open
           </button>
-          <AppShareButton appId={app.appId} hostClient={hostClient} />
+          <AppShareButton app={app} hostClient={hostClient} />
           {server ? (
             app.server?.desiredState === "running" && app.state !== "failed" ? (
               <button

@@ -30,8 +30,7 @@ describe("a share link opens a page app to a browser with no Opensteer session",
   let browser: Browser;
   /** The one decision, as the Home's table would answer it for this one app. */
   const entries = new Map<string, { revoked: boolean }>();
-  let revision = 0;
-  const revocations = new Set<(id: string, who?: "visitors") => void>();
+  const revocations = new Set<(id: string, accessIds?: readonly string[]) => void>();
 
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "opensteer-share-link-"));
@@ -74,25 +73,28 @@ describe("a share link opens a page app to a browser with no Opensteer session",
           revocations.add(listener);
           return () => revocations.delete(listener);
         },
-        response: async (input) => ({
+        response: async () => {
+          throw new Error("No owner here");
+        },
+      },
+      visitors: {
+        admitVisitor: async (id, accessId) => {
+          const entry = entries.get(accessId);
+          if (id !== appId || !entry || entry.revoked) return null;
+          return { ownerId: owner, version: { version: 3, sha256: "a".repeat(64), sizeBytes: 10 } };
+        },
+        // The page version the decision admitted, as its owner's.
+        visitorResponse: async (input) => ({
           status: 200,
           headers: {
-            ...appOriginHeaders(input.originMode!),
+            ...appOriginHeaders(input.originMode),
             "content-type": "text/html; charset=utf-8",
             "cache-control": "private, no-store",
           },
           body: Readable.from([
-            `<!doctype html><title>Trip budget</title><h1>Trip budget, shared by ${input.userId === owner ? "its owner" : "someone"}</h1>`,
+            `<!doctype html><title>Trip budget</title><h1>Trip budget, version ${input.admission.version.version}, shared by ${input.admission.ownerId === owner ? "its owner" : "someone"}</h1>`,
           ]),
         }),
-      },
-      visitors: {
-        admitVisitor: async (id, accessId, asked) => {
-          const entry = entries.get(accessId);
-          if (id !== appId || !entry || entry.revoked) return null;
-          if (asked !== undefined && asked !== revision) return null;
-          return { ownerId: owner, revision };
-        },
       },
       identity: { isSessionCurrent: async () => false },
       signingKey,
@@ -122,7 +124,6 @@ describe("a share link opens a page app to a browser with no Opensteer session",
   it("opens the app's page from the link, drops the link from the address, and stops at revoke", async () => {
     const accessId = randomUUID();
     entries.set(accessId, { revoked: false });
-    revision++;
     const link = links.link(appId, accessId);
     // A fresh browser: no Opensteer session, no cookie of the app's.
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -130,7 +131,7 @@ describe("a share link opens a page app to a browser with no Opensteer session",
     const opened = await page.goto(link);
     expect(opened?.status()).toBe(200);
     expect(page.url()).toBe(`https://${appHost}/`);
-    expect(await page.textContent("h1")).toBe("Trip budget, shared by its owner");
+    expect(await page.textContent("h1")).toBe("Trip budget, version 3, shared by its owner");
     // The cookie is for the app's address alone, and its name is the gateway's.
     expect((await context.cookies(`https://${appHost}`)).map(({ name }) => name)).toEqual([
       "__Host-opensteer-app",
@@ -140,8 +141,7 @@ describe("a share link opens a page app to a browser with no Opensteer session",
 
     // Revoked: the next request is refused, as for anyone the Home never saw, and so is the link.
     entries.get(accessId)!.revoked = true;
-    revision++;
-    for (const listener of revocations) listener(appId, "visitors");
+    for (const listener of revocations) listener(appId, [accessId]);
     const refused = await page.reload();
     expect(refused?.status()).toBe(403);
     expect(await page.textContent("body")).toContain("Open this app from Opensteer.");

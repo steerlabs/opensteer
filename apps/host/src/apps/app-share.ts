@@ -22,9 +22,13 @@ export function appShareLinks(signingKey: Uint8Array, appHostSuffix: string): Ap
     link: (appId, accessId) =>
       `https://${appOriginKey(appId)}.${appHostSuffix}/?${appOriginShareParameter}=${accessId}.${mac(appId, accessId)}`,
     accessId(appId, value) {
-      if (value.length > 256) return undefined;
-      const [accessId, signature, extra] = value.split(".");
-      if (!accessId || !signature || extra !== undefined) return undefined;
+      // Its shape first, before any HMAC: an access id's form, then a 32-byte mac in base64url.
+      const shape =
+        /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/u.exec(
+          value,
+        );
+      if (!shape) return undefined;
+      const [, accessId, signature] = shape as unknown as [string, string, string];
       const expected = Buffer.from(mac(appId, accessId));
       const provided = Buffer.from(signature);
       return provided.length === expected.length && timingSafeEqual(provided, expected)

@@ -197,10 +197,13 @@ export function useApp(hostClient: HostClient, appId: AppId | null): App | null 
   useEffect(() => {
     if (appId === null) return;
     let current = true;
-    hostClient.getApp(appId).then(
-      (app) => current && setRead({ appId, app }),
-      () => current && setRead((held) => (held?.appId === appId ? held : { appId, app: null })),
-    );
+    // A client that cannot answer for the app leaves it unread, as a failed read does.
+    Promise.resolve()
+      .then(() => hostClient.getApp(appId))
+      .then(
+        (app) => current && setRead({ appId, app }),
+        () => current && setRead((held) => (held?.appId === appId ? held : { appId, app: null })),
+      );
     return () => {
       current = false;
     };

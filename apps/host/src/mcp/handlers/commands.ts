@@ -781,7 +781,9 @@ export function commandMark(
         mode: caller.mode,
         reach: true,
         ownWork: own,
-        ownLineage: own,
+        // A Home-wide thing (an app) has no lineage to be in or out of: admission reads none, so
+        // the rule takes the caller's own (your own agents' yes, a connection's no).
+        ...(row.scope === "home" ? {} : { ownLineage: own }),
       });
       if (rule.answer === "not_found") continue;
       if (rule.answer === "ask") {

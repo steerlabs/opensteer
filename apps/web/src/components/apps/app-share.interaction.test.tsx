@@ -1,10 +1,22 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useSyncExternalStore } from "react";
+import { MemoryRouter } from "react-router";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
+import type { HostClient } from "@opensteer/client/host";
 import type { App } from "@opensteer/core";
-import { AppShareButton } from "./app-share.js";
+import { AppShareFor, AppSharePanel } from "./app-share.js";
+import { AppsPage } from "./apps-page.js";
+
+const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
+vi.mock("../app-shell.js", () => ({
+  useShell: () => ({
+    hostClient: harness.client,
+    snapshot: useSyncExternalStore(harness.client.subscribe, harness.client.getSnapshot),
+    openMobileNavigation: () => {},
+  }),
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -27,7 +39,7 @@ async function shown(name: string, change?: (app: App) => App) {
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
-  await act(async () => root!.render(<AppShareButton appId={app.appId} hostClient={client!} />));
+  await act(async () => root!.render(<AppShareFor appId={app.appId} hostClient={client!} />));
   const button = await vi.waitFor(() => {
     const found = node.querySelector<HTMLButtonElement>("button");
     expect(found).not.toBeNull();
@@ -62,6 +74,8 @@ it("shares a page app with anyone who has the link, shows the link to copy, and 
   expect(option("Anyone with the link").getAttribute("aria-checked")).toBe("true");
   expect((await client!.getApp(app.appId)).shared).toBe(true);
   expect(dialog.textContent).toContain("without an Opensteer account");
+  // When it was turned on, by whom, and whether anyone has opened it.
+  expect(dialog.textContent).toMatch(/Turned on .+ by you\. Not opened yet\./u);
   // The opener says it is shared.
   expect(node.querySelector("button")?.textContent).toBe("Shared");
 
@@ -104,4 +118,72 @@ it("says so when no one else can reach this Home", async () => {
   expect(dialog.textContent).toContain(
     "Other people can't reach this Home, so its apps can't be shared.",
   );
+});
+
+const standing = (app: App, count = 1): App => ({
+  ...app,
+  shared: true,
+  access: {
+    available: true,
+    entries: Array.from({ length: count }, (_, index) => ({
+      accessId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
+      kind: "link" as const,
+      link: `https://example.apps.test/?opensteer-share=11111111-1111-4111-8111-${String(index).padStart(12, "0")}.abc`,
+      createdAt: new Date(Date.UTC(2026, 10, 1)).toISOString(),
+      grantedBy: { kind: index ? ("person" as const) : ("your-own-agent" as const) },
+      lastUsedAt: index ? null : new Date(Date.UTC(2026, 10, 2)).toISOString(),
+      expiresAt: null,
+    })),
+  },
+});
+
+it("says who turned a link on and when it was last opened, and how many other links exist", async () => {
+  const { dialog } = await shown("Reading list", (app) => standing(app, 3));
+  expect(dialog.textContent).toMatch(/Turned on .+ by your own agent\. Last opened .+\./u);
+  expect(dialog.textContent).toContain("2 other links also open this app.");
+  expect(dialog.querySelectorAll("code")).toHaveLength(1);
+});
+
+it("shows a server app only why it cannot be shared, never a link beside it", async () => {
+  // The review's probe: a page shared, then republished as a server (whose publish ends its links;
+  // here a list still holding one, as a stale read would).
+  client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const server = (await client.listApps()).find((app) => app.server !== null)!;
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  await act(async () =>
+    root!.render(<AppSharePanel app={standing(server)} hostClient={client!} />),
+  );
+  expect(node.textContent).toContain("Only page apps can be shared for now");
+  expect(node.textContent).not.toContain("Anyone who has this link");
+  expect(node.querySelector("code")).toBeNull();
+  expect(
+    [...node.querySelectorAll('[role="radio"]')]
+      .find((radio) => radio.textContent === "Only you")
+      ?.getAttribute("aria-checked"),
+  ).toBe("true");
+});
+
+it("reads no app again for its share control on the Apps page: the rows already hold it", async () => {
+  client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  harness.client = client;
+  const getApp = vi.spyOn(client, "getApp");
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <AppsPage />
+      </MemoryRouter>,
+    ),
+  );
+  await vi.waitFor(() => expect(node.textContent).toContain("Ferry tracker"));
+  expect(node.querySelectorAll('button[aria-label^="Share "]').length).toBeGreaterThanOrEqual(3);
+  // Every effect the rows' controls run has run: a read of the app would have been asked by now.
+  await act(async () => undefined);
+  expect(getApp).not.toHaveBeenCalled();
 });

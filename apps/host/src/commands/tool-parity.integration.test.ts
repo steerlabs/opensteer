@@ -141,6 +141,8 @@ const decided: Readonly<Record<string, string>> = {
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "app.delete / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+  "app.access.grant / own-full":
+    "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict), as app.start is by the offline apps computer",
   "app.start / own-full":
     "the test's apps computer is offline: the start was admitted and then refused there (computer_offline), as tab.open (profile) is by the test's browser",
   "plugins.remove / everything":
@@ -587,6 +589,70 @@ async function setUpParity() {
         })
         .execute();
       return (apps[caller] = id);
+    };
+    /** A page app the Full agent published, fresh for each caller: what sharing acts on. */
+    const pages = {} as Record<Caller, string>;
+    const page = async (caller: Caller) => {
+      const id = `app_${randomUUID()}` as never;
+      await host.store.database
+        .insertInto("apps")
+        .values({
+          id,
+          computerId: appsComputer.runnerId,
+          ownerId: owner,
+          threadId: null,
+          runId: null,
+          name: `Parity page ${caller}`,
+          creationKey: id,
+          latestVersion: 1,
+        })
+        .execute();
+      await host.store.database
+        .insertInto("appVersions")
+        .values({
+          appId: id,
+          version: 1,
+          sha256: "a".repeat(64),
+          sizeBytes: 10,
+          server: null,
+          createdByRun: full.runId as never,
+          publishKey: id,
+        })
+        .execute();
+      return (pages[caller] = id);
+    };
+    /**
+     * A Supervised Run's call that opens a Request is held for the person's answer (45 s), past
+     * this file's bound. Between turns (its background phase) the Request is handed back at once,
+     * as it is to any Run not in its turn, so the ask itself is what is recorded.
+     */
+    const askAtOnce = async () => {
+      await host.store.database
+        .updateTable("runs")
+        .set({ phase: "background" })
+        .where("id", "=", supervised.runId as never)
+        .execute();
+    };
+    /** Its turn back, and the asks the scenario opened declined by the person. */
+    const settleAsks = async () => {
+      await host.store.database
+        .updateTable("runs")
+        .set({ phase: "turn" })
+        .where("id", "=", supervised.runId as never)
+        .execute();
+      const asks = await host.store.database
+        .selectFrom("requests")
+        .select("id")
+        .where("status", "=", "pending")
+        .where(sql<string>`command->>'type'`, "like", "app.access.%")
+        .execute();
+      for (const { id } of asks)
+        await asPerson({
+          type: "request.respond",
+          requestId: id,
+          expectedRevision: (await host.store.requests.revision(id))!,
+          response: { kind: "form", answers: { decision: ["decline"] } },
+        });
     };
     /**
      * Plugins the person installed: one with a schedule and a long workflow, one with two
@@ -1445,6 +1511,27 @@ export default defineApp({}, { tools: router({ tick }),
         tool: "browser_profile_remove",
         args: (c) => ({ target: "profile", profileId: profiles[c].id }),
         command: (c) => ({ type: "browser.profile.delete", profileId: profiles[c].id }),
+      },
+      // Sharing an app by link has no tool of its own: every caller sends it with the door's own
+      // tool, opensteer_command. This Home has no address other people can reach, so a grant the
+      // door admits is refused where it runs, and no link is ever made here.
+      {
+        name: "app.access.grant",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: settleAsks,
+        args: async (c) => ({
+          command: { type: "app.access.grant", appId: await page(c), kind: "link" },
+        }),
+        command: (c) => ({ type: "app.access.grant", appId: pages[c], kind: "link" }),
+      },
+      {
+        name: "app.access.revoke",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: settleAsks,
+        args: async (c) => ({ command: { type: "app.access.revoke", appId: await page(c) } }),
+        command: (c) => ({ type: "app.access.revoke", appId: pages[c] }),
       },
     );
 

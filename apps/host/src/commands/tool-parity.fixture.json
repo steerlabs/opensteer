@@ -369,5 +369,19 @@
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
+  },
+  "app.access.grant": {
+    "own-full": "refused:conflict",
+    "own-supervised": "asked",
+    "everything": "asked",
+    "selected-covering": "not_found",
+    "selected-not": "not_found"
+  },
+  "app.access.revoke": {
+    "own-full": "allowed",
+    "own-supervised": "asked",
+    "everything": "allowed",
+    "selected-covering": "not_found",
+    "selected-not": "not_found"
   }
 }

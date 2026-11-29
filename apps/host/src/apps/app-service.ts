@@ -9,7 +9,6 @@ import {
   appFolderSegments,
   appMaxBytes,
   type App,
-  type AppAccessEntry,
   type AppAccessGrantor,
   type AppAccessView,
   type AppId,
@@ -35,7 +34,13 @@ import {
   type CommandIdentity,
   type PublishedApp,
 } from "@opensteer/database";
-import type { AppRuntimeSpec, RunnerAppState, RunnerConnectionId } from "@opensteer/protocol";
+import {
+  appShareNext,
+  type AppAccessGranted,
+  type AppRuntimeSpec,
+  type RunnerAppState,
+  type RunnerConnectionId,
+} from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
@@ -55,6 +60,7 @@ import {
   type AppOriginMode,
 } from "./app-proxy.js";
 import { AppTunnelError, type AppRunnerConnection, type AppTunnelHub } from "./app-tunnel-hub.js";
+import type { AppVisitorRequest } from "./app-gateway.js";
 import type { AppShareLinks } from "./app-share.js";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
@@ -130,7 +136,7 @@ export class AppService {
   readonly #locks = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<AppId, Actual>();
-  readonly #revocations = new Set<(appId: AppId, who?: "visitors") => void>();
+  readonly #revocations = new Set<(appId: AppId, accessIds?: readonly string[]) => void>();
   readonly #directory: string;
   readonly #options: AppServiceOptions;
   constructor(options: AppServiceOptions) {
@@ -174,6 +180,8 @@ export class AppService {
               previous,
               lifetime,
             );
+      // A server version made the app private: its visitors' open responses end now.
+      if (result.revokedAccess.length) this.#endVisits(result.appId, result.revokedAccess);
       this.#options.changed(scope.userId, [result.appId]);
       return { appId: result.appId, version: result.version };
     });
@@ -433,43 +441,54 @@ export class AppService {
   }
 
   /**
-   * Whether each app is shared, for anyone who may list them; for the person, also each app's
-   * access list with its links. An agent's list never carries a link (a link is a capability:
-   * an agent that should hand one out asks through the door, and is recorded as its granter).
+   * Whether each app is shared, read in the same statement as the apps; for the person, also
+   * each app's access list with its links. Nobody but the person is given a link: a link is a
+   * capability, and the person copies it from the app's Share control.
    */
   async list(actor: AppReader, query?: string, lifetime: AppCallLifetime = {}): Promise<App[]> {
     await this.#admit(actor, lifetime, false, "read");
     const apps = (
       await this.#options.apps.list(ownerOf(actor), query, this.#authorize(actor, lifetime, "read"))
     ).map((app) => this.#view(app));
-    const listed = await this.#withAccess(ownerOf(actor), apps);
-    return actor.kind === "person" ? listed : listed.map(({ access: _access, ...app }) => app);
+    return actor.kind === "person" ? this.#withAccess(ownerOf(actor), apps) : apps;
   }
 
   /** The one decision for a visitor (`admitAppVisitor`), as the app gateway asks it. */
-  admitVisitor(
-    appId: string,
-    accessId: string,
-    revision?: number,
-  ): Promise<AppVisitorAdmission | null> {
-    return admitAppVisitor(this.#options.apps.database, {
-      appId,
-      accessId,
-      ...(revision === undefined ? {} : { revision }),
-    });
+  admitVisitor(appId: string, accessId: string, use = false): Promise<AppVisitorAdmission | null> {
+    return admitAppVisitor(this.#options.apps.database, { appId, accessId, use });
+  }
+
+  /**
+   * A visitor's request, answered from exactly the page version the decision admitted and
+   * nothing read after it: its document, or a throw, which the gateway answers with the one
+   * refusal. A visitor never reaches a server, nor learns what state one is in.
+   */
+  async visitorResponse(input: AppVisitorRequest): Promise<AppHttpResponse> {
+    if (input.path.split("?")[0] !== "/" || !["GET", "HEAD"].includes(input.method))
+      throw unavailable();
+    const html = await this.#content(input.admission.version, "light", true);
+    return {
+      status: 200,
+      headers: {
+        ...appOriginHeaders(input.originMode),
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "private, no-store",
+        "content-length": String(Buffer.byteLength(html)),
+      },
+      body: Readable.from(input.method === "HEAD" ? [] : [html]),
+    };
   }
 
   /**
    * Shares a page app with anyone who has the link, recorded with who granted it. Refused where
-   * this Home has no address other people can reach. Its visitors' open responses end, as every
-   * grant raises the revision their cookies name.
+   * this Home has no address other people can reach. Its result holds no link, for anyone: the
+   * link exists only in the person's own reads of the app and on their screen.
    */
   async grantAccess(
     actor: AppAccessActor,
     command: AccessCommand<"app.access.grant">,
-  ): Promise<{ type: "app.access.grant"; appId: AppId; access: AppAccessEntry }> {
-    const links = this.#options.shareLinks;
-    if (!links)
+  ): Promise<AppAccessGranted> {
+    if (!this.#options.shareLinks)
       throw new OpensteerError({
         code: "conflict",
         reason: "app-share-unavailable",
@@ -484,19 +503,15 @@ export class AppService {
       identity,
     });
     const appId = parseAppId(command.appId);
-    this.#revokeVisitors(ownerId, appId);
+    this.#options.changed(ownerId, [appId]);
     return {
       type: command.type,
       appId,
-      access: {
-        accessId: grant.accessId,
-        kind: "link",
-        link: links.link(appId, grant.accessId),
-        createdAt: grant.createdAt,
-        grantedBy: grantor(identity.authoritySource, null),
-        lastUsedAt: null,
-        expiresAt: grant.expiresAt,
-      },
+      shared: true,
+      accessId: grant.accessId,
+      createdAt: grant.createdAt,
+      expiresAt: grant.expiresAt,
+      next: appShareNext,
     };
   }
 
@@ -513,8 +528,9 @@ export class AppService {
       identity,
     });
     const appId = parseAppId(command.appId);
-    if (revoked) this.#revokeVisitors(ownerId, appId);
-    return { type: command.type, appId, revoked };
+    if (revoked.length) this.#endVisits(appId, revoked);
+    this.#options.changed(ownerId, [appId]);
+    return { type: command.type, appId, revoked: revoked.length };
   }
 
   async #withAccess(
@@ -542,7 +558,7 @@ export class AppService {
                 kind: entry.kind,
                 link: links.link(entry.appId, entry.id),
                 createdAt: entry.createdAt.toISOString(),
-                grantedBy: grantor(entry.grantedBy, entry.connectionName),
+                grantedBy: grantor(entry.grantedBy),
                 lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
                 expiresAt: entry.expiresAt?.toISOString() ?? null,
               }))
@@ -552,10 +568,9 @@ export class AppService {
     });
   }
 
-  /** A grant or revoke: the app's visitors' open responses end now, and the owner's lists reread. */
-  #revokeVisitors(ownerId: UserId, appId: AppId): void {
-    for (const listener of this.#revocations) listener(appId, "visitors");
-    this.#options.changed(ownerId, [appId]);
+  /** Ended entries: their visitors' open responses end now. */
+  #endVisits(appId: AppId, accessIds: readonly string[]): void {
+    for (const listener of this.#revocations) listener(appId, accessIds);
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
@@ -666,7 +681,8 @@ export class AppService {
   }
 
   /** Lets a viewer channel close its connections the moment an app's viewing ends. */
-  onRevoked(listener: (appId: AppId, who?: "visitors") => void): () => void {
+  /** Ending viewing: of the whole app (deletion), or of the visitors of these entries. */
+  onRevoked(listener: (appId: AppId, accessIds?: readonly string[]) => void): () => void {
     this.#revocations.add(listener);
     return () => this.#revocations.delete(listener);
   }
@@ -867,6 +883,7 @@ export class AppService {
             lastError: server.lastError,
           }
         : null,
+      ...(app.shared === undefined ? {} : { shared: app.shared }),
       createdAt: app.createdAt.toISOString(),
       updatedAt: app.updatedAt.toISOString(),
     };
@@ -1211,20 +1228,13 @@ function accessIdentity(
   };
 }
 
-/** Who granted an entry, in the person's words, from the ledger's record of its sender. */
-function grantor(
-  source: Readonly<Record<string, unknown>>,
-  connectionName: string | null,
-): AppAccessGrantor {
+/**
+ * Who granted an entry, in the person's words, from the ledger's record of its sender. A
+ * connected agent's grant is always the person's approval of its ask, so it reads as the person.
+ */
+function grantor(source: Readonly<Record<string, unknown>>): AppAccessGrantor {
   if (source.kind !== "mcp") return { kind: "person" };
-  switch (source.callerKind) {
-    case "connection":
-      return { kind: "connected-agent", name: connectionName };
-    case "program":
-      return { kind: "automation" };
-    default:
-      return { kind: "your-own-agent" };
-  }
+  return source.callerKind === "program" ? { kind: "automation" } : { kind: "your-own-agent" };
 }
 
 const stateMessage = {

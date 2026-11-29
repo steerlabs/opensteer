@@ -1,6 +1,5 @@
 import type {
   App,
-  AppAccessEntry,
   AppId,
   Tab,
   TabGroup,
@@ -47,8 +46,11 @@ export interface TabsClient {
   startApp(appId: AppId): Promise<App>;
   stopApp(appId: AppId): Promise<App>;
   deleteApp(appId: AppId): Promise<void>;
-  /** Anyone with the link may open this page app; answers the new entry with its link. */
-  shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<AppAccessEntry>;
+  /**
+   * Anyone with the link may open this page app; answers the new entry's id. Its link is read
+   * with the app (`getApp`, `listApps`), never from a command's answer.
+   */
+  shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<string>;
   /** Ends one entry of the app's access list, or every one (the app is private again). */
   unshareApp(appId: AppId, accessId?: string): Promise<number>;
 }

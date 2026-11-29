@@ -27,18 +27,19 @@ afterEach(() => vi.useRealTimers());
 
 /**
  * The gateway with the one decision held in memory as the Home's table would answer it: an entry
- * of an app, revoked or not, ending or not, of a page or a server app, and the app's revision.
+ * of an app, revoked or not, ending or not, of a page or a server app; and the page it decided.
  */
 async function fixture() {
   const entries = new Map<
     string,
     { appId: string; revoked: boolean; expiresAt: number | null; uses: number }
   >();
-  const apps = new Map<string, { revision: number; server: boolean }>([
-    [appId, { revision: 0, server: false }],
-    [otherApp, { revision: 0, server: false }],
+  const apps = new Map<string, { server: boolean }>([
+    [appId, { server: false }],
+    [otherApp, { server: false }],
   ]);
-  const decide = vi.fn(async (id: string, accessId: string, revision?: number) => {
+  const page = { version: 1, sha256: "a".repeat(64), sizeBytes: 10 };
+  const decide = vi.fn(async (id: string, accessId: string, use?: boolean) => {
     const entry = entries.get(accessId);
     const app = apps.get(id);
     if (
@@ -47,28 +48,47 @@ async function fixture() {
       entry.appId !== id ||
       entry.revoked ||
       (entry.expiresAt !== null && entry.expiresAt <= Date.now()) ||
-      app.server ||
-      (revision !== undefined && revision !== app.revision)
+      app.server
     )
       return null;
-    if (revision === undefined) entry.uses++;
-    return { ownerId: owner, revision: app.revision };
+    if (use) entry.uses++;
+    return { ownerId: owner, version: page };
   });
   const grant = (id = appId, expiresAt: number | null = null) => {
     const accessId = randomUUID();
     entries.set(accessId, { appId: id, revoked: false, expiresAt, uses: 0 });
-    apps.get(id)!.revision++;
     return { accessId, link: links.link(id, accessId) };
   };
-  const revocations = new Set<(id: string, who?: "visitors") => void>();
+  const revocations = new Set<(id: string, accessIds?: readonly string[]) => void>();
   const revoke = (id = appId, accessId?: string) => {
+    const ended: string[] = [];
     for (const [key, entry] of entries)
-      if (entry.appId === id && (accessId === undefined || key === accessId)) entry.revoked = true;
-    apps.get(id)!.revision++;
-    for (const listener of revocations) listener(id, "visitors");
+      if (entry.appId === id && !entry.revoked && (accessId === undefined || key === accessId)) {
+        entry.revoked = true;
+        ended.push(key);
+      }
+    for (const listener of revocations) listener(id, ended);
   };
   const served: { appId: string; userId: UserId | undefined; theme: string; path: string }[] = [];
   const streams: PassThrough[] = [];
+  const answer = (
+    originMode: import("./app-proxy.js").AppOriginMode,
+    path: string,
+    body: string,
+  ) => {
+    const headers = {
+      ...appOriginHeaders(originMode),
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "private, no-store",
+    };
+    if (path === "/slow") {
+      const stream = new PassThrough();
+      streams.push(stream);
+      stream.write("<p>still loading");
+      return { status: 200, headers, body: stream };
+    }
+    return { status: 200, headers, body: Readable.from([body]) };
+  };
   const response = vi.fn(
     async (input: Parameters<import("./app-service.js").AppService["response"]>[0]) => {
       served.push({
@@ -77,20 +97,24 @@ async function fixture() {
         theme: input.theme,
         path: input.path,
       });
-      const headers = {
-        ...appOriginHeaders(input.originMode!),
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "private, no-store",
-      };
-      if (input.path === "/slow") {
-        const stream = new PassThrough();
-        streams.push(stream);
-        stream.write("<p>still loading");
-        return { status: 200, headers, body: stream };
-      }
-      return { status: 200, headers, body: Readable.from([`<h1>Page of ${input.appId}</h1>`]) };
+      return answer(input.originMode!, input.path, `<h1>Owner's page of ${input.appId}</h1>`);
     },
   );
+  // A visitor is answered from the version decided, as its owner's page in the light theme.
+  const visitorResponse = vi.fn(async (input: import("./app-gateway.js").AppVisitorRequest) => {
+    served.push({
+      appId: input.originMode.origin.includes(appOriginKey(otherApp)) ? otherApp : appId,
+      userId: input.admission.ownerId,
+      theme: "light",
+      path: input.path,
+    });
+    if (input.path !== "/" && input.path !== "/slow") throw new Error("Not this page");
+    return answer(
+      input.originMode,
+      input.path,
+      `<h1>Page version ${input.admission.version.version}</h1>`,
+    );
+  });
   const gateway = new AppGateway({
     apps: {
       get: vi.fn(async () => ({}) as never),
@@ -98,12 +122,12 @@ async function fixture() {
       connect: vi.fn(async () => {
         throw new Error("Page apps have no sockets");
       }),
-      onRevoked: (listener: (id: string, who?: "visitors") => void) => {
+      onRevoked: (listener: (id: string, accessIds?: readonly string[]) => void) => {
         revocations.add(listener);
         return () => revocations.delete(listener);
       },
     },
-    visitors: { admitVisitor: decide },
+    visitors: { admitVisitor: decide, visitorResponse },
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: cloud.canonical,
@@ -207,11 +231,14 @@ it("opens a page app to whoever has its link, drops the link from the address, a
     const cookie = cookieOf(entered);
     const page = await f.inject("/", cookie);
     expect(page.statusCode).toBe(200);
-    expect(page.body).toBe(`<h1>Page of ${appId}</h1>`);
-    // Served as its owner, in the light theme, at its own address only.
+    // The page version the decision admitted, as its owner's, in the light theme.
+    expect(page.body).toBe(`<h1>Page version 1</h1>`);
     expect(f.served.at(-1)).toEqual({ appId, userId: owner, theme: "light", path: "/" });
-    // Each request asks the one decision with the cookie's revision; it records no use.
-    expect(f.decide).toHaveBeenLastCalledWith(appId, accessId, 1);
+    expect(f.response).not.toHaveBeenCalled();
+    // Each request asks the one decision for the cookie's entry; it records no use. Redeeming
+    // the link asked it once, and served from that one answer.
+    expect(f.decide).toHaveBeenLastCalledWith(appId, accessId);
+    expect(f.decide.mock.calls.filter(([, , use]) => use === true)).toHaveLength(2);
     expect(f.entries.get(accessId)!.uses).toBe(2);
     // Unlike a ticket, a link is not spent: the same link opens the app again.
     const again = await f.inject(pathOf(link));
@@ -274,6 +301,7 @@ it("answers a refused visitor exactly as it answers one it has never seen", asyn
     expect(f.entries.get(live.accessId)!.uses).toBe(0);
     // Nothing was served to any of them.
     expect(f.response).not.toHaveBeenCalled();
+    expect(f.served).toEqual([]);
   } finally {
     await f.close();
   }
@@ -308,14 +336,16 @@ it("sends a link's entry only to the app's own address, by the same code as the 
   }
 });
 
-it("ends a visitor's cookie when its entry is revoked, closes its open responses, and leaves the owner's alone", async () => {
+it("ends only a revoked entry's visitors, at once and on their next request, and leaves the owner and other links alone", async () => {
   const f = await fixture();
   try {
-    const { link } = f.grant();
-    const visitor = cookieOf(await f.inject(pathOf(link)));
+    const first = f.grant();
+    const second = f.grant();
+    const visitor = cookieOf(await f.inject(pathOf(first.link)));
+    const other = cookieOf(await f.inject(pathOf(second.link)));
     const ownerCookie = cookieOf(await f.inject(f.ownerEntry()));
     expect((await f.inject("/", visitor)).statusCode).toBe(200);
-    // Two open responses on real sockets: the visitor's and the owner's.
+    // Three open responses on real sockets: each link's visitor's and the owner's.
     const open = (cookie: string) =>
       new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
         const sent = request(
@@ -330,32 +360,32 @@ it("ends a visitor's cookie when its entry is revoked, closes its open responses
         sent.once("error", reject);
         sent.end();
       });
-    const visiting = await open(visitor);
-    const owning = await open(ownerCookie);
-    // A response the gateway ends mid-body is an aborted one to its reader.
-    visiting.on("error", () => undefined);
-    owning.on("error", () => undefined);
-    visiting.resume();
-    owning.resume();
-    const visitorClosed = new Promise<void>((resolve) => visiting.once("close", resolve));
-    let ownerClosed = false;
-    owning.once("close", () => (ownerClosed = true));
-    // Revoke every entry: the visitor's open response ends at once, and its cookie on its next
-    // request; the owner's response and cookie go on.
-    f.revoke();
-    await visitorClosed;
-    expect((await f.inject("/", visitor)).statusCode).toBe(403);
-    expect((await f.inject("/", ownerCookie)).statusCode).toBe(200);
-    expect(ownerClosed).toBe(false);
-    for (const stream of f.streams) stream.end();
-    // A grant raises the revision too: a cookie issued before it ends, its link opens again.
-    const second = f.grant();
-    const before = cookieOf(await f.inject(pathOf(second.link)));
+    const responses = await Promise.all([open(visitor), open(other), open(ownerCookie)]);
+    const closed = responses.map((response) => {
+      // A response the gateway ends mid-body is an aborted one to its reader.
+      response.on("error", () => undefined);
+      response.resume();
+      const state = { closed: false };
+      response.once("close", () => (state.closed = true));
+      return state;
+    });
+    const firstClosed = new Promise<void>((resolve) => responses[0]!.once("close", resolve));
+    // A grant ends nobody's visit.
     f.grant();
-    expect((await f.inject("/", before)).statusCode).toBe(403);
-    expect((await f.inject("/", cookieOf(await f.inject(pathOf(second.link))))).statusCode).toBe(
-      200,
-    );
+    expect((await f.inject("/", visitor)).statusCode).toBe(200);
+    // Revoking the first link ends its visitor's open response at once, and its cookie on its
+    // next request; the other link's visitor and the owner go on.
+    f.revoke(appId, first.accessId);
+    await firstClosed;
+    expect((await f.inject("/", visitor)).statusCode).toBe(403);
+    expect((await f.inject("/", other)).statusCode).toBe(200);
+    expect((await f.inject("/", ownerCookie)).statusCode).toBe(200);
+    expect([closed[1]!.closed, closed[2]!.closed]).toEqual([false, false]);
+    // Making it private ends the rest of its visitors; its owner still opens it.
+    f.revoke();
+    expect((await f.inject("/", other)).statusCode).toBe(403);
+    expect((await f.inject("/", ownerCookie)).statusCode).toBe(200);
+    for (const stream of f.streams) stream.end();
   } finally {
     await f.close();
   }

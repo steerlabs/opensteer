@@ -551,29 +551,35 @@ ticket, before its first page loads, and as `home.addresses` when the route chan
 the Home (`app_access`): one row per entry, today only a link, with who granted it as the command
 ledger records a sender, an optional end, and when it was revoked and last used. An app with no
 live entry is private, the default. The one decision is `admitAppVisitor` in
-`packages/database/src/resource-access.ts`, one statement: the entry is that app's, not revoked,
-not expired; the app is published, not being deleted, and its current version is a page (a server
-app is a program on the person's computer and stays closed to visitors until server apps run
-contained); and a cookie's revision is the app's `access_revision`, which every grant and revoke
-raises. Nothing else decides it.
+`packages/database/src/resource-access.ts`, one statement: the entry is a kind the Home knows,
+that app's, not revoked, not expired; the app is published, not being deleted, its owner not
+disabled, and its current version is a page (a server app is a program on the person's computer
+and stays closed to visitors until server apps run contained). It answers the page version it
+decided, and a visitor is served exactly that version or refused: nothing reads the app again
+after it. Nothing else decides it.
 
 - **The link** is the app's address plus `?opensteer-share=<accessId>.<mac>`, a signed reference
   to its row under its own label of the app-origin signing key. Nothing secret is stored: the
   person can copy the same link again, revoking its row ends it, and the Home's proxy redacts it
   from its logs as it does the ticket. Only a Home with an app host suffix has links; one without
-  refuses to share.
-- **Entry** is the owner's entry code: a GET only, a 303 to the app's own address without the
-  parameter and a cookie for that address alone. Unlike a ticket, a link is not spent, and its
-  use is recorded where it is redeemed. The gateway asks the decision on every request and every
-  30 s on a stream; a grant or revoke ends the app's visitors' open responses at once. A refused
-  visitor gets exactly what one the gateway never saw gets.
-- **A visitor** is never a user of the Home: no session, no route but the app's own, no other
-  app; the app is served as its owner's, in the light theme. The phone shows no share control yet.
+  refuses to share. The link exists in two places only: the person's own reads of the app, and
+  their screen. No command's result holds it, so no transcript, Request or message does; an
+  agent's grant answers that the app is shared and that the person copies the link from its
+  Share control.
+- **Entry** is the owner's entry code: a GET only, a parameter spelled exactly and once in the raw
+  query (so whatever enters is what the proxy redacts), a 303 to the app's own address without it,
+  and a cookie for that address alone. A link is not spent, and its use is recorded where it is
+  decided. A request that already holds a cookie that admits it (the owner's) keeps it: the link
+  only sends it on. The visitor's cookie names its entry, which the decision reads on every request
+  and every 30 s on a stream; ending an entry ends its visitors' open responses at once, and
+  nobody else's. A refused visitor gets exactly what one the gateway never saw gets.
+- **A visitor** is never a user of the Home: no session, no route but the app's own page, no
+  other app; the page is served as its owner's, in the light theme. Publishing a server version
+  makes the app private, as "make private" does. The phone shows no share control yet.
 - **Sharing is a change to the Home**: `app.access.grant` and `app.access.revoke` through the one
   door, for the person and every agent alike. Granting widens who sees the person's data and
   outlives a connection's Disconnect, so below Full access, and for a connection, the person is
-  asked; revoking only takes away. The person's reads carry the entries with their links; an
-  agent's list of apps says only whether one is shared.
+  asked; revoking only takes away. An agent's list of apps says only whether one is shared.
 
 Through the browser, in `browser_use`, `browser_connect` or a Run in its lineage, a connected agent
 sends only the CDP methods a standard client may, reads a shared Chrome tab's own cookies only, and

@@ -129,7 +129,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
           kind: "link",
           ...(input?.expiresAt ? { expiresAt: input.expiresAt } : {}),
         })
-      ).access;
+      ).accessId;
     },
     async unshareApp(appId: AppId, accessId?: string) {
       return (await send({ type: "app.access.revoke", appId, ...(accessId ? { accessId } : {}) }))

@@ -6283,7 +6283,15 @@ class MockHostState {
         };
         const entries = [...(app.access?.entries ?? []), access];
         put({ ...app, shared: true, access: { available: true, entries } });
-        return { type: command.type, appId: app.appId, access };
+        return {
+          type: command.type,
+          appId: app.appId,
+          shared: true,
+          accessId,
+          createdAt: at,
+          expiresAt: access.expiresAt,
+          next: "The person copies the link from this app's Share control in Opensteer.",
+        };
       }
       case "app.access.revoke": {
         const before = app.access?.entries ?? [];

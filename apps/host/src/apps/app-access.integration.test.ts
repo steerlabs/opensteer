@@ -22,7 +22,7 @@ import {
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import {
   connectionCredentialPrefix,
@@ -177,24 +177,34 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
     expect(await read()).toMatchObject({ shared: false, access: { available: true, entries: [] } });
 
     // The person: on, the link, a visitor with no Opensteer session opens it; off, and it is gone.
-    const granted = await person<{ access: { link: string; accessId: string } }>({
+    const granted = await person<Record<string, unknown>>({
       type: "app.access.grant",
       appId,
       kind: "link",
     });
-    const link = new URL(granted.access.link);
-    expect(link.origin).toBe(`https://${appHost}`);
+    // The command's answer holds no link: the link is read with the app, by the person alone.
+    expect(granted).toEqual({
+      type: "app.access.grant",
+      appId,
+      shared: true,
+      accessId: expect.any(String),
+      createdAt: expect.any(String),
+      expiresAt: null,
+      next: "The person copies the link from this app's Share control in Opensteer.",
+    });
     const viewed = await read();
     expect(viewed.shared).toBe(true);
     expect(viewed.access?.entries).toEqual([
       expect.objectContaining({
-        accessId: granted.access.accessId,
-        link: granted.access.link,
+        accessId: granted.accessId,
+        link: expect.stringMatching(/\?opensteer-share=/u),
         grantedBy: { kind: "person" },
         lastUsedAt: null,
         expiresAt: null,
       }),
     ]);
+    const link = new URL(viewed.access!.entries[0]!.link);
+    expect(link.origin).toBe(`https://${appHost}`);
     const unknown = await visit("/");
     expect(unknown.statusCode).toBe(403);
     const entered = await visit(link.pathname + link.search);
@@ -290,6 +300,14 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
     ]);
     const approvedLink = new URL(approved.access!.entries[0]!.link);
     expect((await visit(approvedLink.pathname + approvedLink.search)).statusCode).toBe(303);
+    // No record holds a link: not the approved Request, its outcome or any message of a task.
+    const value = approvedLink.searchParams.get("opensteer-share")!;
+    for (const table of ["requests", "messages", "commands", "command_attempts"] as const) {
+      const { rows } = await sql<{ found: boolean }>`select exists (
+          select 1 from ${sql.table(table)} as row where row::text like ${`%${value}%`}
+            or row::text like '%opensteer-share=%') as "found"`.execute(host.store.database);
+      expect(rows[0]?.found, table).toBe(false);
+    }
 
     // A connected agent whose grant holds no apps: the app reads as nothing at all.
     const selected = await connect({ scope: "selected", tasks: true, resources: [] } as never);

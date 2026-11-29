@@ -2532,8 +2532,6 @@ export interface AppTable {
   creationKey: string | null;
   latestVersion: Generated<number>;
   deleting: Generated<boolean>;
-  /** Rises on every grant and revoke of `app_access`: a visitor's cookie names the one it saw. */
-  accessRevision: Generated<number>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

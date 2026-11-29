@@ -5,10 +5,12 @@ import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { admitAppVisitor } from "./resource-access.js";
+import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 
-it("opens an app to an entry of its access list only while every term of the one decision holds", async () => {
+/** A Home with one publisher and the store's sharing, for one test; dropped after. */
+async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Promise<void>) {
   const clone = await cloneTestDatabase("host");
   const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
@@ -20,115 +22,133 @@ it("opens an app to an entry of its access list only while every term of the one
     },
   });
   try {
-    const p = await seedPrivatePublisher(seed);
-    const store = new AppStore(database);
-    const scope = {
-      threadId: p.threadId,
-      runId: p.runId,
-      userId: p.userId,
-      environmentId: p.environmentId,
-    };
-    const page = async (publishKey: string, appId?: string) =>
-      (
-        await store.commit({
-          scope,
-          ...(appId ? { appId: appId as never } : {}),
-          name: "Notes",
-          publishKey,
-          html: { sha256: "a".repeat(64), sizeBytes: 10 },
-        })
-      ).appId;
-    const person = (key: string) => ({
-      requestedBy: p.userId,
-      idempotencyKey: key,
-      type: "app.access.grant",
-      request: { key },
-      authoritySource: { kind: "user-session", userId: p.userId },
+    await test(await setUp(seed, database));
+  } finally {
+    await seed.destroy();
+    await database.destroy();
+    await clone.drop();
+  }
+}
+async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSchema>) {
+  const p = await seedPrivatePublisher(seed);
+  const store = new AppStore(database);
+  const scope = {
+    threadId: p.threadId,
+    runId: p.runId,
+    userId: p.userId,
+    environmentId: p.environmentId,
+  };
+  const page = async (publishKey: string, appId?: string) =>
+    (
+      await store.commit({
+        scope,
+        ...(appId ? { appId: appId as never } : {}),
+        name: "Notes",
+        publishKey,
+        html: { sha256: "a".repeat(64), sizeBytes: 10 },
+      })
+    ).appId;
+  const grant = (appId: string, key: string, expiresAt: Date | null = null) =>
+    store.grantAccess({
+      ownerId: p.userId,
+      appId,
+      kind: "link",
+      expiresAt,
+      identity: {
+        requestedBy: p.userId,
+        idempotencyKey: key,
+        type: "app.access.grant",
+        request: { key },
+        authoritySource: { kind: "user-session", userId: p.userId },
+      },
     });
-    const grant = (appId: string, key: string, expiresAt: Date | null = null) =>
-      store.grantAccess({
-        ownerId: p.userId,
-        appId,
-        kind: "link",
-        expiresAt,
-        identity: person(key),
-      });
+  const used = async (id: string) =>
+    (
+      await database
+        .selectFrom("appAccess")
+        .select("lastUsedAt")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).lastUsedAt;
+  const decided = {
+    ownerId: p.userId,
+    version: { version: 1, sha256: "a".repeat(64), sizeBytes: 10 },
+  };
+  return { p, store, scope, page, grant, used, decided, database };
+}
+
+it("opens an app to an entry of its access list only while every term of the one decision holds", () =>
+  sharing(async ({ p, store, page, grant, used, decided, database }) => {
     const appId = await page("first");
     const other = await page("other");
     const { accessId } = await grant(appId, "grant-1");
-    const revisionOf = async (id: string) =>
-      Number(
-        (
-          await database
-            .selectFrom("apps")
-            .select("accessRevision")
-            .where("id", "=", id as never)
-            .executeTakeFirstOrThrow()
-        ).accessRevision,
-      );
-    const revision = await revisionOf(appId);
-    expect(revision).toBe(1);
 
-    // A live entry of a page app opens it, as its owner, from a link and from a current cookie.
-    expect(await admitAppVisitor(database, { appId, accessId })).toEqual({
-      ownerId: p.userId,
-      revision,
-    });
-    expect(await admitAppVisitor(database, { appId, accessId, revision })).toEqual({
-      ownerId: p.userId,
-      revision,
-    });
-    // Redeeming a link records its use; a cookie's question writes nothing.
-    const used = async () =>
-      (
-        await database
-          .selectFrom("appAccess")
-          .select("lastUsedAt")
-          .where("id", "=", accessId)
-          .executeTakeFirstOrThrow()
-      ).lastUsedAt;
-    expect(await used()).toBeInstanceOf(Date);
-    const firstUse = await used();
-    await admitAppVisitor(database, { appId, accessId, revision });
-    expect(await used()).toEqual(firstUse);
+    // A live entry of a page app opens it as its owner's, at the page version decided: from a
+    // link (recording its use) and from a cookie (recording nothing).
+    expect(await admitAppVisitor(database, { appId, accessId, use: true })).toEqual(decided);
+    const firstUse = await used(accessId);
+    expect(firstUse).toBeInstanceOf(Date);
+    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
+    expect(await used(accessId)).toEqual(firstUse);
 
     // Each reason for no, by itself.
     // Not this app's entry, or no entry at all.
     expect(await admitAppVisitor(database, { appId: other, accessId })).toBeNull();
     expect(await admitAppVisitor(database, { appId, accessId: randomUUID() })).toBeNull();
     expect(await admitAppVisitor(database, { appId, accessId: "not-an-id" })).toBeNull();
-    // A cookie issued under another revision.
-    expect(await admitAppVisitor(database, { appId, accessId, revision: revision - 1 })).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId, revision: revision + 1 })).toBeNull();
+    // A second entry neither ends nor changes the first: each is its own row.
+    const second = await grant(appId, "grant-2");
+    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
+    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toEqual(decided);
 
     // Expiry, at the boundary: open before it, closed at it and after.
     const expiresAt = new Date(Date.now() + 60_000);
     const expiring = await grant(appId, "grant-expiring", expiresAt);
-    const current = await revisionOf(appId);
-    expect(current).toBe(2);
     const at = (ms: number) => new Date(expiresAt.getTime() + ms);
     expect(
       await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(-1) }),
-    ).toEqual({ ownerId: p.userId, revision: current });
+    ).toEqual(decided);
     expect(
       await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(0) }),
     ).toBeNull();
     expect(
-      await admitAppVisitor(database, {
-        appId,
-        accessId: expiring.accessId,
-        revision: current,
-        at: at(0),
-      }),
-    ).toBeNull();
-    expect(
       await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(1) }),
     ).toBeNull();
-    // A grant raised the revision: the first link still opens, its old cookie does not.
-    expect(await admitAppVisitor(database, { appId, accessId, revision })).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId, revision: current })).not.toBeNull();
+    // An expired link's redemption records no use.
+    await admitAppVisitor(database, { appId, accessId: expiring.accessId, use: true, at: at(0) });
+    expect(await used(expiring.accessId)).toBeNull();
 
-    // Revoked: one entry, then every entry. Each revoke raises the revision.
+    // Its owner disabled: closed, and no use recorded (the review's probe admitted it here).
+    await database
+      .updateTable("users")
+      .set({ disabledAt: new Date() })
+      .where("id", "=", p.userId)
+      .execute();
+    expect(
+      await admitAppVisitor(database, { appId, accessId: second.accessId, use: true }),
+    ).toBeNull();
+    expect(await used(second.accessId)).toBeNull();
+    await database
+      .updateTable("users")
+      .set({ disabledAt: null })
+      .where("id", "=", p.userId)
+      .execute();
+    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toEqual(decided);
+
+    // The list says which apps are shared, in the statement that reads them.
+    const listed = async () =>
+      Object.fromEntries((await store.list(p.userId)).map((app) => [app.id, app.shared]));
+    expect(await listed()).toEqual({ [appId]: true, [other]: false });
+  }));
+
+it("ends entries one by one or all at once, makes an app private when a server is published, and goes with its app", () =>
+  sharing(async ({ p, store, scope, page, grant, decided, database }) => {
+    const appId = await page("first");
+    const other = await page("other");
+    const { accessId } = await grant(appId, "grant-1");
+    const second = await grant(appId, "grant-2");
+    const expiring = await grant(appId, "grant-expiring", new Date(Date.now() + 60_000));
+    // Revoked: one entry ends only that entry; every entry makes the app private.
     const owner = { kind: "user-session", userId: p.userId };
     const revoke = (key: string, entry?: string) =>
       store.revokeAccess({
@@ -143,29 +163,30 @@ it("opens an app to an entry of its access list only while every term of the one
           authoritySource: owner,
         },
       });
-    expect(await revoke("revoke-1", expiring.accessId)).toEqual({ revoked: 1 });
-    expect(await revisionOf(appId)).toBe(3);
-    expect(
-      await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(-1) }),
-    ).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId })).not.toBeNull();
+    expect(await revoke("revoke-1", second.accessId)).toEqual({ revoked: [second.accessId] });
+    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toBeNull();
+    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
     // A repeat of the same key answers what the first did and changes nothing.
-    expect(await revoke("revoke-1", expiring.accessId)).toEqual({ revoked: 1 });
-    expect(await revisionOf(appId)).toBe(3);
-    expect(await revoke("revoke-all")).toEqual({ revoked: 1 });
-    expect(await revisionOf(appId)).toBe(4);
+    expect(await revoke("revoke-1", second.accessId)).toEqual({ revoked: [second.accessId] });
+    expect(await revoke("revoke-all")).toEqual({
+      revoked: [accessId, expiring.accessId].sort(),
+    });
     expect(await admitAppVisitor(database, { appId, accessId })).toBeNull();
     expect(await store.access(p.userId, [appId])).toEqual([]);
+    expect(
+      Object.fromEntries((await store.list(p.userId)).map((app) => [app.id, app.shared])),
+    ).toEqual({ [appId]: false, [other]: false });
 
-    // The current version is a server: closed to visitors, though the entry stands.
+    // A shared page republished as a server: its publish makes it private, as "make private"
+    // does, so nothing is shared again if it becomes a page later.
     const later = await grant(appId, "grant-later");
-    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).not.toBeNull();
+    const kept = await grant(other, "grant-other");
     const server = await store.prepareServer({
       scope,
       appId: appId as never,
       computerId: p.agentHome.computerId,
     });
-    await store.commit({
+    const published = await store.commit({
       scope,
       appId: appId as never,
       name: "Notes",
@@ -173,22 +194,29 @@ it("opens an app to an entry of its access list only while every term of the one
       server: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s" },
       serverGeneration: server.generation,
     });
+    expect(published.revokedAccess).toEqual([later.accessId]);
     expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).toBeNull();
     // And a server app takes no new entry.
     await expect(grant(appId, "grant-server")).rejects.toMatchObject({
       reason: "app-share-server",
     });
-    // A page again: the standing entry opens it once more.
+    // A page again: still private. The other app's entry was never touched.
     await page("page-again", appId);
-    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).not.toBeNull();
+    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).toBeNull();
+    expect(await store.access(p.userId, [appId])).toEqual([]);
+    expect(
+      await admitAppVisitor(database, { appId: other, accessId: kept.accessId }),
+    ).not.toBeNull();
 
-    // Being deleted, and deleted: closed, and the list goes with its app.
+    // A page again, shared again: being deleted closes it, and the list goes with its app.
+    const last = await grant(appId, "grant-last");
+    expect(await admitAppVisitor(database, { appId, accessId: last.accessId })).not.toBeNull();
     await database
       .updateTable("apps")
       .set({ deleting: true })
       .where("id", "=", appId as never)
       .execute();
-    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).toBeNull();
+    expect(await admitAppVisitor(database, { appId, accessId: last.accessId })).toBeNull();
     await store.remove(appId as never, async () => []);
     expect(
       await database
@@ -197,12 +225,7 @@ it("opens an app to an entry of its access list only while every term of the one
         .where("appId", "=", appId as never)
         .execute(),
     ).toEqual([]);
-  } finally {
-    await seed.destroy();
-    await database.destroy();
-    await clone.drop();
-  }
-});
+  }));
 
 it("records who granted an entry as the command ledger records a sender, and shows the owner the live ones", async () => {
   const clone = await cloneTestDatabase("host");
@@ -259,7 +282,6 @@ it("records who granted an entry as the command ledger records a sender, and sho
       appId,
       kind: "link",
       grantedBy: agent,
-      connectionName: null,
       expiresAt: null,
       lastUsedAt: null,
     });

@@ -114,7 +114,8 @@ function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
         mode: agent.accessMode,
         reach: true,
         ownWork: own,
-        ownLineage: own,
+        // As admission reaches it: a Home-wide thing reports no lineage (commandReach).
+        ...(row.scope === "home" ? {} : { ownLineage: own }),
       });
       return { ...rule, face, execution: standInExecution } as never;
     },
@@ -174,6 +175,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // still ask, because their handler is the person's until a later step. Making a browser
     // profile left this list when its handler began admitting an agent itself (75, from 76).
     // Sharing an app by link asks by rule (52 to 53): a link outlives a connection's Disconnect.
+    // Starting an app left this list (75 to 74): an app is Home-wide, so a connection is never in
+    // its lineage and the rule asks, before any handler is reached.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

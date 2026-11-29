@@ -53,10 +53,9 @@ export const AppAccessGrantorSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("person") }),
   z.object({ kind: z.literal("your-own-agent") }),
   z.object({ kind: z.literal("automation") }),
-  z.object({ kind: z.literal("connected-agent"), name: z.string().max(200).nullable() }),
 ]);
 export type AppAccessGrantor = z.infer<typeof AppAccessGrantorSchema>;
-/** One live entry of an app's access list, with its link: the owner's to read, and its granter's. */
+/** One live entry of an app's access list, with its link: the person's alone to read. */
 export const AppAccessEntrySchema = z.object({
   accessId: AppAccessIdSchema,
   kind: z.literal("link"),

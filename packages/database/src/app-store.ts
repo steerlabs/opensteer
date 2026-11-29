@@ -59,6 +59,8 @@ export interface AppRecord {
   readonly version: AppVersionRecord | null;
   /** Kept after conversion to HTML, where it only reserves the app's port. */
   readonly server: AppServerRecord | null;
+  /** Read only by a list: whether a live entry of its access list lets someone else open it. */
+  readonly shared?: boolean;
 }
 /** A published, live app; reservations and apps being deleted never leave the store as this. */
 export type PublishedApp = AppRecord & { readonly version: AppVersionRecord };
@@ -78,8 +80,6 @@ export interface AppAccessRecord {
   readonly kind: "link";
   /** The command ledger's record of who granted it (`authority_source`). */
   readonly grantedBy: Readonly<Record<string, unknown>>;
-  /** The connected agent's name, when one granted it. */
-  readonly connectionName: string | null;
   readonly createdAt: Date;
   readonly expiresAt: Date | null;
   readonly lastUsedAt: Date | null;
@@ -143,23 +143,27 @@ export class AppStore {
       await authorize?.(tx);
       await requireOwner(tx, ownerId);
       const pattern = query ? `%${query.replace(/[\\%_]/gu, (c) => `\\${c}`)}%` : undefined;
-      const apps = await this.#records(tx, (select) => {
-        let filtered = select
-          .where("apps.ownerId", "=", ownerId)
-          .where("apps.deleting", "=", false)
-          .where("apps.latestVersion", ">", 0);
-        if (pattern)
-          filtered = filtered.where((eb) =>
-            eb.or([
-              eb("apps.name", "ilike", pattern),
-              eb(sql<string>`app_versions.server->'folder'->>'path'`, "ilike", pattern),
-            ]),
-          );
-        return filtered
-          .orderBy("apps.updatedAt", "desc")
-          .orderBy("apps.id")
-          .limit(appListLimit + 1);
-      });
+      const apps = await this.#records(
+        tx,
+        (select) => {
+          let filtered = select
+            .where("apps.ownerId", "=", ownerId)
+            .where("apps.deleting", "=", false)
+            .where("apps.latestVersion", ">", 0);
+          if (pattern)
+            filtered = filtered.where((eb) =>
+              eb.or([
+                eb("apps.name", "ilike", pattern),
+                eb(sql<string>`app_versions.server->'folder'->>'path'`, "ilike", pattern),
+              ]),
+            );
+          return filtered
+            .orderBy("apps.updatedAt", "desc")
+            .orderBy("apps.id")
+            .limit(appListLimit + 1);
+        },
+        new Date(),
+      );
       if (apps.length > appListLimit)
         throw new OpensteerError({
           code: "resource_exhausted",
@@ -182,13 +186,6 @@ export class AppStore {
     const rows = await this.database
       .selectFrom("appAccess")
       .innerJoin("apps", "apps.id", "appAccess.appId")
-      .leftJoin("agentConnections", (join) =>
-        join.on(
-          sql<string>`'connection:' || agent_connections.id`,
-          "=",
-          sql<string>`app_access.granted_by->>'callerKey'`,
-        ),
-      )
       .select([
         "appAccess.id",
         "appAccess.appId",
@@ -197,7 +194,6 @@ export class AppStore {
         "appAccess.createdAt",
         "appAccess.expiresAt",
         "appAccess.lastUsedAt",
-        "agentConnections.label as connectionName",
       ])
       .where("apps.ownerId", "=", ownerId)
       .where("appAccess.appId", "in", appIds)
@@ -208,12 +204,12 @@ export class AppStore {
       .orderBy("appAccess.createdAt")
       .orderBy("appAccess.id")
       .execute();
-    return rows.map((row) => ({ ...row, connectionName: row.connectionName ?? null }));
+    return rows;
   }
 
   /**
-   * Adds one entry to a page app's access list and raises its revision, recorded in the command
-   * ledger with who granted it (`identity`): a repeat of the same key answers what the first did.
+   * Adds one entry to a page app's access list, recorded in the command ledger with who granted
+   * it (`identity`): a repeat of the same key answers what the first did.
    */
   async grantAccess(input: {
     readonly ownerId: UserId;
@@ -268,11 +264,6 @@ export class AppStore {
             expiresAt: input.expiresAt,
           })
           .execute();
-        await tx
-          .updateTable("apps")
-          .set((eb) => ({ accessRevision: eb("accessRevision", "+", 1) }))
-          .where("id", "=", app.id)
-          .execute();
         return {
           accessId,
           createdAt: now.toISOString(),
@@ -283,15 +274,15 @@ export class AppStore {
   }
 
   /**
-   * Ends one entry of an app's access list, or every entry ("make private"), and raises its
-   * revision when one ended. Revoked rows stay, and never admit again.
+   * Ends one entry of an app's access list, or every entry ("make private"), and answers which
+   * ended. Revoked rows stay, and never admit again.
    */
   async revokeAccess(input: {
     readonly ownerId: UserId;
     readonly appId: string;
     readonly accessId?: string;
     readonly identity: CommandIdentity;
-  }): Promise<{ readonly revoked: number }> {
+  }): Promise<{ readonly revoked: readonly string[] }> {
     return withDatabaseTransaction(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
         const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
@@ -300,20 +291,18 @@ export class AppStore {
           .select("id")
           .where("appId", "=", app.id)
           .where("revokedAt", "is", null);
-        if (input.accessId !== undefined) live = live.where("id", "=", input.accessId);
+        if (input.accessId !== undefined) {
+          if (!uuidPattern.test(input.accessId)) return { revoked: [] };
+          live = live.where("id", "=", input.accessId);
+        }
         const ids = (await live.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
-        if (!ids.length) return { revoked: 0 };
+        if (!ids.length) return { revoked: [] };
         await tx
           .updateTable("appAccess")
           .set({ revokedAt: new Date() })
           .where("id", "in", ids)
           .execute();
-        await tx
-          .updateTable("apps")
-          .set((eb) => ({ accessRevision: eb("accessRevision", "+", 1) }))
-          .where("id", "=", app.id)
-          .execute();
-        return { revoked: ids.length };
+        return { revoked: ids };
       }),
     );
   }
@@ -506,6 +495,8 @@ export class AppStore {
     readonly version: number;
 
     readonly retiredServer: { readonly generation: number } | null;
+    /** A server version closes the app to visitors: the entries it ended. */
+    readonly revokedAccess: readonly string[];
   }> {
     const name = AppNameSchema.parse(input.name);
     if (
@@ -554,7 +545,7 @@ export class AppStore {
             code: "conflict",
             message: "Publication key already used for another app",
           });
-        return { ...replay, retiredServer: null };
+        return { ...replay, retiredServer: null, revokedAccess: [] };
       }
 
       if (input.server) {
@@ -627,6 +618,10 @@ export class AppStore {
           .executeTakeFirst();
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
+      // A server is a program on the person's computer answering whoever reaches it: publishing
+      // one makes the app private, as the person's "make private" does, so nothing is shared
+      // again unseen if it becomes a page later. (After its server row: the lock order.)
+      const revokedAccess = input.server ? await revokeAllAccess(tx, app.id) : [];
       const existingCard = await tx
         .selectFrom("transcriptItems")
         .select("id")
@@ -652,7 +647,7 @@ export class AppStore {
         true,
       );
       mutation.bumpResource("tab");
-      return { appId: app.id, version, retiredServer };
+      return { appId: app.id, version, retiredServer, revokedAccess };
     });
   }
 
@@ -830,8 +825,10 @@ export class AppStore {
   async #records(
     database: Kysely<DatabaseSchema>,
     filter: (query: AppQuery) => AppQuery,
+    /** Also whether each is shared, as of this moment, in the same statement. */
+    sharedAt?: Date,
   ): Promise<AppRecord[]> {
-    const rows = await filter(appQuery(database)).execute();
+    const rows = await filter(appQuery(database, sharedAt)).execute();
     return rows.map((row) => ({
       id: row.id,
       ownerId: row.ownerId,
@@ -842,6 +839,7 @@ export class AppStore {
       deleting: row.deleting,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
+      ...(row.shared === undefined ? {} : { shared: row.shared }),
       version:
         row.latestVersion > 0
           ? {
@@ -865,7 +863,7 @@ export class AppStore {
 }
 
 type AppQuery = ReturnType<typeof appQuery>;
-function appQuery(database: Kysely<DatabaseSchema>) {
+function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date) {
   return database
     .selectFrom("apps")
     .leftJoin("appVersions", (join) =>
@@ -892,7 +890,14 @@ function appQuery(database: Kysely<DatabaseSchema>) {
       "appServers.desiredState",
       "appServers.generation",
       "appServers.lastError",
-    ]);
+    ])
+    .$if(sharedAt !== undefined, (query) =>
+      query.select(
+        sql<boolean>`exists (select 1 from app_access where app_access.app_id = apps.id
+          and app_access.revoked_at is null
+          and (app_access.expires_at is null or app_access.expires_at > ${sharedAt}))`.as("shared"),
+      ),
+    );
 }
 
 async function createApp(
@@ -933,6 +938,32 @@ async function createApp(
     })
     .execute();
   return appId;
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/**
+ * Ends every live entry of an app's access list, in the caller's transaction under the app's
+ * row, and answers which ended.
+ */
+async function revokeAllAccess(tx: Transaction<DatabaseSchema>, appId: AppId): Promise<string[]> {
+  const ids = (
+    await tx
+      .selectFrom("appAccess")
+      .select("id")
+      .where("appId", "=", appId)
+      .where("revokedAt", "is", null)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute()
+  ).map((row) => row.id);
+  if (ids.length)
+    await tx
+      .updateTable("appAccess")
+      .set({ revokedAt: new Date() })
+      .where("id", "in", ids)
+      .execute();
+  return ids;
 }
 
 function parseAppId(appId: string): AppId {
