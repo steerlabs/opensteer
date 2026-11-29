@@ -31,7 +31,7 @@ function menuLabels() {
     (row) => row.textContent,
   );
 }
-function desktop(expired = false) {
+function desktop(expired = false, onThisComputer = false) {
   const id = createId("deployment");
   const secondId = createId("deployment");
   const facts = { homeName: null, needsYou: 3, unread: false };
@@ -66,7 +66,7 @@ function desktop(expired = false) {
           canonicalOrigin: "https://lab.example.test",
           routes: [{ kind: "canonical", origin: "https://lab.example.test", selected: true }],
           lastUsedAt: null,
-          onThisComputer: false,
+          onThisComputer,
           accountAccess: null,
           availableActions: ["select"],
           failure: null,
@@ -185,4 +185,10 @@ it("ended sign-in keeps its footer alert and offers sign-in in the computer menu
   await click(signIn!);
   expect(fixture.signIn).toHaveBeenCalledOnce();
   expect(fixture.select).not.toHaveBeenCalled();
+});
+it("on this computer keeps only recurring app destinations in the menu, never Setup", async () => {
+  desktop(false, true);
+  await mount("/", { shell: { desktopDeployment: places!.snapshot.deployments[0]! } });
+  await openMenu();
+  expect(menuLabels()).toEqual(["Automations", "Apps", "Settings"]);
 });

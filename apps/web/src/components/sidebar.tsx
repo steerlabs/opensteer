@@ -112,12 +112,7 @@ import {
   type Highlight,
   type WorkspaceState,
 } from "./workspace/workspace-context.js";
-import {
-  destinationPlaceKey,
-  setupPath,
-  taskAt,
-  type WorkspaceNavigation,
-} from "./workspace/navigation.js";
+import { destinationPlaceKey, taskAt, type WorkspaceNavigation } from "./workspace/navigation.js";
 import { revealInList, useScrollEdges } from "./workspace/scroll-edges.js";
 import { useTabCloseLine, useTabCloser } from "./workspace/tab-closer.js";
 import { RowSubtitle } from "./action-line.js";
@@ -1763,10 +1758,6 @@ function SidebarFooter({
     readonly label: string;
     readonly onSelect: () => void;
   }[] = [
-    // Setup is this computer's, so it is offered only on it.
-    ...(onThisComputer && places
-      ? [{ icon: "check-circle" as const, label: "Setup", onSelect: () => go(setupPath, false) }]
-      : []),
     { icon: "bolt", label: "Automations", onSelect: () => go("/automations", true) },
     { icon: "app", label: "Apps", onSelect: () => go("/apps", true) },
     { icon: "settings", label: "Settings", onSelect: () => go("/settings", false) },

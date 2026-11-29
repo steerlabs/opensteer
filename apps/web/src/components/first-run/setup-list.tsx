@@ -3,10 +3,10 @@ import { Icon } from "../icon.js";
 
 /**
  * The three things a person sets up, drawn the same way wherever they appear:
- * the first-run screen, the window before the app has started, and the
- * computer menu afterwards. A row names a real thing — this Mac, the AI that
- * does the work, a phone — says how it stands in a word or two, and offers at
- * most one action. Anything longer than that opens inside the row.
+ * the first-run screen and the window before the app has started. A row names
+ * a real thing — this Mac, the AI that does the work, a phone — says how it
+ * stands in a word or two, and offers at most one action. Anything longer than
+ * that opens inside the row.
  */
 export function SetupList({
   children,

@@ -21,8 +21,8 @@ import { forgetRemoteAccessOnStart, useRemoteAccessOnStart } from "./remote-acce
  * Mac, and a phone. Each step reads live state, so anything
  * done elsewhere — a sign-in in a browser, a permission in System Settings, a
  * mode changed from another device — simply shows. It opens on its own right
- * after this computer is set up, resumes where the person left it, and is in
- * the computer menu any time after.
+ * after this computer is set up and resumes where the person left it if
+ * interrupted; ongoing changes live in Settings.
  */
 export function SetupPage() {
   const { deploymentAccess, desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
