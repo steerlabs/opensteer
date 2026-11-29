@@ -40,14 +40,21 @@ export class WebLinkDeliveryOwner {
     this.available = available;
   }
   handle(sender: DeliverySender, input: DesktopWebLinkDelivery): DesktopWebLink | null {
-    if (!this.isWorkspace(sender))
-      throw new Error("Only the workspace window may receive web links.");
     const owner = this.#owner;
     const matches =
       owner?.sender === sender &&
       owner.deploymentId === input.deploymentId &&
       owner.userId === input.userId &&
       owner.generation === input.generation;
+    if (!this.isWorkspace(sender)) {
+      // A workspace window closing/destroying clears `workspaceContents` before
+      // its renderer's unmount `ready: false` cleanup arrives; release quietly.
+      if (!input.ready && (owner?.sender === sender || sender.isDestroyed())) {
+        if (matches) this.dispose();
+        return null;
+      }
+      throw new Error("Only the workspace window may receive web links.");
+    }
     if (owner?.generation === input.generation && !matches) return null;
     if (!input.ready) {
       if (matches) this.dispose();
