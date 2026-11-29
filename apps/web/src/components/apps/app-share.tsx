@@ -18,7 +18,8 @@ const audiences = [
 export function appShareUnavailable(app: App): string | null {
   if (app.access && !app.access.available)
     return "Other people can't reach this Home, so its apps can't be shared.";
-  if (app.kind === "server")
+  // A server app has its server's record; a page has none.
+  if (app.server !== null)
     return "Only page apps can be shared for now: this app runs a server on your computer.";
   return null;
 }

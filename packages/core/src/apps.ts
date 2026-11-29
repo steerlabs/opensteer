@@ -50,14 +50,14 @@ export const AppAccessIdSchema = z.uuid();
 export const appAccessLimit = 50;
 /** Who granted an entry, as the person reads it. */
 export const AppAccessGrantorSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("person") }),
-  z.strictObject({ kind: z.literal("your-own-agent") }),
-  z.strictObject({ kind: z.literal("automation") }),
-  z.strictObject({ kind: z.literal("connected-agent"), name: z.string().max(200).nullable() }),
+  z.object({ kind: z.literal("person") }),
+  z.object({ kind: z.literal("your-own-agent") }),
+  z.object({ kind: z.literal("automation") }),
+  z.object({ kind: z.literal("connected-agent"), name: z.string().max(200).nullable() }),
 ]);
 export type AppAccessGrantor = z.infer<typeof AppAccessGrantorSchema>;
 /** One live entry of an app's access list, with its link: the owner's to read, and its granter's. */
-export const AppAccessEntrySchema = z.strictObject({
+export const AppAccessEntrySchema = z.object({
   accessId: AppAccessIdSchema,
   kind: z.literal("link"),
   link: z.url().max(1_024),
@@ -71,7 +71,7 @@ export type AppAccessEntry = z.infer<typeof AppAccessEntrySchema>;
  * Who other than the person may open an app, for the person's own session: whether this Home has
  * an address other people can reach, and the live entries.
  */
-export const AppAccessViewSchema = z.strictObject({
+export const AppAccessViewSchema = z.object({
   available: z.boolean(),
   entries: z.array(AppAccessEntrySchema).max(appAccessLimit),
 });

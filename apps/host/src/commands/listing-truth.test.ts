@@ -79,12 +79,22 @@ const sample = (type: CommandType) =>
     idempotencyKey: "k",
   }) as unknown as HostApiCommand;
 
-/** The agents' own registry, with an administration service that only says it ran. */
-const registry = agentCommandRegistry({
-  execute: async (_caller: unknown, command: { readonly type: string }) => ({
-    type: command.type,
-  }),
-} as unknown as AdministrationService);
+/**
+ * The agents' own registry, with an administration service and an app access list that only say
+ * they ran.
+ */
+const registry = agentCommandRegistry(
+  {
+    execute: async (_caller: unknown, command: { readonly type: string }) => ({
+      type: command.type,
+    }),
+  } as unknown as AdministrationService,
+  undefined,
+  {
+    grantAccess: async (_actor, command) => ({ type: command.type }) as never,
+    revokeAccess: async (_actor, command) => ({ type: command.type }) as never,
+  },
+);
 
 /** The door with the rule as admission, for a thing in or outside the caller's own lineage. */
 function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
@@ -163,6 +173,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // A connected agent with everything at Full access: the commands the rule would run now that
     // still ask, because their handler is the person's until a later step. Making a browser
     // profile left this list when its handler began admitting an agent itself (75, from 76).
+    // Sharing an app by link asks by rule (52 to 53): a link outlives a connection's Disconnect.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

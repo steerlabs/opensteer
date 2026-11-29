@@ -6264,7 +6264,7 @@ class MockHostState {
         this.appsChanged();
         return { type: command.type, appId: app.appId, deleted: true };
       case "app.access.grant": {
-        if (app.kind === "server")
+        if (app.server)
           throw new HostClientRequestError({
             code: "conflict",
             status: 409,
