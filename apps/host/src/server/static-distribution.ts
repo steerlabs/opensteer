@@ -1,8 +1,9 @@
 import { phoneUpdateRelease, type AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   opensteerChromeExtensionId,
@@ -12,6 +13,20 @@ import {
 const maximumStaticFileBytes = 64 * 1_024 * 1_024;
 const maximumStaticDistributionBytes = 256 * 1_024 * 1_024;
 const maximumStaticFiles = 8_192;
+
+const agentPhoneReleasePaths = new Set([
+  "agent-phone/opensteer-agent-phone.apk",
+  "agent-phone/agent-phone.json",
+  "agent-phone/agent-phone-release.json",
+]);
+
+interface VerifiedStaticAsset {
+  readonly contentType: string;
+  readonly etag: string;
+  readonly immutable: boolean;
+  readonly realPath: string;
+  readonly size: number;
+}
 
 const StaticPathSchema = z
   .string()
@@ -52,12 +67,12 @@ export class HostStaticDistributionVersionMismatchError extends Error {
 }
 
 export class HostStaticDistribution {
-  readonly #files: ReadonlyMap<string, Buffer>;
+  readonly #files: ReadonlyMap<string, VerifiedStaticAsset>;
 
   readonly agentPhoneRelease: AgentPhoneUpdateRelease | null;
 
   private constructor(
-    files: ReadonlyMap<string, Buffer>,
+    files: ReadonlyMap<string, VerifiedStaticAsset>,
     agentPhoneRelease: AgentPhoneUpdateRelease | null,
   ) {
     this.#files = files;
@@ -106,7 +121,12 @@ export class HostStaticDistribution {
       );
     }
     const declared = new Set<string>();
-    const files = new Map<string, Buffer>();
+    // Keep only verified disk paths and metadata in memory so the Host does not pin the entire
+    // web bundle (including source maps) on its V8 heap.
+    const files = new Map<string, VerifiedStaticAsset>();
+    const agentPhoneFiles = new Map<string, Buffer>();
+    const buildIdMarker = Buffer.from(manifest.buildId, "utf8");
+    let embedsBuildId = false;
     let totalBytes = 0;
     for (const file of manifest.files) {
       if (reservedApiPath(file.path)) throw new Error("Host Web distribution uses a reserved path");
@@ -128,25 +148,39 @@ export class HostStaticDistribution {
       if (totalBytes > maximumStaticDistributionBytes) {
         throw new Error("Host Web distribution is too large");
       }
-      const bytes = await readFile(candidate);
+      const bytes = await readFile(realCandidate);
       if (createHash("sha256").update(bytes).digest("hex") !== file.sha256) {
         throw new Error(`Host Web distribution file ${file.path} failed verification`);
       }
-      files.set(file.path, bytes);
+      if (!embedsBuildId && file.path.endsWith(".js") && bytes.includes(buildIdMarker)) {
+        embedsBuildId = true;
+      }
+      if (agentPhoneReleasePaths.has(file.path)) {
+        agentPhoneFiles.set(file.path, bytes);
+      }
+      files.set(file.path, {
+        contentType:
+          staticContentTypes.get(path.extname(file.path).toLowerCase()) ??
+          "application/octet-stream",
+        etag: `"${file.sha256}"`,
+        immutable:
+          file.path.startsWith("assets/") && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/u.test(file.path),
+        realPath: realCandidate,
+        size: bytes.byteLength,
+      });
     }
     if (!files.has("index.html")) {
       throw new Error("Host Web distribution does not declare index.html");
     }
-    if (
-      ![...files]
-        .filter(([filePath]) => filePath.endsWith(".js"))
-        .some(([, bytes]) => bytes.includes(Buffer.from(manifest.buildId, "utf8")))
-    ) {
+    if (!embedsBuildId) {
       throw new HostStaticDistributionVersionMismatchError(
         "Host Web distribution does not embed its declared build identity",
       );
     }
-    return new HostStaticDistribution(files, phoneUpdateRelease(files, config.expectedHostVersion));
+    return new HostStaticDistribution(
+      files,
+      phoneUpdateRelease(agentPhoneFiles, config.expectedHostVersion),
+    );
   }
 
   register(app: FastifyInstance): void {
@@ -155,9 +189,9 @@ export class HostStaticDistribution {
       const requested = boundedStaticPath(request.raw.url ?? request.url);
       if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
       const file = this.#files.get(requested);
-      if (file) return sendStaticFile(reply, requested, file);
+      if (file) return sendStaticFile(request, reply, file);
       if (requested.startsWith("assets/")) return reply.code(404).send();
-      return sendStaticFile(reply, "index.html", this.#files.get("index.html")!);
+      return sendStaticFile(request, reply, this.#files.get("index.html")!);
     });
   }
 }
@@ -175,15 +209,26 @@ const staticContentTypes = new Map([
   [".zip", "application/zip"],
 ]);
 
-function sendStaticFile(reply: FastifyReply, filePath: string, bytes: Buffer) {
-  const immutable =
-    filePath.startsWith("assets/") && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/u.test(filePath);
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  return raw
+    .split(",")
+    .map((candidate) => candidate.trim())
+    .some((candidate) => candidate === "*" || candidate === etag || candidate === `W/${etag}`);
+}
+
+function sendStaticFile(request: FastifyRequest, reply: FastifyReply, file: VerifiedStaticAsset) {
+  void reply
+    .header("cache-control", file.immutable ? "public, max-age=31536000, immutable" : "no-store")
+    .header("etag", file.etag);
+  if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
+    return reply.code(304).send();
+  }
   return reply
-    .header("cache-control", immutable ? "public, max-age=31536000, immutable" : "no-store")
-    .type(
-      staticContentTypes.get(path.extname(filePath).toLowerCase()) ?? "application/octet-stream",
-    )
-    .send(bytes);
+    .header("content-length", String(file.size))
+    .type(file.contentType)
+    .send(createReadStream(file.realPath));
 }
 
 /**

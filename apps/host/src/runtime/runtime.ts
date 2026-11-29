@@ -554,12 +554,16 @@ export async function createHostRuntime(
     dataDirectory,
     config.deploymentIdentity?.hostInstanceId,
   );
+  const isPersonal = config.deploymentKind === "personal";
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
-    // The authority lock occupies one pool slot.
-    minConnections: 2,
-    idleTimeoutMs: 5 * 60_000,
+    // The authority lock occupies one pool slot. Personal Homes serialize writes on
+    // client_sync_state and run on tighter memory budgets (e.g. 4 GiB Cloud Computers),
+    // so keep fewer idle PostgreSQL backends resident there.
+    maxConnections: isPersonal ? 6 : 10,
+    minConnections: isPersonal ? 1 : 2,
+    idleTimeoutMs: isPersonal ? 60_000 : 5 * 60_000,
   });
   let administrationCatalogs: HarnessCatalogReconciliationOwner | undefined;
   let authorityLease: DeploymentAuthorityLease | undefined;

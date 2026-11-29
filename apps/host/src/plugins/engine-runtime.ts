@@ -199,7 +199,7 @@ export async function startEngine(
     PgClient.layer({
       url: Redacted.make(config.databaseUrl),
       startupParameters: { search_path: "plugin_engine", timezone: "UTC" },
-      maxConnections: 6,
+      maxConnections: 3,
     }),
   );
   const managed = ManagedRuntime.make(services);

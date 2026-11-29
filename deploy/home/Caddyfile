@@ -12,6 +12,10 @@
 
 https://{$OPENSTEER_HOME_HOSTNAME} {
 	import /etc/caddy/tls.caddy
+	# Compress only public immutable web assets; API/RPC routes manage their own opt-in
+	# compression in Host (`response-compression.ts`) to avoid secret length oracles.
+	@static_assets path /assets/*
+	encode @static_assets zstd gzip
 	reverse_proxy 127.0.0.1:4310 {
 		stream_close_delay 5m
 	}

@@ -2253,11 +2253,18 @@ function postgresSpec(
       "-c",
       "logging_collector=off",
       // One person's database on a laptop: no bursty parallel scans on two
-      // cores, and a WAL ceiling sized for its write rate rather than 1 GB.
+      // cores, no idle logical replication launcher, and a WAL ceiling sized
+      // for its write rate rather than 1 GB (synchronous_commit remains on).
       "-c",
       "max_parallel_workers_per_gather=0",
       "-c",
       "max_wal_size=256MB",
+      "-c",
+      "wal_level=minimal",
+      "-c",
+      "max_wal_senders=0",
+      "-c",
+      "max_replication_slots=0",
     ],
     component: "postgresql",
     cwd: paths.rootDirectory,

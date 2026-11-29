@@ -18,7 +18,7 @@ x-pod: &pod
 # The probes are bash's own /dev/tcp and a file read: no process beyond the shell itself.
 x-health: &health
   interval: 30s
-  start_interval: 2s
+  start_interval: 1s
   start_period: 60s
   timeout: 4s
   retries: 2
@@ -32,11 +32,13 @@ services:
     image: postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
     user: "70:70"
     network_mode: none
-    # max_connections: only the Host's pool (10, and a control connection), its plugin engine's (6),
-    # their short-lived clients and the Home's own pg_dump and psql reach it (no network), about 21
-    # at most; 32 leaves room without sizing for PostgreSQL's 100. shared_buffers: PostgreSQL's
-    # 128 MB, or a quarter of a Cloud Computer's PostgreSQL limit (home_limits), since touched
-    # buffers count against it.
+    # max_connections: only the Host's personal pool (6, plus a control connection), its plugin
+    # engine's (3), their short-lived clients and the Home's own pg_dump and psql reach it (no
+    # network), about 14 at most; 24 leaves headroom without sizing for PostgreSQL's 100.
+    # wal_level=minimal with max_wal_senders=0 and max_replication_slots=0 drops the idle logical
+    # replication launcher while keeping synchronous_commit=on for full crash/Disconnect durability.
+    # shared_buffers: PostgreSQL's 128 MB, or a quarter of a Cloud Computer's PostgreSQL limit
+    # (home_limits), since touched buffers count against it.
     command:
       [
         postgres,
@@ -45,9 +47,15 @@ services:
         -c,
         "unix_socket_directories=/var/run/postgresql",
         -c,
-        "max_connections=32",
+        "max_connections=24",
         -c,
         "shared_buffers=${OPENSTEER_HOME_PG_SHARED_BUFFERS:-128MB}",
+        -c,
+        "wal_level=minimal",
+        -c,
+        "max_wal_senders=0",
+        -c,
+        "max_replication_slots=0",
       ]
     environment:
       POSTGRES_USER: opensteer

@@ -310,6 +310,10 @@ render_caddyfile() {
 
 https://{$OPENSTEER_HOME_HOSTNAME} {
 	import /etc/caddy/tls.caddy
+	# Compress only public immutable web assets; API/RPC routes manage their own opt-in
+	# compression in Host (`response-compression.ts`) to avoid secret length oracles.
+	@static_assets path /assets/*
+	encode @static_assets zstd gzip
 	reverse_proxy 127.0.0.1:4310 {
 		stream_close_delay 5m
 	}
@@ -365,6 +369,10 @@ CADDYFILE
 
 https://{$OPENSTEER_HOME_HOSTNAME} {
 	import /etc/caddy/tls.caddy
+	# Compress only public immutable web assets; API/RPC routes manage their own opt-in
+	# compression in Host (`response-compression.ts`) to avoid secret length oracles.
+	@static_assets path /assets/*
+	encode @static_assets zstd gzip
 	# The certificate question is the proxy's alone. It is the ONLY path withheld: the Home's own
 	# routes under /internal/v1 (connected agents, Runners and devices that dial the Home) are part
 	# of its public surface.

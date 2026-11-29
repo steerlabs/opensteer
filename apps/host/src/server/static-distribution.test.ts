@@ -27,10 +27,21 @@ describe("Host static Web distribution", () => {
     const asset = await app.inject({ method: "GET", url: "/assets/app-12345678.js" });
     expect(asset.statusCode).toBe(200);
     expect(asset.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(asset.headers["etag"]).toMatch(/^"[a-f0-9]{64}"$/u);
+    expect(asset.headers["content-length"]).toBe(String(Buffer.byteLength(asset.body)));
     expect(asset.headers["content-security-policy"]).toContain("default-src 'self'");
     expect(asset.headers["permissions-policy"]).toContain("microphone=(self)");
     expect(asset.headers["permissions-policy"]).toContain("camera=()");
     expect(asset.headers["referrer-policy"]).toBe("no-referrer");
+
+    const notModified = await app.inject({
+      method: "GET",
+      url: "/assets/app-12345678.js",
+      headers: { "if-none-match": String(asset.headers["etag"]) },
+    });
+    expect(notModified.statusCode).toBe(304);
+    expect(notModified.body).toBe("");
+    expect(notModified.headers["etag"]).toBe(asset.headers["etag"]);
 
     const index = await app.inject({ method: "GET", url: "/" });
     expect(index.statusCode).toBe(200);
