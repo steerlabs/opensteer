@@ -1095,9 +1095,9 @@ describe("Codex app-server harness", () => {
     expect(redirectUri).toMatch(/^http:\/\/localhost:\d+\/auth\/callback$/u);
     expect(state).toBe("fake-browser-state");
 
-    await expect(
-      started.submit?.(`${redirectUri}?code=abc&state=wrong-state`),
-    ).rejects.toThrow(/does not belong/u);
+    await expect(started.submit?.(`${redirectUri}?code=abc&state=wrong-state`)).rejects.toThrow(
+      /does not belong/u,
+    );
 
     await started.submit?.(`${redirectUri}?code=valid-code&state=${state}`);
     await expect(started.result).resolves.toEqual({ status: "ready" });

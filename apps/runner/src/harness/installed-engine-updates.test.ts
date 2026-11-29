@@ -17,7 +17,9 @@ describe("resolveInstalledEngineInstall", () => {
       serializationKey: "install:claude",
     });
     expect(claude.plan?.args[0]).toBe("-lc");
-    expect(claude.plan?.args[1]).toContain("curl -fsSL 'https://claude.ai/install.sh' -o \"$tmp\" && /bin/bash \"$tmp\"");
+    expect(claude.plan?.args[1]).toContain(
+      'curl -fsSL \'https://claude.ai/install.sh\' -o "$tmp" && /bin/bash "$tmp"',
+    );
     expect(claude.plan?.environment).toEqual({ HOME: "/Users/test", PATH: "/usr/bin" });
     expect(claude.plan?.environment.SECRET_TOKEN).toBeUndefined();
 

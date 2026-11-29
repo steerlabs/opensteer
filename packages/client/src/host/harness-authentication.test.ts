@@ -427,7 +427,11 @@ describe("startAccountSignIn loopback relay and location-aware selection", () =>
               connections: [],
               harnessInstanceId: "h_1",
               setupMethods: [
-                { kind: "device-code", label: "ChatGPT device code", methodId: "codex-subscription" },
+                {
+                  kind: "device-code",
+                  label: "ChatGPT device code",
+                  methodId: "codex-subscription",
+                },
                 {
                   kind: "browser-code",
                   label: "ChatGPT in browser",

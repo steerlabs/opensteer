@@ -2885,10 +2885,7 @@ describe("RunnerRuntime", () => {
         install: () => ({
           descriptor: { manualCommand: "install-test", status: "available" },
           plan: {
-            args: [
-              "-e",
-              `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ok")`,
-            ],
+            args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ok")`],
             environment: {},
             executable: process.execPath,
             manualCommand: "install-test",
@@ -2993,9 +2990,9 @@ describe("RunnerRuntime", () => {
         (message) =>
           message.type === "runner.harness-install" && message.install.status === "failed",
       );
-      expect(failedReport?.type === "runner.harness-install" && failedReport.install.detail).toContain(
-        "could not find the CLI on PATH",
-      );
+      expect(
+        failedReport?.type === "runner.harness-install" && failedReport.install.detail,
+      ).toContain("could not find the CLI on PATH");
       expect(onEnginesChanged).not.toHaveBeenCalled();
     } finally {
       await runtime.close();
@@ -3086,9 +3083,9 @@ describe("RunnerRuntime", () => {
         (message) =>
           message.type === "runner.harness-install" && message.install.status === "failed",
       );
-      expect(failedReport?.type === "runner.harness-install" && failedReport.install.detail).not.toContain(
-        "RAW_SECRET_STDERR",
-      );
+      expect(
+        failedReport?.type === "runner.harness-install" && failedReport.install.detail,
+      ).not.toContain("RAW_SECRET_STDERR");
       expect(onEnginesChanged).not.toHaveBeenCalled();
     } finally {
       await runtime.close();

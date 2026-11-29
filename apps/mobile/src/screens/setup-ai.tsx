@@ -98,9 +98,7 @@ function selectHostNeedsAiSetup(snapshot: HostSnapshot): boolean {
   return rows.some(
     (row) =>
       row.kind === "plan" &&
-      (row.action.kind === "sign-in" ||
-        row.action.kind === "add" ||
-        row.action.kind === "install"),
+      (row.action.kind === "sign-in" || row.action.kind === "add" || row.action.kind === "install"),
   );
 }
 
@@ -457,7 +455,11 @@ function SetupAiRowView(props: {
         ) : (
           <View style={styles.rowActions}>
             {failure !== null && action.installUrl ? (
-              <SecondaryButton compact label="Docs" onPress={() => onOpenDocs(action.installUrl!)} />
+              <SecondaryButton
+                compact
+                label="Docs"
+                onPress={() => onOpenDocs(action.installUrl!)}
+              />
             ) : null}
             <SecondaryButton
               compact

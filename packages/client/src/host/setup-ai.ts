@@ -253,11 +253,7 @@ export function planSignInMethod(
   );
   if (candidates.length === 0) return undefined;
   if (options?.preferBrowser) {
-    return (
-      candidates.find((method) => method.kind === "browser-code") ?? candidates[0]
-    )?.methodId;
+    return (candidates.find((method) => method.kind === "browser-code") ?? candidates[0])?.methodId;
   }
-  return (
-    candidates.find((method) => method.kind === "device-code") ?? candidates[0]
-  )?.methodId;
+  return (candidates.find((method) => method.kind === "device-code") ?? candidates[0])?.methodId;
 }

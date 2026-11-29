@@ -33,12 +33,7 @@ export function parseLoopbackOAuthAuthorizationUrl(
   } catch {
     return null;
   }
-  if (
-    url.protocol !== "https:" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.hash !== ""
-  ) {
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.hash !== "") {
     return null;
   }
   const states = url.searchParams.getAll("state");
@@ -131,12 +126,10 @@ export function validateLoopbackOAuthCallbackUrl(
   }
   const codes = callback.searchParams.getAll("code");
   const errors = callback.searchParams.getAll("error");
-  if (
-    !(
-      (codes.length === 1 && Boolean(codes[0]) && errors.length === 0) ||
-      (errors.length === 1 && Boolean(errors[0]) && codes.length === 0)
-    )
-  ) {
+  if (!(
+    (codes.length === 1 && Boolean(codes[0]) && errors.length === 0) ||
+    (errors.length === 1 && Boolean(errors[0]) && codes.length === 0)
+  )) {
     throw invalidCallback(
       label
         ? `The redirect URL must contain one ${label} sign-in response`
@@ -164,8 +157,7 @@ export function validateLoopbackOAuthCallbackUrl(
 const maximumSameOriginRedirects = 2;
 
 function isLoopbackConnectError(error: unknown): boolean {
-  const cause =
-    error instanceof OpensteerError && error.cause !== undefined ? error.cause : error;
+  const cause = error instanceof OpensteerError && error.cause !== undefined ? error.cause : error;
   const code = (cause as NodeJS.ErrnoException | undefined)?.code;
   return code === "ECONNREFUSED" || code === "EHOSTUNREACH" || code === "ENETUNREACH";
 }

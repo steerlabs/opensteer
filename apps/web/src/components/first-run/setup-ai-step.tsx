@@ -126,7 +126,9 @@ export function SetupAiStep({
           const result = await hostClient.dispatch({
             driverKind,
             environmentId,
-            idempotencyKey: mutationIdempotencyKey(`harness-install:${environmentId}:${driverKind}`),
+            idempotencyKey: mutationIdempotencyKey(
+              `harness-install:${environmentId}:${driverKind}`,
+            ),
             type: "harness.install",
           });
           if (result.type !== "harness.install") {

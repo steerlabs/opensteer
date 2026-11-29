@@ -268,7 +268,11 @@ describe("SetupAiScreen (mobile)", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    const route = { key: "setup-ai", name: "SetupAi", params: { deploymentId: "dep_mobile_1" } } as never;
+    const route = {
+      key: "setup-ai",
+      name: "SetupAi",
+      params: { deploymentId: "dep_mobile_1" },
+    } as never;
     await act(async () => root?.render(<SetupAiScreen route={route} />));
 
     expect(container.textContent).toContain("Your AI");
@@ -340,7 +344,11 @@ describe("SetupAiScreen (mobile)", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    const route = { key: "setup-ai", name: "SetupAi", params: { deploymentId: "dep_mobile_1" } } as never;
+    const route = {
+      key: "setup-ai",
+      name: "SetupAi",
+      params: { deploymentId: "dep_mobile_1" },
+    } as never;
     await act(async () => root?.render(<SetupAiScreen route={route} />));
 
     expect(button("Continue").disabled).toBe(false);
@@ -384,7 +392,11 @@ describe("useAiSetup", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    const route = { key: "setup-ai", name: "SetupAi", params: { deploymentId: "dep_mobile_1" } } as never;
+    const route = {
+      key: "setup-ai",
+      name: "SetupAi",
+      params: { deploymentId: "dep_mobile_1" },
+    } as never;
     await act(async () =>
       root?.render(
         <>

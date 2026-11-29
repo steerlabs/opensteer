@@ -142,7 +142,9 @@ export async function receiveLoopbackOAuthCallback(
 
   const handleRequest = (request: IncomingMessage, response: ServerResponse) => {
     if (settled) {
-      response.writeHead(410, { "content-type": "text/plain; charset=utf-8" }).end("Sign-in finished.");
+      response
+        .writeHead(410, { "content-type": "text/plain; charset=utf-8" })
+        .end("Sign-in finished.");
       return;
     }
     const callbackUrl = validateIncomingCallback(parsed, request);

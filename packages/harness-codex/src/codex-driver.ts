@@ -509,7 +509,12 @@ export class CodexHarnessDriver implements HarnessDriver {
       return authenticateCodexCompatibleEndpoint(config, context);
     }
     if (selection.methodId === "codex-subscription") {
-      return authenticateCodexHarness(config, context, this.#dependencies.launch, "chatgptDeviceCode");
+      return authenticateCodexHarness(
+        config,
+        context,
+        this.#dependencies.launch,
+        "chatgptDeviceCode",
+      );
     }
     if (selection.methodId === "codex-subscription-browser") {
       return authenticateCodexHarness(config, context, this.#dependencies.launch, "chatgpt");

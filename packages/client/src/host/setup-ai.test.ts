@@ -126,7 +126,11 @@ describe("setup-ai", () => {
           harnessAuthenticationAllowed: true,
           harnessInstanceId: "hin_cursor",
           models: [],
-          modelSelection: { modelId: "unavailable", options: {}, providerId: "unavailable" } as never,
+          modelSelection: {
+            modelId: "unavailable",
+            options: {},
+            providerId: "unavailable",
+          } as never,
           observedConnections: [],
           setupAvailable: false,
           setupMethods: [],

@@ -916,7 +916,8 @@ export class RunnerRuntime {
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
       if (readiness.status === "unavailable") {
         const install =
-          this.#driverInstallOperations.get(kind) ?? this.#harnesses.driverInstall(kind)?.descriptor;
+          this.#driverInstallOperations.get(kind) ??
+          this.#harnesses.driverInstall(kind)?.descriptor;
         return {
           driverKind: kind,
           ...(installation ? { installation } : {}),
@@ -2277,7 +2278,12 @@ export class RunnerRuntime {
         this.#pendingDriverInstallAdvertisements.set(driverKind, resolved.descriptor);
         throw error;
       }
-      const task = this.#performHarnessInstall(driverKind, resolved.plan, resolved.descriptor, sink);
+      const task = this.#performHarnessInstall(
+        driverKind,
+        resolved.plan,
+        resolved.descriptor,
+        sink,
+      );
       this.#installationTasks.add(task);
       void task.finally(() => this.#installationTasks.delete(task));
       admitted = true;
@@ -2364,7 +2370,8 @@ export class RunnerRuntime {
       if (failure) throw failure.error;
       // Official native installers (Claude Code, Cursor) place binaries in ~/.local/bin,
       // which may not have existed when a GUI Runner captured its login-shell PATH.
-      const userHome = process.platform === "win32" ? plan.environment.USERPROFILE : plan.environment.HOME;
+      const userHome =
+        process.platform === "win32" ? plan.environment.USERPROFILE : plan.environment.HOME;
       if (!this.#harnesses.canRunDriver(driverKind) && userHome) {
         const currentPath = process.env.PATH ?? "";
         const entries = currentPath.split(delimiter).filter(Boolean);
@@ -3031,7 +3038,10 @@ export class RunnerRuntime {
     }
     for (const [driverKind, install] of this.#pendingDriverInstallAdvertisements) {
       const operation = this.#driverInstallOperations.get(driverKind);
-      if (operation === install && (install.status === "failed" || install.status === "succeeded")) {
+      if (
+        operation === install &&
+        (install.status === "failed" || install.status === "succeeded")
+      ) {
         await this.#publishDriverInstallOutcome(driverKind, install, sink);
       } else {
         await this.#publishDriverInstall(driverKind, install, sink);
