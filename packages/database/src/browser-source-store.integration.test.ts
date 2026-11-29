@@ -555,7 +555,7 @@ integration.sequential("browser sign-in authority", () => {
         ownerId: scope.ownerId,
         name: "Retired Chrome",
         tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
-        revokedAt: new Date(),
+        revokedAt: null,
         lastSeenAt: null,
       })
       .returning("id")
@@ -583,6 +583,7 @@ integration.sequential("browser sign-in authority", () => {
     await grant("https://mine.test", scope.source.id);
     const orphan = await createSignInRequest(scope, run, sessionId, "https://orphan.test");
     await grant("https://orphan.test", retired.id);
+    await sources.revoke({ ownerId: scope.ownerId, sourceId: retired.id });
 
     const list = (after: (typeof mine)["request"]["id"] | null) =>
       store.requests.listDeliverableBrowserSignIns({

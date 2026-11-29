@@ -408,6 +408,8 @@ function chromeCookiesUnavailableMessage(
   switch (reason) {
     case "chrome-signed-out":
       return sentence`Chrome isn’t signed in to ${browserSiteLabel(site)}`;
+    case "chrome-unreachable":
+      return sentence`Skipped Chrome sign-in`;
     case "needs-approval":
       return sentence`A task or automation can’t ask you to allow a sign-in`;
     case "rate-limited":

@@ -207,9 +207,13 @@ export interface DesktopBridgeOptions {
     readonly status: () => Promise<DesktopTailscaleStatus>;
   };
   readonly portal: {
-    readonly openExternal: (url: string) => Promise<void>;
+    readonly openExternal: (
+      url: string,
+      browser?: import("@opensteer/protocol/desktop").DesktopExternalBrowserId,
+    ) => Promise<void>;
     /** Opens a page in Google Chrome itself; absent where there is no Chrome to ask for. */
     readonly openInChrome?: (url: string) => Promise<DesktopOpenInChromeResult>;
+    readonly listInstalledBrowsers?: () => readonly import("@opensteer/protocol/desktop").DesktopInstalledBrowser[];
     /** The chosen folder, or null when the dialog was closed without one. */
     readonly pickFolder: () => Promise<string | null>;
   };

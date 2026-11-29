@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  browserSourceHealthMigrationName,
   migrationProvider,
   personalCurrentStateMigrationName,
   tabsAndAppsMigrationName,
@@ -100,6 +101,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0126_agent_operation_profile_deleted",
     "0127_task_done_agent_session_endings",
     "0128_app_access",
+    browserSourceHealthMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

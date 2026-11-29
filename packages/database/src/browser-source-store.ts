@@ -18,7 +18,10 @@ import {
   type UserId,
   type DeploymentId,
 } from "@opensteer/core";
-import type { BrowserSignInRequestResponse } from "@opensteer/protocol/browser-sources";
+import type {
+  BrowserExtensionInstallType,
+  BrowserSignInRequestResponse,
+} from "@opensteer/protocol/browser-sources";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import {
@@ -40,6 +43,12 @@ export interface BrowserSourceRecord {
   readonly lastSeenAt: Date | null;
   readonly liveTabsOnly?: boolean;
   readonly deviceId?: DeviceId | null;
+  readonly pairedOrigin: string | null;
+  readonly pairedRouteGeneration: number | null;
+  readonly extensionVersion: string | null;
+  readonly extensionInstallType: BrowserExtensionInstallType | null;
+  readonly unsupportedVersionAt: Date | null;
+  readonly pairingId: string | null;
 }
 
 export interface BrowserSiteGrantRecord {
@@ -81,6 +90,12 @@ const sourceColumns = [
   "browserSources.lastSeenAt",
   "browserSources.liveTabsOnly",
   "browserSources.deviceId",
+  "browserSources.pairedOrigin",
+  "browserSources.pairedRouteGeneration",
+  "browserSources.extensionVersion",
+  "browserSources.extensionInstallType",
+  "browserSources.unsupportedVersionAt",
+  "browserSources.pairingId",
 ] as const;
 const grantColumns = [
   "id",
@@ -125,10 +140,27 @@ export class BrowserSourceStore {
     readonly deviceId?: DeviceId;
     readonly remoteOrigin: string | null;
     readonly remoteGeneration: number | null;
+    readonly replaceSourceId?: BrowserSourceId | null;
+    readonly pairingId?: string | null;
   }): Promise<void> {
     await commitPersonalMutation(this.#database, async (transaction) => {
       await lockPairings(transaction, input.ownerId);
       const now = new Date();
+      if (input.replaceSourceId) {
+        const target = await transaction
+          .selectFrom("browserSources")
+          .select("id")
+          .where("id", "=", input.replaceSourceId)
+          .where("ownerId", "=", input.ownerId)
+          .where("revokedAt", "is", null)
+          .executeTakeFirst();
+        if (!target) {
+          throw new OpensteerError({
+            code: "not_found",
+            message: "That Chrome is no longer connected.",
+          });
+        }
+      }
       await transaction
         .deleteFrom("browserSourcePairings")
         .where("expiresAt", "<", new Date(now.getTime() - 24 * 60 * 60_000))
@@ -158,6 +190,8 @@ export class BrowserSourceStore {
           deviceId: input.deviceId ?? null,
           remoteOrigin: input.remoteOrigin,
           remoteGeneration: input.remoteGeneration,
+          replaceSourceId: input.replaceSourceId ?? null,
+          pairingId: input.pairingId ?? null,
         })
         .executeTakeFirstOrThrow();
     });
@@ -166,9 +200,10 @@ export class BrowserSourceStore {
   /**
    * Consumes a pairing code once, through any destination its invitation listed.
    * The raw code and bearer never enter durable state. A verified `replaces`
-   * retires the previous connection of the same Chrome profile in the same
-   * transaction and moves grant preferences to the new one; an unverified one
-   * is ignored, since it could only ever have named the caller's own source.
+   * token or an owner-authorized `replaceSourceId` on the pairing retires the
+   * previous connection in the same transaction and moves grant preferences to
+   * the new one; when both are present they must name the same source, and a
+   * targeted reconnect link fails cleanly if its target was already retired.
    */
   async consumePairing(input: {
     readonly codeHash: string;
@@ -178,7 +213,7 @@ export class BrowserSourceStore {
     readonly routeGeneration: number | null;
     readonly liveTabsOnly?: boolean;
     readonly replaces: { readonly sourceId: BrowserSourceId; readonly tokenHash: string } | null;
-  }): Promise<BrowserSourceRecord> {
+  }): Promise<BrowserSourceRecord & { readonly replacedSourceIds: readonly BrowserSourceId[] }> {
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
       const now = new Date();
       // The extension's side of the person's `browser.source.pair` (AD10): it stands only on
@@ -207,7 +242,7 @@ export class BrowserSourceStore {
                 eb("remoteGeneration", "=", input.routeGeneration),
               ]),
         )
-        .returning(["ownerId", "deviceId"])
+        .returning(["ownerId", "deviceId", "replaceSourceId", "pairingId"])
         .executeTakeFirst();
       if (!pairing) throw invalidPairing();
       if (pairing.ownerId !== prospective.ownerId) throw new Error("Pairing owner changed");
@@ -215,7 +250,7 @@ export class BrowserSourceStore {
       await sql`select pg_advisory_xact_lock(hashtextextended(${`browser-sources-owner:${pairing.ownerId}`}, 0))`.execute(
         transaction,
       );
-      const replaced = input.replaces
+      const verified = input.replaces
         ? await transaction
             .selectFrom("browserSources")
             .select(["id", "revokedAt"])
@@ -226,13 +261,52 @@ export class BrowserSourceStore {
             .forNoKeyUpdate()
             .executeTakeFirst()
         : undefined;
-      if (replaced && replaced.revokedAt === null) {
+      let retiredId: BrowserSourceId | null = null;
+      if (pairing.replaceSourceId) {
+        // Targeted reconnects must never merge two profiles or revive a retired target.
+        if (verified && verified.id !== pairing.replaceSourceId && verified.revokedAt === null) {
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "wrong-browser-profile",
+            message:
+              "That browser profile is already connected separately. Open the reconnect link in the browser profile you want to reconnect.",
+          });
+        }
+        const targeted =
+          verified?.id === pairing.replaceSourceId
+            ? verified
+            : await transaction
+                .selectFrom("browserSources")
+                .select(["id", "revokedAt"])
+                .where("id", "=", pairing.replaceSourceId)
+                .where("ownerId", "=", pairing.ownerId)
+                .forNoKeyUpdate()
+                .executeTakeFirst();
+        if (!targeted || targeted.revokedAt !== null) {
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "stale-pairing",
+            message:
+              "This reconnect link is no longer valid because that browser was already reconnected or disconnected.",
+          });
+        }
         await transaction
           .updateTable("browserSources")
           .set({ revokedAt: now, generation: sql<number>`generation + 1`, updatedAt: now })
-          .where("id", "=", replaced.id)
+          .where("id", "=", targeted.id)
           .executeTakeFirstOrThrow();
+        retiredId = targeted.id;
+      } else if (verified) {
+        if (verified.revokedAt === null) {
+          await transaction
+            .updateTable("browserSources")
+            .set({ revokedAt: now, generation: sql<number>`generation + 1`, updatedAt: now })
+            .where("id", "=", verified.id)
+            .executeTakeFirstOrThrow();
+        }
+        retiredId = verified.id;
       }
+      const retiredIds: readonly BrowserSourceId[] = retiredId ? [retiredId] : [];
       const active = await transaction
         .selectFrom("browserSources")
         .select("id")
@@ -260,6 +334,10 @@ export class BrowserSourceStore {
           pairedRouteGeneration: input.routeGeneration,
           liveTabsOnly: input.liveTabsOnly ?? false,
           deviceId: input.liveTabsOnly && input.routeGeneration === null ? pairing.deviceId : null,
+          extensionVersion: null,
+          extensionInstallType: null,
+          unsupportedVersionAt: null,
+          pairingId: pairing.pairingId,
         })
         .returning([
           "id",
@@ -271,14 +349,20 @@ export class BrowserSourceStore {
           "lastSeenAt",
           "liveTabsOnly",
           "deviceId",
+          "pairedOrigin",
+          "pairedRouteGeneration",
+          "extensionVersion",
+          "extensionInstallType",
+          "unsupportedVersionAt",
+          "pairingId",
         ])
         .executeTakeFirstOrThrow();
-      if (replaced) {
+      if (retiredIds.length > 0) {
         const preferring = await transaction
           .selectFrom("browserSiteGrants")
           .select("id")
           .where("ownerId", "=", pairing.ownerId)
-          .where("preferredSourceId", "=", replaced.id)
+          .where("preferredSourceId", "in", retiredIds)
           .orderBy("id", "asc")
           .forNoKeyUpdate()
           .execute();
@@ -295,7 +379,7 @@ export class BrowserSourceStore {
         }
       }
       mutation.bumpResource("browser-profile");
-      return source;
+      return { ...source, replacedSourceIds: retiredIds };
     });
   }
 
@@ -397,6 +481,39 @@ export class BrowserSourceStore {
   }
 
   /**
+   * Records authenticated extension metadata when a socket becomes ready, and
+   * clears any earlier version refusal.
+   */
+  async recordAuthenticatedHello(input: {
+    readonly sourceId: BrowserSourceId;
+    readonly extensionVersion?: string | undefined;
+    readonly extensionInstallType?: BrowserExtensionInstallType | undefined;
+  }): Promise<void> {
+    const now = new Date();
+    await this.#database
+      .updateTable("browserSources")
+      .set({
+        lastSeenAt: now,
+        unsupportedVersionAt: null,
+        extensionVersion: input.extensionVersion ?? null,
+        extensionInstallType: input.extensionInstallType ?? null,
+      })
+      .where("id", "=", input.sourceId)
+      .where("revokedAt", "is", null)
+      .execute();
+  }
+
+  /** Recorded only after token authentication succeeds, so an unauthenticated peer changes nothing. */
+  async recordUnsupportedVersion(sourceId: BrowserSourceId): Promise<void> {
+    await this.#database
+      .updateTable("browserSources")
+      .set({ unsupportedVersionAt: new Date() })
+      .where("id", "=", sourceId)
+      .where("revokedAt", "is", null)
+      .execute();
+  }
+
+  /**
    * Ends a connection. Grants stay: they belong to the person, and a
    * preference for a revoked source is simply skipped when choosing one.
    */
@@ -463,6 +580,19 @@ export class BrowserSourceStore {
   }): Promise<BrowserSiteGrantRecord> {
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
       await lockSiteGrants(transaction, input.ownerId);
+      const source = await transaction
+        .selectFrom("browserSources")
+        .select("id")
+        .where("id", "=", input.preferredSourceId)
+        .where("ownerId", "=", input.ownerId)
+        .where("revokedAt", "is", null)
+        .executeTakeFirst();
+      if (!source) {
+        throw new OpensteerError({
+          code: "not_found",
+          message: "That Chrome is no longer connected.",
+        });
+      }
       if (
         input.requestReview &&
         !(await browserSignInRequestDeliverableInTransaction(transaction, {

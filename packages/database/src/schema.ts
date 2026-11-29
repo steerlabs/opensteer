@@ -1579,6 +1579,11 @@ interface BrowserSourceTable {
   lastSeenAt: NullableTimestamp;
   pairedOrigin: string | null;
   pairedRouteGeneration: number | null;
+  extensionVersion: string | null;
+  extensionInstallType:
+    import("@opensteer/protocol/browser-sources").BrowserExtensionInstallType | null;
+  unsupportedVersionAt: NullableTimestamp;
+  pairingId: string | null;
 }
 
 interface BrowserSourcePairingTable {
@@ -1591,6 +1596,8 @@ interface BrowserSourcePairingTable {
   canonicalOrigin: string;
   remoteOrigin: string | null;
   remoteGeneration: number | null;
+  replaceSourceId: BrowserSourceId | null;
+  pairingId: string | null;
 }
 
 interface BrowserSiteGrantTable {

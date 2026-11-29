@@ -28,6 +28,10 @@ import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js"
 import { DesktopUpdater } from "./app/desktop-updater.js";
 import { offerMoveToApplications } from "./app/move-to-applications.js";
 import { DesktopWebLinks, routeDesktopUrl } from "./app/web-links.js";
+import {
+  listInstalledChromiumBrowsers,
+  openUrlInChromiumBrowser,
+} from "./app/external-browsers.js";
 import { DesktopPasskeyRequests } from "./passkeys/passkey-requests.js";
 import { createMacosNativePasskeys } from "./passkeys/macos-native-passkeys.js";
 import { DesktopDownloads } from "./downloads/desktop-downloads.js";
@@ -1535,7 +1539,12 @@ async function runDesktop(
       status: () => personalRemote.tailscaleStatus(),
     },
     portal: {
-      openExternal: async (url) => {
+      listInstalledBrowsers: () => listInstalledChromiumBrowsers(),
+      openExternal: async (url, browser) => {
+        if (browser) {
+          await openUrlInChromiumBrowser(url, browser);
+          return;
+        }
         await shell.openExternal(url, { activate: true });
       },
       openInChrome: (url) => openInChrome(url),

@@ -360,6 +360,8 @@ export async function continuationMessage(
           return `Request ${request.id} was fulfilled: copied ${response.sourceName}'s cookies for ${site} into the browser tab. Reload the page and check the account; the site may still refuse copied cookies.`;
         case "not-signed-in":
           return `Request ${request.id} ended: no connected Chrome is signed in to ${site}, so nothing was copied. The user did not decline.`;
+        case "chrome-unreachable":
+          return `Request ${request.id} ended: the person chose to sign in another way because Chrome was not connected, so nothing was copied. They did not decline signing in; try saved_login_request if appropriate, or show the tab and ask them to sign in there.`;
         case "session-closed":
           return `Request ${request.id} was allowed, but the browser tab had closed. Call chrome_cookies_request again with your current tabId.`;
         case "unconfirmed":

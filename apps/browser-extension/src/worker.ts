@@ -6,6 +6,7 @@ import {
   type BrowserSourceInvitation,
 } from "@opensteer/browser-source-wire/frozen";
 import {
+  BrowserExtensionInstallTypeSchema,
   browserSourceWireFloor,
   browserSourceTabWire,
   browserSourceTabDetachWire,
@@ -14,6 +15,7 @@ import {
   browserSourceTabBufferedBytes,
   readHostMessage,
   maxBrowserSourceFrameBytes,
+  type BrowserExtensionInstallType,
   type BrowserSourceClientFrame as BrowserSourceClientMessage,
   type BrowserSourceHostFrame as BrowserSourceHostMessage,
   type BrowserSourceStatus,
@@ -90,6 +92,125 @@ const liveTabs =
 let pairingInProgress = false;
 /** Settles when the pairing in progress has ended. */
 let pairingEnded: Promise<void> = Promise.resolve();
+let cachedInstallType: Promise<BrowserExtensionInstallType | undefined> | null = null;
+
+function extensionVersion(): string | undefined {
+  try {
+    const version = chrome.runtime.getManifest?.().version?.trim();
+    return version && version.length <= 64 ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extensionInstallType(): Promise<BrowserExtensionInstallType | undefined> {
+  if (!cachedInstallType) {
+    cachedInstallType = (async () => {
+      try {
+        const self = await chrome.management?.getSelf();
+        const parsed = BrowserExtensionInstallTypeSchema.safeParse(self?.installType);
+        return parsed.success ? parsed.data : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+  }
+  return cachedInstallType;
+}
+
+const attentionStates = new Set<ConnectionState>([
+  "ended",
+  "route-changed",
+  "update-required",
+  "host-outdated",
+  "different-opensteer",
+]);
+
+let alertQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Serializes badge and held-notification updates against current stored state
+ * so out-of-order transitions can never leave a stale badge or recreate a
+ * notification after recovery, removal, or re-pair.
+ */
+function reconcileAlerts(options?: {
+  readonly clearSourceId?: string;
+  readonly notifySourceId?: string;
+  readonly pruneOrphans?: boolean;
+}): Promise<void> {
+  const run = async () => {
+    const connections = await loadConnections();
+    const byId = new Map<string, Connection>(connections.map((item) => [item.sourceId, item]));
+    if (options?.clearSourceId) {
+      await chrome.notifications
+        .clear(`${heldNotificationPrefix}${options.clearSourceId}`)
+        .catch(() => undefined);
+    }
+    if (options?.pruneOrphans && chrome.notifications.getAll) {
+      try {
+        const active = await chrome.notifications.getAll();
+        for (const id of Object.keys(active)) {
+          if (!id.startsWith(heldNotificationPrefix)) continue;
+          const sourceId = id.slice(heldNotificationPrefix.length);
+          const connection = byId.get(sourceId);
+          const state = connection ? persistedState(connection) : null;
+          if (!connection || !state || !heldNotificationCopy(connection.deploymentName, state)) {
+            await chrome.notifications.clear(id).catch(() => undefined);
+          }
+        }
+      } catch {
+        // Notification inspection is best-effort.
+      }
+    }
+    if (options?.notifySourceId) {
+      const connection = byId.get(options.notifySourceId);
+      const state = connection ? persistedState(connection) : null;
+      const copy =
+        connection && state ? heldNotificationCopy(connection.deploymentName, state) : null;
+      if (connection && copy) {
+        await chrome.notifications
+          .create(`${heldNotificationPrefix}${connection.sourceId}`, {
+            iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
+            message: copy.message,
+            priority: 0,
+            title: copy.title,
+            type: "basic",
+          })
+          .catch(() => undefined);
+      } else {
+        await chrome.notifications
+          .clear(`${heldNotificationPrefix}${options.notifySourceId}`)
+          .catch(() => undefined);
+      }
+    }
+    if (!chrome.action) return;
+    try {
+      let severity: "none" | "warn" | "bad" = "none";
+      for (const connection of connections) {
+        const state = persistedState(connection) ?? links.get(connection.sourceId)?.state ?? null;
+        if (state === "ended") {
+          severity = "bad";
+          break;
+        }
+        if (state && attentionStates.has(state)) severity = "warn";
+      }
+      if (severity === "none") {
+        await chrome.action.setBadgeText({ text: "" });
+        return;
+      }
+      await chrome.action.setBadgeBackgroundColor({
+        color: severity === "bad" ? "#e77e76" : "#dfb36b",
+      });
+      await chrome.action.setBadgeTextColor?.({ color: "#1b120e" });
+      await chrome.action.setBadgeText({ text: "!" });
+    } catch {
+      // Badge APIs are best-effort across Chromium forks.
+    }
+  };
+  const next = alertQueue.then(run, run);
+  alertQueue = next.catch(() => undefined);
+  return next;
+}
 
 function link(sourceId: string): Link {
   let existing = links.get(sourceId);
@@ -180,6 +301,7 @@ function pause(
 ): void {
   if (generation !== current.generation) return;
   dropSocket(current, state, "Stopped by extension");
+  void reconcileAlerts();
   scheduleReconnect(current);
 }
 
@@ -192,6 +314,7 @@ async function connectLink(current: Link): Promise<void> {
   const held = persistedState(connection);
   if (held) {
     current.state = held;
+    void reconcileAlerts();
     return;
   }
   if (connection.held !== undefined) {
@@ -306,11 +429,15 @@ async function hold(
   const marker: Partial<Connection> = {
     held: { state, ...(state === "update-required" ? { version: extensionWire } : {}) },
   };
-  await updateConnection(
+  const changed = await updateConnection(
     connection.sourceId,
-    (item) => ({ connection: { ...item, ...marker }, result: true }),
+    (item) => ({
+      connection: { ...item, ...marker },
+      result: item.held?.state !== state,
+    }),
     connection.token,
   );
+  await reconcileAlerts(changed === true ? { notifySourceId: connection.sourceId } : undefined);
 }
 
 /** Which side has to update: only the older one can fix a version refusal. */
@@ -396,7 +523,11 @@ async function receive(
       return;
     }
     handshake.wire = negotiated;
+    const version = negotiated >= 5 ? extensionVersion() : undefined;
+    const installType = negotiated >= 5 ? await extensionInstallType() : undefined;
     send(current, generation, {
+      ...(version ? { extensionVersion: version } : {}),
+      ...(installType ? { installType } : {}),
       sourceId: connection.sourceId,
       token: connection.token,
       type: "source.hello",
@@ -460,6 +591,7 @@ async function receive(
         connection.excludedOrigins,
       );
     }
+    void reconcileAlerts({ clearSourceId: connection.sourceId });
     return;
   }
   if (!current.ready) {
@@ -648,6 +780,32 @@ async function exportSite(
 // ---- Notifications ----
 
 const shareNotificationPrefix = "share\n";
+const heldNotificationPrefix = "held\n";
+
+function heldNotificationCopy(
+  deploymentName: string,
+  state: HeldState,
+): { readonly title: string; readonly message: string } | null {
+  switch (state) {
+    case "route-changed":
+      return {
+        title: `Reconnect Chrome to ${deploymentName}`,
+        message: `${deploymentName}'s address changed. Open Opensteer and choose Reconnect.`,
+      };
+    case "update-required":
+      return {
+        title: "Update the Opensteer extension",
+        message: `${deploymentName} requires a newer Opensteer extension before Chrome can connect.`,
+      };
+    case "ended":
+      return {
+        title: `${deploymentName} disconnected this Chrome`,
+        message: "Open Settings → Chrome in Opensteer to connect again.",
+      };
+    default:
+      return null;
+  }
+}
 
 function siteHost(site: string): string {
   return browserSiteDomain(site);
@@ -870,16 +1028,19 @@ async function connect(
         connectedAt: Date.now(),
         deploymentName: invitation.deploymentName,
         name,
-        newShares: [],
+        newShares: existing ? [...existing.newShares] : [],
         origin: destination.origin,
         routeGeneration: destination.route?.document.route.generation ?? null,
-        sharedSites: {},
+        sharedSites: existing ? { ...existing.sharedSites } : {},
         sourceId: paired.sourceId,
-        stoppedSites: [],
+        stoppedSites: existing ? [...existing.stoppedSites] : [],
         token: paired.token,
       },
       existing?.sourceId ?? null,
     );
+    if (existing) {
+      await reconcileAlerts({ clearSourceId: existing.sourceId });
+    }
     const current = link(paired.sourceId);
     current.backoffAttempt = 0;
     // Pairing is an attempt someone asked for, even on a link that was offline.
@@ -940,6 +1101,7 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
         clearReconnect(current);
         dropSocket(current, "connecting");
         current.backoffAttempt = 0;
+        await reconcileAlerts({ clearSourceId: request.sourceId });
         await connectLink(current);
         await waitForState(request.sourceId, (state) => state !== "connecting", 5_000);
       }
@@ -969,6 +1131,7 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
         }
         dropSocket(current, "offline");
       }
+      await reconcileAlerts({ clearSourceId: request.sourceId });
       return await status();
     }
   }
@@ -1029,6 +1192,7 @@ void (async () => {
   // Chrome stops an idle service worker; the alarm wakes it to reconnect.
   await chrome.alarms.create("reconnect", { periodInMinutes: 1 });
   await checkForUpdate();
+  await reconcileAlerts({ pruneOrphans: true });
   connectAll();
 })().catch(() => undefined);
 

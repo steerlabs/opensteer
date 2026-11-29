@@ -1421,6 +1421,8 @@ export async function createHostRuntime(
     closeBrowserSession = (sessionId) => browser.closeAuthSession(sessionId);
     let reportBrowserSignInError: (error: unknown) => void = () => undefined;
     let onSessionRequestClosed: AgentSessionService["requestClosed"] | undefined;
+    let logBrowserSourceEvent: (event: string, fields: Record<string, unknown>) => void = () =>
+      undefined;
     const passwordSignIns = new PasswordSignInService({
       authority: computerApps,
       resolveAuthority: async (ownerId) => {
@@ -1520,6 +1522,7 @@ export async function createHostRuntime(
       sign: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
       store: new BrowserSourceStore(database),
       requests: store.requests,
+      log: (event, fields) => logBrowserSourceEvent(event, fields),
       onError: (error) => reportBrowserSignInError(error),
     });
     const savedLogins = new SavedLoginService({
@@ -4085,6 +4088,7 @@ export async function createHostRuntime(
       app.log.error({ runId, err: error }, "Run computer-use teardown failed");
     reportBrowserSignInError = (error) =>
       app.log.warn({ err: error }, "Chrome sign-in delivery failed");
+    logBrowserSourceEvent = (event, fields) => app.log.info({ ...fields, event }, event);
     reportOwnerProfileError = (error) =>
       app.log.warn({ err: error }, "Owner name refresh from the Opensteer Account failed");
     reportBrowserUsageError = (error) =>

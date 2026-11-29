@@ -43,6 +43,7 @@ describe("what the Host signs for a Chrome connection", () => {
           createPairing: async () => ({
             code: "c".repeat(43),
             expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            pairingId: "pair-1",
           }),
         } as Pick<BrowserSourceService, "createPairing"> as BrowserSourceService,
         signInvitation: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),

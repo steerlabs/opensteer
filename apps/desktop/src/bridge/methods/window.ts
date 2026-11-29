@@ -1,4 +1,5 @@
 import {
+  DesktopInstalledBrowsersResultSchema,
   DesktopOpenExternalUrlInputSchema,
   DesktopOpenExternalUrlResultSchema,
   DesktopOpenInChromeResultSchema,
@@ -14,8 +15,8 @@ export const handleOpenExternalUrl =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
-    const { url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
-    await context.options.portal.openExternal(url);
+    const { browser, url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
+    await context.options.portal.openExternal(url, browser);
     return DesktopOpenExternalUrlResultSchema.parse({ opened: true });
   };
 
@@ -32,6 +33,14 @@ export const handleOpenInChrome =
         reason: "chrome-not-installed",
       });
     return DesktopOpenInChromeResultSchema.parse(await open(url));
+  };
+
+export const handleListInstalledBrowsers =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const browsers = context.options.portal.listInstalledBrowsers?.() ?? [];
+    return DesktopInstalledBrowsersResultSchema.parse({ browsers: [...browsers] });
   };
 
 export const handlePickFolder =

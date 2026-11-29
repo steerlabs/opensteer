@@ -1659,8 +1659,10 @@ describe("mobile pages", () => {
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ sourceId: "bsr_work", type: "browser.session.sign-in" }),
     );
-    expect(container.textContent).toContain("Work Chrome is offline");
-    expect(container.textContent).toContain("Open that browser on its computer.");
+    expect(container.textContent).toContain("Work Chrome isn’t connected");
+    expect(container.textContent).toContain(
+      "Check that it’s open with the Opensteer extension on, or reconnect it.",
+    );
     expect(sendBrowserCommand).not.toHaveBeenCalled();
   });
 

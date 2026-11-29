@@ -302,6 +302,7 @@ describe("a Chrome sign-in's receipt", () => {
 
   it("says what reached the browser, never that the site accepted it", () => {
     expect(ended({ outcome: "not-signed-in" }).outcome).toBe("Chrome not signed in");
+    expect(ended({ outcome: "chrome-unreachable" }).outcome).toBe("Signed in another way");
     expect(ended({ outcome: "applied", profileName: null, sourceName: "Work" }).outcome).toBe(
       "Copied Chrome sign-in for brex.com",
     );

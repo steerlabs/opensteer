@@ -2,7 +2,11 @@ import { copyText } from "@opensteer/shared/clipboard";
 import { createContext, useContext, useMemo } from "react";
 import { chromeExtensionConnectUrl, chromeExtensionProbeUrl } from "@opensteer/client/host";
 import { isLoopbackHostname } from "@opensteer/core";
-import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import type {
+  DesktopExternalBrowserId,
+  DesktopInstalledBrowser,
+  OpensteerDesktopBridge,
+} from "@opensteer/protocol/desktop";
 
 /**
  * Where this page runs, as far as connecting Chrome goes:
@@ -20,13 +24,15 @@ export interface ChromeConnectEnvironment {
   readonly hostHere: boolean;
   readonly place: ChromeConnectPlace;
   copy(text: string): Promise<boolean>;
+  /** Installed Chromium browsers on this computer (desktop app only). */
+  listInstalledBrowsers?(): Promise<readonly DesktopInstalledBrowser[]>;
   /** Opens the extension's connect tab; false when Chrome blocked the tab. */
   openExtensionConnect(invitation: string): boolean;
   /**
-   * Opens a page in Google Chrome itself, which connecting needs: "no-chrome" when this
-   * computer has no Chrome to open it in.
+   * Opens a page in Google Chrome or a chosen Chromium browser: `"no-chrome"`
+   * when this computer has no Chrome to open it in.
    */
-  openInChrome(url: string): Promise<"opened" | "no-chrome">;
+  openInChrome(url: string, browser?: DesktopExternalBrowserId): Promise<"opened" | "no-chrome">;
   probeExtension(): Promise<boolean>;
 }
 
@@ -34,7 +40,10 @@ export interface ChromeConnectEnvironment {
 export const ChromeConnectEnvironmentContext = createContext<ChromeConnectEnvironment | null>(null);
 
 export function useChromeConnectEnvironment(input: {
-  readonly desktopBridge: Pick<OpensteerDesktopBridge, "openExternalUrl" | "openInChrome"> | null;
+  readonly desktopBridge:
+    | (Pick<OpensteerDesktopBridge, "openExternalUrl" | "openInChrome"> &
+        Partial<Pick<OpensteerDesktopBridge, "listInstalledBrowsers">>)
+    | null;
   /** Null when this page cannot tell; loopback pages are always on the Deployment's computer. */
   readonly hostHere: boolean | null;
 }): ChromeConnectEnvironment {
@@ -48,15 +57,30 @@ export function useChromeConnectEnvironment(input: {
 }
 
 function browserChromeConnectEnvironment(
-  desktopBridge: Pick<OpensteerDesktopBridge, "openExternalUrl" | "openInChrome"> | null,
+  desktopBridge:
+    | (Pick<OpensteerDesktopBridge, "openExternalUrl" | "openInChrome"> &
+        Partial<Pick<OpensteerDesktopBridge, "listInstalledBrowsers">>)
+    | null,
   hostHere: boolean | null,
 ): ChromeConnectEnvironment {
   return {
     copy: copyText,
     hostHere: hostHere ?? isLoopbackHostname(window.location.hostname),
+    listInstalledBrowsers: async () => {
+      if (!desktopBridge?.listInstalledBrowsers) return [];
+      try {
+        return (await desktopBridge.listInstalledBrowsers()).browsers;
+      } catch {
+        return [];
+      }
+    },
     openExtensionConnect: (invitation) =>
       window.open(chromeExtensionConnectUrl(invitation), "_blank") !== null,
-    openInChrome: async (url) => {
+    openInChrome: async (url, browser) => {
+      if (browser && desktopBridge) {
+        await desktopBridge.openExternalUrl({ browser, url });
+        return "opened";
+      }
       if (desktopBridge?.openInChrome) {
         const result = await desktopBridge.openInChrome({ url });
         return result.opened ? "opened" : "no-chrome";

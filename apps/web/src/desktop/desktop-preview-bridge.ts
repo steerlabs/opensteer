@@ -533,6 +533,7 @@ export function desktopPreviewBridge(
     setBadgeCount: async () => undefined,
 
     openExternalUrl: async () => ({ opened: true }),
+    listInstalledBrowsers: async () => ({ browsers: [] }),
     prepareIntegrationAuthorizationReturn: async () => ({ port: null }),
     openIntegrationAuthorization: async () => ({ opened: true }),
     onIntegrationAuthorizationReturn: () => () => undefined,

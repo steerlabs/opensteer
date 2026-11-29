@@ -449,13 +449,20 @@ can act as the person on that site.
 When a Chrome connects while a Request nobody has allowed waits, and every paired Chrome is
 connected without the site, the Request ends as `not-signed-in`: the check
 `agentCopyChromeCookies` makes before opening one. Left pending, its card offers only Don't allow,
-which tells the agent the person refused; ending it lets the agent try another way in.
+which tells the agent the person refused; ending it lets the agent try another way in. When a
+paired Chrome is unreachable, the person may also choose Sign in another way, which settles the
+Request as `chrome-unreachable` (preserving any site grant) so the agent can try saved logins or
+sign-in on the visible tab without treating it as a refusal. Reconnecting a broken source carries
+an owner-authorized `replaceSourceId` on the pairing so the new connection retires that exact active
+source and inherits its grant preferences even when the extension lost its previous token; the Host
+rejects a stale target or a mismatched already-connected profile without touching either source.
 
-A source token works only at the destination (origin and route generation) it paired on; a source
-paired before that rule binds to the first destination it connects through. The Host checks token,
-owner and binding before the version, and replaces a live connection only with one that is ready,
-so a failed hello learns and changes nothing. One site Chrome and the Host scope differently fails
-that site alone; the Host closes the connection only for framing and authentication violations.
+A source token works only at the destination (origin and route generation) it paired on; a legacy
+unbound source binds to the first destination it authenticates through. The Host checks token, owner
+and binding before the version, and replaces a live connection only with one that is ready, so an
+unauthenticated hello learns and changes nothing (only post-auth unsupported-version refusals record
+`unsupportedVersionAt`). One site Chrome and the Host scope differently fails that site alone; the
+Host closes the connection only for framing and authentication violations.
 
 ### Installed extensions keep working
 

@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockCardUseRequest } from "@opensteer/client/mock";
 import { createThreadMutationGate, type ThreadMutationGate } from "./thread-mutation-gate.js";
 import { addressValue, addressWords } from "../ui/address-words.js";
+import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
 
 vi.mock("./agent-mark.js", () => ({
   AgentEngine: ({ children }: { readonly children: unknown }) => children,
@@ -960,18 +961,13 @@ describe("RequestSheetContent external requests", () => {
     await act(async () => answer?.({ type: "request.respond" }));
   });
 
-  it("follows Chrome live: no Chrome, then offline, where Allow finishes by itself", async () => {
+  it("follows Chrome live: no Chrome, then offline, where Sign in another way unblocks the agent", async () => {
     const inspect = vi
       .fn()
       .mockResolvedValueOnce(inspection([]))
       .mockResolvedValue(inspection([candidate(macChrome, "Chrome on Mac", "offline")]));
     const dispatch = vi.fn(async () => ({
-      outcome: {
-        problem: "chrome-offline",
-        site: "https://github.com",
-        sourceName: "Chrome on Mac",
-        status: "problem",
-      },
+      outcome: null,
       type: "browser.sign-in.respond",
     }));
     vi.useFakeTimers();
@@ -989,29 +985,24 @@ describe("RequestSheetContent external requests", () => {
         `Your agent will be able to use ${addressWords("github.com")} as you.`,
       );
       expect(text()).toContain("Connect Chrome from Opensteer on your computer.");
-      expect(button("Allow").disabled).toBe(true);
+      expect(button("Sign in another way").disabled).toBe(false);
 
-      // Chrome connects on the computer; the open card sees it without a tap.
+      // Chrome connects on the computer as an offline source; the open card sees it without a tap.
       await act(async () => vi.advanceTimersByTime(5_000));
       await settle();
-      expect(text()).toContain("Chrome on Mac is offline");
-      expect(text()).toContain("Allow now; this finishes by itself when it opens.");
-      expect(button("Allow").disabled).toBe(false);
+      expect(text()).toContain("Chrome on Mac isn’t connected");
+      expect(text()).toContain("Or sign in another way.");
+      expect(button("Sign in another way").disabled).toBe(false);
 
-      await click("Allow");
+      await click("Sign in another way");
       await settle();
       expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-        decision: { decision: "allow", sourceId: macChrome },
+        decision: { decision: "skip" },
         idempotencyKey: expect.any(String),
         expectedRevision: reviewedRevision,
         requestId: signInRequest().id,
         type: "browser.sign-in.respond",
       });
-      expect(text()).toContain("Allowed. Waiting for Chrome on Mac");
-      expect(
-        [...document.querySelectorAll("button")].some(({ textContent }) => textContent === "Allow"),
-      ).toBe(false);
-      expect(button("Don’t Allow").disabled).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -1049,7 +1040,7 @@ describe("RequestSheetContent external requests", () => {
     );
   });
 
-  it("says how to fix a Chrome that stopped sharing the site", async () => {
+  it("says how to fix a Chrome that stopped sharing the site and offers Sign in another way", async () => {
     const inspect = vi.fn(async () =>
       inspection([candidate(macChrome, "Chrome on Mac", "stopped")]),
     );
@@ -1061,7 +1052,57 @@ describe("RequestSheetContent external requests", () => {
       "Sharing github.com is stopped in Chrome on Mac",
     );
     expect(text()).toContain("Open the Opensteer extension in Chrome and choose Share again.");
-    expect(button("Allow").disabled).toBe(true);
+    expect(button("Sign in another way").disabled).toBe(false);
+  });
+
+  it("never gates Sign in another way on AI-sharing consent", async () => {
+    const inspect = vi.fn(async () =>
+      inspection([candidate(macChrome, "Chrome on Mac", "offline")]),
+    );
+    const dispatch = vi.fn(async () => ({ outcome: null, type: "browser.sign-in.respond" }));
+    aiSharingTestPermission.allowed = false;
+    try {
+      await render(surface(signInRequest()), dispatch, { inspect });
+      await settle();
+
+      await click("Sign in another way");
+      await settle();
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          decision: { decision: "skip" },
+          type: "browser.sign-in.respond",
+        }),
+      );
+    } finally {
+      aiSharingTestPermission.allowed = true;
+    }
+  });
+
+  it("preserves legacy offline Allow when connected to an older Host without supportsSkip", async () => {
+    const inspect = vi.fn(async () =>
+      inspection([candidate(macChrome, "Chrome on Mac", "offline")], { supportsSkip: false }),
+    );
+    const dispatch = vi.fn(async () => ({
+      outcome: {
+        problem: "chrome-offline",
+        site: "https://github.com",
+        sourceName: "Chrome on Mac",
+        status: "problem",
+      },
+      type: "browser.sign-in.respond",
+    }));
+    await render(surface(signInRequest()), dispatch, { inspect });
+    await settle();
+
+    expect(text()).not.toContain("Sign in another way");
+    await click("Allow");
+    await settle();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        decision: { decision: "allow", sourceId: macChrome },
+        type: "browser.sign-in.respond",
+      }),
+    );
   });
 });
 
@@ -1406,8 +1447,15 @@ function candidate(sourceId: string, name: string, status: string) {
   return { name, sourceId, status };
 }
 
-function inspection(candidates: readonly object[]) {
-  return { data: { candidates, site: "https://github.com" }, ok: true };
+function inspection(candidates: readonly object[], options?: { readonly supportsSkip?: boolean }) {
+  return {
+    data: {
+      candidates,
+      site: "https://github.com",
+      ...(options?.supportsSkip !== false ? { supportsSkip: true } : {}),
+    },
+    ok: true,
+  };
 }
 
 function requestBase() {

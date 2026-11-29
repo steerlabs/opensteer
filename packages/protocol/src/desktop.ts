@@ -485,7 +485,28 @@ export function desktopExternalUrlAllowed(value: string): boolean {
         /^[A-Za-z0-9_-]{43}$/.test(url.searchParams.get("request") ?? "")))
   );
 }
+export const DesktopExternalBrowserIdSchema = z.enum([
+  "helium",
+  "chrome",
+  "arc",
+  "brave",
+  "edge",
+  "vivaldi",
+  "chromium",
+]);
+export type DesktopExternalBrowserId = z.infer<typeof DesktopExternalBrowserIdSchema>;
+export const DesktopInstalledBrowserSchema = z.strictObject({
+  id: DesktopExternalBrowserIdSchema,
+  name: z.string().min(1).max(64),
+});
+export type DesktopInstalledBrowser = z.infer<typeof DesktopInstalledBrowserSchema>;
+export const DesktopInstalledBrowsersResultSchema = z.strictObject({
+  browsers: z.array(DesktopInstalledBrowserSchema).max(16),
+});
+export type DesktopInstalledBrowsersResult = z.infer<typeof DesktopInstalledBrowsersResultSchema>;
+
 export const DesktopOpenExternalUrlInputSchema = z.strictObject({
+  browser: DesktopExternalBrowserIdSchema.optional(),
   url: z.url().refine(desktopExternalUrlAllowed, {
     message: "External links must use HTTPS",
   }),
@@ -2112,6 +2133,7 @@ export interface OpensteerDesktopBridge {
   cancelLoopbackAuthCallback?(input: DesktopLoopbackAuthCallbackInput): Promise<void>;
   /** Opens a page in Google Chrome itself, which connecting Chrome needs. */
   openInChrome?(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenInChromeResult>;
+  listInstalledBrowsers(): Promise<DesktopInstalledBrowsersResult>;
   /** Called before `begin`, because the Account seals the port into the attempt. */
   prepareIntegrationAuthorizationReturn(
     input: DesktopPrepareIntegrationAuthorizationReturnInput,

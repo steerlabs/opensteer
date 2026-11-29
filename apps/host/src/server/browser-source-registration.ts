@@ -98,7 +98,10 @@ export async function handleBrowserSourceCommand(
   const ownerId = requireOwner(context);
   switch (command.type) {
     case "browser.source.pair":
-      return { type: command.type, pairing: await createPairing(options, ownerId) };
+      return {
+        type: command.type,
+        pairing: await createPairing(options, ownerId, command.replaceSourceId ?? null),
+      };
     case "browser.source.rename":
       await options.service.renameSource({
         ownerId,
@@ -182,10 +185,11 @@ export async function handleBrowserSourceCommand(
 async function createPairing(
   options: BrowserSourceRpcOptions,
   ownerId: UserId,
+  replaceSourceId: import("@opensteer/core").BrowserSourceId | null = null,
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
   const route = options.personal && loopback ? await options.currentRoute() : null;
-  const pairing = await options.service.createPairing({ ownerId, route });
+  const pairing = await options.service.createPairing({ ownerId, route, replaceSourceId });
   const document: BrowserSourceInvitationDocument = {
     version: 2,
     destinations: [
@@ -203,6 +207,7 @@ async function createPairing(
       remote: destination.route !== null,
     })),
     expiresAt: pairing.expiresAt,
+    pairingId: pairing.pairingId,
     invitation: encodeBrowserSourceInvitation({
       ...document,
       signature: options.signInvitation(browserSourceInvitationSigningBytes(document)),

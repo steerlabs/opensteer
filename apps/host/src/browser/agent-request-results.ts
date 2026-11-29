@@ -59,7 +59,9 @@ export function chromeCookiesAgentResult(result: ChromeCookiesResult, request: R
         ? "Cookies were copied; reload the tab and check the account."
         : result.status === "unavailable" && result.reason === "unconfirmed"
           ? "The sign-in may have been applied; check the page before asking again."
-          : "No cookies were copied. Continue without them and report the reason.";
+          : result.status === "unavailable" && result.reason === "chrome-unreachable"
+            ? "The person chose to sign in another way because Chrome was not connected. They did not decline signing in: try saved_login_request if appropriate, or show the tab and ask them to sign in there."
+            : "No cookies were copied. Continue without them and report the reason.";
   return {
     ...(request
       ? requestResult(request, next, "replayed" in result && result.replayed === true)

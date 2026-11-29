@@ -795,9 +795,12 @@ function RequestPanel({
         : request.presentation.detail;
   const titleParts = connectedQuestionTitle(request, snapshot);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
-  // An access card names the app and the reason itself, so the panel's own
-  // head would only say them twice.
-  const ownHead = request.kind === "integration.access" && !surface.denied;
+  // An access card names the app and the reason itself, and a Chrome sign-in
+  // card names the site with its own icon, so the panel's own head would only
+  // say them twice.
+  const ownHead =
+    (request.kind === "integration.access" || request.kind === "browser.sign-in") &&
+    !surface.denied;
   const contentRef = useRef<HTMLDivElement | null>(null);
   useScrollEdges(contentRef);
   return (

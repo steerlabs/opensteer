@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   browserSiteLabel,
+  browserSourceNeedsUpdate,
   chromeProfilePresence,
   formatRelativeTime,
   mutationIdempotencyKey,
@@ -32,6 +33,11 @@ export function ChromeSection() {
   const [state, setState] = useState<BrowserSourcesState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  // The Chrome being reconnected, as it was when Reconnect opened: the tray
+  // lives outside the rows, so a refresh that replaces this row never ends it.
+  const [reconnecting, setReconnecting] = useState<BrowserSourceSummary | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   const toast = useToast();
 
   const load = useCallback(async () => {
@@ -43,19 +49,45 @@ export function ChromeSection() {
     setError(result.ok ? null : result.words);
   }, [hostClient]);
 
-  // Online and last seen change without anyone touching this page.
+  // Online and last seen change without anyone touching this page. Background
+  // polling pauses while reconnecting, so the list doesn't shift under the tray.
   useEffect(() => {
     void load();
+  }, [load]);
+  const isReconnecting = reconnecting !== null;
+  useEffect(() => {
+    if (isReconnecting) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, refreshEveryMs);
     return () => window.clearInterval(timer);
-  }, [load]);
+  }, [load, isReconnecting]);
+
+  /** Closes the tray and returns focus to its row's Reconnect, or to a control that stays. */
+  const closeReconnect = () => {
+    const id = reconnecting?.id;
+    setReconnecting(null);
+    window.requestAnimationFrame(() => {
+      const row = id
+        ? cardRef.current?.querySelector<HTMLButtonElement>(`[data-reconnect="${id}"]`)
+        : null;
+      (
+        row ??
+        addRef.current ??
+        cardRef.current?.querySelector<HTMLButtonElement>("button")
+      )?.focus();
+    });
+  };
 
   const sources = state?.sources ?? [];
   const connectedFirst = [...sources].sort(
     (left, right) => Number(right.connected) - Number(left.connected),
   );
+  const bundledExtensionVersion = state?.bundledExtensionVersion ?? null;
+  const reconnectUpdate =
+    reconnecting !== null &&
+    (browserSourceNeedsUpdate(reconnecting, bundledExtensionVersion) ||
+      reconnecting.reconnectReason === "update-required");
 
   return (
     <>
@@ -63,64 +95,113 @@ export function ChromeSection() {
         <h2 className="settings-group__title" id="chrome-profiles-title">
           Chrome
         </h2>
-        <div className="card">
+        <div className="card" ref={cardRef}>
           {state === null ? (
             error ? null : (
               <LoadingRows label="Loading Chrome" rows={2} />
             )
-          ) : sources.length === 0 ? (
-            <div className="card__form chrome-settings__connect">
-              <p className="chrome-settings__empty">
-                Connect the Chrome profile you’re signed in with. Opensteer asks it for a site’s
-                sign-in only after you allow that site.
-              </p>
-              <ConnectChrome
-                client={hostClient}
-                sourcesState={state}
-                environment={environment}
-                onConnected={(source) => {
-                  toast.success(`Connected ${source.name}.`);
-                  void load();
-                }}
-              />
-            </div>
           ) : (
             <>
               {connectedFirst.map((source) => (
-                <ChromeProfileRow key={source.id} onChanged={load} source={source} />
+                <ChromeProfileRow
+                  bundledExtensionVersion={bundledExtensionVersion}
+                  key={source.id}
+                  onChanged={load}
+                  onReconnectingChange={(active) => {
+                    if (active) setReconnecting(source);
+                    else if (reconnecting?.id === source.id) closeReconnect();
+                  }}
+                  reconnecting={reconnecting?.id === source.id}
+                  source={source}
+                />
               ))}
-              <div className="card__form chrome-settings__connect">
-                {adding ? (
-                  <>
+              {reconnecting ? (
+                <div className="card__form chrome-settings__connect" key={reconnecting.id}>
+                  <ConnectChrome
+                    bundledExtensionVersion={bundledExtensionVersion}
+                    client={hostClient}
+                    compact
+                    environment={environment}
+                    intro={
+                      reconnectUpdate
+                        ? `Reconnect ${reconnecting.name} to update its Opensteer extension. Its allowed sites stay.`
+                        : `Reconnect ${reconnecting.name}. Its allowed sites stay.`
+                    }
+                    onConnected={(next) => {
+                      closeReconnect();
+                      toast.success(`Reconnected ${next.name}.`);
+                      void load();
+                    }}
+                    replaceSourceId={reconnecting.id}
+                    requireUpdate={reconnectUpdate}
+                    sourcesState={state}
+                    targetName={reconnecting.name}
+                  />
+                  <button
+                    className="btn btn--small btn--ghost chrome-settings__cancel"
+                    onClick={() => {
+                      closeReconnect();
+                      void load();
+                    }}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : null}
+              {sources.length === 0 ? (
+                reconnecting ? null : (
+                  <div className="card__form chrome-settings__connect">
+                    <p className="chrome-settings__empty">
+                      Connect the Chrome profile you’re signed in with. Opensteer asks it for a
+                      site’s sign-in only after you allow that site.
+                    </p>
                     <ConnectChrome
                       client={hostClient}
                       sourcesState={state}
                       environment={environment}
                       onConnected={(source) => {
-                        setAdding(false);
                         toast.success(`Connected ${source.name}.`);
                         void load();
                       }}
                     />
+                  </div>
+                )
+              ) : (
+                <div className="card__form chrome-settings__connect">
+                  {adding ? (
+                    <>
+                      <ConnectChrome
+                        client={hostClient}
+                        sourcesState={state}
+                        environment={environment}
+                        onConnected={(source) => {
+                          setAdding(false);
+                          toast.success(`Connected ${source.name}.`);
+                          void load();
+                        }}
+                      />
+                      <button
+                        className="btn btn--small btn--ghost chrome-settings__cancel"
+                        onClick={() => setAdding(false)}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
                     <button
-                      className="btn btn--small btn--ghost chrome-settings__cancel"
-                      onClick={() => setAdding(false)}
+                      className="btn btn--small chrome-settings__add"
+                      onClick={() => setAdding(true)}
+                      ref={addRef}
                       type="button"
                     >
-                      Cancel
+                      <Icon name="plus" />
+                      Connect another Chrome
                     </button>
-                  </>
-                ) : (
-                  <button
-                    className="btn btn--small chrome-settings__add"
-                    onClick={() => setAdding(true)}
-                    type="button"
-                  >
-                    <Icon name="plus" />
-                    Connect another Chrome
-                  </button>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -134,10 +215,16 @@ export function ChromeSection() {
 /* ---- One Chrome profile ---- */
 
 function ChromeProfileRow({
+  bundledExtensionVersion,
   onChanged,
+  onReconnectingChange,
+  reconnecting,
   source,
 }: {
+  readonly bundledExtensionVersion: string | null;
   readonly onChanged: () => Promise<void>;
+  readonly onReconnectingChange: (active: boolean) => void;
+  readonly reconnecting: boolean;
   readonly source: BrowserSourceSummary;
 }) {
   const { hostClient } = useShell();
@@ -149,7 +236,13 @@ function ChromeProfileRow({
   const inputRef = useRef<HTMLInputElement>(null);
   const renameRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
-  const presence = chromeProfilePresence(source);
+  const outdated = browserSourceNeedsUpdate(source, bundledExtensionVersion);
+  // An outdated extension is updated the same way an offline Chrome comes back:
+  // a new connection that replaces this one and keeps its sites.
+  const reconnectLabel = outdated ? "Reconnect & update" : source.connected ? null : "Reconnect";
+  const presence = outdated
+    ? `Outdated · v${source.extensionVersion ?? ""}`
+    : chromeProfilePresence(source);
 
   useEffect(() => {
     if (mode === "rename") inputRef.current?.select();
@@ -256,10 +349,20 @@ function ChromeProfileRow({
           <>
             <span className="card__row-body">
               <span className="card__row-title">{source.name}</span>
-              <span className="card__row-detail chrome-profile__presence">
+              <span
+                className={`card__row-detail chrome-profile__presence${
+                  outdated || source.reconnectReason ? " chrome-profile__presence--warn" : ""
+                }`}
+              >
                 <span
                   aria-hidden
-                  className={`status-dot ${source.connected ? "status-dot--ok" : "status-dot--muted"}`}
+                  className={`status-dot ${
+                    outdated || source.reconnectReason
+                      ? "status-dot--warn"
+                      : source.connected
+                        ? "status-dot--ok"
+                        : "status-dot--muted"
+                  }`}
                 />
                 {presence}
               </span>
@@ -278,10 +381,27 @@ function ChromeProfileRow({
               >
                 <Icon name="pencil" />
               </button>
+              {reconnectLabel ? (
+                <button
+                  aria-expanded={reconnecting}
+                  className="btn btn--small"
+                  data-reconnect={source.id}
+                  onClick={() => {
+                    setMode("view");
+                    onReconnectingChange(!reconnecting);
+                  }}
+                  type="button"
+                >
+                  {reconnectLabel}
+                </button>
+              ) : null}
               <button
                 aria-expanded={mode === "disconnect"}
                 className="btn btn--small"
-                onClick={() => setMode(mode === "disconnect" ? "view" : "disconnect")}
+                onClick={() => {
+                  onReconnectingChange(false);
+                  setMode(mode === "disconnect" ? "view" : "disconnect");
+                }}
                 type="button"
               >
                 Disconnect

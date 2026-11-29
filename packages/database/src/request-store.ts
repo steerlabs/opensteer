@@ -1655,6 +1655,98 @@ export class RequestStore {
     });
   }
 
+  /**
+   * The owner chose to sign in another way while Chrome was unreachable.
+   * Fulfils the Request with `chrome-unreachable` (not a refusal) and leaves
+   * any site grant intact for future runs once Chrome reconnects.
+   */
+  async skipBrowserSignInRequest(input: {
+    readonly requestId: RequestId;
+    readonly expectedRevision: string;
+    readonly resolvedBy: UserId;
+    readonly settlementSessionId?: string;
+  }): Promise<RequestMutation> {
+    return commitPersonalMutation(this.#database, async (transaction) => {
+      const observed = await transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("id", "=", input.requestId)
+        .executeTakeFirst();
+      if (
+        observed?.kind === "browser.sign-in" &&
+        observed.status === "fulfilled" &&
+        observed.requestedBy === input.resolvedBy &&
+        observed.resolvedBy === input.resolvedBy
+      ) {
+        const parsed = BrowserSignInRequestResponseSchema.safeParse(
+          observed.response &&
+            typeof observed.response === "object" &&
+            "kind" in observed.response &&
+            observed.response.kind === "external" &&
+            "value" in observed.response
+            ? observed.response.value
+            : undefined,
+        );
+        if (parsed.success && parsed.data.outcome === "chrome-unreachable") {
+          return {
+            replayed: true,
+            request: requestFromRow(observed),
+          };
+        }
+      }
+      if (
+        !observed ||
+        observed.kind !== "browser.sign-in" ||
+        observed.status !== "pending" ||
+        observed.requestedBy !== input.resolvedBy
+      ) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The sign-in Request is no longer pending",
+        });
+      }
+      assertRequestRevision(observed, input.expectedRevision);
+      await lockActiveDurableRequestAuthority(transaction, requestFromRow(observed));
+      await lockRequestThreads(transaction, [observed.originatingThreadId]);
+      const now = new Date();
+      const response = RequestResponseSchema.parse({
+        kind: "external",
+        value: BrowserSignInRequestResponseSchema.parse({ outcome: "chrome-unreachable" }),
+      });
+      const resolvedRow = await transaction
+        .updateTable("requests")
+        .set({
+          status: "fulfilled",
+          resolvedAt: now,
+          resolvedBy: input.resolvedBy,
+          settlementProvenance: await readRequestSettlementProvenance(
+            transaction,
+            input.resolvedBy,
+            input.settlementSessionId,
+          ),
+          response: jsonValue(response),
+        })
+        .where("id", "=", input.requestId)
+        .where("status", "=", "pending")
+        .returningAll()
+        .executeTakeFirst();
+      if (!resolvedRow) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The sign-in Request is no longer pending",
+        });
+      }
+      const resolved = requestFromRow(resolvedRow);
+      await enqueueContinuation(transaction, resolved, now);
+      await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
+      await refreshRequestState(transaction, resolved.id);
+      return {
+        replayed: false,
+        request: resolved,
+      };
+    });
+  }
+
   /** Settles a sign-in Request without a delivery, such as when its session closed. */
   async fulfilBrowserSignInRequest(input: {
     readonly requestId: RequestId;

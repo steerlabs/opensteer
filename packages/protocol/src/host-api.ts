@@ -1121,7 +1121,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     input: CreateBrowserProfileBodySchema,
     type: z.literal("browser.profile.create"),
   }),
-  z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("browser.source.pair") }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    /** When repairing an existing Chrome source, retire it atomically and carry its site grants over. */
+    replaceSourceId: BrowserSourceIdSchema.optional(),
+    type: z.literal("browser.source.pair"),
+  }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     name: BrowserSourceNameSchema,

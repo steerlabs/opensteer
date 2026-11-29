@@ -90,6 +90,11 @@ interface ChromeApi {
       (details: { sourceTabId: number; tabId: number; url: string }) => void
     >;
   };
+  action?: {
+    setBadgeBackgroundColor(details: { color: string }): Promise<void>;
+    setBadgeText(details: { text: string }): Promise<void>;
+    setBadgeTextColor?(details: { color: string }): Promise<void>;
+  };
   alarms: {
     create(name: string, info: { periodInMinutes: number }): Promise<void>;
     onAlarm: ChromeEvent<(alarm: { name: string }) => void>;
@@ -101,9 +106,13 @@ interface ChromeApi {
     }): Promise<ChromeCookie[]>;
     remove(details: { url: string; name: string }): Promise<unknown>;
   };
+  management?: {
+    getSelf(): Promise<{ installType?: string }>;
+  };
   notifications: {
     clear(id: string): Promise<boolean>;
     create(id: string, options: ChromeNotificationOptions): Promise<string>;
+    getAll?(): Promise<Record<string, unknown>>;
     onButtonClicked: ChromeEvent<(id: string, buttonIndex: number) => void>;
   };
   permissions: {
@@ -112,6 +121,7 @@ interface ChromeApi {
   runtime: {
     reload(): void;
     id: string;
+    getManifest?(): { version?: string };
     getPlatformInfo(): Promise<{ os: string }>;
     getURL(path: string): string;
     onInstalled: ChromeEvent<() => void>;

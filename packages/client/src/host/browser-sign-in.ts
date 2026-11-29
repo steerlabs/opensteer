@@ -8,6 +8,7 @@ import {
   type BrowserSourceExportProblem,
   type BrowserSourceInspection,
   type BrowserSourcePairing,
+  type BrowserSourceReconnectReason,
   type BrowserSourcesState,
   type BrowserSourceSummary,
 } from "@opensteer/protocol/browser-sources";
@@ -163,23 +164,71 @@ function sameOrigin(left: string, right: string): boolean {
   }
 }
 
-/** Online, or when this Chrome was last connected. */
+/** Short relative text like "last seen 1d ago", or null when unknown. */
+export function browserSourceLastSeenText(
+  lastSeenAt: string | null | undefined,
+  now = new Date(),
+): string | null {
+  if (!lastSeenAt) return null;
+  const ago = formatRelativeTime(lastSeenAt, now);
+  if (!ago) return null;
+  if (ago === "now") return "last seen just now";
+  return /\d[mhd]$/u.test(ago) ? `last seen ${ago} ago` : `last seen ${ago}`;
+}
+
+/** Plain explanation for why a paired browser must be reconnected. */
+export function browserSourceReconnectReasonText(reason: BrowserSourceReconnectReason): string {
+  switch (reason) {
+    case "route-changed":
+      return "Opensteer’s address changed";
+    case "update-required":
+      return "Extension update required";
+  }
+}
+
+const dottedVersionPattern = /^\d+(?:\.\d+)*$/u;
+
+/** True when a connected browser is running an older extension copy than the desktop bundle. */
+export function browserSourceNeedsUpdate(
+  source: Pick<BrowserSourceSummary, "connected" | "extensionVersion">,
+  bundledVersion: string | null | undefined,
+): boolean {
+  if (!source.connected || !source.extensionVersion || !bundledVersion) return false;
+  const cmp = compareDottedVersion(source.extensionVersion.trim(), bundledVersion.trim());
+  return cmp !== null && cmp < 0;
+}
+
+function compareDottedVersion(left: string, right: string): number | null {
+  if (!dottedVersionPattern.test(left) || !dottedVersionPattern.test(right)) return null;
+  const a = left.split(".").map((part) => Number.parseInt(part, 10));
+  const b = right.split(".").map((part) => Number.parseInt(part, 10));
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index++) {
+    const diff = (a[index] ?? 0) - (b[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Online, or why/when this Chrome was last connected. */
 export function chromeProfilePresence(
-  source: Pick<BrowserSourceSummary, "connected" | "lastSeenAt">,
+  source: Pick<BrowserSourceSummary, "connected" | "lastSeenAt" | "reconnectReason">,
   now = new Date(),
 ): string {
   if (source.connected) return "Online";
-  if (!source.lastSeenAt) return "Offline";
-  const ago = formatRelativeTime(source.lastSeenAt, now);
-  if (!ago) return "Offline";
-  if (ago === "now") return "Offline · last seen just now";
-  return /\d[mhd]$/u.test(ago) ? `Offline · last seen ${ago} ago` : `Offline · last seen ${ago}`;
+  if (source.reconnectReason) {
+    return `Needs reconnect · ${browserSourceReconnectReasonText(source.reconnectReason)}`;
+  }
+  const seen = browserSourceLastSeenText(source.lastSeenAt, now);
+  return seen ? `Offline · ${seen}` : "Offline";
 }
 
-/** A Chrome profile that can finish a sign-in: now, or as soon as it opens. */
+/** A Chrome profile that can finish a sign-in: now, or once reconnected. */
 export interface ChromeSignInChoice {
+  readonly lastSeenAt: string | null;
   readonly name: string;
   readonly online: boolean;
+  readonly reconnectReason: BrowserSourceReconnectReason | null;
   readonly sourceId: BrowserSourceId;
 }
 
@@ -213,10 +262,22 @@ export function chromeSignInAvailability(
   if (candidates.length === 0) return { kind: "no-chrome" };
   const online = candidates
     .filter((candidate) => candidate.status === "available")
-    .map((candidate) => ({ name: candidate.name, online: true, sourceId: candidate.sourceId }));
+    .map((candidate) => ({
+      lastSeenAt: candidate.lastSeenAt ?? null,
+      name: candidate.name,
+      online: true,
+      reconnectReason: null,
+      sourceId: candidate.sourceId,
+    }));
   const offline = candidates
     .filter((candidate) => candidate.status === "offline")
-    .map((candidate) => ({ name: candidate.name, online: false, sourceId: candidate.sourceId }));
+    .map((candidate) => ({
+      lastSeenAt: candidate.lastSeenAt ?? null,
+      name: candidate.name,
+      online: false,
+      reconnectReason: candidate.reconnectReason ?? null,
+      sourceId: candidate.sourceId,
+    }));
   if (online.length > 0) return { choices: online, kind: "choices" };
   const problem = (
     wanted: readonly BrowserSourceExportProblem[],
@@ -317,10 +378,13 @@ function problemWords(
     case "chrome-offline":
       return input.sourceName
         ? {
-            fix: sentence`Open that browser on its computer.`,
-            title: sentence`${named(input.sourceName)} is offline`,
+            fix: sentence`Check that it’s open with the Opensteer extension on, or reconnect it.`,
+            title: sentence`${named(input.sourceName)} isn’t connected`,
           }
-        : { fix: sentence`Open Chrome on that computer.`, title: sentence`Chrome is offline` };
+        : {
+            fix: sentence`Check that your browser is open with the Opensteer extension on, or reconnect it.`,
+            title: sentence`Browser isn’t connected`,
+          };
     case "choose-source":
       return {
         fix: sentence`Choose one.`,
@@ -423,8 +487,9 @@ export function browserSignInProblemMessage(
 }
 
 /** True when the problem clears without anyone coming back to this screen. */
-export function browserSignInProblemResolvesItself(problem: BrowserSignInProblem): boolean {
-  return problem === "chrome-offline";
+export function browserSignInProblemResolvesItself(_problem: BrowserSignInProblem): boolean {
+  // Silence on the browser socket is absence of evidence — never promise auto-recovery.
+  return false;
 }
 
 /**
@@ -451,8 +516,13 @@ export function chromeCandidateDetail(
   switch (candidate.status) {
     case "available":
       return `Signed in to ${domain}`;
-    case "offline":
-      return "Offline";
+    case "offline": {
+      if (candidate.reconnectReason) {
+        return `Needs reconnect · ${browserSourceReconnectReasonText(candidate.reconnectReason)}`;
+      }
+      const seen = browserSourceLastSeenText(candidate.lastSeenAt);
+      return seen ? `Offline · ${seen}` : "Offline";
+    }
     case "no-state":
       return `Not signed in to ${domain}`;
     case "stopped":

@@ -3658,7 +3658,10 @@ async function executeMockCommand(
         }),
       );
     case "browser.source.pair":
-      return rpcSuccess({ pairing: client.chrome.pair(mockPreviewOrigin()), type: command.type });
+      return rpcSuccess({
+        pairing: client.chrome.pair(mockPreviewOrigin(), command.replaceSourceId ?? null),
+        type: command.type,
+      });
     case "browser.source.rename":
       client.chrome.rename(command.sourceId, command.name);
       return rpcSuccess({ type: command.type });
@@ -11115,15 +11118,30 @@ class MockHostState {
       this.settleBrowserSignIn(request, "declined", { decision: "declined" });
       return null;
     }
+    if (command.decision.decision === "skip") {
+      this.settleBrowserSignIn(request, "fulfilled", { outcome: "chrome-unreachable" });
+      return null;
+    }
     const session = this.snapshot.browserSessions.find(
       ({ id }) =>
         id === (request.payload.kind === "browser.sign-in" ? request.payload.sessionId : ""),
     );
-    this.chrome.remember(
-      this.snapshot.deploymentId!,
-      request.payload.site,
-      command.decision.sourceId,
-    );
+    const { site } = request.payload;
+    const { sourceId } = command.decision;
+    if (command.decision.decision === "retry") {
+      const existing = this.chrome.state().sites.find((grant) => grant.site === site);
+      if (!existing || existing.preferredSourceId !== sourceId) {
+        const source = this.chrome.state().sources.find((item) => item.id === sourceId);
+        return {
+          problem: "site-removed",
+          site,
+          sourceName: source?.name ?? null,
+          status: "problem",
+        };
+      }
+    } else {
+      this.chrome.remember(this.snapshot.deploymentId!, site, sourceId);
+    }
     const outcome = this.chrome.signIn({
       profileName: this.#browserProfileName(session?.profileId ?? null),
       site: request.payload.site,

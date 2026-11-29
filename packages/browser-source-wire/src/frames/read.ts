@@ -33,6 +33,14 @@ export interface UnknownMessage {
 const SignatureSchema = z.string().regex(/^[A-Za-z0-9_-]{86}$/u);
 const OperationIdSchema = z.string().min(1).max(256);
 const TokenSchema = z.string().min(32).max(256);
+export const BrowserExtensionInstallTypeSchema = z.enum([
+  "admin",
+  "development",
+  "normal",
+  "other",
+  "sideload",
+]);
+export type BrowserExtensionInstallType = z.infer<typeof BrowserExtensionInstallTypeSchema>;
 const StatusSchema = z
   .string()
   .max(256)
@@ -104,6 +112,8 @@ const clientMessageSchemas = {
     token: TokenSchema,
     version: z.number().int().positive(),
     capability: BrowserSourceLiveTabsCapabilitySchema.optional(),
+    extensionVersion: z.string().min(1).max(64).optional(),
+    installType: BrowserExtensionInstallTypeSchema.optional(),
   }),
   "source.inspect.result": z.object({
     type: z.literal("source.inspect.result"),

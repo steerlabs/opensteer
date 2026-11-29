@@ -162,6 +162,7 @@ import {
   DesktopLocalExecutionStatusSchema,
   DesktopLoopbackAuthCallbackInputSchema,
   DesktopLoopbackAuthCallbackResultSchema,
+  DesktopInstalledBrowsersResultSchema,
   DesktopOpenExternalUrlInputSchema,
   DesktopOpenExternalUrlResultSchema,
   DesktopOpenInChromeResultSchema,
@@ -960,6 +961,10 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         desktopBridgeChannels.openInChrome,
         DesktopOpenExternalUrlInputSchema.parse(input),
       ),
+    ),
+  listInstalledBrowsers: async () =>
+    DesktopInstalledBrowsersResultSchema.parse(
+      await invoke(desktopBridgeChannels.listInstalledBrowsers),
     ),
   openHostWebSocket: async (input: DesktopOpenHostWebSocketInput) =>
     DesktopOpenHostWebSocketResultSchema.parse(

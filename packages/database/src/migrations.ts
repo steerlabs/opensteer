@@ -128,6 +128,17 @@ update personal_team_requests set approved_revision = 0,
   where kind = 'ask' and local_decision = 'approve';
 `;
 export const waitingInputEditsMigrationName = "0024_waiting_input_edits";
+export const browserSourceHealthMigrationName = "0129_browser_source_health";
+const BROWSER_SOURCE_HEALTH_SQL = `
+alter table browser_sources
+  add column if not exists extension_version text,
+  add column if not exists extension_install_type text,
+  add column if not exists unsupported_version_at timestamptz,
+  add column if not exists pairing_id text;
+alter table browser_source_pairings
+  add column if not exists replace_source_id text,
+  add column if not exists pairing_id text;
+`;
 export const personalTeamBaselineName = "0002_personal_team_baseline";
 export const threadVisitsMigrationName = "0004_thread_visits";
 export const teamKnowledgeNotesMigrationName = "0006_team_knowledge_notes";
@@ -1087,6 +1098,11 @@ export function migrationProvider(options?: {
                     );
                     create index app_access_live on app_access(app_id) where revoked_at is null;
                   `.execute(database);
+                },
+              },
+              [browserSourceHealthMigrationName]: {
+                async up(database) {
+                  await sql.raw(BROWSER_SOURCE_HEALTH_SQL).execute(database);
                 },
               },
             }

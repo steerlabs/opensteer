@@ -1137,16 +1137,26 @@ function BrowserSignInBody(props: {
       ? choices[0]
       : choices.find((choice) => choice.sourceId === session.chosenSourceId);
   const candidates = live.inspection?.candidates ?? [];
+  const supportsSkip = live.inspection?.supportsSkip === true;
   const busy = session.pendingId !== null;
   const status = signInStatus({
     allowed: session.allowed,
     availability,
     error: live.error,
     site,
+    supportsSkip,
   });
   const allow = (sourceId: BrowserSourceId): void =>
     void responder.respondSignIn({ decision: "allow", sourceId }, "browser-sign-in-allow");
   const title = typeof status.title === "string" ? [status.title] : status.title;
+  const skip = (): void =>
+    void responder.respondSignIn({ decision: "skip" }, "browser-sign-in-skip");
+  const offerSkip =
+    supportsSkip &&
+    (session.allowed !== null ||
+      availability?.kind === "no-chrome" ||
+      availability?.kind === "problem" ||
+      (selected !== undefined && !selected.online));
   return (
     <View style={styles.section}>
       <AddressSentence
@@ -1179,7 +1189,7 @@ function BrowserSignInBody(props: {
           <AddressSentence parts={status.detail} role="caption" tone="soft" />
         )}
       </View>
-      {candidates.length > 1 && session.allowed === null ? (
+      {candidates.length > 1 ? (
         <ChromeChoices>
           {candidates.map((candidate) => (
             <ChromeChoice
@@ -1188,7 +1198,12 @@ function BrowserSignInBody(props: {
               disabled={busy || !choices.some((choice) => choice.sourceId === candidate.sourceId)}
               key={candidate.sourceId}
               label={candidate.name}
-              onPress={() => updateRequestSession(session, { chosenSourceId: candidate.sourceId })}
+              onPress={() =>
+                updateRequestSession(session, {
+                  allowed: null,
+                  chosenSourceId: candidate.sourceId,
+                })
+              }
             />
           ))}
         </ChromeChoices>
@@ -1204,7 +1219,15 @@ function BrowserSignInBody(props: {
           }
           tone="secondary"
         />
-        {session.allowed === null ? (
+        {offerSkip ? (
+          <AnswerPill
+            busy={session.pendingId === "browser-sign-in-skip"}
+            disabled={busy}
+            label="Sign in another way"
+            onPress={skip}
+            tone="primary"
+          />
+        ) : session.allowed === null ? (
           <AnswerPill
             busy={session.pendingId === "browser-sign-in-allow"}
             disabled={busy || selected === undefined}

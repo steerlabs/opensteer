@@ -10,8 +10,10 @@ export {
   type BrowserSourcePairChallenge,
 } from "./challenge.js";
 export {
+  BrowserExtensionInstallTypeSchema,
   readClientMessage,
   readHostMessage,
+  type BrowserExtensionInstallType,
   type BrowserSourceClientFrame,
   type BrowserSourceHostFrame,
   type UnknownMessage,

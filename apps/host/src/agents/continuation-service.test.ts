@@ -503,6 +503,15 @@ describe("continuationMessage", () => {
     expect(message).toContain("did not decline");
     expect(message).toContain("nothing was copied");
   });
+
+  it("tells the agent to try another sign-in path when the person skips an unreachable Chrome", async () => {
+    const message = await continuationMessage(
+      browserSignInRequest({ outcome: "chrome-unreachable" }),
+      inventory(),
+    );
+    expect(message).toContain("did not decline");
+    expect(message).toContain("saved_login_request");
+  });
   it.each(["browser.access"] as const)(
     "names the exact Host-recorded profile for %s",
     async (kind) => {

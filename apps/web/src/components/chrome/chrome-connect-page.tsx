@@ -63,7 +63,7 @@ export function ChromeConnectCard({ state }: { readonly state: ChromeConnectLink
   const otherBrowser = environment.place !== "chromium";
   return (
     <OnboardingCard
-      description={`Lets agents in ${deploymentName} use websites you’re signed in to in this Chrome. You approve each site once.`}
+      description={`Lets agents in ${deploymentName} use websites you’re signed in to in this Chrome profile. You approve each site once.`}
       eyebrow="Opensteer"
       title={`Connect Chrome to ${deploymentName}`}
       titleId="chrome-connect-title"

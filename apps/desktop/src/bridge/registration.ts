@@ -113,7 +113,12 @@ import {
   handleCancelLoopbackAuthCallback,
   handleReceiveLoopbackAuthCallback,
 } from "./methods/loopback-auth.js";
-import { handleOpenExternalUrl, handleOpenInChrome, handlePickFolder } from "./methods/window.js";
+import {
+  handleListInstalledBrowsers,
+  handleOpenExternalUrl,
+  handleOpenInChrome,
+  handlePickFolder,
+} from "./methods/window.js";
 
 /** Admits 120 records per ten seconds, answering how many it held back since the last. */
 function diagnosticBudget(): () => number | null {
@@ -374,6 +379,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     handleCancelLoopbackAuthCallback(context),
   );
   register(desktopBridgeChannels.openInChrome, handleOpenInChrome(context));
+  register(desktopBridgeChannels.listInstalledBrowsers, handleListInstalledBrowsers(context));
   register(desktopBridgeChannels.getNotificationSupport, handleGetNotificationSupport(context));
   register(desktopBridgeChannels.showNotification, handleShowNotification(context));
   register(desktopBridgeChannels.testNotification, handleTestNotification(context));

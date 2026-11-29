@@ -1,7 +1,12 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopBridgeContext } from "../context.js";
-import { handleOpenExternalUrl, handleOpenInChrome, handlePickFolder } from "./window.js";
+import {
+  handleListInstalledBrowsers,
+  handleOpenExternalUrl,
+  handleOpenInChrome,
+  handlePickFolder,
+} from "./window.js";
 
 describe("openExternalUrl", () => {
   it("keeps the general external-link route to HTTPS", async () => {
@@ -43,6 +48,43 @@ describe("openExternalUrl", () => {
       await expect(open(url)).rejects.toThrow();
     }
     expect(openExternal).toHaveBeenCalledTimes(3);
+  });
+
+  it("forwards only allowlisted browser targets and lists installed browsers", async () => {
+    const openExternal = vi.fn(async () => undefined);
+    const context = {
+      ...bridgeContext(openExternal),
+      options: {
+        bridgeToken: "b".repeat(43),
+        portal: {
+          listInstalledBrowsers: () => [{ id: "helium" as const, name: "Helium" }],
+          openExternal,
+          pickFolder: async () => null,
+        },
+      },
+    } as unknown as DesktopBridgeContext;
+
+    await expect(
+      handleOpenExternalUrl(context)(event(), {
+        bridgeToken: "b".repeat(43),
+        input: { browser: "helium", url: "http://127.0.0.1:4000/connect/chrome#osc1.abc" },
+      }),
+    ).resolves.toEqual({ opened: true });
+    expect(openExternal).toHaveBeenCalledWith(
+      "http://127.0.0.1:4000/connect/chrome#osc1.abc",
+      "helium",
+    );
+
+    await expect(
+      handleOpenExternalUrl(context)(event(), {
+        bridgeToken: "b".repeat(43),
+        input: { browser: "/bin/sh", url: "http://127.0.0.1:4000/connect/chrome#osc1.abc" },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      handleListInstalledBrowsers(context)(event(), { bridgeToken: "b".repeat(43) }),
+    ).resolves.toEqual({ browsers: [{ id: "helium", name: "Helium" }] });
   });
 });
 
