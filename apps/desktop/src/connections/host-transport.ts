@@ -599,6 +599,7 @@ export class DesktopHostTransport extends HostTransport {
     ownerId: number,
     input: unknown,
     onEvent: (event: DesktopHostWebSocketEvent) => void,
+    options?: { readonly allowBackground?: boolean },
   ): Promise<{ readonly connectionId: string }> {
     const parsed = DesktopOpenHostWebSocketInputSchema.parse(input);
     if (!Number.isSafeInteger(ownerId) || ownerId < 0) throw new Error("Invalid socket owner.");
@@ -607,7 +608,10 @@ export class DesktopHostTransport extends HostTransport {
     // independent id which cannot be used to send or close a socket.
     const socketId = `host_socket_${globalThis.crypto.randomUUID()}`;
     const ownerGeneration = this.#ownerGenerations.get(ownerId) ?? 0;
-    const transport = await this.#transport(parsed.expectedDeploymentId);
+    const transport = await this.#transport(
+      parsed.expectedDeploymentId,
+      options?.allowBackground === true,
+    );
     const selected = await transport.current();
     if (
       parsed.expectedDeploymentId !== undefined &&

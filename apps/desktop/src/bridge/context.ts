@@ -193,6 +193,12 @@ export interface DesktopBridgeOptions {
     /** The window's live Needs you count for the Home it shows, as it badges the app. */
     /** The Home the count came from, when the window says. */
     readonly badgeCount?: (count: number, deploymentId?: string) => void;
+    /** Shared process-wide notification presenter for dedupe and thread replacement. */
+    readonly presenter?: import("../app/desktop-notifications.js").DesktopNotificationPresenter;
+    /** Opens/recreates the window and delivers a clicked notification target. */
+    readonly activate?: (
+      target: import("@opensteer/protocol/desktop").DesktopNotificationTarget,
+    ) => void | Promise<void>;
   };
   readonly tailscale: {
     readonly share: () => Promise<DesktopTailscaleShareResult>;

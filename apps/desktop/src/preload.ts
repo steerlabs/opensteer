@@ -200,6 +200,23 @@ if (!bridgeToken || bridgeToken.length < 32 || bridgeToken.length > 255) {
   throw new Error("Opensteer desktop bridge capability is missing.");
 }
 
+// Buffer an activation target that arrives while a freshly recreated window is
+// still booting React so clicking an OS notification never races mount.
+const notificationActivationListeners = new Set<(target: DesktopNotificationTarget) => void>();
+let pendingNotificationActivation: DesktopNotificationTarget | null = null;
+ipcRenderer.on(
+  desktopBridgeChannels.notificationActivated,
+  (_event: Electron.IpcRendererEvent, value: unknown) => {
+    const parsed = DesktopNotificationTargetSchema.safeParse(value);
+    if (!parsed.success) return;
+    if (notificationActivationListeners.size === 0) {
+      pendingNotificationActivation = parsed.data;
+      return;
+    }
+    for (const listener of notificationActivationListeners) listener(parsed.data);
+  },
+);
+
 async function invoke<T>(channel: string, input?: unknown): Promise<T> {
   return ipcRenderer.invoke(channel, {
     bridgeToken,
@@ -868,11 +885,17 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ipcRenderer.removeListener(desktopBridgeChannels.localExecutionStatusChanged, receive);
   },
   onNotificationActivated: (listener: (target: DesktopNotificationTarget) => void) => {
-    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
-      listener(DesktopNotificationTargetSchema.parse(value));
+    notificationActivationListeners.add(listener);
+    if (pendingNotificationActivation) {
+      const pending = pendingNotificationActivation;
+      pendingNotificationActivation = null;
+      queueMicrotask(() => {
+        if (notificationActivationListeners.has(listener)) listener(pending);
+      });
+    }
+    return () => {
+      notificationActivationListeners.delete(listener);
     };
-    ipcRenderer.on(desktopBridgeChannels.notificationActivated, receive);
-    return () => ipcRenderer.removeListener(desktopBridgeChannels.notificationActivated, receive);
   },
   getNotificationSupport: async () =>
     DesktopNotificationSupportSchema.parse(

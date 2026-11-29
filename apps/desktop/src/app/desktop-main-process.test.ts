@@ -6,7 +6,7 @@ import {
 } from "./desktop-main-process.js";
 
 describe("DesktopMainProcess", () => {
-  it("shows and focuses the startup window during loading with concurrent activations", async () => {
+  it("shows and focuses the window during loading with concurrent activations", async () => {
     const calls: string[] = [];
     const window = new TestWindow(calls);
     let finishLoading!: () => void;
@@ -20,17 +20,20 @@ describe("DesktopMainProcess", () => {
     });
 
     const starting = main.start({ openWindow: false });
+    await starting;
+    expect(windows.create).not.toHaveBeenCalled();
+
     const activations = [main.activate(), main.activate()];
     try {
       expect(windows.create).toHaveBeenCalledOnce();
-      expect(windows.create).toHaveBeenCalledWith(expect.any(Function), { show: false });
+      expect(windows.create).toHaveBeenCalledWith(expect.any(Function), { show: true });
       expect(calls).toEqual(["window.show", "window.focus", "window.show", "window.focus"]);
       calls.length = 0;
       main.focus();
       expect(calls).toEqual(["window.show", "window.focus"]);
     } finally {
       finishLoading();
-      await Promise.all([starting, ...activations]);
+      await Promise.all(activations);
       await main.stop();
     }
     expect(calls).toContain("window.show");
@@ -125,7 +128,7 @@ describe("DesktopMainProcess", () => {
     expect(attempts).toBe(2);
   });
 
-  it("starts hidden with its window ready for notifications and shows it when activated", async () => {
+  it("skips creating a hidden window when launched in the background and creates one on activate", async () => {
     const calls: string[] = [];
     const window = new TestWindow(calls);
     const windows = { create: vi.fn(() => ({ window, loaded: Promise.resolve() })) };
@@ -138,10 +141,10 @@ describe("DesktopMainProcess", () => {
     await main.start({ openWindow: false });
 
     expect(services.start).toHaveBeenCalledOnce();
-    expect(windows.create).toHaveBeenCalledOnce();
-    expect(windows.create).toHaveBeenCalledWith(expect.any(Function), { show: false });
+    expect(windows.create).not.toHaveBeenCalled();
     await main.activate();
     expect(windows.create).toHaveBeenCalledOnce();
+    expect(windows.create).toHaveBeenCalledWith(expect.any(Function), { show: true });
     expect(calls).toEqual(["window.show", "window.focus"]);
     await main.stop();
   });

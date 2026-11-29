@@ -1,4 +1,5 @@
 import { desktopWindowForContents } from "../../app/electron-window.js";
+import { DesktopNotificationPresenter } from "../../app/desktop-notifications.js";
 import { app, Notification } from "electron";
 import {
   DesktopBadgeCountInputSchema,
@@ -16,22 +17,13 @@ import {
 } from "../context.js";
 
 /**
- * Notifications already shown, by Deployment and notification id. The Host
- * sends each one over the personal stream to every window the person has open,
- * and only the first copy is shown. Ids are never reused, so only the
- * most recent need remembering.
+ * Fallback process-wide presenter used when no explicit presenter is wired
+ * (e.g. isolated bridge unit tests). Production main injects one shared with
+ * `DesktopNotificationService` so IPC and background streams share dedupe.
  */
-const shownNotifications = new Set<string>();
-const maxShownNotifications = 512;
-
-/**
- * The notification still on screen for each conversation, by Deployment and
- * Thread. A newer one replaces it, so a conversation is one alert, not a
- * stack. Holding it also keeps Electron from collecting it before its click
- * arrives.
- */
-const openNotifications = new Map<string, Notification>();
-const maxOpenNotifications = 64;
+const fallbackPresenter = new DesktopNotificationPresenter({
+  onActivate: () => undefined,
+});
 
 export const handleGetNotificationSupport =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
@@ -46,55 +38,28 @@ export const handleShowNotification =
   (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     const target = DesktopNotificationTargetSchema.parse(envelope.input);
-    if (!Notification.isSupported()) {
-      return DesktopNotificationResultSchema.parse({ status: "unsupported" });
-    }
-    const shownKey = `${target.deploymentId}:${target.notificationId}`;
-    if (shownNotifications.has(shownKey)) {
-      return DesktopNotificationResultSchema.parse({ status: "shown" });
-    }
-    shownNotifications.add(shownKey);
-    if (shownNotifications.size > maxShownNotifications) {
-      const oldest = shownNotifications.values().next().value;
-      if (oldest !== undefined) shownNotifications.delete(oldest);
-    }
-    const threadKey = `${target.deploymentId}:${target.threadId}`;
+    const presenter = context.options.notifications.presenter ?? fallbackPresenter;
     const sender = event.sender;
-    const notification = new Notification({ body: target.body, title: target.title });
-    // A replaced notification closes too; it must not take its successor's place with it.
-    const release = () => {
-      if (openNotifications.get(threadKey) === notification) openNotifications.delete(threadKey);
-    };
-    notification.once("close", release);
-    notification.once("click", () => {
-      release();
-      if (sender.isDestroyed()) return;
-      const window = desktopWindowForContents(sender);
-      if (window && !window.isDestroyed()) {
-        if (window.isMinimized()) window.restore();
-        window.show();
-        window.focus();
-      }
-      sender.send(desktopBridgeChannels.notificationActivated, target);
+    const status = presenter.show(target, {
+      onClick: () => {
+        if (!sender.isDestroyed()) {
+          const window = desktopWindowForContents(sender);
+          if (window && !window.isDestroyed()) {
+            if (window.isMinimized()) window.restore();
+            window.show();
+            window.focus();
+          }
+          sender.send(desktopBridgeChannels.notificationActivated, target);
+          return;
+        }
+        // The window was closed and destroyed after the alert was shown:
+        // recreate it through main's activation path.
+        void Promise.resolve(context.options.notifications.activate?.(target)).catch(
+          () => undefined,
+        );
+      },
     });
-    try {
-      notification.show();
-    } catch (error) {
-      shownNotifications.delete(shownKey);
-      throw error;
-    }
-    const previous = openNotifications.get(threadKey);
-    openNotifications.delete(threadKey);
-    openNotifications.set(threadKey, notification);
-    previous?.close();
-    if (openNotifications.size > maxOpenNotifications) {
-      const oldest = openNotifications.entries().next().value;
-      if (oldest) {
-        openNotifications.delete(oldest[0]);
-        oldest[1].close();
-      }
-    }
-    return DesktopNotificationResultSchema.parse({ status: "shown" });
+    return DesktopNotificationResultSchema.parse({ status });
   };
 
 /** Test notifications not yet settled, held so Electron cannot collect one before it answers. */

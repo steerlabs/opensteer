@@ -204,6 +204,10 @@ import { AgentBrowserGate } from "./browser/agent-browser-gate.js";
 import { DesktopLocalStop, localStopFileStore } from "./app/local-stop.js";
 import { parentedQuitQuestion, quitQuestionParentOptions } from "./app/quit-question.js";
 import { activityIdle, DesktopActivity } from "./app/desktop-activity.js";
+import {
+  DesktopNotificationPresenter,
+  DesktopNotificationService,
+} from "./app/desktop-notifications.js";
 import { DesktopQuitRouting } from "./app/quit-routing.js";
 import { appRoutes, appRouteScript, taskPath } from "./app/app-route.js";
 import {
@@ -1367,6 +1371,28 @@ async function runDesktop(
   const loginSession = new DesktopLoginSession(powerMonitor, process.platform);
   const detachLoginSession = integrationAuthorizations.useLoginSession(loginSession);
   let workspaceContents: Electron.WebContents | null = null;
+  let activateNotificationTarget: (
+    target: import("@opensteer/protocol/desktop").DesktopNotificationTarget,
+  ) => Promise<void> = async () => undefined;
+  const notificationPresenter = new DesktopNotificationPresenter({
+    onActivate: (target) => activateNotificationTarget(target),
+  });
+  const desktopNotifications = new DesktopNotificationService({
+    deployments: () =>
+      access
+        .snapshot()
+        .deployments.map((deployment) => ({
+          deploymentId: DeploymentIdSchema.parse(deployment.id),
+          signedOut: deployment.statusInfo.status !== "ready",
+        })),
+    selectedDeploymentId: () => {
+      const selected = access.snapshot().selectedDeploymentId;
+      return selected ? DeploymentIdSchema.parse(selected) : null;
+    },
+    presenter: notificationPresenter,
+    transport: hostTransport,
+    log: reportEvent,
+  });
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   const unregisterBridge = registerDesktopBridge({
     updates: {
@@ -1479,6 +1505,8 @@ async function runDesktop(
         );
       },
       badgeCount: (count, deploymentId) => noteBadgeCount(count, deploymentId),
+      presenter: notificationPresenter,
+      activate: (target) => activateNotificationTarget(target),
     },
     tailscale: {
       share: () => personalRemote.shareOverTailscale(),
@@ -1507,11 +1535,21 @@ async function runDesktop(
     onCreated: (window) => {
       workspaceContents = window.webContents;
       appWindow = window;
+      desktopNotifications.setWindowOpen(true);
       for (const event of ["show", "hide", "minimize", "restore"] as const)
         window.on(event as "show", () => {
           background?.windowVisibility(windowVisible());
           if (!windowVisible()) backgroundUpdate?.evaluate();
         });
+      window.once("closed", () => {
+        if (appWindow === window) {
+          appWindow = null;
+          workspaceContents = null;
+        }
+        background?.windowVisibility(false);
+        backgroundUpdate?.evaluate();
+        desktopNotifications.setWindowOpen(false);
+      });
       let detachMcpAuthorization = () => {};
       window.webContents.on("did-finish-load", () => {
         detachMcpAuthorization();
@@ -1696,7 +1734,11 @@ async function runDesktop(
   const dock = process.platform === "darwin" ? app.dock : undefined;
   background = new DesktopBackgroundMode({
     shutdown,
-    window: { hide: () => appWindow?.hide() },
+    window: {
+      hide: () => {
+        if (appWindow && !appWindow.isDestroyed()) appWindow.close();
+      },
+    },
     ...(dock
       ? {
           dock: {
@@ -1778,6 +1820,21 @@ async function runDesktop(
     if (access.snapshot().selectedDeploymentId !== deploymentId) await access.select(deploymentId);
     await mainProcess.activate();
   };
+  activateNotificationTarget = async (target) => {
+    if (shutdown.requested) return;
+    if (access.snapshot().selectedDeploymentId !== target.deploymentId) {
+      await access.select(target.deploymentId).catch(() => undefined);
+    }
+    app.focus({ steal: true });
+    await mainProcess.activate();
+    const contents = workspaceContents;
+    if (contents && !contents.isDestroyed()) {
+      contents.send(desktopBridgeChannels.notificationActivated, target);
+    }
+  };
+  const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
+  const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
+  desktopNotifications.sync();
 
   updater.subscribe((state) => {
     showDesktopUpdateMenuItem(Menu.getApplicationMenu(), state);
@@ -1963,6 +2020,10 @@ async function runDesktop(
       detachPhoneAdb();
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
+      detachNotificationAccess();
+      detachNotificationPersonal();
+      desktopNotifications.dispose();
+      notificationPresenter.closeAll();
       for (const detach of detachMenuBarSources) detach();
       detachOpenAtLoginHome();
       menuBar.dispose();
@@ -1988,7 +2049,7 @@ async function runDesktop(
   // Opened at login or back from a background update: straight to the menu bar.
   if (!openWindow) background.windowVisibility(false);
   const starting = mainProcess.start({ openWindow });
-  if (webLinks.pending || mcpAuthorizationLinks.pending) mainProcess.focus();
+  if (webLinks.pending || mcpAuthorizationLinks.pending) void mainProcess.activate();
   await starting;
 
   function handleAsyncFatal(error: unknown): void {

@@ -266,12 +266,9 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       window.webContents.off("dom-ready", domReady);
       reportLoad(phase);
     };
-    // Closing hides: the page keeps receiving the person's notifications.
-    // Quitting destroys the window, which emits no `close`.
-    window.on("close", (event) => {
-      event.preventDefault();
-      window.hide();
-    });
+    // Closing destroys the renderer window so its Chromium process and GPU
+    // surfaces are reclaimed when backgrounded. Main-process notification
+    // streams keep alerts arriving until the person reopens the window.
     window.once("closed", onClosed);
     if (options.show) window.show();
     const loaded = window.webContents.loadURL(desktopAppEntryUrl).then(
