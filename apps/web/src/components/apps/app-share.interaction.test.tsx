@@ -139,7 +139,7 @@ const standing = (app: App, count = 1): App => ({
 
 it("says who turned a link on and when it was last opened, and how many other links exist", async () => {
   const { dialog } = await shown("Reading list", (app) => standing(app, 3));
-  expect(dialog.textContent).toMatch(/Turned on .+ by your own agent\. Last opened .+\./u);
+  expect(dialog.textContent).toMatch(/Turned on .+ by an agent\. Last opened .+\./u);
   expect(dialog.textContent).toContain("2 other links also open this app.");
   expect(dialog.querySelectorAll("code")).toHaveLength(1);
 });

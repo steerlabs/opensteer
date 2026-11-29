@@ -39,7 +39,7 @@ const copy: Readonly<
   },
 };
 
-export const homeFixed = "Always on. Your own agents run here.";
+export const homeFixed = "Always on. Tasks run here.";
 
 export function deviceSwitches(
   machine: MachineSummary,
@@ -75,7 +75,7 @@ export function deviceSwitches(
     : !machine.access?.policy
       ? machine.status === "pending"
         ? "These switches appear once this device has connected."
-        : "Update Opensteer on your Mac to change what your own agents can use here."
+        : "Update Opensteer on your Mac to change what agents can use here."
       : !options.devicesAvailable && rows.some(({ key }) => key !== "files")
         ? "Update Opensteer on your Mac to change Browser and Apps."
         : null;
@@ -120,13 +120,13 @@ export function deviceRemoval(
     return {
       label: `Sign out and remove this ${options.noun}`,
       title: `Sign out and remove this ${options.noun}?`,
-      message: `Your own agents can no longer use this ${options.noun}. Browser profiles kept here are deleted.`,
+      message: `Agents can no longer use this ${options.noun}. Browser profiles kept here are deleted.`,
     };
   return {
     label: "Remove",
     title: `Remove ${machine.name}?`,
     message: [
-      "It is signed out and your own agents can't use it.",
+      "It is signed out and agents can't use it.",
       machine.status === "online" ? null : "It finishes the next time it connects.",
       deviceRemovalProfiles(machine, options.profiles) ??
         "Browser profiles kept on it are deleted.",

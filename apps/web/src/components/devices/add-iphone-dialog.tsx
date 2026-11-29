@@ -350,7 +350,7 @@ export function AddIphoneDialog({
                 </p>
               </div>
             ) : null,
-          detail: again ? `${reach} Your own agents can use it as you allowed before.` : reach,
+          detail: again ? `${reach} Agents can use it as you allowed before.` : reach,
           title: again ? `${shown} is set up again` : `${shown} is added`,
           tone: "done",
         };
@@ -701,17 +701,17 @@ const accessChoices: readonly {
   {
     value: "read-write",
     title: "View and control",
-    detail: "Your own agents can see the screen, tap, swipe, press buttons and open apps.",
+    detail: "Agents can see the screen, tap, swipe, press buttons and open apps.",
   },
   {
     value: "read",
     title: "View only",
-    detail: "Your own agents can see the screen but can’t touch it.",
+    detail: "Agents can see the screen but can’t touch it.",
   },
   {
     value: "none",
     title: "Not yet",
-    detail: "Your own agents can’t use it. You can allow it on its page any time.",
+    detail: "Agents can’t use it. You can allow it on its page any time.",
   },
 ];
 
@@ -751,7 +751,7 @@ function AgentAccessChoice({
 
   return (
     <fieldset className="iphone-setup__access" disabled={!view}>
-      <legend>What can your own agents do with it?</legend>
+      <legend>What can agents do with it?</legend>
       {accessChoices.map((choice) => (
         <OptionRow
           as="radio"

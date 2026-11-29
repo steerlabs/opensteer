@@ -3,7 +3,7 @@ import type { ChannelProviderManifest } from "./models.js";
 const slackAppManifest = JSON.stringify(
   {
     display_information: {
-      description: "Message your own agents from Slack.",
+      description: "Message Opensteer from Slack.",
       name: "Opensteer",
     },
     features: {
@@ -64,7 +64,7 @@ export const slackChannelProviderManifest = {
     },
   ],
   defaultTransportKind: "socket",
-  description: "Message your own agents from Slack channels and direct messages.",
+  description: "Message Opensteer from Slack channels and direct messages.",
   label: "Slack",
   maxMessageChars: 3_800,
   // Socket Mode holds nothing for a closed connection, and nothing reads history on reconnect.
@@ -98,7 +98,7 @@ export const imessageChannelProviderManifest = {
   credentialFields: [],
   defaultTransportKind: "computer",
   description:
-    "Text your own agents from your phone, through a Mac signed into an Apple account for the bot.",
+    "Text Opensteer from your phone, through a Mac signed into an Apple account for the bot.",
   label: "iMessage",
   // What the helper sends in one message.
   maxMessageChars: 4_000,

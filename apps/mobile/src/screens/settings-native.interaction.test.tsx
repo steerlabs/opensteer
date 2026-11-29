@@ -498,9 +498,7 @@ it.each(["ios", "android"])("says there is no messaging account yet, on %s", asy
   });
   await vi.waitFor(() =>
     expect(
-      rows().some(
-        (r) => r.label === "No messaging account yet. Add one to message your own agents.",
-      ),
+      rows().some((r) => r.label === "No messaging account yet. Add one to message Opensteer."),
     ).toBe(true),
   );
 });

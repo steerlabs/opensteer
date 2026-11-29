@@ -246,11 +246,11 @@ describe("agent consent with grants", () => {
     );
     expect(container.textContent).not.toContain("Opensteer checks each action");
     expect(detail(container, "Tasks")).toBe(
-      "Lets it ask your own agents to work on Cloud Computer: read and change files and run commands there. The tasks it starts work in your Agent home. From Auto-accept edits up, they can change files there without asking you, your own agents’ instructions and skills among them.",
+      "Lets it run tasks on Cloud Computer: read and change files and run commands there. The tasks it starts work in your Agent home. From Auto-accept edits up, they can change files there without asking you, including your agent instructions and skills.",
     );
     await act(async () => tasks.click());
     expect(container.textContent).toContain(
-      "This is the most powerful choice. Work it starts can change anything on Cloud Computer that your own agents can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
+      "This is the most powerful choice. Work it starts can change anything on Cloud Computer that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
     );
   });
 

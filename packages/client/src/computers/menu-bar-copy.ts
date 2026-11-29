@@ -42,7 +42,7 @@ export const menuBarCopy = {
   "devices.switch.appsDetail": "See and control apps",
   "devices.switch.filesDetail": "Read files and run commands",
   "menubar.switch.on": "On",
-  "menubar.switch.fixedHome": "Always on. Your own agents run here.",
+  "menubar.switch.fixedHome": "Always on. Tasks run here.",
   "menubar.switch.fixed": "Always on",
   "menubar.switch.needsMacos": "On · needs macOS permission",
   "menubar.switch.unavailable": "That switch can’t be changed from here right now.",

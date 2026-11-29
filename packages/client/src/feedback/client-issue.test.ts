@@ -103,10 +103,7 @@ describe("safe client issues", () => {
       "bridge-anyone-grant",
       "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",
     ],
-    [
-      "bridge-needs-tasks",
-      "A chat can only ask your own agents to work, so it always needs tasks.",
-    ],
+    ["bridge-needs-tasks", "A chat can only start tasks, so it always needs tasks."],
   ])("says a chat's grant refusal in the Home's words (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
       code: "bad_request",

@@ -461,8 +461,8 @@ describe("This Mac and Stop everything", () => {
     });
     const fixed = status.thisMac?.switches.filter((item) => item.fixed);
     expect(fixed?.map((item) => [item.capability, item.detail])).toEqual([
-      ["browser", "Always on. Your own agents run here."],
-      ["files", "Always on. Your own agents run here."],
+      ["browser", "Always on. Tasks run here."],
+      ["files", "Always on. Tasks run here."],
     ]);
   });
 

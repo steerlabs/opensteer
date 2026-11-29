@@ -633,7 +633,7 @@ describe("one connected agent on the phone", () => {
       }),
     );
     expect(section("legacy")?.footer?.text).toBe(
-      "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything your own agents can.",
+      "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything Opensteer can.",
     );
     expect(section("scope")).toBeUndefined();
     expect(readAsDrawn(row("end", "disconnect").label)).toBe("Disconnect “Grok”");

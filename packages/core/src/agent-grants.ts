@@ -312,7 +312,7 @@ export function chatGrantRefusal(
   if (grant.scope === "selected" && !grant.tasks)
     return {
       reason: "bridge-needs-tasks",
-      message: "A chat can only ask your own agents to work, so it always needs tasks.",
+      message: "A chat can only start tasks, so it always needs tasks.",
     };
   if (
     (grant.scope === "everything" && !shape.everything) ||

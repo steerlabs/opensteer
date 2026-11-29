@@ -268,7 +268,7 @@ function BrowserProfilesSettings({
             <ActionLine line={creation.line} onDismiss={creation.dismiss} />
           )}
           <AppText role="caption" tone="muted">
-            Your own agents can use every profile.
+            Opensteer can use every profile.
           </AppText>
         </ScrollView>
       </KeyboardAvoidingView>

@@ -5946,12 +5946,12 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
       />,
     ),
   );
-  expect(text(container)).toContain("What should your agent do?");
+  expect(text(container)).toContain("What do you want to get done?");
 
   await press(container, "Send message");
   expect(createThread).toHaveBeenCalledOnce();
   expect(onStarted).not.toHaveBeenCalled();
-  expect(text(container)).not.toContain("What should your agent do?");
+  expect(text(container)).not.toContain("What do you want to get done?");
   expect(occurrences(container, "Compare quotes")).toBe(1);
 
   await act(async () => made());
@@ -5959,12 +5959,12 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
   // Under the task fading in, this screen still shows what was sent.
   expect(occurrences(container, "Compare quotes")).toBe(1);
-  expect(text(container)).not.toContain("What should your agent do?");
+  expect(text(container)).not.toContain("What do you want to get done?");
   // Covered by the task, it is Home again for the next one.
   await act(async () => {
     for (const listener of harness.navigationListeners.get("transitionEnd") ?? []) listener();
   });
-  expect(text(container)).toContain("What should your agent do?");
+  expect(text(container)).toContain("What do you want to get done?");
   expect(occurrences(container, "Compare quotes")).toBe(0);
 });
 
@@ -6341,7 +6341,7 @@ describe("a new task Ask started", () => {
       page,
     );
     const { container } = await open(files);
-    expect(text(container)).toContain("What should your agent do?");
+    expect(text(container)).toContain("What do you want to get done?");
     expect(text(container)).not.toContain("Research page");
   });
 });

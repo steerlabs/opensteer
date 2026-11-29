@@ -196,7 +196,7 @@ describe("the Tasks screen's heading and its composer", () => {
           textFaults(frames, { column: readingColumn(phone) }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
-        const heading = textElement(container, "What should your agent do?");
+        const heading = textElement(container, "What do you want to get done?");
         const dock = container.querySelector('[data-testid="composer-dock-stack"]');
         if (!dock) throw new Error("No composer");
         expect(frames.cut(heading), "the heading is cut").toBe(false);

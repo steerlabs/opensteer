@@ -344,7 +344,7 @@ function DevicePage(props: {
   const status =
     deviceStoppedLabel(machine) ??
     (isHome(machine)
-      ? "Home · your own agents run here"
+      ? "Home · tasks run here"
       : [kind, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
           .filter(Boolean)
           .join(" · "));
@@ -685,7 +685,7 @@ function DevicePage(props: {
       : ([
           {
             key: "agent",
-            title: "Your own agents can use",
+            title: "Agents can use",
             ...(footer
               ? { footer }
               : deviceSwitchesFooter(switches) !== null

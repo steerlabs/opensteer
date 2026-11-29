@@ -159,7 +159,7 @@ export function HomeSetupStep({
         </label>
       ) : null}
       {switchable ? (
-        <SetupGroup title="Your own agents can use">
+        <SetupGroup title="Agents can use">
           <SwitchRow
             checked={apps}
             detail={capabilityDetailHere.apps}

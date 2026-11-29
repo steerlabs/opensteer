@@ -1196,11 +1196,11 @@ function heading(view: View, providerLabel = "provider"): string {
 }
 
 function subheading(view: View): string {
-  if (view === "providers") return "Choose where you want to message your own agents from.";
+  if (view === "providers") return "Choose where you want to message Opensteer from.";
   if (view === "success") return "Link your own account, then add a chat.";
   if (view === "repair")
     return "Finish any provider-side changes, check again, or replace the saved credentials.";
-  if (view === "computer-setup") return "Your own agents answer from one of your Macs.";
+  if (view === "computer-setup") return "Opensteer answers from one of your Macs.";
   return "Bring a provider app you control. Its tokens are checked before anything is saved.";
 }
 

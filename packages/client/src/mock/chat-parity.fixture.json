@@ -131,7 +131,7 @@
           "connectionMethods": ["computer"],
           "credentialFields": [],
           "defaultTransportKind": "computer",
-          "description": "Text your own agents from your phone, through a Mac signed into an Apple account for the bot.",
+          "description": "Text Opensteer from your phone, through a Mac signed into an Apple account for the bot.",
           "label": "iMessage",
           "maxMessageChars": 4000,
           "pausedMessages": "kept",
@@ -164,7 +164,7 @@
             }
           ],
           "defaultTransportKind": "socket",
-          "description": "Message your own agents from Slack channels and direct messages.",
+          "description": "Message Opensteer from Slack channels and direct messages.",
           "label": "Slack",
           "maxMessageChars": 3800,
           "pausedMessages": "lost",
@@ -172,7 +172,7 @@
           "provider": "slack",
           "setupUrl": "https://api.slack.com/apps",
           "setupArtifact": {
-            "content": "{\n  \"display_information\": {\n    \"description\": \"Message your own agents from Slack.\",\n    \"name\": \"Opensteer\"\n  },\n  \"features\": {\n    \"app_home\": {\n      \"home_tab_enabled\": false,\n      \"messages_tab_enabled\": true,\n      \"messages_tab_read_only_enabled\": false\n    },\n    \"bot_user\": {\n      \"always_online\": true,\n      \"display_name\": \"Opensteer\"\n    }\n  },\n  \"oauth_config\": {\n    \"scopes\": {\n      \"bot\": [\n        \"channels:history\",\n        \"chat:write\",\n        \"groups:history\",\n        \"im:history\",\n        \"mpim:history\",\n        \"users:read\"\n      ]\n    }\n  },\n  \"settings\": {\n    \"event_subscriptions\": {\n      \"bot_events\": [\n        \"message.channels\",\n        \"message.groups\",\n        \"message.im\",\n        \"message.mpim\"\n      ]\n    },\n    \"org_deploy_enabled\": false,\n    \"socket_mode_enabled\": true,\n    \"token_rotation_enabled\": false\n  }\n}",
+            "content": "{\n  \"display_information\": {\n    \"description\": \"Message Opensteer from Slack.\",\n    \"name\": \"Opensteer\"\n  },\n  \"features\": {\n    \"app_home\": {\n      \"home_tab_enabled\": false,\n      \"messages_tab_enabled\": true,\n      \"messages_tab_read_only_enabled\": false\n    },\n    \"bot_user\": {\n      \"always_online\": true,\n      \"display_name\": \"Opensteer\"\n    }\n  },\n  \"oauth_config\": {\n    \"scopes\": {\n      \"bot\": [\n        \"channels:history\",\n        \"chat:write\",\n        \"groups:history\",\n        \"im:history\",\n        \"mpim:history\",\n        \"users:read\"\n      ]\n    }\n  },\n  \"settings\": {\n    \"event_subscriptions\": {\n      \"bot_events\": [\n        \"message.channels\",\n        \"message.groups\",\n        \"message.im\",\n        \"message.mpim\"\n      ]\n    },\n    \"org_deploy_enabled\": false,\n    \"socket_mode_enabled\": true,\n    \"token_rotation_enabled\": false\n  }\n}",
             "filename": "opensteer-slack-app-manifest.json",
             "mediaType": "application/json"
           },
@@ -835,7 +835,7 @@
         "ok": false,
         "code": "bad_request",
         "reason": "bridge-needs-tasks",
-        "message": "A chat can only ask your own agents to work, so it always needs tasks."
+        "message": "A chat can only start tasks, so it always needs tasks."
       },
       "views": {
         "accounts": [

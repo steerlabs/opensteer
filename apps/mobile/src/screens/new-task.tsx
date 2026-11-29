@@ -581,7 +581,7 @@ function NewTask(props: {
       onRemoveQuote={noop}
       onSend={(selection) => void send(null, selection)}
       page={includedPage === null ? null : { onRemove: () => changePage(null), part: includedPage }}
-      placeholder="Ask your agent to…"
+      placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
       quote={null}
       savedAttachmentKeys={draft?.attachments?.map(attachmentKey) ?? []}
@@ -628,7 +628,7 @@ function NewTask(props: {
                 ? "Your agent works on this computer."
                 : `Your agent works on this computer, in ${agentHome}.`
             }
-            title="What should your agent do?"
+            title="What do you want to get done?"
           />
           {empty ? (
             <FirstMessageExamples
@@ -696,7 +696,7 @@ export function HeldNewTaskPane(props: {
       onRemoveQuote={noop}
       onSend={send}
       onVoiceLine={setLine}
-      placeholder="Ask your agent to…"
+      placeholder="Ask Opensteer to…"
       quote={null}
       savedAttachmentKeys={[]}
       selectionLabel="Choose AI"
@@ -710,7 +710,7 @@ export function HeldNewTaskPane(props: {
       <View style={styles.invitation}>
         <FirstMessageInvitation
           detail="Your agent works on this computer."
-          title="What should your agent do?"
+          title="What do you want to get done?"
         />
         {text.trim() === "" ? (
           <FirstMessageExamples

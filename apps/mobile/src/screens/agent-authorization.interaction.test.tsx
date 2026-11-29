@@ -397,7 +397,7 @@ describe("agent consent on the phone", () => {
     if (tasks.kind !== "toggle") throw new Error("Tasks is a switch");
     await act(async () => tasks.onChange(true));
     expect(section("tasks").footer).toEqual({
-      text: "This is the most powerful choice. Work it starts can change anything on Cloud Computer that your own agents can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
+      text: "This is the most powerful choice. Work it starts can change anything on Cloud Computer that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
       tone: "danger",
     });
   });

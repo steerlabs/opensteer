@@ -53,7 +53,8 @@ Stop or Disconnect.
    additive and optional and migrations are expand-only.
 7. **Your own agents' hot paths stay as cheap as before**
    (`apps/host/src/runtime/personal-hot-paths.integration.test.ts`).
-8. **Words.** "connected agent", "your own agents", "Opensteer account", "device" in sentences.
+8. **Words.** "connected agent", "Opensteer", "Opensteer account", "device" in sentences (avoid
+   "your own agents" in user-facing UI — say "Opensteer", "tasks", or "agents" instead).
    Never write that an agent cannot see a password or card: Opensteer fills it into the page and
    does not return it; an agent working in that page can read it.
 

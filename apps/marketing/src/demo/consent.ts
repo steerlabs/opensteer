@@ -42,7 +42,7 @@ const FORM = `<form class="consent" aria-label="Example: what you see when an ag
     <p class="cs-label">What it can use</p>
     <div class="cs-group">
       ${choice("scope", "selected", "Choose what it can use", "Only what you pick below.", true)}
-      ${choice("scope", "everything", "Everything my own agents can do", "Every browser profile, app, plugin and device, and Tasks. For an agent you trust as much as yourself.")}
+      ${choice("scope", "everything", "Everything Opensteer can do", "Every browser profile, app, plugin and device, and Tasks. For an agent you trust as much as yourself.")}
     </div>
     <p class="cs-foot" data-part="settingsNote" hidden>Changing your settings also needs Full access.</p>
     <div data-part="resources">
@@ -50,9 +50,9 @@ const FORM = `<form class="consent" aria-label="Example: what you see when an ag
         ${resource("i-globe", "Browser", `Travel · On ${HOME} · signed in to the sites you use there`)}
         ${resource("i-app", "Apps and phone screens", "None")}
         ${resource("i-puzzle", "Plugins and data", "None")}
-        <div class="cs-row">${icon("i-list")}<span><b>Tasks</b><small>Lets ${AGENT} ask your own agents to work on ${HOME}: read and change files and run commands there.</small></span><button class="cs-switch" type="button" role="switch" aria-checked="false" aria-label="Tasks"></button></div>
+        <div class="cs-row">${icon("i-list")}<span><b>Tasks</b><small>Lets ${AGENT} run tasks on ${HOME}: read and change files and run commands there.</small></span><button class="cs-switch" type="button" role="switch" aria-checked="false" aria-label="Tasks"></button></div>
       </div>
-      <p class="cs-foot cs-foot--warn" data-part="tasksWarning" hidden>This is the most powerful choice. Work it starts can change anything on ${HOME} that your own agents can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.</p>
+      <p class="cs-foot cs-foot--warn" data-part="tasksWarning" hidden>This is the most powerful choice. Work it starts can change anything on ${HOME} that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.</p>
       <p class="cs-foot">${AGENT} can use every site you’re signed in to in Travel, as you. A new profile starts signed out.</p>
     </div>
     <p class="cs-label">Safety mode</p>

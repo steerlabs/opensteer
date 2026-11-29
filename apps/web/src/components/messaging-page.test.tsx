@@ -216,7 +216,7 @@ describe("Messaging", () => {
       );
       expect(dispatch).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain(
-        "Every chat on it ends, and nothing sent there gives your own agents work again.",
+        "Every chat on it ends, and nothing sent there starts tasks again.",
       );
     } finally {
       client.dispose();

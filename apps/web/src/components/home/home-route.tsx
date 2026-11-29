@@ -77,7 +77,7 @@ function placeholderFor(
   if (blocked)
     return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
   if (!hasSelection) return "Choose an available model to start.";
-  return "Ask your agent to…";
+  return "Ask Opensteer to…";
 }
 
 function NewTaskComposer({

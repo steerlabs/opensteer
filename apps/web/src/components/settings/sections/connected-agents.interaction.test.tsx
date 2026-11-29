@@ -989,7 +989,7 @@ describe("a chat, as a connected agent", () => {
       'input[aria-labelledby="agent-grant-tasks"]',
     );
     expect(tasks).toMatchObject({ checked: true, disabled: true });
-    expect(text).toContain("Always on: a chat can only ask your own agents to work.");
+    expect(text).toContain("Always on: a chat can only start tasks.");
   });
 
   it("offers a chat for you alone everything a connected agent may hold, with Tasks still on", async () => {

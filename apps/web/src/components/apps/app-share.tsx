@@ -35,7 +35,7 @@ export function AppSharedMark({ app }: { readonly app: App }) {
 
 const grantorWords: Record<AppAccessGrantor["kind"], string> = {
   person: "you",
-  "your-own-agent": "your own agent",
+  "your-own-agent": "an agent",
   automation: "an automation",
 };
 const when = (iso: string) =>

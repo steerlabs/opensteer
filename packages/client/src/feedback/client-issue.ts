@@ -141,7 +141,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "plugin-webhooks-active": "Remove this plugin's webhook subscriptions first.",
   "plugin-workflows-active": "Stop this plugin's workflow runs first.",
   // A chat's grant, in the Home's words (core's chatGrantRefusal).
-  "bridge-needs-tasks": "A chat can only ask your own agents to work, so it always needs tasks.",
+  "bridge-needs-tasks": "A chat can only start tasks, so it always needs tasks.",
   "bridge-anyone-grant":
     "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",
   "automation-secret-invalid-name":
