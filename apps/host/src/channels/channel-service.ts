@@ -76,6 +76,7 @@ export class ChannelService {
   readonly #store: OpensteerStore;
   readonly #bridgeTools: () => Pick<OpensteerMcpService, "callTool">;
   readonly #onAccountEnded: () => void;
+  readonly #onError: ((error: unknown) => void) | undefined;
   readonly #ensureRuntime: (() => Promise<void>) | undefined;
   #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
@@ -90,6 +91,7 @@ export class ChannelService {
     this.#store = options.store;
     this.#bridgeTools = options.bridgeTools;
     this.#onAccountEnded = options.onAccountEnded ?? (() => {});
+    this.#onError = options.onError;
     this.#ensureRuntime = options.ensureRuntime;
     this.#drains = new DeadlineDrain({
       drain: () => this.#drainIngress(),
@@ -126,7 +128,9 @@ export class ChannelService {
     if (!this.#ensureRuntimeInFlight) {
       this.#ensureRuntimeInFlight = Promise.resolve()
         .then(() => this.#ensureRuntime!())
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          this.#onError?.(error);
+        })
         .finally(() => {
           this.#ensureRuntimeInFlight = null;
         });

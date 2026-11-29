@@ -289,6 +289,8 @@ it("hands each Home service and the plugin engine their old space, and PostgreSQ
     "max_wal_senders=0",
     "-c",
     "max_replication_slots=0",
+    "-c",
+    "max_logical_replication_workers=0",
   ]);
   // A command that creates no container still names every variable Compose requires.
   const unused = execFileSync(

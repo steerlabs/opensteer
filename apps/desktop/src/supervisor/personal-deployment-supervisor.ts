@@ -2367,6 +2367,8 @@ function postgresSpec(
       "max_wal_senders=0",
       "-c",
       "max_replication_slots=0",
+      "-c",
+      "max_logical_replication_workers=0",
     ],
     component: "postgresql",
     cwd: paths.rootDirectory,

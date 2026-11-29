@@ -1,7 +1,6 @@
 import { phoneUpdateRelease, type AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -24,6 +23,7 @@ interface VerifiedStaticAsset {
   readonly contentType: string;
   readonly etag: string;
   readonly immutable: boolean;
+  readonly mtimeMs: number;
   readonly realPath: string;
   readonly size: number;
 }
@@ -165,6 +165,7 @@ export class HostStaticDistribution {
         etag: `"${file.sha256}"`,
         immutable:
           file.path.startsWith("assets/") && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/u.test(file.path),
+        mtimeMs: Math.trunc(metadata.mtimeMs),
         realPath: realCandidate,
         size: bytes.byteLength,
       });
@@ -218,17 +219,36 @@ function matchesIfNoneMatch(header: string | string[] | undefined, etag: string)
     .some((candidate) => candidate === "*" || candidate === etag || candidate === `W/${etag}`);
 }
 
-function sendStaticFile(request: FastifyRequest, reply: FastifyReply, file: VerifiedStaticAsset) {
+async function sendStaticFile(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  file: VerifiedStaticAsset,
+) {
   void reply
     .header("cache-control", file.immutable ? "public, max-age=31536000, immutable" : "no-store")
     .header("etag", file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
     return reply.code(304).send();
   }
-  return reply
-    .header("content-length", String(file.size))
-    .type(file.contentType)
-    .send(createReadStream(file.realPath));
+  const handle = await open(file.realPath, "r");
+  try {
+    const current = await handle.stat();
+    if (
+      !current.isFile() ||
+      current.size !== file.size ||
+      Math.trunc(current.mtimeMs) !== file.mtimeMs
+    ) {
+      await handle.close();
+      return reply.code(500).send();
+    }
+    return reply
+      .header("content-length", String(file.size))
+      .type(file.contentType)
+      .send(handle.createReadStream());
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

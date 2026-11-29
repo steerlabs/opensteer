@@ -35,8 +35,9 @@ services:
     # max_connections: only the Host's personal pool (6, plus a control connection), its plugin
     # engine's (3), their short-lived clients and the Home's own pg_dump and psql reach it (no
     # network), about 14 at most; 24 leaves headroom without sizing for PostgreSQL's 100.
-    # wal_level=minimal with max_wal_senders=0 and max_replication_slots=0 drops the idle logical
-    # replication launcher while keeping synchronous_commit=on for full crash/Disconnect durability.
+    # wal_level=minimal with max_wal_senders=0, max_replication_slots=0, and
+    # max_logical_replication_workers=0 stops the idle logical replication launcher while keeping
+    # synchronous_commit=on for full crash/Disconnect durability.
     # shared_buffers: PostgreSQL's 128 MB, or a quarter of a Cloud Computer's PostgreSQL limit
     # (home_limits), since touched buffers count against it.
     command:
@@ -56,6 +57,8 @@ services:
         "max_wal_senders=0",
         -c,
         "max_replication_slots=0",
+        -c,
+        "max_logical_replication_workers=0",
       ]
     environment:
       POSTGRES_USER: opensteer
