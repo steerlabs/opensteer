@@ -1087,9 +1087,11 @@ button.surface-chip:hover {
   background: var(--ground);
 }
 .browser-stage:has(.browser-native-well) {
-  background: transparent;
   overflow: hidden;
   border-radius: 0 0 15px 15px;
+}
+.browser-stage:has(.browser-native-well.is-placed) {
+  background: transparent;
 }
 .browser-native-well {
   position: absolute;
@@ -1262,36 +1264,16 @@ button.surface-chip:hover {
 }
 
 /* ---- Extensions ----
-   The page's profile's extension buttons, then the puzzle that lists them
-   all, held together as one tight cluster before Downloads and the menu. */
+   All extensions live behind the Extensions puzzle trigger (matching modern
+   Chrome's unpinned default and saving toolbar width alongside the sidebar
+   and docked conversation). */
 
 .browser-extensions {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   align-items: center;
-  min-width: 0;
-  gap: var(--space-2);
 }
 
-/* A narrow pane keeps its room for the address: the actions fold into the
-   menu, where every one of them is still a click away. */
-@container browser-view (max-width: 640px) {
-  .browser-extension-btn:nth-child(n + 3) {
-    display: none;
-  }
-}
-
-@container browser-view (max-width: 520px) {
-  .browser-extension-btn {
-    display: none;
-  }
-}
-
-.browser-extension-btn.icon-btn {
-  position: relative;
-}
-
-.browser-extension-btn__icon,
 .browser-extension-row__icon {
   display: block;
   flex: none;
@@ -1315,44 +1297,38 @@ button.surface-chip:hover {
   line-height: 1;
 }
 
-.browser-extension-mark--blank > svg,
-.surface-menu.icon-btn .browser-extension-mark--blank > svg {
+.browser-extension-mark--blank > svg {
   width: 11px;
   height: 11px;
 }
 
-.browser-extension-btn:hover .browser-extension-mark,
 .browser-extension-row:hover .browser-extension-mark {
   color: var(--text-soft);
 }
 
-/* The count or status an extension shows over its button, on its own colour
-   when it names one and on the toolbar's ink when it does not. */
-.browser-extension-btn__badge {
-  position: absolute;
-  right: 1px;
-  bottom: 2px;
-  min-width: 13px;
-  max-width: calc(100% - 2px);
-  height: 12px;
-  padding: 0 3px;
+/* The count or status an extension reports for the current page, shown inside
+   its row on its own colour when it names one and on the menu's ink otherwise. */
+.browser-extension-row__badge {
+  flex: none;
+  min-width: 18px;
+  max-width: 56px;
+  height: 16px;
+  padding: 0 5px;
   border-radius: var(--radius-full);
-  background-color: color-mix(in srgb, var(--text) 78%, var(--ground));
-  color: var(--ground);
-  font-size: 9px;
+  background-color: color-mix(in srgb, var(--text) 16%, transparent);
+  color: var(--text-soft);
+  font-size: 10px;
   font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
-  line-height: 12px;
+  line-height: 16px;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: clip;
-  box-shadow: 0 0 0 1.5px var(--ground);
-  pointer-events: none;
+  text-overflow: ellipsis;
 }
 
-.browser-extension-btn__badge.has-color {
+.browser-extension-row__badge.has-color {
   color: var(--text-on-color);
 }
 
@@ -1658,11 +1634,15 @@ button.browser-download__file:hover {
 }
 
 /* What a page that came back by reloading, or not at all, says once. Calm, not an error. */
+.browser-return-note-band {
+  flex: none;
+  padding: var(--space-8) var(--space-12) 0;
+}
+
 .browser-return-note {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  margin: var(--space-8) var(--space-12) 0;
   padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
   border: 1px solid var(--rim-plate);
   border-radius: var(--radius-md);

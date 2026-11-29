@@ -84,6 +84,7 @@ export function BrowserDownloads() {
       </button>
       {open && anchor.current ? (
         <Popover
+          align="end"
           anchor={anchor.current}
           below
           className="popover--downloads"

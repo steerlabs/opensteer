@@ -594,6 +594,9 @@ export async function runJourney(kit: NativeBrowserE2EKit): Promise<void> {
       "downloads overlay",
     );
     kit.assertAppFront();
+    // Prove the live blue page behind appView stays visible through the native
+    // well while the toolbar popover is open above it.
+    await painted("downloads-overlay", false);
     const before = await kit.pageContents().executeJavaScript("fixture.clicks");
     await nativeClick(".popover--downloads", false);
     assert.equal(await kit.pageContents().executeJavaScript("fixture.clicks"), before);

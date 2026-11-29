@@ -1,4 +1,8 @@
-import { NativeBrowserOverlay, useNativeBrowserLayer } from "./native-browser-overlays.js";
+import {
+  isOverNativeBrowserStage,
+  NativeBrowserOverlay,
+  useNativeBrowserLayer,
+} from "./native-browser-overlays.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   useEffect,
@@ -188,7 +192,7 @@ function PopoverContent({
       if (!(target instanceof Node)) return;
       const pressed = returnFocusRef.current ?? anchor;
       if ((panel && withinPanel(panel, target)) || pressed.contains(target)) return;
-      if (native) {
+      if (native && isOverNativeBrowserStage(target)) {
         event.preventDefault();
         event.stopPropagation();
       }

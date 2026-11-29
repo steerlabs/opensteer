@@ -53,6 +53,7 @@ export function ProfileChip({
       {open && chipRef.current ? (
         <Popover
           anchor={chipRef.current}
+          below
           className="popover--surface popover--chip"
           label={`Using ${whole}`}
           onClose={() => setOpen(false)}

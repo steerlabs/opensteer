@@ -904,16 +904,18 @@ export function PlaceBrowserView({
           }
         />
         {sleep.note ? (
-          <div className="browser-return-note" role="status">
-            <p className="browser-return-note__text">{sleep.note.line}</p>
-            <button
-              aria-label={browserSleepWords.dismiss}
-              className="icon-btn browser-return-note__close"
-              onClick={sleep.seen}
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
+          <div className="browser-return-note-band">
+            <div className="browser-return-note" role="status">
+              <p className="browser-return-note__text">{sleep.note.line}</p>
+              <button
+                aria-label={browserSleepWords.dismiss}
+                className="icon-btn browser-return-note__close"
+                onClick={sleep.seen}
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
           </div>
         ) : null}
         <BrowserPasskeyBar

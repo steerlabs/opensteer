@@ -7,25 +7,39 @@ interface Overlay {
   release: (() => void) | null;
   ready: boolean;
   open: boolean;
+  acknowledged: boolean;
 }
 const overlays = new Set<Overlay>();
 const listeners = new Set<() => void>();
 const pointers = new Set<number>();
+const stagePointers = new Set<number>();
 const pendingReleases = new Set<() => void>();
 let observingPointers = false;
 let consumeClick = false;
+let acknowledgedOverlays = 0;
+
+/** True when a pointer event targets the live native browser well behind appView. */
+export function isOverNativeBrowserStage(target: EventTarget | null): boolean {
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return element?.closest(".browser-stage[data-native]") !== null;
+}
+
 function observePointers() {
   if (observingPointers) return;
   observingPointers = true;
   document.addEventListener(
     "pointerdown",
     (event) => {
-      if (state.live) pointers.add(event.pointerId);
+      if (!state.live) return;
+      pointers.add(event.pointerId);
+      if (isOverNativeBrowserStage(event.target)) stagePointers.add(event.pointerId);
     },
     true,
   );
   const finish = (event: PointerEvent) => {
     pointers.delete(event.pointerId);
+    stagePointers.delete(event.pointerId);
     if (pointers.size) return;
     requestAnimationFrame(() => {
       for (const release of pendingReleases) release();
@@ -47,6 +61,7 @@ function observePointers() {
   );
   window.addEventListener("blur", () => {
     pointers.clear();
+    stagePointers.clear();
     consumeClick = false;
     for (const release of pendingReleases) release();
     pendingReleases.clear();
@@ -67,7 +82,10 @@ function acquire(overlay: Overlay) {
     overlay.notify(true);
     return;
   }
-  const immediate = !state.live && pendingPresentations === 0;
+  // When appView is already raised and acknowledged by main for an existing
+  // overlay (e.g. opening a submenu inside an open menu), mount immediately
+  // while still registering this overlay's own token in FIFO IPC order.
+  const immediate = (!state.live && pendingPresentations === 0) || acknowledgedOverlays > 0;
   const overlayId = crypto.randomUUID();
   let current = true;
   overlay.release = () => {
@@ -82,6 +100,10 @@ function acquire(overlay: Overlay) {
   void acquired
     .then(() => {
       if (!current || !overlay.open) return;
+      if (!overlay.acknowledged) {
+        overlay.acknowledged = true;
+        acknowledgedOverlays++;
+      }
       overlay.ready = true;
       overlay.notify(true);
     })
@@ -107,6 +129,7 @@ export function nativeBrowserPresented(target: DesktopBrowserPresentationTarget 
   if (live) observePointers();
   else {
     pointers.clear();
+    stagePointers.clear();
     consumeClick = false;
     for (const release of pendingReleases) release();
     pendingReleases.clear();
@@ -137,11 +160,15 @@ export function useNativeBrowserOverlay(
   const release = (overlay: Overlay, animations: readonly Animation[] = []) => {
     overlay.open = false;
     const finish = () => {
+      if (overlay.acknowledged) {
+        overlay.acknowledged = false;
+        acknowledgedOverlays = Math.max(0, acknowledgedOverlays - 1);
+      }
       overlay.release?.();
       overlays.delete(overlay);
       publish();
     };
-    if (state.live && pointers.size) consumeClick = true;
+    if (state.live && stagePointers.size) consumeClick = true;
     const afterExit = () => {
       if (state.live && pointers.size) pendingReleases.add(finish);
       else finish();
@@ -152,7 +179,13 @@ export function useNativeBrowserOverlay(
   };
   useLayoutEffect(() => {
     if (open && !held.current) {
-      const overlay: Overlay = { notify: setReady, release: null, ready: false, open: true };
+      const overlay: Overlay = {
+        notify: setReady,
+        release: null,
+        ready: false,
+        open: true,
+        acknowledged: false,
+      };
       held.current = overlay;
       overlays.add(overlay);
       acquire(overlay);
