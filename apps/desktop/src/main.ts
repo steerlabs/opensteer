@@ -205,6 +205,7 @@ import { DesktopLocalStop, localStopFileStore } from "./app/local-stop.js";
 import { parentedQuitQuestion, quitQuestionParentOptions } from "./app/quit-question.js";
 import { activityIdle, DesktopActivity } from "./app/desktop-activity.js";
 import {
+  DesktopNotificationPreferences,
   DesktopNotificationPresenter,
   DesktopNotificationService,
 } from "./app/desktop-notifications.js";
@@ -285,6 +286,11 @@ const quitRouting = new DesktopQuitRouting({
 quitRouting.installAtReady(app, (quit) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null })),
 );
+app.on("window-all-closed", () => {
+  // Closing the last window destroys its renderer to reclaim memory; Opensteer
+  // stays alive in the menu bar with its local Home, runners, and main-process
+  // notification streams until Quit Opensteer Completely is requested.
+});
 app.on("open-url", (event, url) => {
   if (mcpAuthorizationLinks.accept(url)) {
     event.preventDefault();
@@ -1374,21 +1380,24 @@ async function runDesktop(
   let activateNotificationTarget: (
     target: import("@opensteer/protocol/desktop").DesktopNotificationTarget,
   ) => Promise<void> = async () => undefined;
+  const notificationPreferences = new DesktopNotificationPreferences(
+    path.join(loaded.config.dataDirectory, "notification-preferences.json"),
+  );
+  await notificationPreferences.load();
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
   const desktopNotifications = new DesktopNotificationService({
     deployments: () =>
-      access
-        .snapshot()
-        .deployments.map((deployment) => ({
-          deploymentId: DeploymentIdSchema.parse(deployment.id),
-          signedOut: deployment.statusInfo.status !== "ready",
-        })),
+      access.snapshot().deployments.map((deployment) => ({
+        deploymentId: DeploymentIdSchema.parse(deployment.id),
+        signedOut: deployment.statusInfo.status !== "ready",
+      })),
     selectedDeploymentId: () => {
       const selected = access.snapshot().selectedDeploymentId;
       return selected ? DeploymentIdSchema.parse(selected) : null;
     },
+    isEnabled: (deploymentId) => notificationPreferences.isEnabled(deploymentId),
     presenter: notificationPresenter,
     transport: hostTransport,
     log: reportEvent,
@@ -1507,6 +1516,10 @@ async function runDesktop(
       badgeCount: (count, deploymentId) => noteBadgeCount(count, deploymentId),
       presenter: notificationPresenter,
       activate: (target) => activateNotificationTarget(target),
+      setPreference: async (deploymentId, enabled) => {
+        await notificationPreferences.setEnabled(deploymentId, enabled);
+        desktopNotifications.sync();
+      },
     },
     tailscale: {
       share: () => personalRemote.shareOverTailscale(),
@@ -1824,6 +1837,9 @@ async function runDesktop(
     if (shutdown.requested) return;
     if (access.snapshot().selectedDeploymentId !== target.deploymentId) {
       await access.select(target.deploymentId).catch(() => undefined);
+    }
+    if (appWindow && !appWindow.isDestroyed() && appWindow.isMinimized()) {
+      appWindow.restore();
     }
     app.focus({ steal: true });
     await mainProcess.activate();

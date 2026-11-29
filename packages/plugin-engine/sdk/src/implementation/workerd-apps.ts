@@ -20,6 +20,7 @@ import {
   Cause,
   ConfigProvider,
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -27,9 +28,9 @@ import {
   Queue,
   Redacted,
   Schema,
+  Scope,
   Semaphore,
   Stream,
-  type Scope,
 } from "effect";
 import { Hex } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -195,7 +196,10 @@ export const workerdApps = (options: {
     // runtime/workflow call (skipping the ~90 MiB workerd + compiler WASM footprint on metadata-
     // only engine wakes like list, catalog, icons, or OAuth), while still tearing down cleanly
     // when the owning engine Scope closes.
-    const ownerServices = yield* Effect.context<Scope.Scope>();
+    const ownerServices = yield* Effect.context<
+      Scope.Scope | FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+    >();
+    const ownerScope = yield* Scope.Scope;
     const startLock = yield* Semaphore.make(1);
     type StartedWorkerd = {
       readonly origin: URL;
@@ -204,167 +208,192 @@ export const workerdApps = (options: {
       readonly connect: (pathname: string) => NodeWebSocket;
     };
     let started: StartedWorkerd | undefined;
-    const ensureStarted: Effect.Effect<
-      StartedWorkerd,
-      RuntimeBuildFailed | WorkflowFailure
-    > = startLock.withPermits(1)(
-      Effect.suspend(() => {
-        if (started !== undefined) return Effect.succeed(started);
-        return Effect.gen(function* () {
-          const handler = yield* workerdHostHandler(options);
-          const artifact = yield* workerdHostArtifact;
-          // The runtime reads extra V8 flags for the workerd it starts from this variable. `gc` lets each
-          // app bridge collect its isolate's garbage after a call; see worker-bridge.ts. Without
-          // `--no-flush-liftoff-code`, each new isolate drops and recompiles the build's WebAssembly code
-          // and the process keeps the dropped pages; see the self-host runtime config.
-          const flags = (process.env.ALCHEMY_WORKERD_V8_FLAGS ?? "").split(/\s+/).filter(Boolean);
-          process.env.ALCHEMY_WORKERD_V8_FLAGS = [
-            ...flags,
-            ...["--expose-gc", "--no-flush-liftoff-code"].filter((flag) => !flags.includes(flag)),
-          ].join(" ");
-          const runtimeContext = yield* Layer.build(
-            layerLocalRuntime({ directory: options.directory }).pipe(
-              // Registered as runtime plugins so their services reach the generated workerd config.
-              Layer.provide(publicEgress),
-              Layer.provide(
-                Layer.succeed(CompilerFiles, {
-                  services: [
+    const ensureStarted: Effect.Effect<StartedWorkerd, RuntimeBuildFailed | WorkflowFailure> =
+      startLock.withPermits(1)(
+        Effect.suspend(() => {
+          if (started !== undefined) return Effect.succeed(started);
+          return Effect.gen(function* () {
+            // Fork a child scope per start attempt so a failed startup cleans up its
+            // resources immediately instead of leaking finalizers into ownerScope on retry.
+            const attemptScope = yield* Scope.fork(ownerScope);
+            return yield* Effect.gen(function* () {
+              const handler = yield* workerdHostHandler(options);
+              const artifact = yield* workerdHostArtifact;
+              // The runtime reads extra V8 flags for the workerd it starts from this variable. `gc` lets each
+              // app bridge collect its isolate's garbage after a call; see worker-bridge.ts. Without
+              // `--no-flush-liftoff-code`, each new isolate drops and recompiles the build's WebAssembly code
+              // and the process keeps the dropped pages; see the self-host runtime config.
+              const flags = (process.env.ALCHEMY_WORKERD_V8_FLAGS ?? "")
+                .split(/\s+/)
+                .filter(Boolean);
+              process.env.ALCHEMY_WORKERD_V8_FLAGS = [
+                ...flags,
+                ...["--expose-gc", "--no-flush-liftoff-code"].filter(
+                  (flag) => !flags.includes(flag),
+                ),
+              ].join(" ");
+              const runtimeContext = yield* Layer.build(
+                layerLocalRuntime({ directory: options.directory }).pipe(
+                  // Registered as runtime plugins so their services reach the generated workerd config.
+                  Layer.provide(publicEgress),
+                  Layer.provide(
+                    Layer.succeed(CompilerFiles, {
+                      services: [
+                        {
+                          name: COMPILER_SERVICE,
+                          disk: {
+                            path: path.join(artifact.directory, "compiler"),
+                            writable: false,
+                          },
+                        },
+                      ],
+                    }),
+                  ),
+                  Layer.provide(
+                    options.selfOrigin === undefined
+                      ? Layer.empty
+                      : selfOriginService(options.selfOrigin.address),
+                  ),
+                  Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+                  Layer.provide(
+                    ConfigProvider.layer(
+                      ConfigProvider.fromUnknown({
+                        CLOUDFLARE_RUNTIME_HOME: path.join(options.directory, "runtime"),
+                      }),
+                    ),
+                  ),
+                ),
+              );
+              const engine = yield* LocalRuntime.pipe(Effect.provideContext(runtimeContext));
+              // A workerd that exits on its own, such as when V8 runs out of heap, is replaced on the same
+              // ports, and every RPC session into it breaks. Record each replacement so a failed call can be
+              // matched to one. Only the exit's code and signal are kept: its stderr can quote app output.
+              const services = yield* Effect.context<never>();
+              let restarts = 0;
+              let lastRestartAt: number | undefined;
+              const restarted = (exit: {
+                readonly exitCode: number | null;
+                readonly signal: string | null;
+              }) => {
+                restarts += 1;
+                lastRestartAt = performance.now();
+                Effect.runForkWith(services)(
+                  Effect.logWarning("App runtime restarted").pipe(
+                    Effect.annotateLogs({
+                      restarts,
+                      ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
+                      ...(exit.signal === null ? {} : { signal: exit.signal }),
+                    }),
+                  ),
+                );
+              };
+              const secret = crypto.randomUUID();
+              const privateAppFetch = options.allowPrivateAppFetch === true;
+              const origin = yield* engine
+                .start({
+                  name: "pluginEngine-apps",
+                  compatibilityDate: "2026-07-30",
+                  // The trusted host worker keeps the default network. Only app isolates are restricted.
+                  compatibilityFlags: ["nodejs_compat", "no_brotli_content_encoding"],
+                  modules: [],
+                  textConfig: fileConfig(artifact.directory, artifact.runtime),
+                  durableObjectNamespaces: [
                     {
-                      name: COMPILER_SERVICE,
-                      disk: { path: path.join(artifact.directory, "compiler"), writable: false },
+                      className: "AppDataSupervisor",
+                      sql: true,
+                      uniqueKey: "pluginEngine-app-data",
                     },
                   ],
-                }),
-              ),
-              Layer.provide(
-                options.selfOrigin === undefined
-                  ? Layer.empty
-                  : selfOriginService(options.selfOrigin.address),
-              ),
-              Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
-              Layer.provide(
-                ConfigProvider.layer(
-                  ConfigProvider.fromUnknown({
-                    CLOUDFLARE_RUNTIME_HOME: path.join(options.directory, "runtime"),
-                  }),
-                ),
-              ),
-            ),
-          );
-          const engine = yield* LocalRuntime.pipe(Effect.provideContext(runtimeContext));
-          // A workerd that exits on its own, such as when V8 runs out of heap, is replaced on the same
-          // ports, and every RPC session into it breaks. Record each replacement so a failed call can be
-          // matched to one. Only the exit's code and signal are kept: its stderr can quote app output.
-          const services = yield* Effect.context<never>();
-          let restarts = 0;
-          let lastRestartAt: number | undefined;
-          const restarted = (exit: {
-            readonly exitCode: number | null;
-            readonly signal: string | null;
-          }) => {
-            restarts += 1;
-            lastRestartAt = performance.now();
-            Effect.runForkWith(services)(
-              Effect.logWarning("App runtime restarted").pipe(
-                Effect.annotateLogs({
-                  restarts,
-                  ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
-                  ...(exit.signal === null ? {} : { signal: exit.signal }),
-                }),
-              ),
+                  workflows: [
+                    { workflowName: "pluginEngine-app-workflows", className: "AppWorkflows" },
+                  ],
+                  bindings: [
+                    WorkerLoader.local("LOADER"),
+                    DurableObjectNamespace.local({
+                      binding: "DATA",
+                      className: "AppDataSupervisor",
+                    }),
+                    Workflows.local({
+                      binding: "RUNS",
+                      workflowName: "pluginEngine-app-workflows",
+                      className: "AppWorkflows",
+                    }),
+                    JsonBinding.local("AUTH", secret),
+                    JsonBinding.local(
+                      "CREDENTIAL_SECRET",
+                      yield* credentialHandleSecret(options.encryptionKey),
+                    ),
+                    JsonBinding.local("APPS_PRIVATE_FETCH", privateAppFetch),
+                    JsonBinding.local("APP_WORKERS", Option.getOrNull(yield* appWorkerLimit)),
+                    JsonBinding.local(
+                      "APP_WORKER_IDLE_SECONDS",
+                      Option.getOrNull(yield* appWorkerIdleSeconds),
+                    ),
+                    publicEgressBinding,
+                    JsonBinding.local("SELF_ORIGIN", options.selfOrigin?.origin ?? ""),
+                    JsonBinding.local("NPM_REGISTRY", options.npmRegistry ?? ""),
+                    JsonBinding.local("COMPILER_FILES", artifact.compiler),
+                    Effect.succeed({
+                      name: "COMPILER_ASSETS",
+                      service: { name: COMPILER_SERVICE },
+                    }),
+                    ...(options.selfOrigin === undefined ? [] : [selfOriginBinding]),
+                    Loopback.local({
+                      binding: "HOST",
+                      name: "pluginEngine-workflow-host",
+                      handler,
+                    }),
+                  ],
+                  // Raw authored console output is not a host log. Apps return bounded telemetry through their protocol.
+                  logging: { onOutput: () => {} },
+                  onRestart: restarted,
+                })
+                .pipe(Effect.provideContext(runtimeContext));
+              const headers = { authorization: `Bearer ${secret}` };
+              // How far a failed exchange with the runtime got, with its restarts; see runtime-hop.ts. A
+              // supervisor's probe events would go in `probe`.
+              const hops = runtimeHops({
+                restarts: () => ({ count: restarts, lastAt: lastRestartAt }),
+                probe: () => ({}),
+              });
+              const websocketUrl = (pathname: string) => {
+                const url = new URL(pathname, origin);
+                url.protocol = "ws:";
+                return url.href;
+              };
+              // Loopback RPC does not need compression. With permessage-deflate negotiated between
+              // ws and workerd, frames written after a large compressed invocation are sometimes never
+              // delivered to the host Worker. The session then waits forever for its result.
+              const connect = (pathname: string) =>
+                new NodeWebSocket(websocketUrl(pathname), { headers, perMessageDeflate: false });
+              const created: StartedWorkerd = { origin, headers, hops, connect };
+              started = created;
+              return created;
+            }).pipe(
+              Effect.provideContext(ownerServices),
+              Effect.provideService(Scope.Scope, attemptScope),
+              Effect.onError((cause) => Scope.close(attemptScope, Exit.failCause(cause))),
             );
-          };
-          const secret = crypto.randomUUID();
-          const privateAppFetch = options.allowPrivateAppFetch === true;
-          const origin = yield* engine
-            .start({
-              name: "pluginEngine-apps",
-              compatibilityDate: "2026-07-30",
-              // The trusted host worker keeps the default network. Only app isolates are restricted.
-              compatibilityFlags: ["nodejs_compat", "no_brotli_content_encoding"],
-              modules: [],
-              textConfig: fileConfig(artifact.directory, artifact.runtime),
-              durableObjectNamespaces: [
-                { className: "AppDataSupervisor", sql: true, uniqueKey: "pluginEngine-app-data" },
-              ],
-              workflows: [{ workflowName: "pluginEngine-app-workflows", className: "AppWorkflows" }],
-              bindings: [
-                WorkerLoader.local("LOADER"),
-                DurableObjectNamespace.local({ binding: "DATA", className: "AppDataSupervisor" }),
-                Workflows.local({
-                  binding: "RUNS",
-                  workflowName: "pluginEngine-app-workflows",
-                  className: "AppWorkflows",
-                }),
-                JsonBinding.local("AUTH", secret),
-                JsonBinding.local(
-                  "CREDENTIAL_SECRET",
-                  yield* credentialHandleSecret(options.encryptionKey),
-                ),
-                JsonBinding.local("APPS_PRIVATE_FETCH", privateAppFetch),
-                JsonBinding.local("APP_WORKERS", Option.getOrNull(yield* appWorkerLimit)),
-                JsonBinding.local(
-                  "APP_WORKER_IDLE_SECONDS",
-                  Option.getOrNull(yield* appWorkerIdleSeconds),
-                ),
-                publicEgressBinding,
-                JsonBinding.local("SELF_ORIGIN", options.selfOrigin?.origin ?? ""),
-                JsonBinding.local("NPM_REGISTRY", options.npmRegistry ?? ""),
-                JsonBinding.local("COMPILER_FILES", artifact.compiler),
-                Effect.succeed({ name: "COMPILER_ASSETS", service: { name: COMPILER_SERVICE } }),
-                ...(options.selfOrigin === undefined ? [] : [selfOriginBinding]),
-                Loopback.local({ binding: "HOST", name: "pluginEngine-workflow-host", handler }),
-              ],
-              // Raw authored console output is not a host log. Apps return bounded telemetry through their protocol.
-              logging: { onOutput: () => {} },
-              onRestart: restarted,
-            })
-            .pipe(Effect.provideContext(runtimeContext));
-          const headers = { authorization: `Bearer ${secret}` };
-          // How far a failed exchange with the runtime got, with its restarts; see runtime-hop.ts. A
-          // supervisor's probe events would go in `probe`.
-          const hops = runtimeHops({
-            restarts: () => ({ count: restarts, lastAt: lastRestartAt }),
-            probe: () => ({}),
-          });
-          const websocketUrl = (pathname: string) => {
-            const url = new URL(pathname, origin);
-            url.protocol = "ws:";
-            return url.href;
-          };
-          // Loopback RPC does not need compression. With permessage-deflate negotiated between
-          // ws and workerd, frames written after a large compressed invocation are sometimes never
-          // delivered to the host Worker. The session then waits forever for its result.
-          const connect = (pathname: string) =>
-            new NodeWebSocket(websocketUrl(pathname), { headers, perMessageDeflate: false });
-          const created: StartedWorkerd = { origin, headers, hops, connect };
-          started = created;
-          return created;
-        }).pipe(
-          Effect.provideContext(ownerServices),
-          Effect.provide(NodeServices.layer),
-          Effect.provide(FetchHttpClient.layer),
-          Effect.catchCause((cause) => {
-            const error = Cause.squash(cause);
-            if (Cause.hasInterrupts(cause)) return Effect.interrupt;
-            return Effect.fail(Schema.is(RuntimeBuildFailed)(error) ? error : engineFailure());
-          }),
-        );
-      }),
-    );
+          }).pipe(
+            Effect.catchCause((cause) => {
+              const error = Cause.squash(cause);
+              if (Cause.hasInterrupts(cause)) return Effect.interrupt;
+              return Effect.fail(Schema.is(RuntimeBuildFailed)(error) ? error : engineFailure());
+            }),
+          );
+        }),
+      );
     // An RPC exchange sends nothing until its socket has opened. One whose socket never opened is
     // run once more from `session`'s start; see runtime-connect.ts.
     const rpc = <A, E>(
       work: (api: RpcStub<WorkerdAppApi>, signal: AbortSignal) => Effect.Effect<A, E>,
     ) =>
-      Effect.flatMap(
-        ensureStarted.pipe(Effect.mapError(protocolFailure)),
-        (runtime) =>
-          repeatUnopened((opening) =>
-            session(runtime, opening, (api, signal) =>
-              Effect.andThen(opening.opened, () => work(api, signal)),
-            ),
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(protocolFailure)), (runtime) =>
+        repeatUnopened((opening) =>
+          session(runtime, opening, (api, signal) =>
+            Effect.andThen(opening.opened, () => work(api, signal)),
           ),
+        ),
       );
     const session = <A, E>(
       runtime: StartedWorkerd,
@@ -464,53 +493,49 @@ export const workerdApps = (options: {
     // closed after the response. Bun can still send it on an idle pooled connection, which only a
     // request without that header would leave; none to this origin does.
     const backend = (operation: "start" | "status" | "terminate", run: WorkflowRunId) =>
-      Effect.flatMap(
-        ensureStarted.pipe(Effect.mapError(engineFailure)),
-        (runtime) =>
-          repeatingAtConnect(
-            Effect.gen(function* () {
-              const request = yield* HttpClientRequest.post(new URL("/workflow", runtime.origin), {
-                headers: { ...runtime.headers, connection: "close" },
-              }).pipe(HttpClientRequest.bodyJson({ operation, run }));
-              return yield* runtime.hops.http("/workflow", http.execute(request), (response) =>
-                Effect.gen(function* () {
-                  if (response.status !== 200) return yield* engineFailure();
-                  return yield* response.json.pipe(
-                    Effect.flatMap(Schema.decodeUnknownEffect(WorkflowBackendState)),
-                  );
-                }),
-              );
-            }),
-          ).pipe(Effect.mapError(engineFailure)),
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(engineFailure)), (runtime) =>
+        repeatingAtConnect(
+          Effect.gen(function* () {
+            const request = yield* HttpClientRequest.post(new URL("/workflow", runtime.origin), {
+              headers: { ...runtime.headers, connection: "close" },
+            }).pipe(HttpClientRequest.bodyJson({ operation, run }));
+            return yield* runtime.hops.http("/workflow", http.execute(request), (response) =>
+              Effect.gen(function* () {
+                if (response.status !== 200) return yield* engineFailure();
+                return yield* response.json.pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(WorkflowBackendState)),
+                );
+              }),
+            );
+          }),
+        ).pipe(Effect.mapError(engineFailure)),
       );
     // Each command asks for its connection to be closed after the response, like workflow requests
     // above.
     const evaluated = (app: string, command: EvaluatedCommand) =>
-      Effect.flatMap(
-        ensureStarted.pipe(Effect.mapError(protocolFailure)),
-        (runtime) =>
-          repeatingAtConnect(
-            Effect.gen(function* () {
-              const url = new URL("/evaluated", runtime.origin);
-              url.searchParams.set("app", app);
-              const request = HttpClientRequest.post(url, {
-                headers: { ...runtime.headers, connection: "close" },
-              }).pipe(
-                HttpClientRequest.bodyText(
-                  yield* Schema.encodeEffect(EvaluatedCommandJson)(command),
-                  "application/json",
-                ),
-              );
-              return yield* runtime.hops.http("/evaluated", http.execute(request), (response) =>
-                Effect.gen(function* () {
-                  if (response.status !== 200) return yield* protocolFailure();
-                  return yield* response.text.pipe(
-                    Effect.flatMap(Schema.decodeUnknownEffect(EvaluatedReplyJson)),
-                  );
-                }),
-              );
-            }),
-          ).pipe(Effect.mapError(protocolFailure)),
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(protocolFailure)), (runtime) =>
+        repeatingAtConnect(
+          Effect.gen(function* () {
+            const url = new URL("/evaluated", runtime.origin);
+            url.searchParams.set("app", app);
+            const request = HttpClientRequest.post(url, {
+              headers: { ...runtime.headers, connection: "close" },
+            }).pipe(
+              HttpClientRequest.bodyText(
+                yield* Schema.encodeEffect(EvaluatedCommandJson)(command),
+                "application/json",
+              ),
+            );
+            return yield* runtime.hops.http("/evaluated", http.execute(request), (response) =>
+              Effect.gen(function* () {
+                if (response.status !== 200) return yield* protocolFailure();
+                return yield* response.text.pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(EvaluatedReplyJson)),
+                );
+              }),
+            );
+          }),
+        ).pipe(Effect.mapError(protocolFailure)),
       );
     return yield* connectedWorkerdApps(options.blobs, { rpc, changes, evaluated, backend });
   }).pipe(

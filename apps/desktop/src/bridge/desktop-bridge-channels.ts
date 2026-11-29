@@ -77,6 +77,7 @@ export const desktopBridgeChannels = {
   showNotification: "opensteer.desktop.notification.show",
   testNotification: "opensteer.desktop.notification.test",
   openNotificationSettings: "opensteer.desktop.notification.settings.open",
+  setNotificationPreference: "opensteer.desktop.notification.preference.set",
   setBadgeCount: "opensteer.desktop.badge.set",
   recheckLocalEngines: "opensteer.desktop.local-execution.engines.recheck",
   tailscaleStatus: "opensteer.desktop.tailscale.status",

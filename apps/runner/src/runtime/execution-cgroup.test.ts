@@ -16,7 +16,10 @@ class FakeCgroupFs implements ExecutionCgroupFs {
   readonly writable = new Set<string>();
   readonly onWrite = new Map<string, (data: string) => void>();
 
-  addDir(dir: string, options: { writable?: boolean; withKill?: boolean; withMemoryMax?: boolean } = {}): void {
+  addDir(
+    dir: string,
+    options: { writable?: boolean; withKill?: boolean; withMemoryMax?: boolean } = {},
+  ): void {
     this.dirs.add(dir);
     if (options.writable !== false) this.writable.add(dir);
     this.files.set(path.posix.join(dir, "cgroup.controllers"), "cpu memory pids\n");
@@ -63,7 +66,7 @@ class FakeCgroupFs implements ExecutionCgroupFs {
 
   rmdir(target: string): void {
     this.dirs.delete(target);
-    for (const key of [...this.files.keys()]) {
+    for (const key of this.files.keys()) {
       if (key.startsWith(`${target}/`)) this.files.delete(key);
     }
   }
@@ -215,7 +218,10 @@ describe("LinuxExecutionCgroups", () => {
       platform: "linux",
     });
 
-    const wrapped = containment.wrap("run_active", (launch) => launch)({
+    const wrapped = containment.wrap(
+      "run_active",
+      (launch) => launch,
+    )({
       args: ["start"],
       cwd: "/work",
       environment: {},

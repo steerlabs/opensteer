@@ -1,3 +1,6 @@
+import { DeploymentIdSchema } from "@opensteer/core";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
+
 /** Per-window conveniences only: the Host and desktop main own the device itself. */
 export type DeviceSetupStep = "choose" | "macos" | "ready";
 type DeferredSetup = "use-from-anywhere" | "bind" | "failed";
@@ -30,6 +33,12 @@ export function deviceNotificationsOn(deploymentId: string): boolean {
 
 export function setDeviceNotifications(deploymentId: string, on: boolean): void {
   write(notificationsKey(deploymentId), on ? null : "off");
+  const parsed = DeploymentIdSchema.safeParse(deploymentId);
+  if (parsed.success) {
+    void desktopBridge()
+      ?.setNotificationPreference?.({ deploymentId: parsed.data, enabled: on })
+      .catch(() => undefined);
+  }
 }
 
 export function rememberedSetupStep(deploymentId: string): DeviceSetupStep | null {

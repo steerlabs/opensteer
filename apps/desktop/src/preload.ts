@@ -172,6 +172,7 @@ import {
   DesktopRequestFullDiskAccessResultSchema,
   DesktopRemoveAccountDeploymentInputSchema,
   DesktopBadgeCountInputSchema,
+  DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
   DesktopNotificationSupportSchema,
   DesktopNotificationTargetSchema,
@@ -182,6 +183,7 @@ import {
   DesktopTailscaleShareResultSchema,
   DesktopTailscaleStatusSchema,
   type DesktopCreatePersonalDeploymentInput,
+  type DesktopNotificationPreferenceInput,
 } from "@opensteer/protocol/desktop";
 import {
   DictationAvailabilitySchema,
@@ -924,6 +926,11 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   setBadgeCount: (input: DesktopBadgeCountInput) =>
     invoke<void>(desktopBridgeChannels.setBadgeCount, DesktopBadgeCountInputSchema.parse(input)),
+  setNotificationPreference: (input: DesktopNotificationPreferenceInput) =>
+    invoke<void>(
+      desktopBridgeChannels.setNotificationPreference,
+      DesktopNotificationPreferenceInputSchema.parse(input),
+    ),
   openExternalUrl: async (input: DesktopOpenExternalUrlInput) =>
     DesktopOpenExternalUrlResultSchema.parse(
       await invoke<DesktopOpenExternalUrlResult>(

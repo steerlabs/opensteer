@@ -1,8 +1,15 @@
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createId } from "@opensteer/core";
-import type { DesktopHostWebSocketEvent, DesktopNotificationTarget } from "@opensteer/protocol/desktop";
+import type {
+  DesktopHostWebSocketEvent,
+  DesktopNotificationTarget,
+} from "@opensteer/protocol/desktop";
 import { describe, expect, it, vi } from "vitest";
 import {
+  DesktopNotificationPreferences,
   DesktopNotificationPresenter,
   DesktopNotificationService,
   desktopNotificationSocketOwnerId,
@@ -37,9 +44,7 @@ class FakeOsNotification extends EventEmitter implements DesktopOsNotification {
   }
 }
 
-function makeTarget(
-  overrides: Partial<DesktopNotificationTarget> = {},
-): DesktopNotificationTarget {
+function makeTarget(overrides: Partial<DesktopNotificationTarget> = {}): DesktopNotificationTarget {
   return {
     body: "Ready for your review",
     deploymentId: createId("deployment"),
@@ -228,5 +233,28 @@ describe("DesktopNotificationService", () => {
     selected = homeB;
     service.dispose();
     expect(scheduled).toHaveLength(0);
+  });
+
+  it("persists per-Home mute preferences across restarts and respects them on sync", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opensteer-notif-prefs-"));
+    try {
+      const filePath = path.join(dir, "notification-preferences.json");
+      const home = createId("deployment");
+      const prefs = new DesktopNotificationPreferences(filePath);
+      await prefs.load();
+      expect(prefs.isEnabled(home)).toBe(true);
+
+      await prefs.setEnabled(home, false);
+      expect(prefs.isEnabled(home)).toBe(false);
+
+      const reloaded = new DesktopNotificationPreferences(filePath);
+      await reloaded.load();
+      expect(reloaded.isEnabled(home)).toBe(false);
+
+      await reloaded.setEnabled(home, true);
+      expect(reloaded.isEnabled(home)).toBe(true);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
   });
 });

@@ -87,6 +87,7 @@ import {
   handleGetNotificationSupport,
   handleOpenNotificationSettings,
   handleSetBadgeCount,
+  handleSetNotificationPreference,
   handleShowNotification,
   handleTestNotification,
 } from "./methods/notifications.js";
@@ -365,6 +366,10 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.showNotification, handleShowNotification(context));
   register(desktopBridgeChannels.testNotification, handleTestNotification(context));
   register(desktopBridgeChannels.openNotificationSettings, handleOpenNotificationSettings(context));
+  register(
+    desktopBridgeChannels.setNotificationPreference,
+    handleSetNotificationPreference(context),
+  );
   register(desktopBridgeChannels.setBadgeCount, handleSetBadgeCount(context));
   register(desktopBridgeChannels.recheckLocalEngines, handleRecheckLocalEngines(context));
   register(desktopBridgeChannels.tailscaleStatus, handleTailscaleStatus(context));

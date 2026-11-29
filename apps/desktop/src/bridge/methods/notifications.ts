@@ -3,6 +3,7 @@ import { DesktopNotificationPresenter } from "../../app/desktop-notifications.js
 import { app, Notification } from "electron";
 import {
   DesktopBadgeCountInputSchema,
+  DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
   DesktopNotificationSupportSchema,
   DesktopNotificationTargetSchema,
@@ -109,6 +110,16 @@ export const handleOpenNotificationSettings =
   };
 
 /** The dock count on macOS, and the launcher count where a Linux desktop draws one. */
+export const handleSetNotificationPreference =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const { deploymentId, enabled } = DesktopNotificationPreferenceInputSchema.parse(
+      envelope.input,
+    );
+    await context.options.notifications.setPreference?.(deploymentId, enabled);
+  };
+
 export const handleSetBadgeCount =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   (event, envelope) => {

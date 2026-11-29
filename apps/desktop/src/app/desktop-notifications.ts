@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { HostToClientMessageSchema } from "@opensteer/protocol";
@@ -6,7 +7,9 @@ import {
   type DesktopHostWebSocketEvent,
   type DesktopNotificationTarget,
 } from "@opensteer/protocol/desktop";
+import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { Notification } from "electron";
+import { z } from "zod";
 
 const maxShownNotifications = 512;
 const maxOpenNotifications = 64;
@@ -46,8 +49,7 @@ export class DesktopNotificationPresenter {
   readonly #open = new Map<string, DesktopOsNotification>();
 
   constructor(options: DesktopNotificationPresenterOptions) {
-    this.#createNotification =
-      options.createNotification ?? ((input) => new Notification(input));
+    this.#createNotification = options.createNotification ?? ((input) => new Notification(input));
     this.#isSupported = options.isSupported ?? (() => Notification.isSupported());
     this.#onActivate = options.onActivate;
   }
@@ -400,4 +402,47 @@ function isSessionEndedError(error: unknown): boolean {
   const code = "code" in error && typeof error.code === "string" ? error.code : "";
   if (code === "unauthorized" || code === "forbidden" || code === "deployment-changed") return true;
   return /unauthorized|authentication|signed out|session/iu.test(error.message);
+}
+
+const NotificationPreferencesFileSchema = z.strictObject({
+  mutedDeploymentIds: z.array(DeploymentIdSchema).max(256),
+});
+
+/**
+ * Persists per-Home desktop notification mute flags in Electron main so
+ * background notification streams respect the person's Settings -> Devices
+ * toggle even after the renderer window has been closed and destroyed.
+ */
+export class DesktopNotificationPreferences {
+  readonly #filePath: string;
+  readonly #muted = new Set<DeploymentId>();
+
+  constructor(filePath: string) {
+    this.#filePath = filePath;
+  }
+
+  isEnabled(deploymentId: DeploymentId): boolean {
+    return !this.#muted.has(deploymentId);
+  }
+
+  async load(): Promise<void> {
+    try {
+      const raw = await readFile(this.#filePath, "utf8");
+      const parsed = NotificationPreferencesFileSchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) return;
+      this.#muted.clear();
+      for (const id of parsed.data.mutedDeploymentIds) this.#muted.add(id);
+    } catch {
+      // Missing or unreadable preferences default to notifications enabled.
+    }
+  }
+
+  async setEnabled(deploymentId: DeploymentId, enabled: boolean): Promise<void> {
+    if (enabled) this.#muted.delete(deploymentId);
+    else this.#muted.add(deploymentId);
+    await replacePrivateFileAtomically(
+      this.#filePath,
+      `${JSON.stringify({ mutedDeploymentIds: [...this.#muted] })}\n`,
+    );
+  }
 }

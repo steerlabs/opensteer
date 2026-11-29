@@ -199,6 +199,8 @@ export interface DesktopBridgeOptions {
     readonly activate?: (
       target: import("@opensteer/protocol/desktop").DesktopNotificationTarget,
     ) => void | Promise<void>;
+    /** Persists a per-Home notification enable/disable toggle for background alerts. */
+    readonly setPreference?: (deploymentId: DeploymentId, enabled: boolean) => void | Promise<void>;
   };
   readonly tailscale: {
     readonly share: () => Promise<DesktopTailscaleShareResult>;

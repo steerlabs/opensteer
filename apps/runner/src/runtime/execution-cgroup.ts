@@ -83,12 +83,14 @@ export function parseCgroupV2Path(procSelfCgroup: string): string | null {
  * own unified cgroup v2 directory under `/sys/fs/cgroup`. Returns `null` when
  * not on Linux or when no writable cgroup v2 directory is delegated to this user.
  */
-export function discoverDelegatedCgroupRoot(options: {
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly fs?: ExecutionCgroupFs;
-  readonly platform?: NodeJS.Platform;
-  readonly sysCgroupRoot?: string;
-} = {}): string | null {
+export function discoverDelegatedCgroupRoot(
+  options: {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly fs?: ExecutionCgroupFs;
+    readonly platform?: NodeJS.Platform;
+    readonly sysCgroupRoot?: string;
+  } = {},
+): string | null {
   const platform = options.platform ?? process.platform;
   if (platform !== "linux") return null;
   const fs = options.fs ?? nodeExecutionCgroupFs;

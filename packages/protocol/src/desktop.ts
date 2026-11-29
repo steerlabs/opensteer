@@ -612,6 +612,15 @@ export const DesktopBadgeCountInputSchema = z.strictObject({
 });
 export type DesktopBadgeCountInput = z.infer<typeof DesktopBadgeCountInputSchema>;
 
+/** Per-Home desktop notification toggle, synced to Electron main for background alerts. */
+export const DesktopNotificationPreferenceInputSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  enabled: z.boolean(),
+});
+export type DesktopNotificationPreferenceInput = z.infer<
+  typeof DesktopNotificationPreferenceInputSchema
+>;
+
 /**
  * Files this computer's browser pages and app windows saved to its Downloads
  * folder during this app run. Electron main owns them; a renderer names one
@@ -2071,6 +2080,7 @@ export interface OpensteerDesktopBridge {
   /** Serves this computer's Opensteer over HTTPS on its tailnet, never beyond it. */
   tailscaleShare(): Promise<DesktopTailscaleShareResult>;
   setBadgeCount(input: DesktopBadgeCountInput): Promise<void>;
+  setNotificationPreference?(input: DesktopNotificationPreferenceInput): Promise<void>;
   openExternalUrl(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenExternalUrlResult>;
   /** Opens a page in Google Chrome itself, which connecting Chrome needs. */
   openInChrome?(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenInChromeResult>;

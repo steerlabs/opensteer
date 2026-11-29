@@ -4,8 +4,10 @@ import { observeVisibleAnimation } from "./visible-animation.js";
 import { installPageVisibilityAttribute } from "../page-visibility.js";
 
 describe("observeVisibleAnimation and page visibility GPU gating", () => {
-  let activeObserver: { callback: IntersectionObserverCallback; instance: IntersectionObserver } | null =
-    null;
+  let activeObserver: {
+    callback: IntersectionObserverCallback;
+    instance: IntersectionObserver;
+  } | null = null;
   let disconnectCount = 0;
 
   beforeEach(() => {

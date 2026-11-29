@@ -419,7 +419,9 @@ export class ExecutionContainment {
       },
     ).catch(() => "unknown" as const);
     if (this.#cgroups) {
-      const cgroupProof = await this.#cgroups.reapBoot(this.#bootId).catch(() => "unknown" as const);
+      const cgroupProof = await this.#cgroups
+        .reapBoot(this.#bootId)
+        .catch(() => "unknown" as const);
       if (cgroupProof === "unknown") termination = "unknown";
     }
     return {
