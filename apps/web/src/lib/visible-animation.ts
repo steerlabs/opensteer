@@ -60,16 +60,16 @@ export function observeVisibleAnimation(
 
   const animation: ObservedAnimation = { element, intersecting: false };
   animations.set(element, animation);
-  observer.observe(element);
+  if (typeof observer.observe === "function") observer.observe(element);
 
   return () => {
     if (animations.get(element) !== animation) return;
     animations.delete(element);
-    observer?.unobserve(element);
+    if (observer && typeof observer.unobserve === "function") observer.unobserve(element);
     element.style.setProperty("--visible-animation-state", "paused");
     element.style.setProperty("--visible-animation-will-change", "auto");
     if (animations.size === 0) {
-      observer?.disconnect();
+      if (observer && typeof observer.disconnect === "function") observer.disconnect();
       observer = null;
       reducedMotion?.removeEventListener("change", updateAnimations);
       reducedMotion = null;

@@ -280,9 +280,15 @@ it("hands each Home service and the plugin engine their old space, and PostgreSQ
     "-c",
     "unix_socket_directories=/var/run/postgresql",
     "-c",
-    "max_connections=32",
+    "max_connections=24",
     "-c",
     "shared_buffers=${OPENSTEER_HOME_PG_SHARED_BUFFERS:-128MB}",
+    "-c",
+    "wal_level=minimal",
+    "-c",
+    "max_wal_senders=0",
+    "-c",
+    "max_replication_slots=0",
   ]);
   // A command that creates no container still names every variable Compose requires.
   const unused = execFileSync(

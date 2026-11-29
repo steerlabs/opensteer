@@ -385,7 +385,7 @@ export class DesktopNotificationService {
     } catch (error) {
       this.#options.log?.("desktop.notifications.show-failed", {
         deploymentId,
-        error: error instanceof Error ? error.message : "unknown",
+        reason: error instanceof Error ? error.name : "unknown",
       });
     }
   }
@@ -400,8 +400,7 @@ function isSessionEndedClose(code: number | undefined, reason: string | undefine
 function isSessionEndedError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const code = "code" in error && typeof error.code === "string" ? error.code : "";
-  if (code === "unauthorized" || code === "forbidden" || code === "deployment-changed") return true;
-  return /unauthorized|authentication|signed out|session/iu.test(error.message);
+  return code === "unauthorized" || code === "forbidden" || code === "deployment-changed";
 }
 
 const NotificationPreferencesFileSchema = z.strictObject({

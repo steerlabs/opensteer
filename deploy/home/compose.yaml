@@ -18,7 +18,7 @@ x-pod: &pod
 # The probes are bash's own /dev/tcp and a file read: no process beyond the shell itself.
 x-health: &health
   interval: 30s
-  start_interval: 1s
+  start_interval: 2s
   start_period: 60s
   timeout: 4s
   retries: 2
