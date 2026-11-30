@@ -268,6 +268,8 @@ it("finds iMessage in the catalog and sets it up on a device", async () => {
     <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
   );
   await until(() => !!page().search, "the catalog loaded");
+  // Pushed from Plugins: its own bar's back control names that page, which the catalog says.
+  expect(page().search).toMatchObject({ returnsTo: "Plugins", title: "Catalog" });
   await act(async () => page().search!.onChange("imessage"));
   await until(() => has(undefined, "Apple Messages"), "Apple Messages was listed");
   expect(row(page(), (candidate) => candidate.label === "Apple Messages")).toMatchObject({

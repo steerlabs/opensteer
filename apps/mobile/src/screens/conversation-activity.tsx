@@ -221,7 +221,7 @@ function ReplyActivity(props: {
     ) : (
       <View style={styles.sheet}>
         <SheetBar onClose={() => navigation.goBack()} title={activitySheetTitle} />
-        <UnavailableState onBack={() => navigation.goBack()} />
+        <UnavailableState />
       </View>
     );
   }

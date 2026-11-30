@@ -42,6 +42,13 @@ vi.mock("../ui/primitives.js", () => {
 });
 vi.mock("../ui/choice-menu.js", () => ({ ChoiceMenu: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+// The step's frame, which only a route sheet draws; this page draws the sign-in as a sheet.
+vi.mock("@react-navigation/native", () => ({ useFocusEffect: () => undefined }));
+vi.mock("../ui/screen.js", () => ({
+  useListContentInsets: () => ({}),
+  useReadingColumn: () => ({}),
+}));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../ui/sheet.js", () => ({
   Sheet: ({
     children,

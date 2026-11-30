@@ -36,7 +36,7 @@ export function NativeSettingsPage(props: NativeSettingsPageProps): ReactNode {
     <SettingsList footer={action ? <Row_ row={action} /> : null}>
       {props.search ? (
         <InputRow
-          label={props.search.prompt ?? "Search plugins"}
+          label={props.search.prompt}
           onChange={props.search.onChange}
           value={props.search.value}
         />

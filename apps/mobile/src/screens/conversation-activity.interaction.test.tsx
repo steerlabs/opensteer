@@ -539,7 +539,13 @@ describe("Run details", () => {
     );
     await act(async () => undefined);
     expect(sheet.textContent).toContain("This isn't available");
-    press(sheet, "Back");
+    // One way out: the sheet's own Close, never a second Back under it.
+    expect(
+      [...sheet.querySelectorAll("button")].map(
+        (each) => each.getAttribute("aria-label") ?? each.textContent,
+      ),
+    ).toEqual(["Close"]);
+    press(sheet, "Close");
     expect(harness.goBack).toHaveBeenCalledOnce();
   });
 });

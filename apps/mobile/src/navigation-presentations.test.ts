@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, test } from "vitest";
-import { layoutRoute, presentedFrom, routesAbove, routeShown } from "./navigation-presentations.js";
+import {
+  isFirstStep,
+  layoutRoute,
+  presentedFrom,
+  routesAbove,
+  routeShown,
+} from "./navigation-presentations.js";
 
 const stack = (...names: string[]) => ({
   index: names.length - 1,
@@ -18,7 +24,7 @@ test("a page stays drawn under sheets, and under modals only where a modal is a 
   expect(routeShown(underFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
   // A screen pushed inside a flow is presented as a modal too, as the native stack does.
-  const insideFlow = stack("WorkspaceBrowser", "AddDeployment", "Thread");
+  const insideFlow = stack("WorkspaceBrowser", "PluginConnect", "Thread");
   expect(routeShown(insideFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
   expect(routeShown(insideFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
@@ -55,13 +61,33 @@ describe("the presented flow", () => {
     );
     expect(presentedFrom(stack("Deployments", "Settings", "SettingsAiSharing"))).toBe(-1);
     expect(presentedFrom(stack("Home", "QuietlyMoved"))).toBe(1);
-    expect(presentedFrom(stack("Home", "AddDeployment", "AddServer"))).toBe(1);
+    expect(presentedFrom(stack("Home", "Add"))).toBe(1);
+    expect(presentedFrom(stack("Deployments", "Add"))).toBe(1);
   });
 
   it("leaves the screen beneath it in charge of the layout", () => {
     expect(layoutRoute(stack("Home", "Thread"))?.name).toBe("Thread");
     expect(layoutRoute(stack("Home", "Thread", "AgentAuthorization"))?.name).toBe("Thread");
-    expect(layoutRoute(stack("Home", "AddDeployment", "AddServer"))?.name).toBe("Home");
+    expect(layoutRoute(stack("Home", "Add"))?.name).toBe("Home");
     expect(layoutRoute(stack("Home", "Thread", "RunningNow"))?.name).toBe("Thread");
+  });
+});
+
+/*
+ * Which step of a flow that is its own stack carries the flow's way out. What can go wrong: a
+ * flow opened straight at a later step (the pairing form, from a link) shows Back to a step it
+ * never had, or a pushed step shows Cancel beside the platform's Back, two ways out.
+ */
+describe("a flow's steps", () => {
+  it("gives the way out to the step the flow opened at, whichever that is", () => {
+    const fromDoors = stack("AddDeployment", "AddServer");
+    expect(isFirstStep(fromDoors, "AddDeployment-0")).toBe(true);
+    expect(isFirstStep(fromDoors, "AddServer-1")).toBe(false);
+
+    const fromLink = stack("AddPersonal");
+    expect(isFirstStep(fromLink, "AddPersonal-0")).toBe(true);
+    const thenServer = stack("AddPersonal", "AddServer");
+    expect(isFirstStep(thenServer, "AddPersonal-0")).toBe(true);
+    expect(isFirstStep(thenServer, "AddServer-1")).toBe(false);
   });
 });

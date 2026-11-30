@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
-import { AppText, monoFontFamily, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { AppText, monoFontFamily, SecondaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
@@ -18,6 +18,7 @@ import { CopyableAddressText } from "../ui/copyable-address-text.js";
 /**
  * How to add one agent: three plain steps. The only thing that changes while
  * it is open is the end — the new connection, once the person has approved it.
+ * Its bar's Close is its one way out, before that end and after it.
  */
 export function ExternalAgentSetupSheet(props: {
   readonly guide: ExternalAgentGuide | null;
@@ -55,7 +56,6 @@ export function ExternalAgentSetupSheet(props: {
                   agentSentence("agents.add.connected", { agent: { name: props.connected.label } }),
                 )}
               </AppText>
-              <PrimaryButton label="Done" onPress={props.onClose} />
             </View>
           )}
         </View>

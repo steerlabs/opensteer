@@ -160,8 +160,14 @@ export interface NativeSettingsPageProps {
   readonly search?: {
     readonly value: string;
     readonly onChange: (value: string) => void;
-    /** What the field asks for, and the page's title where the field brings its own bar. */
-    readonly prompt?: string;
-    readonly title?: string;
+    /** What the field asks for. */
+    readonly prompt: string;
+    /** The page's title, where the field brings its own bar (iOS). */
+    readonly title: string;
+    /**
+     * The page Back returns to, which that bar's back control names (iOS). Android keeps the
+     * stack's own bar and its back.
+     */
+    readonly returnsTo: string;
   };
 }

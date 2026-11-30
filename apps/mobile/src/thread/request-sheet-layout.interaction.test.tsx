@@ -16,6 +16,7 @@ import {
   type LayoutPhone,
 } from "../../test-support/layout-phones.js";
 import {
+  inside,
   layout,
   layoutWindow,
   overlaps,
@@ -50,10 +51,10 @@ vi.mock("./use-request-response.js", async (actual) => {
   };
 });
 
-vi.mock(
-  "react-native",
-  async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
-);
+vi.mock("react-native", async () => ({
+  ...(await import("../../test-support/yoga-frames.js")).layoutReactNative,
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
+}));
 vi.mock(
   "react-native-reanimated",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReanimated,
@@ -109,6 +110,14 @@ vi.mock("./composer-menu.js", async () => {
   };
 });
 vi.mock("../ui/ai-sharing.js", () => import("../../test-support/ai-sharing.js"));
+vi.mock("../computers/app-mark.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    MacAppIcon: (props: { size: number }) => (
+      <View style={{ height: props.size, width: props.size }} />
+    ),
+  };
+});
 
 const { RequestSheetContent } = await import("./request-sheet.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
@@ -321,4 +330,147 @@ describe("a response that didn't go through, on the sheet", () => {
           ).toBe(false);
         expect(reachable(frames, text, phone.window), "the failure can't be reached").toBe(true);
       });
+});
+
+/*
+ * Allowing a Mac app reviews what it may do first, as a step of the Request sheet rather than a
+ * sheet over it. Its bar holds Back to the Request and the sheet's one Close, and its answers
+ * stay where the list can bring them, at both of the sheet's heights.
+ */
+describe("a Mac app's review, a step of the sheet", () => {
+  const studio = "dev_00000000-0000-4000-8000-000000000001";
+  const request = {
+    ...login,
+    kind: "computer.app.access",
+    payload: {
+      access: "read-write",
+      app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
+      definitionId: "macos-app",
+      deviceId: studio,
+      kind: "computer.app.access",
+      reason: "Move the plan into Notes",
+      setupRequestId: "00000000-0000-4000-8000-000000000003",
+    },
+    presentation: {
+      detail: "Move the plan into Notes",
+      kind: "external",
+      subject: { id: studio, kind: "machine" },
+      title: "Wants to use Notes on Studio",
+    },
+  } as unknown as Request;
+
+  for (const phone of layoutPhones)
+    for (const fontScale of layoutTextSizes)
+      for (const detent of [0.6, 0.95])
+        it(`keeps its answers in reach on ${phone.name} at text size ${fontScale}, ${detent * 100}% tall`, async () => {
+          geometry.insets = { ...phone.insets, top: 0 };
+          Object.assign(layoutWindow, phone.window, { fontScale });
+          const window = {
+            height: Math.round(phone.window.height * detent),
+            width: phone.window.width,
+          };
+          const session = controlledClientSession();
+          const container = document.createElement("div");
+          document.body.append(container);
+          const root = createRoot(container);
+          roots.push(root);
+          await act(async () =>
+            root.render(
+              <View style={window}>
+                <RequestSheetContent
+                  canRespond
+                  canStartResponse={() => true}
+                  disabledReason={null}
+                  gate={createThreadMutationGate(null, () => undefined)}
+                  hostClient={
+                    {
+                      connection: session.connection,
+                      dispatch: async () => undefined,
+                      getSnapshot: () => ({
+                        machines: [],
+                        threads: [],
+                        harnesses: [],
+                        tabs,
+                        user: { id: "owner" },
+                      }),
+                      getThreadTranscript: () => undefined,
+                      load: async () => undefined,
+                      refresh: async () => undefined,
+                      rpc: {
+                        "integration.computer.setup.review": async () => ({
+                          ok: true,
+                          data: {
+                            request: {
+                              id: "00000000-0000-4000-8000-000000000003",
+                              definitionId: "macos-app",
+                              kind: "app",
+                              access: "read-write",
+                              app: {
+                                bundleId: "com.apple.Notes",
+                                displayName: "Notes",
+                                teamId: null,
+                              },
+                            },
+                            app: null,
+                          },
+                        }),
+                      },
+                      subscribe: () => () => undefined,
+                    } as never
+                  }
+                  machines={[]}
+                  onClose={() => undefined}
+                  reason={false}
+                  surface={{
+                    denied: null,
+                    queued: 0,
+                    queuedTitle: null,
+                    request: { ...request, reviewedRevision: "1" },
+                    textRole: "message",
+                  }}
+                />
+              </View>,
+            ),
+          );
+          const allow = () =>
+            [...container.querySelectorAll<HTMLElement>("[data-pressable]")].find(
+              (control) => control.textContent === "Allow",
+            );
+          await vi.waitFor(() => expect(allow()).toBeDefined());
+          await act(async () => allow()!.click());
+          await vi.waitFor(() => expect(container.textContent).toContain("Don't allow"));
+          const frames = await layout(container, window);
+          expect(frames.settled, "the layout never comes to rest").toBe(true);
+          expect(
+            textFaults(frames, { column: readingColumn(phone) }),
+            "a text a person reads is broken or cut",
+          ).toEqual([]);
+          const side = {
+            height: window.height,
+            width: phone.window.width - phone.insets.left - phone.insets.right,
+            x: phone.insets.left,
+            y: 0,
+          };
+          const closes = container.querySelectorAll('[aria-label="Close"]');
+          const backs = container.querySelectorAll('[aria-label="Back"]');
+          expect(closes).toHaveLength(1);
+          expect(backs).toHaveLength(1);
+          for (const control of [closes[0]!, backs[0]!]) {
+            const frame = frames.frame(control);
+            expect(Math.min(frame.width, frame.height)).toBeGreaterThanOrEqual(44);
+            expect(inside(frame, side), "a bar control is past the sheet's side").toBe(true);
+          }
+          for (const label of ["Don't allow", "Allow"]) {
+            const answer = [...container.querySelectorAll("[data-pressable]")].find(
+              (control) => control.textContent === label,
+            )!;
+            expect(frames.frame(answer).height).toBeGreaterThanOrEqual(43.5);
+            expect(reachable(frames, answer, window), `${label} can't be reached`).toBe(true);
+            const frame = frames.frame(answer);
+            expect(
+              frame.x >= side.x - 0.5 && frame.x + frame.width <= side.x + side.width + 0.5,
+              `${label} is past the sheet's side`,
+            ).toBe(true);
+          }
+        });
 });

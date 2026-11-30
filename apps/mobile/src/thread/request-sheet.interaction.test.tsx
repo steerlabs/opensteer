@@ -44,6 +44,13 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => undefined),
   selectionAsync: vi.fn(async () => undefined),
 }));
+/** Android's back, as the sheet registers it: the last one added answers first. */
+const hardwareBack = vi.hoisted(() => ({
+  handlers: new Set<() => boolean>(),
+  press(): boolean {
+    return [...this.handlers].reverse().some((handler) => handler());
+  },
+}));
 vi.mock("react-native", () => ({
   Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
     visible ? <div data-modal="">{children}</div> : null,
@@ -53,6 +60,12 @@ vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
   ActivityIndicator: () => <span>Sending…</span>,
   AppState: { addEventListener: () => ({ remove: () => undefined }), currentState: "active" },
+  BackHandler: {
+    addEventListener: (_event: string, handler: () => boolean) => {
+      hardwareBack.handlers.add(handler);
+      return { remove: () => hardwareBack.handlers.delete(handler) };
+    },
+  },
   Keyboard: { dismiss: vi.fn() },
   Pressable: ({
     accessibilityLabel,
@@ -251,8 +264,14 @@ describe("RequestSheetContent computer owner approvals", () => {
       await click("Allow");
       if (definitionId === "macos-app") {
         expect(review).toHaveBeenCalledOnce();
-        // iOS shows one modal at a time, so the review must be in the open sheet.
+        // Nothing is presented over a sheet: the review is a step of this one, under its bar,
+        // with Back to the Request and the sheet's one Close.
         expect(document.querySelectorAll("[data-modal]")).toHaveLength(0);
+        expect(document.querySelectorAll('[data-testid="sheet-bar"]')).toHaveLength(1);
+        expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).not.toBe(
+          null,
+        );
+        expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
         expect(text()).toContain("Don't allow");
         await click("Allow");
         expect(dispatch).toHaveBeenCalledWith(
@@ -279,6 +298,33 @@ describe("RequestSheetContent computer owner approvals", () => {
           }),
         );
       }
+      expect(document.querySelector("[data-modal]")).toBeNull();
+    },
+  );
+
+  it.each(["the bar's Back", "Android's back"] as const)(
+    "returns from a Mac app review to the Request with %s, answering nothing",
+    async (way) => {
+      const request = computerAppRequest();
+      const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
+      const review = computerAppReview(request);
+      await render(surface(request), dispatch, { review });
+      await click("Allow");
+      expect(text()).toContain("Don't allow");
+      if (way === "the bar's Back") await click("Back");
+      else
+        await act(async () => {
+          expect(hardwareBack.press()).toBe(true);
+          await Promise.resolve();
+        });
+      // The Request again, under its own bar, and its Allow opens a fresh review.
+      expect(text()).not.toContain("Don't allow");
+      expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
+      expect(hardwareBack.handlers.size).toBe(0);
+      expect(button("Allow").disabled).toBe(false);
+      await click("Allow");
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(dispatch).not.toHaveBeenCalled();
       expect(document.querySelector("[data-modal]")).toBeNull();
     },
   );
@@ -1662,13 +1708,18 @@ describe("RequestSheetScreen opened from a link", () => {
     expect(goBack).not.toHaveBeenCalled();
   });
 
-  it("says a Request the Host no longer has isn't available", async () => {
+  it("says a Request the Host no longer has isn't available, with the bar's Close its one way out", async () => {
     const { container } = await open("req_0192f4a1-1111-4000-8000-0000000000ff");
     await act(() =>
       vi.waitFor(() => expect(container.textContent).toContain("This isn't available"), {
         timeout: 2_000,
       }),
     );
+    expect(
+      [...container.querySelectorAll("button")].map(
+        (each) => each.getAttribute("aria-label") ?? each.textContent,
+      ),
+    ).toEqual(["Close"]);
   });
 
   it("withholds the globally listed answer while the scoped Request review refreshes", async () => {

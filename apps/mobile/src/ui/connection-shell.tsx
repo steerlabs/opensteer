@@ -59,11 +59,15 @@ export function useShellSessions(): readonly ShellSession[] {
 async function signInPersonal(client: MobileClient, deploymentId: string): Promise<void> {
   const row = client.getSnapshot().rows.find((each) => each.deploymentId === deploymentId);
   if (row === undefined) return;
-  await runDeploymentRecovery(client, { navigate: (route) => navigateTo(route) }, row);
-}
-
-function navigateTo(route: "AddPersonal"): void {
-  if (navigationRef.isReady()) navigationRef.navigate(route);
+  await runDeploymentRecovery(
+    client,
+    {
+      navigate: (route, params) => {
+        if (navigationRef.isReady()) navigationRef.navigate(route, params);
+      },
+    },
+    row,
+  );
 }
 
 /** What the person can do from the pill or the sheet about one issue. */

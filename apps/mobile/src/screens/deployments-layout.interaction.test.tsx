@@ -414,7 +414,7 @@ describe("the list of Homes' bar", () => {
     expect(items("unstable_headerRightItems").map(({ label }) => label)).toEqual(["Add"]);
     items("unstable_headerLeftItems")[0]!.onPress();
     items("unstable_headerRightItems")[0]!.onPress();
-    expect(navigate.mock.calls).toEqual([["Settings"], ["AddDeployment"]]);
+    expect(navigate.mock.calls).toEqual([["Settings"], ["Add"]]);
   });
 
   it("leaves the native Back and Add where it was pushed, with no Settings", () => {

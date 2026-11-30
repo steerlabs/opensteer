@@ -79,9 +79,6 @@ const toneColor: Record<NativeSettingsTone, string> = {
   attention: color.amber,
   bad: color.red,
 };
-/** The page a searching page returns to, which its back control names. */
-const searchReturnsTo = "Plugins";
-
 export function NativeSettingsPage(props: NativeSettingsPageProps) {
   const query = useNativeState("");
   const navigation = useNavigation();
@@ -92,7 +89,7 @@ export function NativeSettingsPage(props: NativeSettingsPageProps) {
         ...(props.search
           ? [
               searchable(query, {
-                prompt: props.search.prompt ?? "Search plugins",
+                prompt: props.search.prompt,
                 onChange: props.search.onChange,
               }),
             ]
@@ -124,18 +121,18 @@ export function NativeSettingsPage(props: NativeSettingsPageProps) {
         </BottomSheet>
       ) : props.search ? (
         // Search brings its own SwiftUI bar, which stands in for the stack's: that bar's root has
-        // no back control of its own, so it draws the stack's, a chevron that names where it
-        // returns. The one page that searches, the catalog, is pushed from Plugins.
+        // no back control of its own, so it draws the stack's, a chevron that names the page it
+        // returns to.
         <NavigationStack>
-          <Toolbar modifiers={[navigationTitle(props.search.title ?? "Plugins")]}>
+          <Toolbar modifiers={[navigationTitle(props.search.title)]}>
             {content}
             <Toolbar.Content>
               <ToolbarItem placement="topBarLeading">
                 <Button
-                  label={searchReturnsTo}
+                  label={props.search.returnsTo}
                   modifiers={[
                     labelStyle("iconOnly"),
-                    accessibilityHint(`Returns to ${searchReturnsTo}`),
+                    accessibilityHint(`Returns to ${props.search.returnsTo}`),
                   ]}
                   onPress={() => navigation.goBack()}
                   systemImage="chevron.left"

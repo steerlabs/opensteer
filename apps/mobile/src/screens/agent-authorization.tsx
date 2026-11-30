@@ -233,7 +233,6 @@ function AgentAuthorization(props: { readonly host: HostClient; readonly request
     return (
       <AgentAuthorizationForm
         kind="failed"
-        onClose={close}
         {...(load.kind === "expired"
           ? {
               title: agentWords("consent.edge.expired.title"),

@@ -119,12 +119,18 @@ it("hosts native search in one SwiftUI navigation environment and returns throug
     const [query, setQuery] = useState("");
     return (
       <NativeSettingsPage
-        search={{ value: query, onChange: setQuery }}
+        search={{
+          value: query,
+          onChange: setQuery,
+          prompt: "Search the shelf",
+          returnsTo: "Library",
+          title: "Shelf",
+        }}
         sections={[
           {
             key: "results",
-            title: "Plugins",
-            rows: [{ key: "result", kind: "text", label: query || "All plugins" }],
+            title: "Books",
+            rows: [{ key: "result", kind: "text", label: query || "All books" }],
           },
         ]}
       />
@@ -140,15 +146,16 @@ it("hosts native search in one SwiftUI navigation environment and returns throug
     await act(async () => state.search!.onChange("Gmail"));
     expect(container.textContent).toContain("Gmail");
     // Its bar's leading control is the stack's back control: a chevron alone, named for the
-    // page it returns to, never Settings, which the catalog no longer comes from.
+    // page the caller says it returns to; the page itself names no page of its own.
     const back = container.querySelector('[data-native="ToolbarItem"] [data-native="Button"]')!;
     expect(back.getAttribute("data-system-image")).toBe("chevron.left");
     expect(JSON.parse(back.getAttribute("data-modifiers")!)).toEqual([
       { labelStyle: "iconOnly" },
-      { accessibilityHint: "Returns to Plugins" },
+      { accessibilityHint: "Returns to Library" },
     ]);
-    expect(back.textContent).toBe("Plugins");
+    expect(back.textContent).toBe("Library");
     expect(container.textContent).not.toContain("Settings");
+    expect(container.textContent).not.toContain("Plugins");
     await act(async () => back.querySelector("button")!.click());
     expect(state.back).toHaveBeenCalledOnce();
   } finally {

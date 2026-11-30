@@ -62,7 +62,6 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       <Section>
         <Lines detail={props.detail} title={props.title} />
         {props.onRetry === null ? null : <Button label="Try again" onPress={props.onRetry} />}
-        <Button label="Close" onPress={props.onClose} />
       </Section>
     );
   const busy = props.busy !== null;

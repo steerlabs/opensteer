@@ -512,6 +512,8 @@ describe("agent consent on the phone", () => {
       detail: "Start connecting again from the agent.",
       onRetry: null,
     });
+    // The flow's Cancel is its one way out; the content offers no second one.
+    expect(state.form).not.toHaveProperty("onClose");
   });
 
   it("reads the consent again when its verification changed, keeping the choices still offered", async () => {

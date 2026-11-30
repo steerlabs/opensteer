@@ -402,7 +402,7 @@ export function deploymentsOptions({
 }: {
   readonly navigation: {
     readonly canGoBack: () => boolean;
-    readonly navigate: (name: "AddDeployment" | "Settings") => void;
+    readonly navigate: (name: "Add" | "Settings") => void;
   };
 }): NativeStackNavigationOptions {
   return {
@@ -416,7 +416,7 @@ export function deploymentsOptions({
               onPress: () => navigation.navigate("Settings"),
             },
           }),
-      right: { icon: "plus", label: "Add", onPress: () => navigation.navigate("AddDeployment") },
+      right: { icon: "plus", label: "Add", onPress: () => navigation.navigate("Add") },
     }),
     headerLargeTitle: true,
     title: deploymentsTitle,
@@ -692,7 +692,7 @@ export function DeploymentsScreen(): ReactNode {
   const enterAddress = useCallback(() => {
     accountFlowGeneration.current += 1;
     setStartingAccountSignIn(false);
-    navigation.navigate("AddPersonal");
+    navigation.navigate("Add", { screen: "AddPersonal" });
   }, [navigation]);
   const scan = useSetupScanner(enterAddress);
 

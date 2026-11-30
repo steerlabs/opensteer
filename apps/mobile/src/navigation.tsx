@@ -1,4 +1,4 @@
-import { screenPresentations } from "./navigation-presentations.js";
+import { isFirstStep, screenPresentations } from "./navigation-presentations.js";
 import type { ReactNode } from "react";
 import { SheetAnchor } from "./ui/sheet.js";
 import { SheetWindowTop } from "./ui/fit-sheet.js";
@@ -13,6 +13,7 @@ import {
   createStaticNavigation,
   DarkTheme,
   useIsFocused,
+  type NavigatorScreenParams,
   type Theme,
 } from "@react-navigation/native";
 import {
@@ -23,7 +24,12 @@ import { Platform } from "react-native";
 import type { TabRoute } from "./browser/surface-route.js";
 import type { TabId } from "@opensteer/core";
 import { SetUpPhoneScreen } from "./phone-setup/setup-screen.js";
-import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
+import {
+  headerActions,
+  rootScreenOptions,
+  stackScreenOptions,
+  TopLevelMenu,
+} from "./navigation-header.js";
 import { AddDeploymentScreen } from "./screens/add-deployment.js";
 import { AddPersonalScreen } from "./screens/add-personal.js";
 import { AddServerScreen } from "./screens/add-server.js";
@@ -111,12 +117,15 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * bar-height title that truncates gracefully.
  */
 /**
- * How a screen arrives, in three ways and no others.
+ * How a screen arrives, in three ways.
  *
  * A page is pushed and needs nothing here. A sheet is a short look or choice over the screen it
  * came from: it draws its own bar (`SheetBar`), opens part-way and grows, and nothing is ever
  * presented over it. A flow is a task with an end, presented apart from the stack with exactly
  * one way out: Cancel while it can still be abandoned, Done once what it changes is already kept.
+ *
+ * The one exception is the file viewer, which takes the whole screen for a picture or long lines
+ * and closes from its own bar.
  */
 type RoutesPresentedAs<P> = {
   [K in keyof typeof screenPresentations]: (typeof screenPresentations)[K] extends P ? K : never;
@@ -208,6 +217,30 @@ function RouteReferences(props: {
   );
 }
 
+/**
+ * Adding a Home: a task with an end, not a place in the app, so it is one flow presented once,
+ * and its steps are its own stack inside it with the root's bar. The step it opens at carries
+ * Cancel, the flow's one way out: choosing a door, or a computer's pairing form alone when the
+ * first run, an entered address, a scanned code or a pairing link opens it there. A step pushed
+ * after it has the platform's own Back, and Android's Back steps back inside the flow before it
+ * cancels it. A step that adds a Home resets the root stack onto it, which ends the whole flow.
+ */
+const AddFlow = createNativeStackNavigator({
+  screenOptions: ({ navigation, route }) => ({
+    ...stackScreenOptions,
+    ...(isFirstStep(navigation.getState(), route.key)
+      ? headerActions({
+          left: { label: "Cancel", onPress: () => navigation.getParent()?.goBack() },
+        })
+      : {}),
+  }),
+  screens: {
+    AddDeployment: { screen: AddDeploymentScreen, options: { title: "Add a deployment" } },
+    AddServer: { screen: AddServerScreen, options: { title: "Server" } },
+    AddPersonal: { screen: AddPersonalScreen, options: { title: "Computer" } },
+  },
+});
+
 const RootStack = createNativeStackNavigator({
   layout: ({ children, navigation, state }) => (
     <SidebarShell navigation={navigation} state={state}>
@@ -280,7 +313,8 @@ const RootStack = createNativeStackNavigator({
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
     // The one tab list, from the Tabs button in a tab's bar, with that tab
-    // marked. It opens at half height and grows for many.
+    // marked. It opens at half height and grows for many; its bar is the list's
+    // held first item.
     BrowserTabs: {
       screen: BrowserTabsScreen,
       options: sheet("BrowserTabs", "Tabs"),
@@ -301,21 +335,21 @@ const RootStack = createNativeStackNavigator({
     // The model picker starts compact and can expand for a long catalog. It
     // draws its own bar as the list's header: Android's form sheet has no
     // native header, and the list must be the sheet's direct child for iOS to
-    // size it, so one in-content bar serves both platforms.
+    // size it, so one in-content bar serves both platforms. Reviewing a switch
+    // and signing in to an account are steps inside it, under the bar's Back.
     ThreadSettings: {
       screen: ThreadSettingsScreen,
       options: sheet("ThreadSettings", "Model"),
     },
     // Find in conversation. It opens part-way so the conversation it searches
-    // stays in view, and a result returns to it at the message it names.
+    // stays in view, and a result returns to it at the message it names. Its bar
+    // and field are the results list's held first row.
     ThreadFind: {
       screen: ThreadFindScreen,
-      options: ({ navigation }) => ({
-        ...sheet("ThreadFind", "Find"),
-        ...headerActions({ right: { label: "Done", onPress: () => navigation.goBack() } }),
-        headerShown: true,
-      }),
+      options: sheet("ThreadFind", "Find"),
     },
+    // The same picker for a task not yet started, drawn as ThreadSettings is. A
+    // choice is kept as it is made, so the bar's Close is its only way out.
     NewThread: {
       screen: NewThreadScreen,
       options: sheet("NewThread", "Choose AI"),
@@ -323,6 +357,7 @@ const RootStack = createNativeStackNavigator({
     // What a Request asks, when it's too much for its card. It opens part-way so
     // the Thread it belongs to stays in view; a long approval pins its answers
     // under its list, and only a single height keeps a pin where it was put.
+    // Reviewing a Mac app before allowing it is a step inside it.
     RequestSheet: {
       screen: RequestSheetScreen,
       options: ({ route }) =>
@@ -398,6 +433,8 @@ const RootStack = createNativeStackNavigator({
     SettingsPlugins: { screen: PluginsScreen, options: { title: "Plugins" } },
     PluginSkills: { screen: PluginSkillsScreen, options: { title: "Skills" } },
     PluginAccounts: { screen: PluginAccountsScreen, options: { title: "Connected accounts" } },
+    // Pushed from Plugins. On iOS its search brings its own bar, whose back control the catalog
+    // names; Android keeps this bar and its own back.
     PluginCatalog: {
       screen: PluginCatalogScreen,
       options: { title: "Catalog", headerShown: Platform.OS !== "ios" },
@@ -448,52 +485,17 @@ const RootStack = createNativeStackNavigator({
       screen: NotificationsIntroScreen,
       options: sheet("NotificationsIntro", "Notifications", "fit"),
     },
-  },
-  groups: {
-    // Adding a deployment is a task with an end, not a place in the app, so
-    // every step of it arrives as a sheet and every step can be left. A sheet
-    // has no back chevron of its own, so each one carries the way out it needs.
+    // Adding a Home, presented once; its steps draw their own bars (`AddFlow`).
     Add: {
-      screenOptions: {
-        presentation: screenPresentations.Add,
-      },
-      screens: {
-        AddDeployment: {
-          screen: AddDeploymentScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
-            title: "Add a deployment",
-          }),
-        },
-        AddServer: {
-          screen: AddServerScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Back", onPress: () => navigation.goBack() } }),
-            title: "Server",
-          }),
-        },
-        // Opened from the first run, an address, a scanned code or a pairing
-        // link, and often as the only sheet: its way out is Cancel, not Back.
-        AddPersonal: {
-          screen: AddPersonalScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
-            title: "Computer",
-          }),
-        },
-      },
+      screen: AddFlow,
+      options: { headerShown: false, presentation: screenPresentations.Add },
     },
   },
 });
 
-type OpensteerRootParamList = {
-  readonly DoneTasks: { readonly deploymentId: string };
-  readonly QuietlyMoved: { readonly deploymentId: string };
-  /** "tasks", the open computer. */
-  readonly ConnectionDetails: { readonly session: string };
+/** The steps of adding a Home, inside its one flow. */
+export type AddParamList = {
   readonly AddDeployment: undefined;
-  readonly SetUpPhone: { readonly deploymentId: string };
-  readonly AgentAuthorization: { readonly deploymentId: string; readonly requestId: string };
   /** A pairing link or scanned code fills the form; the person still confirms it. */
   readonly AddPersonal:
     | {
@@ -502,6 +504,17 @@ type OpensteerRootParamList = {
       }
     | undefined;
   readonly AddServer: undefined;
+};
+
+type OpensteerRootParamList = {
+  readonly DoneTasks: { readonly deploymentId: string };
+  readonly QuietlyMoved: { readonly deploymentId: string };
+  /** "tasks", the open computer. */
+  readonly ConnectionDetails: { readonly session: string };
+  /** Opens at choosing a door unless it names the step to open at. */
+  readonly Add: NavigatorScreenParams<AddParamList> | undefined;
+  readonly SetUpPhone: { readonly deploymentId: string };
+  readonly AgentAuthorization: { readonly deploymentId: string; readonly requestId: string };
   readonly Chrome: ChromeDestination;
   readonly BrowserProfiles: BrowserProfilesDestination;
   readonly BrowserHistory: BrowserHistoryDestination;

@@ -80,8 +80,7 @@ import { useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { EngineMark } from "../thread/settings/engine-mark.js";
 import { ReasoningSlider } from "../thread/settings/reasoning-slider.js";
 import { Symbol } from "../ui/symbol.js";
-import { useShowTab } from "../tabs/viewer-open.js";
-import { placementSignIn, useAccountSignIn } from "./use-account-sign-in.js";
+import { placementSignIn, useAccountSignInStep } from "./use-account-sign-in.js";
 
 export type ThreadSettingsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -791,7 +790,8 @@ function ModelPickerList(
     /** This Thread cannot change engines, so the picker offers only models. */
     readonly engineFixed?: boolean;
     readonly failure: string | null;
-    readonly footer: ReactNode;
+    /** Under this conversation's access and account, what else it offers. */
+    readonly footer?: ReactNode;
     readonly hostClient: HostClient;
     readonly onAccount: (row: AccountRow) => void;
     readonly onBack: (() => void) | null;
@@ -817,15 +817,14 @@ function ModelPickerList(
     };
   }, []);
   const [signedIn, setSignedIn] = useState<string | null>(null);
-  const { selection } = useMobileState();
-  const showTab = useShowTab(selection.deploymentId ?? "");
-  const accountSignIn = useAccountSignIn(
+  // Signing in is a step of this sheet, never a sheet over it; it ends back here.
+  const accountSignIn = useAccountSignInStep(
     props.hostClient,
     (outcome) => {
       if (outcome.kind === "done") setSignedIn(outcome.message);
       else props.onFailure(outcome.message);
     },
-    selection.deploymentId === null ? {} : { showTab },
+    { onCloseSheet: props.onClose },
   );
   const chooseAccount = (row: AccountRow): void => {
     if (row.action.kind === "sign-in") {
@@ -867,6 +866,7 @@ function ModelPickerList(
   };
   const column = useReadingColumn();
   const insets = useListContentInsets(space[24]);
+  if (accountSignIn.step !== null) return accountSignIn.step;
   const { picker } = props;
   const conversation = picker.step.kind === "conversation";
   const disabled = props.disabledReason !== null || refreshingKey !== null;
@@ -1101,7 +1101,6 @@ function ModelPickerList(
           </>
         )}
       </View>
-      {accountSignIn.sheet}
     </ScrollView>
   );
 }
@@ -1456,13 +1455,6 @@ function SubscribedNewThread(props: {
       failure={failure}
       hostClient={props.hostClient}
       onFailure={setFailure}
-      footer={
-        <View style={styles.startThread}>
-          {/* The choice is recorded as the latest task default, so there is
-              nothing left to apply here. */}
-          <PrimaryButton label="Done" onPress={close} />
-        </View>
-      }
       onAccount={chooseAccount}
       onBack={step.kind === "engines" ? null : back}
       onChangeOption={changeOption}
@@ -1741,6 +1733,5 @@ const styles = StyleSheet.create({
     paddingVertical: space[8],
   },
   freshStart: { gap: space[8], paddingTop: space[24] },
-  startThread: { paddingTop: space[24] },
   unavailable: { gap: space[12], padding: space[16] },
 });

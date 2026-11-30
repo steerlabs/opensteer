@@ -57,6 +57,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Keyboard,
   Pressable,
   ScrollView,
@@ -308,7 +309,7 @@ function ReferencedRequest(props: {
     );
   return (
     <Framed onClose={() => navigation.goBack()}>
-      <UnavailableState onBack={() => navigation.goBack()} />
+      <UnavailableState />
     </Framed>
   );
 }
@@ -532,6 +533,22 @@ export function RequestSheetContent(props: {
     return () => updateRequestSession(session, { sheetOpen: false });
   }, [session]);
 
+  // Allowing a Mac app reviews what it may do first, as a step of this sheet: nothing is
+  // presented over a sheet. Back ends the review unanswered and returns to the Request.
+  if (computerApproval.content !== null)
+    return (
+      <ApprovalStep onBack={computerApproval.close} onClose={close}>
+        <View style={[styles.body, sides]}>
+          {computerApproval.title === null ? null : (
+            <View accessibilityRole="header">
+              <AppText role="title">{computerApproval.title}</AppText>
+            </View>
+          )}
+          {computerApproval.content}
+        </View>
+      </ApprovalStep>
+    );
+
   const form = presentation.kind === "form" ? presentation.fields : null;
   const formAnswers = form === null ? null : requestFormAnswers(form, session.answers);
   const retryingForm =
@@ -635,28 +652,25 @@ export function RequestSheetContent(props: {
               value={reasonText}
             />
           </>
+        ) : isPluginRequest(request) && surface.denied === null ? (
+          <PluginRequestBody
+            canRespond={props.canRespond}
+            hostClient={props.hostClient}
+            reason={blocked}
+            request={request}
+            responder={responder}
+          />
         ) : (
-          (computerApproval.content ??
-          (isPluginRequest(request) && surface.denied === null ? (
-            <PluginRequestBody
-              canRespond={props.canRespond}
-              hostClient={props.hostClient}
-              reason={blocked}
-              request={request}
-              responder={responder}
-            />
-          ) : (
-            <RequestBody
-              answers={answers}
-              canRespond={props.canRespond}
-              computerApproval={computerApproval}
-              hostClient={props.hostClient}
-              machines={props.machines}
-              reason={blocked}
-              responder={responder}
-              surface={surface}
-            />
-          )))
+          <RequestBody
+            answers={answers}
+            canRespond={props.canRespond}
+            computerApproval={computerApproval}
+            hostClient={props.hostClient}
+            machines={props.machines}
+            reason={blocked}
+            responder={responder}
+            surface={surface}
+          />
         )}
         {/* What the sheet commits is its own button under what it asks, never a bar button. */}
         {send === null ? null : <AnswerRow>{send}</AnswerRow>}
@@ -730,6 +744,44 @@ export function RequestSheetContent(props: {
         </AnswerRow>
       </View>
     </View>
+  );
+}
+
+/**
+ * A step of the Request sheet: its bar, with Back to the Request, over what the step asks, which
+ * says its own name whole as the Request says its title. Android's back goes back a step too,
+ * never out of the sheet.
+ */
+function ApprovalStep(props: {
+  readonly children: ReactNode;
+  readonly onBack: () => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { onBack } = props;
+  const insets = useSafeAreaInsets();
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      onBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [onBack]);
+  return (
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space[16] }]}
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled"
+      stickyHeaderIndices={[0]}
+      style={styles.sheet}
+    >
+      <SheetBar
+        back={{ hint: "Returns to the request without answering", onPress: onBack }}
+        onClose={props.onClose}
+        title={requestSheetTitle}
+      />
+      {props.children}
+    </ScrollView>
   );
 }
 

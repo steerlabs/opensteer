@@ -39,7 +39,7 @@ export function useDeploymentUpdate(
           ? connection.personalAccessRoute?.document.route.kind
           : null) === "private"
       ) {
-        navigation.navigate("AddPersonal");
+        navigation.navigate("Add", { screen: "AddPersonal" });
         return;
       }
       await client.signInAccount();

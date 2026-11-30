@@ -1382,8 +1382,9 @@ function ThreadPaneForUser(
 
   if (thread === null) {
     // Gone is a fact about the task; anything else not loaded yet is the
-    // connection's to explain, and the gate does, or the read is under way.
-    if (snapshot.lookup === "missing") return <UnavailableState onBack={onGone} />;
+    // connection's to explain, and the gate does, or the read is under way. Its way
+    // out is the page's own Back or the companion's Close, and it leaves on its own.
+    if (snapshot.lookup === "missing") return <UnavailableState />;
     if (!connectionReady)
       return (
         <ConnectionRouteGate

@@ -51,7 +51,7 @@ describe("deployment recovery", () => {
     await runDeploymentRecovery(harness.client, harness.navigation, deployment);
 
     expect(harness.calls).toEqual(["pairing-code"]);
-    expect(harness.navigation.navigate).toHaveBeenCalledWith("AddPersonal");
+    expect(harness.navigation.navigate).toHaveBeenCalledWith("Add", { screen: "AddPersonal" });
     expect(deploymentRecoveryLabel(deployment)).toBe("Enter a pairing code");
   });
 

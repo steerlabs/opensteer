@@ -6,8 +6,24 @@ import {
 } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import type { HarnessSetupMethod, HarnessSourceDescriptor } from "@opensteer/protocol";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import {
+  ActivityIndicator,
+  BackHandler,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
 import {
@@ -18,7 +34,9 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../ui/primitives.js";
+import { useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { Sheet } from "../ui/sheet.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { AddAccountFields, useAddAccountForm } from "./add-account-form.js";
 import { sentence } from "../ui/sentence-parts.js";
 
@@ -30,12 +48,7 @@ function alternativeLabel(method: HarnessSetupMethod): string {
   return method.kind === "secret-input" ? "Use an API key instead" : `Use ${method.label} instead`;
 }
 
-/**
- * Every way into an AI account, drawn from one flow: a code to enter, a page
- * that hands one back, or a key to paste. It only draws what the flow reports,
- * so web and mobile cannot disagree about what happens next.
- */
-export function AccountSignInSheet(props: {
+export interface AccountSignInProps {
   /** Asked first, in this same sheet, when adding needs a choice or a field. */
   readonly choosing: {
     readonly onContinue: (choice: AddAccountChoice) => void;
@@ -50,7 +63,78 @@ export function AccountSignInSheet(props: {
   readonly onShowTab?: ((tabId: TabId) => void) | null;
   readonly title: string;
   readonly whereLabel: string;
-}): ReactNode {
+}
+
+/**
+ * Every way into an AI account, drawn from one flow: a code to enter, a page
+ * that hands one back, or a key to paste. It only draws what the flow reports,
+ * so web and mobile cannot disagree about what happens next. Here it is a sheet
+ * of its own, over the page it was started from.
+ */
+export function AccountSignInSheet(props: AccountSignInProps): ReactNode {
+  const { body, footer } = useAccountSignInView(props);
+  return (
+    <Sheet footer={footer} onClose={props.onClose} open title={props.title}>
+      <View style={styles.body}>{body}</View>
+    </Sheet>
+  );
+}
+
+/**
+ * The same sign-in as a step of the route sheet it was started from, since nothing is presented
+ * over a sheet. Back (the bar's, and Android's) leaves the sign-in, as the sheet's Close does,
+ * and returns to the sheet's own content; the bar's Close closes the route sheet, which ends the
+ * sign-in with it. The list is the sheet's direct child, as iOS sizes it to each detent; what the
+ * step commits stands under what it asks, and the list keeps a field and that action above the
+ * keyboard. A step never offers the Home's browser: that tab is a page, and a page is never
+ * pushed over a sheet.
+ */
+export function AccountSignInStep(
+  props: Omit<AccountSignInProps, "onShowTab"> & {
+    /** Closes the route sheet this step is in. */
+    readonly onCloseSheet: () => void;
+  },
+): ReactNode {
+  const { onClose } = props;
+  const { body, footer } = useAccountSignInView(props);
+  const column = useReadingColumn();
+  const insets = useListContentInsets(space[24]);
+  // Bound to focus, as the sheet's own steps are, so a hidden sheet never takes the press.
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        onClose();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [onClose]),
+  );
+  return (
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled"
+      stickyHeaderIndices={[0]}
+      style={styles.sheet}
+    >
+      <SheetBar
+        back={{ hint: "Stops signing in and returns to the list", onPress: onClose }}
+        onClose={props.onCloseSheet}
+        title={props.title}
+      />
+      <View style={[styles.step, column, insets]}>
+        {body}
+        {footer}
+      </View>
+    </ScrollView>
+  );
+}
+
+/** What the flow asks for now, and the one action under it, for whichever frame holds them. */
+function useAccountSignInView(props: AccountSignInProps): {
+  readonly body: ReactNode;
+  readonly footer: ReactNode;
+} {
   const { choosing, flow, onClose, onDone, whereLabel } = props;
   const state = useSyncExternalStore(flow?.subscribe ?? noSubscribe, flow?.getState ?? noState);
   const form = useAddAccountForm(choosing?.sources ?? noSources);
@@ -357,11 +441,7 @@ export function AccountSignInSheet(props: {
     );
   }
 
-  return (
-    <Sheet footer={footer} onClose={onClose} open title={props.title}>
-      <View style={styles.body}>{body}</View>
-    </Sheet>
-  );
+  return { body, footer };
 }
 
 /**
@@ -463,6 +543,9 @@ const styles = StyleSheet.create({
   },
   copyPressed: { backgroundColor: color.surfacePressed },
   footer: { gap: space[8] },
+  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
   status: { alignItems: "center", flexDirection: "row", gap: space[10] },
   statusText: { flexShrink: 1 },
+  // The bar stands below the grabber; the step keeps its own room under the bar.
+  step: { gap: space[16], paddingTop: space[12] },
 });

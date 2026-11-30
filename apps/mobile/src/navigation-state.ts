@@ -16,13 +16,7 @@ export interface ThreadDestination {
  * sheet has nothing left to change, and deferring would leave it standing over
  * another Host's Home.
  */
-const modalWorkRoutes: ReadonlySet<string> = new Set([
-  "AddDeployment",
-  "AddPersonal",
-  "AddServer",
-  "NotificationsIntro",
-  "SetupAi",
-]);
+const modalWorkRoutes: ReadonlySet<string> = new Set(["Add", "NotificationsIntro", "SetupAi"]);
 
 /**
  * What a newly published client selection means for the visible root.
@@ -135,9 +129,13 @@ export function applicationLinkState(
   if (outcome.kind === "pairing") {
     const deploymentId = ports.selectedDeploymentId;
     const base = deploymentId === null ? deploymentsRoot() : deploymentRoot(deploymentId);
+    // The Add flow opens at the pairing form, its first and only step, over the root it began on.
     return {
       index: base.routes.length,
-      routes: [...base.routes, { name: "AddPersonal", params: outcome.offer }],
+      routes: [
+        ...base.routes,
+        { name: "Add", params: { screen: "AddPersonal", params: outcome.offer } },
+      ],
     };
   }
   const deploymentId = outcome.deploymentId;

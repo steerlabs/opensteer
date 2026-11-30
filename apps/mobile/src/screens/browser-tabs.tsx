@@ -98,21 +98,16 @@ function BrowserTabs(props: {
     navigation.dispatch(StackActions.push("Tabs", { deploymentId }));
   }, [deploymentId, navigation]);
 
-  // The bar stays put over the list; the list's own first row holds what it shows and where else
-  // to look.
+  // The list is the sheet's own child, as iOS sizes it to each detent. Its held first item is the
+  // bar and, under it, what the list shows and where else to look; the tabs scroll beneath both.
   return (
-    <View style={styles.sheet}>
-      <SheetBar onClose={() => navigation.goBack()} title={syncing ? "Tabs" : tabCount(count)} />
-      <TabList
-        contentStyle={[styles.list, { paddingBottom: insets.bottom + space[16] }]}
-        empty={
-          syncing ? (
-            <AppText role="secondary" style={styles.finding} tone="muted">
-              Finding tabs…
-            </AppText>
-          ) : null
-        }
-        header={
+    <TabList
+      bar={
+        <View style={styles.held}>
+          <SheetBar
+            onClose={() => navigation.goBack()}
+            title={syncing ? "Tabs" : tabCount(count)}
+          />
           <View style={styles.scopes}>
             {threadId === null ? (
               <View style={styles.scope} />
@@ -144,28 +139,41 @@ function BrowserTabs(props: {
               </AppText>
             </Pressable>
           </View>
-        }
-        hostClient={hostClient}
-        matches={matches}
-        onOpen={choose}
-        onOpenAgent={openAgent}
-        selectedTabId={tabId}
-      />
-    </View>
+        </View>
+      }
+      contentStyle={[styles.list, { paddingBottom: insets.bottom + space[16] }]}
+      empty={
+        syncing ? (
+          <AppText role="secondary" style={styles.finding} tone="muted">
+            Finding tabs…
+          </AppText>
+        ) : null
+      }
+      hostClient={hostClient}
+      matches={matches}
+      onOpen={choose}
+      onOpenAgent={openAgent}
+      selectedTabId={tabId}
+    />
   );
 }
+
+/** The rows' gutter; the held bar reaches past it to the sheet's edges. */
+const gutter = space[16];
 
 const styles = StyleSheet.create({
   all: { justifyContent: "center", minHeight: touchTarget },
   dim: { opacity: 0.6 },
   finding: { paddingHorizontal: space[14], paddingTop: space[12] },
-  list: { paddingHorizontal: space[16] },
+  // Opaque, since the tabs scroll beneath it, and as wide as the sheet past the rows' gutter.
+  held: { backgroundColor: color.surfaceElevated, marginHorizontal: -gutter },
+  // The sheet's own colour behind every row, however few there are.
+  list: { backgroundColor: color.surfaceElevated, flexGrow: 1, paddingHorizontal: gutter },
   scope: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },
   scopes: {
     alignItems: "center",
     flexDirection: "row",
     gap: space[12],
-    paddingHorizontal: space[4],
+    marginHorizontal: gutter + space[4],
   },
-  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

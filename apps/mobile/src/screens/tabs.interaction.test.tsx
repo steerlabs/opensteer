@@ -604,6 +604,39 @@ describe("the tab sheet over a tab", () => {
     expect(harness.dispatch).toEqual([]);
   });
 
+  it("is one list the sheet can size, its bar and scopes the list's held first item", async () => {
+    // iOS sizes a form sheet's own child to each detent: a bar beside the list stays where the
+    // smaller detent left it while the list runs on underneath.
+    const { container } = await mount("sheet", false, "thr_00000000-0000-4000-8000-000000000001");
+    const list = container.firstElementChild!;
+    expect(list.hasAttribute("data-list")).toBe(true);
+    expect(list.getAttribute("data-sticky")).toBe("0");
+    const held = list.firstElementChild!;
+    expect(held.querySelector('[data-testid="sheet-bar"]')).not.toBeNull();
+    expect(held.querySelector('[aria-label="This task\'s tabs"]')).not.toBeNull();
+    expect(held.querySelector('[aria-label="All tabs"]')).not.toBeNull();
+    expect(held.querySelector('button[data-testid^="tab:"]')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="sheet-bar"]')).toHaveLength(1);
+  });
+
+  it("keeps a move's notice under the held bar, scrolling with the rows", async () => {
+    const { container } = await mount("sheet");
+    await press(menuChoice(container, "Coffee shortlist actions", "Move…"));
+    const list = container.firstElementChild!;
+    // The held item is the bar alone; the move's notice is the list's first line under it.
+    expect(list.firstElementChild!.textContent).not.toContain("Tap the tab to put");
+    expect(list.children[1]!.textContent).toContain("Tap the tab to put");
+    await press(button(container, "Cancel"));
+    expect(container.textContent).not.toContain("Tap the tab to put");
+  });
+
+  it("keeps the Tabs page's own list unheld, with its notices at its head", async () => {
+    const { container } = await mount();
+    const list = container.querySelector("[data-list]")!;
+    expect(list.hasAttribute("data-sticky")).toBe(false);
+    expect(container.querySelector('[data-testid="sheet-bar"]')).toBeNull();
+  });
+
   it("closes before it shows every tab, never presenting the Tabs screen over itself", async () => {
     const { container } = await mount("sheet");
     const order: string[] = [];

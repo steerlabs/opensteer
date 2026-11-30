@@ -1,10 +1,12 @@
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { SymbolView, type SFSymbol } from "expo-symbols";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import type { AddParamList } from "../navigation.js";
 import { resetToDeployment, resetToDeployments } from "../navigation-ref.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
@@ -59,7 +61,7 @@ export function AccountIdentityRow(props: {
  */
 export function AddDeploymentScreen(): ReactNode {
   const client = useMobileClient();
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<AddParamList, "AddDeployment">>();
   const { account } = useMobileState();
   const column = useReadingColumn();
   const [failure, setFailure] = useState<string | null>(null);
@@ -98,7 +100,8 @@ export function AddDeploymentScreen(): ReactNode {
       await client.refreshDirectory();
       if (!flowIsCurrent(generation, expectedSelection)) return;
       const deploymentId = client.getSnapshot().selection.deploymentId;
-      if (deploymentId === null) navigation.goBack();
+      // Nothing new to open: the flow closes over where it was opened.
+      if (deploymentId === null) navigation.getParent()?.goBack();
       else resetToDeployment(deploymentId);
     } catch (error: unknown) {
       if (!flowIsCurrent(generation, expectedSelection)) return;
@@ -168,7 +171,7 @@ export function AddDeploymentScreen(): ReactNode {
 
   return (
     <Screen>
-      {/* The header already says what this sheet is for, so the sheet does not
+      {/* The header already says what this step is for, so the step does not
           say it a second time in the display face; the doors are the content. */}
       <ScrollView contentContainerStyle={[styles.content, column]}>
         {failure === null ? null : (
@@ -211,7 +214,7 @@ export function AddDeploymentScreen(): ReactNode {
 
 /**
  * The doors themselves, so the Deployments screen can offer them where a person
- * with nothing listed already is rather than sending them to a sheet for the
+ * with nothing listed already is rather than sending them to a flow for the
  * same three rows. One home for the words, two places that show them.
  */
 export function AddDeploymentDoors(props: {

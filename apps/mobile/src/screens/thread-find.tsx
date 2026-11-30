@@ -17,6 +17,7 @@ import { useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { useListContentInsets } from "../ui/screen.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 /** The Host's cap on a query; a longer one is refused, so it is not sent. */
 const queryLimit = 256;
@@ -34,7 +35,8 @@ export type ThreadFindScreenProps = StaticScreenProps<{
  *
  * The query runs on the Host over this thread's own messages, and every result
  * is addressed by its exact source id. Opening one loads the messages around
- * it and leaves the reader there; it never guesses a position from text.
+ * it and leaves the reader there; it never guesses a position from text. The
+ * sheet's one way out is its bar's Close.
  */
 export function ThreadFindScreen(props: ThreadFindScreenProps): ReactNode {
   const navigation = useNavigation();
@@ -42,11 +44,13 @@ export function ThreadFindScreen(props: ThreadFindScreenProps): ReactNode {
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return (
-      <View style={styles.centred}>
-        <AppText role="secondary" tone="muted">
-          This deployment is no longer open.
-        </AppText>
-        <SecondaryButton compact label="Done" onPress={() => navigation.goBack()} />
+      <View style={styles.sheet}>
+        <SheetBar onClose={() => navigation.goBack()} title={findTitle} />
+        <View style={styles.centred}>
+          <AppText role="secondary" tone="muted">
+            This deployment is no longer open.
+          </AppText>
+        </View>
       </View>
     );
   }
@@ -143,10 +147,12 @@ function ThreadFind(props: {
     [open],
   );
 
+  // The list is the sheet's own child, as iOS sizes it to each detent; the bar and the field
+  // are its held first row, running to the sheet's edges, and the results scroll beneath them.
   return (
     <FlatList
       automaticallyAdjustKeyboardInsets
-      contentContainerStyle={[styles.content, listInsets]}
+      contentContainerStyle={listInsets}
       data={results ?? []}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
@@ -174,37 +180,54 @@ function ThreadFind(props: {
         )
       }
       ListHeaderComponent={
-        <View style={styles.header}>
-          <View style={styles.field}>
-            <TextInput
-              accessibilityLabel="Find in conversation"
-              autoFocus
-              maxLength={queryLimit}
-              onChangeText={setQuery}
-              onSubmitEditing={() => search()}
-              placeholder="Find in conversation…"
-              placeholderTextColor={color.mutedDim}
-              returnKeyType="search"
-              style={styles.input}
-              value={query}
-            />
+        <View style={styles.held}>
+          <SheetBar onClose={() => navigation.goBack()} title={findTitle} />
+          <View
+            style={[
+              styles.header,
+              { paddingLeft: listInsets.paddingLeft, paddingRight: listInsets.paddingRight },
+            ]}
+          >
+            <View style={styles.field}>
+              <TextInput
+                accessibilityHint="Searches this conversation's messages"
+                accessibilityLabel="Find in conversation"
+                autoFocus
+                maxLength={queryLimit}
+                onChangeText={setQuery}
+                onSubmitEditing={() => search()}
+                placeholder="Find in conversation…"
+                placeholderTextColor={color.mutedDim}
+                returnKeyType="search"
+                style={styles.input}
+                value={query}
+              />
+            </View>
+            {failure === null ? null : (
+              <ActionLine
+                line={{
+                  key: failure,
+                  text: failure,
+                  tone: "muted",
+                  link: { label: "Try again", onPress: () => search() },
+                }}
+              />
+            )}
           </View>
-          {failure === null ? null : (
-            <ActionLine
-              line={{
-                key: failure,
-                text: failure,
-                tone: "muted",
-                link: { label: "Try again", onPress: () => search() },
-              }}
-            />
-          )}
         </View>
       }
+      ListHeaderComponentStyle={{
+        marginLeft: -listInsets.paddingLeft,
+        marginRight: -listInsets.paddingRight,
+      }}
       renderItem={renderItem}
+      stickyHeaderIndices={[0]}
+      style={styles.sheet}
     />
   );
 }
+
+const findTitle = "Find";
 
 function excerpt(message: FoundMessage): string {
   const text = message.content
@@ -217,7 +240,6 @@ function excerpt(message: FoundMessage): string {
 
 const styles = StyleSheet.create({
   centred: { alignItems: "center", gap: space[12], padding: space[24] },
-  content: { paddingHorizontal: space[16] },
   field: {
     backgroundColor: color.surface,
     borderRadius: radius.md,
@@ -227,6 +249,8 @@ const styles = StyleSheet.create({
   },
   footer: { alignItems: "center", paddingVertical: space[16] },
   header: { gap: space[10], paddingBottom: space[8], paddingTop: space[8] },
+  // Held over the results as they scroll beneath it, so it is as opaque as the sheet.
+  held: { backgroundColor: color.surfaceElevated },
   hint: { paddingVertical: space[16] },
   input: { color: color.text, fontSize: type.secondary.fontSize, paddingVertical: space[8] },
   pressed: { backgroundColor: color.surface },
@@ -238,4 +262,5 @@ const styles = StyleSheet.create({
     paddingVertical: space[10],
   },
   resultHead: { flexDirection: "row", gap: space[8], justifyContent: "space-between" },
+  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

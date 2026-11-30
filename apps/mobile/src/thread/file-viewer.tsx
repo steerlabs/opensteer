@@ -168,7 +168,7 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
       {shown.status === "loading" ? (
         <Skeleton />
       ) : shown.status === "unavailable" ? (
-        <UnavailableState onBack={() => navigation.goBack()} />
+        <UnavailableState />
       ) : shown.status === "update-required" ? (
         <Banner text={fileDeviceUpdateMessage} />
       ) : shown.status === "unreachable" && file === null && phase !== "ready" ? (

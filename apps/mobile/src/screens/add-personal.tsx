@@ -8,7 +8,8 @@ import {
   defaultDeploymentName,
   verifyPersonalDeployment,
 } from "../client/add-deployment.js";
-import type { RootParamList } from "../navigation.js";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { AddParamList } from "../navigation.js";
 import { resetToDeployment } from "../navigation-ref.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -31,15 +32,15 @@ import { CopyableAddressText } from "../ui/copyable-address-text.js";
  * row in the list that can never open.
  *
  * A pairing link or a scanned code arrives as route params. They are moved into
- * this screen's state and cleared from the route at once, so the code lives only
- * as long as this sheet, and nothing is sent anywhere until the person confirms
- * the address with Connect.
+ * this screen's state and cleared from its route at once, so the code lives only
+ * as long as the Add flow that carried it in, and nothing is sent anywhere until
+ * the person confirms the address with Connect.
  */
 export function AddPersonalScreen(): ReactNode {
   const client = useMobileClient();
   const column = useReadingColumn();
-  const navigation = useNavigation();
-  const offered = useRoute<RouteProp<RootParamList, "AddPersonal">>().params;
+  const navigation = useNavigation<NativeStackNavigationProp<AddParamList, "AddPersonal">>();
+  const offered = useRoute<RouteProp<AddParamList, "AddPersonal">>().params;
   const [origin, setOrigin] = useState(offered?.origin ?? "https://");
   const [pairingCode, setPairingCode] = useState(offered?.code ?? "");
   const [confirming, setConfirming] = useState(offered?.code !== undefined);

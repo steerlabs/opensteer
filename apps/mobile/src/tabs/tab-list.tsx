@@ -80,12 +80,23 @@ type TabEntry =
   | { readonly kind: "group"; readonly group: TabGroup }
   | { readonly kind: "tab"; readonly tabId: TabId; readonly group: TabGroup | null };
 
+/** Under a held bar, the list's first line: its notices, and what it says when it has no tabs. */
+type ListLine = TabEntry | { readonly kind: "lead" };
+const leadLine: ListLine = { kind: "lead" };
+
 export interface TabListProps {
   readonly hostClient: HostClient;
   /** The tabs a filter keeps (`useTabFilterMatches`); groups with none kept are left out. Null keeps all. */
   readonly matches?: ReadonlySet<string> | null;
   /** The list is on screen: a row shows a picture this phone already holds, and never asks for one. */
   readonly shown?: boolean;
+  /**
+   * A sheet's bar: the list's first item, held there while the rows scroll beneath it, so the
+   * list stays the sheet's direct child, which iOS sizes to each detent. It brings its own
+   * background and reaches the sheet's edges itself.
+   */
+  readonly bar?: ReactElement | null;
+  /** Notices at the head of the list, scrolling with it. */
   readonly header?: ReactElement | null;
   readonly empty?: ReactElement | null;
   readonly onOpen: (tabId: TabId) => void;
@@ -272,9 +283,41 @@ export function TabList(props: TabListProps): ReactNode {
     [act, client, groups, naming, organize],
   );
 
+  const notices = (
+    <View style={styles.notices}>
+      {props.header ?? null}
+      {moving === null ? null : (
+        <MoveBar
+          moving={moving}
+          onCancel={() => setMoving(null)}
+          onEnd={
+            moving.kind === "tab" ? () => organize({ group: null, tabIds: [moving.tabId] }) : null
+          }
+        />
+      )}
+    </View>
+  );
+  const bar = props.bar ?? null;
+  const held = bar !== null;
+  // Held under a bar, the notices are the first line rather than the header, so only the bar
+  // stays put; that line is never empty, so it says the list's emptiness itself.
+  const lines = useMemo<readonly ListLine[]>(
+    () => (held ? [leadLine, ...entries] : entries),
+    [entries, held],
+  );
+  const lead =
+    bar === null ? null : (
+      <>
+        {notices}
+        {entries.length === 0 ? (props.empty ?? null) : null}
+      </>
+    );
+
   const renderItem = useCallback(
-    ({ item }: { readonly item: TabEntry }) =>
-      item.kind === "group" ? (
+    ({ item }: { readonly item: ListLine }) =>
+      item.kind === "lead" ? (
+        lead
+      ) : item.kind === "group" ? (
         <GroupHead
           group={item.group}
           hostClient={hostClient}
@@ -307,6 +350,7 @@ export function TabList(props: TabListProps): ReactNode {
     [
       groupActions,
       hostClient,
+      lead,
       moving,
       naming,
       placeBefore,
@@ -326,26 +370,14 @@ export function TabList(props: TabListProps): ReactNode {
     <FlatList
       contentContainerStyle={props.contentStyle}
       contentInsetAdjustmentBehavior="automatic"
-      data={entries}
-      keyExtractor={(entry) => (entry.kind === "group" ? entry.group.groupId : entry.tabId)}
-      ListEmptyComponent={props.empty ?? undefined}
-      ListHeaderComponent={
-        <View style={styles.notices}>
-          {props.header ?? null}
-          {moving === null ? null : (
-            <MoveBar
-              moving={moving}
-              onCancel={() => setMoving(null)}
-              onEnd={
-                moving.kind === "tab"
-                  ? () => organize({ group: null, tabIds: [moving.tabId] })
-                  : null
-              }
-            />
-          )}
-        </View>
+      data={lines}
+      keyExtractor={(line) =>
+        line.kind === "lead" ? "lead" : line.kind === "group" ? line.group.groupId : line.tabId
       }
+      ListEmptyComponent={props.empty ?? undefined}
+      ListHeaderComponent={bar ?? notices}
       renderItem={renderItem}
+      {...(bar === null ? {} : { stickyHeaderIndices: [0] })}
     />
   );
 }

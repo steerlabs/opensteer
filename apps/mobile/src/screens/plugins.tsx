@@ -521,6 +521,8 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
           value: query,
           onChange: setQuery,
           prompt: "Search the catalog",
+          // Pushed from Plugins, which its back control names.
+          returnsTo: "Plugins",
           title: "Catalog",
         }}
         sections={sections}

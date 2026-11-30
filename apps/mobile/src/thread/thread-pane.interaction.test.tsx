@@ -4539,7 +4539,7 @@ describe("a task", () => {
     });
     const host = fakeHost(initial);
     const onGone = vi.fn();
-    const { root, pane } = await mount(host, workId, { onGone });
+    const { container, root, pane } = await mount(host, workId, { onGone });
     harness.focused = false;
     await act(async () => root.render(pane(() => undefined)));
     await act(async () =>
@@ -4552,6 +4552,11 @@ describe("a task", () => {
       }),
     );
     expect(onGone).not.toHaveBeenCalled();
+    // Said, with no Back of its own: the page's Back, or the companion's Close, is the way out.
+    expect(container.textContent).toContain("This isn't available");
+    expect([...container.querySelectorAll("button")].map((each) => each.textContent)).not.toContain(
+      "Back",
+    );
     harness.focused = true;
     await act(async () => root.render(pane(() => undefined)));
     await act(async () => root.render(pane(() => undefined)));

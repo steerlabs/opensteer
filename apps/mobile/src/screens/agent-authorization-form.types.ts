@@ -9,12 +9,11 @@ export const agentAuthorizationLabelLimit = 120;
 export type AgentAuthorizationFormProps =
   | { readonly kind: "loading" }
   | {
-      /** It can't be reviewed: expired, answered elsewhere, or not read. */
+      /** It can't be reviewed: expired, answered elsewhere, or not read. The flow's Cancel leaves it. */
       readonly kind: "failed";
       readonly title: string;
       readonly detail: string;
       readonly onRetry: (() => void) | null;
-      readonly onClose: () => void;
     }
   | {
       readonly kind: "ready";
