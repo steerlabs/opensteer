@@ -186,9 +186,9 @@ describe("a Home's own page", () => {
     expect(rowsOf("status")[0]).toMatchObject({
       kind: "status",
       tone: "good",
-      label: "Connected",
-      detail: "Mac",
+      label: "Connected · Mac",
     });
+    expect(rowsOf("status")[0]).not.toHaveProperty("detail");
     act(() => root!.unmount());
     state.rows = [{ ...homeRow, status: "reconnecting" } as DeploymentRow];
     state.cloud = new Set(["dep_1"]);
@@ -198,8 +198,7 @@ describe("a Home's own page", () => {
     );
     expect(rowsOf("status")[0]).toMatchObject({
       tone: "attention",
-      label: "Reconnecting",
-      detail: "Cloud Computer",
+      label: "Reconnecting · Cloud Computer",
     });
   });
 
@@ -259,6 +258,8 @@ describe("a Home's own page", () => {
       root!.render(<DeploymentScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
     );
     expect(state.page).toBeNull();
+    // The bar already has the Home's name.
+    expect(state.title).toBe("Studio");
   });
 });
 

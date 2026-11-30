@@ -1784,15 +1784,16 @@ describe("the page's bar", () => {
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("pushes the page of the device a tab runs on from the glyph at the address's end", async () => {
+  it("pushes the page of the device a tab runs on from the first choice in More, not a slot of the bar", async () => {
     const opened = await setup({ sessionId, tabId: "page-1" } as Partial<TestRoute>);
     state.snapshot = {
       ...withAgents([occupied(sessionId, [])]),
       machines: [{ id: "runner-a", kind: "computer", name: "Studio", status: "online" }],
     } as unknown as HostSnapshot;
     await opened.render();
-    const menu = opened.container.querySelector<HTMLElement>('[aria-label="Runs on Studio"]');
-    act(() => menu!.querySelector("button")!.click());
+    expect(element(opened.container, "Runs on Studio")).toBeNull();
+    expect(menu().querySelector("button")?.textContent).toBe("Runs on Studio");
+    press(menu(), "Runs on Studio");
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "SettingsDeviceDetail",
       params: { deploymentId: "deployment-a", machineId: "runner-a" },
@@ -2430,6 +2431,14 @@ describe("a page beside its agent's thread", () => {
     expect(menu().textContent).toContain("New task");
     press(container, "Back");
     expect(state.goBack).toHaveBeenCalledTimes(2);
+  });
+
+  it("leads with Back alone where the page was opened from inside the app, the sidebar one Back away", async () => {
+    const { container } = await openPage();
+    expect(element(container, "Back")).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Menu"]')).toBeNull();
+    press(container, "Back");
+    expect(state.goBack).toHaveBeenCalledOnce();
   });
 
   it("leads with the Menu where the page was chosen from the sidebar, which has nothing to go back to", async () => {

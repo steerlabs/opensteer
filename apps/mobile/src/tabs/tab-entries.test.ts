@@ -1,6 +1,6 @@
 import { TabGroupIdSchema, TabIdSchema, type TabLayout } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { moveBefore, moveGroupBefore } from "./tab-entries.js";
+import { listedTabCount, moveBefore, moveGroupBefore } from "./tab-entries.js";
 
 const tabId = (name: string) => TabIdSchema.parse(`tab_${name}`);
 const groupId = (n: number) =>
@@ -45,5 +45,19 @@ describe("moves where dragging is impractical", () => {
       tabIds: [window, phone],
     });
     expect(moveGroupBefore(work(false), phone!)).toBeNull();
+  });
+});
+
+describe("how many tabs a list shows", () => {
+  const ordered = [page!, window!, phone!, app!];
+
+  it("counts every tab in the Host's layout", () => {
+    expect(listedTabCount(ordered, null)).toBe(4);
+  });
+
+  it("counts only the tabs a filter keeps that the layout holds", () => {
+    // `other` has a row but no place in the layout yet: the list does not show it.
+    expect(listedTabCount(ordered, new Set([window!, phone!, other!]))).toBe(2);
+    expect(listedTabCount(ordered, new Set())).toBe(0);
   });
 });

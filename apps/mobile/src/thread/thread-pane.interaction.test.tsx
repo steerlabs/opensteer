@@ -457,6 +457,7 @@ vi.mock("@react-navigation/native", async () => {
       select({ index: 0, routes: [harness.currentRoute] }),
     // One object for the screen's life, as the real hook returns.
     useNavigation: () => navigation,
+    useRoute: () => harness.currentRoute,
   };
 });
 vi.mock("../ui/glass.js", () => ({

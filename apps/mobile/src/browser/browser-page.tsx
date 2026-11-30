@@ -77,12 +77,13 @@ import {
 import { LegacyInput } from "../../modules/remote-text-input/src/legacy-input.js";
 import type { EditingTargetAbilities } from "@opensteer/client/editing";
 import { color, material, radius, space, touchTarget } from "../theme.js";
+import type { ComputerSymbol } from "../screens/settings-model.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, exit, move } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
-import { AddressCapsule, AddressEditor, type PageDevice } from "./address-bar.js";
+import { AddressCapsule, AddressEditor } from "./address-bar.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import { ChromeSignInAction } from "./chrome-sign-in-action.js";
 import { LoginChips } from "./login-chips.js";
@@ -128,11 +129,21 @@ const fitWordsWidth = 160;
 /** How far a page can be pinched in: enough to read a desktop page's small print. */
 const maxZoom = 4;
 
+/** Where a page runs, when that is another device than the one in the person's hand. */
+export interface PageDevice {
+  readonly glyph: ComputerSymbol;
+  readonly name: string;
+  readonly online: boolean;
+  /** That device's own page. */
+  readonly onOpen: () => void;
+}
+
 /**
  * One browser page, used as Safari is used on a phone: the page as large as
  * its place allows, with one bar and nothing else around it: the way out, the
  * page's address with the agent leading the tab under it, Ask, the tabs and
- * ⋯. It sits under the page, with the page's history in ⋯; where the page has
+ * ⋯. It sits under the page, with the page's history in ⋯, and first there
+ * the device the page runs on where that is not this phone; where the page has
  * a regular width it sits over it instead, with Back and Forward beside the
  * address, as Safari on iPad has it. While an agent in the tab waits on the
  * person, a banner at the page's foot says so, with Answer.
@@ -754,8 +765,19 @@ export function BrowserPage(props: {
   const dragButtonFits = regular && pair === null;
   const barWidth = width > 0 ? width : null;
   const tabsInMore = useTabsInMore(barWidth);
+  const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
     [
+      ...(device === null
+        ? []
+        : [
+            {
+              icon: device.glyph,
+              id: "device",
+              label: `Runs on ${device.online ? device.name : `${device.name} · Offline`}`,
+              onPress: device.onOpen,
+            } satisfies NativeMenuOption,
+          ]),
       {
         disabled: !ready,
         icon: "arrow.clockwise",
@@ -879,7 +901,6 @@ export function BrowserPage(props: {
           ? { enabled: ready && canGoBack, onPress: () => void send({ type: "navigation.back" }) }
           : null
       }
-      device={props.device ?? null}
       favicon={liveTab?.favicon ?? null}
       forward={
         regular

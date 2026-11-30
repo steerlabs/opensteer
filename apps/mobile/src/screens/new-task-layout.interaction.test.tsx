@@ -405,6 +405,16 @@ describe("Home's Needs-you card above the composer", () => {
               ? `Needs you: ${title}, ${ask}`
               : `Needs you: ${title}, ${ask}, 1 of ${count}`,
           );
+          // What the card is, said in words above it, whole, and clear of the card.
+          const label = textElement(container, "Needs you");
+          expect(frames.shown(label), "the card's label is cut").toBe("Needs you");
+          expect(frames.frame(label).y + frames.frame(label).height).toBeLessThanOrEqual(
+            frames.frame(card).y + 0.5,
+          );
+          expect(
+            readableAboveDock(frames, label, dock),
+            "the card's label can't be brought out from behind the composer",
+          ).toBe(true);
           const words = [
             textElement(container, title),
             textElement(container, ask),

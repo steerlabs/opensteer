@@ -524,14 +524,7 @@ const GroupHead = memo(function GroupHead(props: {
           />
         </Pressable>
         {props.moving === null ? (
-          <NativeMenu
-            accessibilityLabel={`${group.name} actions`}
-            disabledReason={busy ? "Wait for the last change to finish." : null}
-            options={props.menu}
-            style={styles.menu}
-          >
-            <Symbol name="ellipsis" size={17} tint={color.muted} />
-          </NativeMenu>
+          <RowActions busy={busy} label={`${group.name} actions`} menu={props.menu} />
         ) : null}
       </View>
       {line === null ? null : (
@@ -680,14 +673,7 @@ const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: Place
           <AgentMarkButton agent={agent} key={agent.threadId} onOpen={props.onOpenAgent} />
         ))}
         {props.moving === null ? (
-          <NativeMenu
-            accessibilityLabel={`${title} actions`}
-            disabledReason={busy ? "Wait for the last change to finish." : null}
-            options={props.menu(place)}
-            style={styles.menu}
-          >
-            <Symbol name="ellipsis" size={17} tint={color.muted} />
-          </NativeMenu>
+          <RowActions busy={busy} label={`${title} actions`} menu={props.menu(place)} />
         ) : null}
       </View>
       {props.namingGroup ? (
@@ -701,6 +687,28 @@ const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: Place
     </View>
   );
 });
+
+/**
+ * A row's or group head's ⋯: its glyph alone is drawn, and the whole touch target around it is
+ * the control a finger and a screen reader reach, not the glyph's own size.
+ */
+export function RowActions(props: {
+  readonly busy: boolean;
+  readonly label: string;
+  readonly menu: readonly (readonly NativeMenuOption[])[];
+}): ReactNode {
+  return (
+    <NativeMenu
+      accessibilityLabel={props.label}
+      disabledReason={props.busy ? "Wait for the last change to finish." : null}
+      options={props.menu}
+      style={styles.menu}
+      triggerStyle={styles.menu}
+    >
+      <Symbol name="ellipsis" size={17} tint={color.muted} />
+    </NativeMenu>
+  );
+}
 
 /** Agents' marks a row has room for; the rest are in the tab's own sheet. */
 const shownMarks = 3;

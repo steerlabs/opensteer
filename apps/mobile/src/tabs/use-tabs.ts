@@ -1,7 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import { useTabStrip } from "@opensteer/client/react";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { tabListSpans } from "./tab-entries.js";
+import { listedTabCount, tabListSpans } from "./tab-entries.js";
 
 /** Whether rows name profiles and computers; changes only when the answer does. */
 export function useTabListSpans(hostClient: HostClient): {
@@ -43,8 +43,10 @@ export function useTaskTabs(
 }
 
 /**
- * How many tabs the list over `tabId` shows as it opens: the conversation's own (`useTaskTabs`)
- * when it was opened from one, every tab otherwise. A tab's Tabs button says this number.
+ * How many tabs the list over `tabId` shows (`listedTabCount`): the conversation's own
+ * (`useTaskTabs`) when it was opened from one, every tab otherwise. The sheet's title says this
+ * number for the scope it shows, and a tab's Tabs button, drawn and spoken, for the scope it
+ * opens on.
  */
 export function useListedTabCount(
   hostClient: HostClient,
@@ -52,6 +54,6 @@ export function useListedTabCount(
   tabId: string,
 ): number {
   const matches = useTaskTabs(hostClient, threadId, tabId);
-  const every = useTabStrip(hostClient).ordered.length;
-  return matches === null ? every : matches.size;
+  const { ordered } = useTabStrip(hostClient);
+  return useMemo(() => listedTabCount(ordered, matches), [matches, ordered]);
 }

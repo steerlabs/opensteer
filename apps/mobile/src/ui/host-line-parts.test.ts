@@ -80,4 +80,26 @@ describe("what a one-line host draws in its room", () => {
     expect(plan("http://192.168.1.20:8080", 200)).toEqual({ kind: "wrap" });
     expect(plan("http://evil.example", 30)).toEqual({ kind: "wrap" });
   });
+
+  it("cuts the registrable domain's end where it may not take a second line", () => {
+    const oneLine = (host: string, room: number) => {
+      const parts = hostLineParts(host);
+      return planHostLine({ oneLine: true, parts, room, width: (piece) => widths(parts)[piece]! });
+    };
+    const widths = (parts: ReturnType<typeof hostLineParts>): Record<string, number> => ({
+      after: 0,
+      before: 0,
+      ellipsis: 10,
+      kept: parts.kept.length * 10,
+      scheme: parts.scheme.length * 10,
+      ...Object.fromEntries(
+        parts.labels.map((label, index) => [`label:${index}`, label.length * 10]),
+      ),
+    });
+    // Whole while it fits, labels from the left while that is enough, as on any line.
+    expect(oneLine("resy.com", 80)).toMatchObject({ dropped: 0, kind: "line" });
+    expect(oneLine("dashboard.stripe.com", 110)).toMatchObject({ dropped: 1, kind: "line" });
+    // Then the domain keeps its start in the one line, never a second.
+    expect(oneLine("dashboard.stripe.com", 60)).toEqual({ kind: "cut" });
+  });
 });

@@ -62,10 +62,10 @@ export function useNativeBarAway(away = true): void {
 }
 
 /**
- * The way out, standing for the leading control the native bar would have had:
- * the Menu where the page is top-level (opened from the sidebar), else Back.
- * The vertical bar holds it instead, unless the native bar is put away even
- * there (`ownRow`).
+ * The way out, one control standing for the leading control the native bar would have had:
+ * the Menu where the page is top-level (opened from the sidebar), else Back alone, as every
+ * screen opened from inside another leads with Back; the sidebar is one Back away. The
+ * vertical bar holds it instead, unless the native bar is put away even there (`ownRow`).
  */
 export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
   const navigation = useNavigation();
@@ -74,15 +74,12 @@ export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
   if (verticalBar && props.ownRow !== true) return null;
   if (topLevel) return <ToolbarMenuButton />;
   return (
-    <>
-      <ToolbarButton
-        accessibilityHint="Returns to the previous screen"
-        label="Back"
-        onPress={() => navigation.goBack()}
-        symbol="chevron.left"
-      />
-      <ToolbarMenuButton />
-    </>
+    <ToolbarButton
+      accessibilityHint="Returns to the previous screen"
+      label="Back"
+      onPress={() => navigation.goBack()}
+      symbol="chevron.left"
+    />
   );
 }
 
@@ -124,7 +121,7 @@ export function ToolbarAsk(): ReactNode {
  * A bar with the way out, its capsule, Ask, Tabs and More: narrower than this, Tabs waits in
  * More so the capsule keeps room to be read.
  */
-const barWithTabs = toolbarRoom(5);
+export const barWithTabs = toolbarRoom(4);
 
 /**
  * Where a place's bar shows its Tabs button, while the bar is `width` wide (null before it is

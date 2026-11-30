@@ -100,5 +100,18 @@ describe("a live session on a device's page", () => {
         const holds = frames.frame(textElement(container, "Using Notes"));
         expect(inside(stop, row), "Stop is outside its row").toBe(true);
         expect(overlaps(stop, holds), "Stop is over what the session holds").toBe(false);
+        // Flat in the native section's row, which is the card: the dot starts at the row's
+        // leading edge, where the section's other rows start their words, and Stop ends at its
+        // trailing edge, a finger's size.
+        const stopButton = frames.frame(
+          container.querySelector('[aria-label="Stop Using Notes on Studio"]')!,
+        );
+        const dot = frames.frame(
+          container.querySelector('[data-rn="View"] [data-rn="View"] [data-rn="View"]')!,
+        );
+        expect(dot.x, "the session is inset in a card of its own").toBeCloseTo(row.x, 1);
+        expect(stopButton.height).toBeGreaterThanOrEqual(44);
+        if (fontScale === 1)
+          expect(stopButton.x + stopButton.width).toBeCloseTo(row.x + row.width, 1);
       });
 });

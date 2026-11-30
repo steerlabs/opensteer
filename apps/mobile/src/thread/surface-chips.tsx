@@ -23,7 +23,6 @@ import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
 import { opensteerAppGlyph, type SurfaceGlyph } from "../browser/agent-surface.js";
-import { AppMark } from "../computers/app-mark.js";
 import { HostLine } from "../ui/address-text.js";
 
 /**
@@ -366,9 +365,9 @@ const opensHint = {
 
 /**
  * One page, Mac app, phone or Opensteer App, as a chip: the site's icon, else
- * its kind's symbol, or the Mac app's mark; its title; its site muted after
- * it; and the green dot while an agent acts there. An ended page is still
- * named, dimmed, and opens nothing.
+ * its kind's symbol (an app's initial is too small to read at this size); its
+ * title; its site muted after it; and the green dot while an agent acts
+ * there. An ended page is still named, dimmed, and opens nothing.
  */
 export function SurfaceChip(props: {
   readonly acting?: boolean;
@@ -425,10 +424,8 @@ export function SurfaceChip(props: {
           source={{ uri: props.favicon }}
           style={styles.favicon}
         />
-      ) : props.glyph !== "laptopcomputer" ? (
-        <Symbol name={props.glyph} size={12} tint={props.ended ? color.muted : color.textSoft} />
       ) : (
-        <AppMark name={props.title} size={14} />
+        <Symbol name={props.glyph} size={12} tint={props.ended ? color.muted : color.textSoft} />
       )}
       <AppText
         numberOfLines={1}

@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { countFace, toolbarRoom } from "../src/browser/toolbar-model.js";
 
 /*
  * The native chrome a place's bar is built from, as the DOM tests see it: a
@@ -33,13 +34,19 @@ export const toolbar = {
     readonly label: string;
     readonly onPress: () => void;
   }) => (
-    <button aria-label={props.label} disabled={props.disabled} onClick={props.onPress}>
-      {props.count}
+    <button
+      aria-label={
+        props.count === undefined ? props.label : `${props.label}, ${countFace(props.count).said}`
+      }
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.count === undefined ? null : countFace(props.count).drawn}
     </button>
   ),
   ToolbarCapsule: (props: Children) => <div>{props.children}</div>,
-  // As the bar measures it: padding, each control with its gap, and the capsule's least width.
-  toolbarRoom: (controls: number) => 2 * 12 + controls * (44 + 8) + 2 * 44,
+  // The bar's own arithmetic, so a width a test sets moves controls exactly as the bar does.
+  toolbarRoom,
   ToolbarMenu: (props: {
     readonly label: string;
     readonly sections: readonly (readonly MenuChoice[])[];

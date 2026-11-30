@@ -66,11 +66,25 @@ const statusTones: Record<ReturnType<typeof statusTone>, NativeSettingsTone> = {
 export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const host = useAttachedHost(deploymentId);
+  useHomeTitle(deploymentId);
   return host ? (
     <DeploymentPage deploymentId={deploymentId} host={host} key={deploymentId} />
   ) : (
     <DeploymentGate deploymentId={deploymentId} />
   );
+}
+
+/**
+ * Titles the bar with the Home's name, before the first frame is drawn when
+ * the name is known, and while the Home is still being attached.
+ */
+function useHomeTitle(deploymentId: string): void {
+  const navigation = useNavigation();
+  const { rows } = useMobileState();
+  const name = rows.find((candidate) => candidate.deploymentId === deploymentId)?.name ?? "";
+  useLayoutEffect(() => {
+    navigation.setOptions({ title: name });
+  }, [name, navigation]);
 }
 
 function DeploymentPage(props: {
@@ -83,10 +97,6 @@ function DeploymentPage(props: {
   const row = rows.find((candidate) => candidate.deploymentId === deploymentId) ?? null;
   const cloud = useCloudComputerIds().has(deploymentId);
   const devices = useDeviceRows(host, deploymentId, row?.name ?? "");
-  const name = row?.name ?? "";
-  useLayoutEffect(() => {
-    navigation.setOptions({ title: name });
-  }, [name, navigation]);
   const open = (to: DeploymentDestination): void => {
     switch (to.name) {
       case "Deployments":
@@ -139,8 +149,9 @@ export function deploymentSections(input: {
                 key: "status",
                 kind: "status" as const,
                 tone: statusTones[statusTone(row.status)],
-                label: deploymentStatusLabel(row.status),
-                detail: listedKind(row, input.cloud).label,
+                // One line of words, as the list of Homes says it: a status row's
+                // detail is for an address, drawn in the address face.
+                label: `${deploymentStatusLabel(row.status)} · ${listedKind(row, input.cloud).label}`,
               },
             ]),
         page("homes", deploymentsTitle, "list.bullet", { name: "Deployments" }),

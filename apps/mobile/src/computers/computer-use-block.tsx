@@ -31,7 +31,7 @@ import { useComputerUseStop } from "@opensteer/client/react";
 import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
 import { type ReactNode } from "react";
 import { StyleSheet } from "react-native";
-import { color, material, radius, space, touchTarget } from "../theme.js";
+import { color, material, space, touchTarget } from "../theme.js";
 
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { useBlockActions } from "./block-actions.js";
@@ -262,7 +262,8 @@ function appKey(connectionId: string): string {
 /**
  * One live session on a device: the agent's ember, what it holds, the task that holds it
  * — which opens that Thread — and Stop. The Stop is the same one the task's
- * own line and Watch show, so pressing it here is seen there too.
+ * own line and Watch show, so pressing it here is seen there too. It is drawn
+ * flat, as a row of the native section that holds it: the section is the card.
  */
 export function ComputerUseSessionRow(props: {
   readonly canRespond: boolean;
@@ -279,8 +280,7 @@ export function ComputerUseSessionRow(props: {
   // width and the task's whole title, so no word is squeezed beside Stop and broken inside.
   const stacked = useStackedLayout();
   return (
-    <View style={styles.session}>
-      <View pointerEvents="none" style={styles.sessionTint} />
+    <View>
       <View style={[styles.sessionRow, stacked && styles.sessionStacked]}>
         <StatusDot live tone="ember" />
         <Pressable
@@ -455,29 +455,9 @@ const styles = StyleSheet.create({
     paddingVertical: space[10],
   },
   rowText: { flex: 1, gap: space[2], minWidth: 0 },
-  session: {
-    ...material.plate,
-    borderRadius: radius.md,
-    overflow: "hidden",
-  },
-  sessionRow: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[12],
-    paddingLeft: space[14],
-    paddingRight: space[6],
-    paddingVertical: space[6],
-  },
+  sessionRow: { alignItems: "center", flexDirection: "row", gap: space[12] },
   sessionStacked: { alignItems: "flex-start", flexDirection: "column" },
   sessionText: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },
   sessionTextStacked: { alignSelf: "stretch", flex: 0 },
-  sessionTint: {
-    backgroundColor: color.emberWash,
-    bottom: 0,
-    left: 0,
-    position: "absolute",
-    right: 0,
-    top: 0,
-  },
   trailing: { alignItems: "center", justifyContent: "center", minWidth: 24 },
 });

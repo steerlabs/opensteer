@@ -285,7 +285,11 @@ export function NeedsYouCard(props: {
   );
 }
 
-/** The card as drawn: one request in its task, and the way to the rest. */
+/**
+ * The card as drawn: under "Needs you", in the attention colour as the
+ * sidebar labels its sections, one request in its task, and the way to the
+ * rest.
+ */
 export function NeedsYouCardView(props: {
   /** What the request asks. */
   readonly ask: string;
@@ -302,6 +306,16 @@ export function NeedsYouCardView(props: {
   const position = count > 1 ? `1 of ${count}` : null;
   return (
     <View style={styles.waiting}>
+      <View accessibilityRole="header" style={styles.label}>
+        <AppText
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={styles.labelText}
+        >
+          Needs you
+        </AppText>
+      </View>
       <Pressable
         accessibilityHint="Opens this task at its request"
         accessibilityLabel={[`Needs you: ${props.title}`, props.ask, position]
@@ -385,6 +399,8 @@ const styles = StyleSheet.create({
   content: { paddingTop: space[4] },
   earlier: { paddingLeft: taskTextInset },
   empty: { paddingHorizontal: taskTextInset, paddingVertical: space[12] },
+  label: { paddingHorizontal: space[12] },
+  labelText: { color: color.amber, fontWeight: "600" },
   loading: { paddingHorizontal: space[12], paddingTop: space[20] },
   more: {
     alignItems: "flex-start",

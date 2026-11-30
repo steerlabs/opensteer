@@ -10,8 +10,8 @@ import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
-import { useTaskTabs } from "../tabs/use-tabs.js";
-import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
+import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
+import { useTabsSyncing } from "@opensteer/client/react";
 import { color, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -62,9 +62,10 @@ function BrowserTabs(props: {
   const insets = useContentInsets();
   const syncing = useTabsSyncing(hostClient);
   const [taskOnly, setTaskOnly] = useState(threadId !== null);
-  const matches = useTaskTabs(hostClient, taskOnly ? threadId : null, tabId);
-  const every = useTabStrip(hostClient).ordered.length;
-  const count = matches === null ? every : matches.size;
+  const scope = taskOnly ? threadId : null;
+  const matches = useTaskTabs(hostClient, scope, tabId);
+  // The Tabs button that opened the sheet says this same number for the scope it opens on.
+  const count = useListedTabCount(hostClient, scope, tabId);
 
   // The tab under this sheet takes the chosen one; it is the screen the sheet
   // was presented over, so it is found by where it is rather than by name.

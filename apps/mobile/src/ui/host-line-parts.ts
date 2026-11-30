@@ -48,19 +48,26 @@ export type HostLinePlan =
       readonly after: "whole" | "stump" | "none";
     }
   /** The host does not fit on one line even with every label it may give up gone: it wraps. */
-  | { readonly kind: "wrap" };
+  | { readonly kind: "wrap" }
+  /**
+   * The same, where the line may not take a second (`oneLine`): every label it may give up is
+   * gone, and its registrable domain, after any scheme, gives up its end.
+   */
+  | { readonly kind: "cut" };
 
 /**
  * The words around the host go first, entirely: no stump of them while the host has lost
  * anything. Then the host's leading labels, whole, from the left. When even its registrable
- * domain does not fit, the line takes a second line: it is never cut, and never crushed to
- * nothing behind a scheme.
+ * domain does not fit, the line takes a second line: it is never crushed to nothing behind a
+ * scheme. Where it stands in a bar of one fixed height (`oneLine`), it cuts that domain's end
+ * instead: what is left is the domain's own start, so it never reads as another site's end.
  */
 export function planHostLine(input: {
   readonly parts: HostLineParts;
   readonly room: number;
   /** Each piece's width as drawn: "before", "after", "scheme", "ellipsis", "kept", "label:<i>". */
   readonly width: (piece: string) => number;
+  readonly oneLine?: boolean;
 }): HostLinePlan {
   const { parts, room, width } = input;
   const fits = (needed: number) => needed <= room + 0.5;
@@ -82,5 +89,5 @@ export function planHostLine(input: {
     };
   for (let dropped = 1; dropped <= parts.labels.length; dropped += 1)
     if (fits(host(dropped))) return { after: "none", before: false, dropped, kind: "line" };
-  return { kind: "wrap" };
+  return { kind: input.oneLine === true ? "cut" : "wrap" };
 }

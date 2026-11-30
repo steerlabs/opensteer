@@ -267,8 +267,9 @@ const RootStack = createNativeStackNavigator({
     // The root every top-level screen of a Deployment stands on.
     Home: { screen: HomeScreen, options: { title: "New task" } },
     // One Home's own page, from the sidebar's last row: its devices, what agents may reach
-    // through it and its settings. Titled with the Home's name once it loads.
-    Deployment: { screen: DeploymentScreen, options: { headerLargeTitle: true, title: "" } },
+    // through it and its settings. A form like the pages it opens, it has their compact
+    // title, the Home's name, set by the screen.
+    Deployment: { screen: DeploymentScreen, options: { title: "" } },
     // Everything waiting on the person, from the sidebar's pill or Home's card.
     NeedsYou: { screen: NeedsYouScreen, options: { headerLargeTitle: true, title: "Needs you" } },
     // Every task in Done, newest Done first, from the last line of the drawer's Tasks.

@@ -11,8 +11,6 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
-import type { ComputerSymbol } from "../screens/settings-model.js";
-import { NativeMenu } from "../thread/composer-menu.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
@@ -29,10 +27,8 @@ const switchDistance = 56;
  * icon, and under it the agent leading the tab (`PlaceIdentity`). Tapping the
  * site edits the address; dragging it sideways moves to the browser's next or
  * previous tab, as Safari's does. A line along its bottom edge says what is
- * happening in the page: the page loading, or an agent acting in it.
- *
- * A page that runs on another device ends with that device's shape, which
- * names it when tapped; the site keeps every other point.
+ * happening in the page: the page loading, or an agent acting in it. The
+ * device a page runs on, where that is not this phone, is in the page's More.
  */
 export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly acting: boolean;
@@ -40,8 +36,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly back: { readonly enabled: boolean; readonly onPress: () => void } | null;
   /** Arrived here from another tab, so the address fades in as the page does. */
   readonly arriving?: boolean;
-  /** The device the page runs on, where that is not this one; tapping it names it. */
-  readonly device?: PageDevice | null;
   readonly favicon: string | null;
   /** Given where Forward has room beside Back; otherwise it is in the page's menu. */
   readonly forward: { readonly enabled: boolean; readonly onPress: () => void } | null;
@@ -78,7 +72,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: drag.value }] }));
   const reduceMotion = useReducedMotion();
   const placeholder = "Search or enter address";
-  const device = props.device ?? null;
   const address = props.site === null ? "Address" : `Address, ${props.site}`;
   const glyph =
     props.favicon !== null ? (
@@ -122,7 +115,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             style={({ pressed }) => [
               styles.address,
               props.back === null && styles.addressLeading,
-              device !== null && styles.addressBeforeDevice,
               pressed && styles.pressed,
             ]}
           >
@@ -149,11 +141,13 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
                     </AppText>
                   ) : (
                     // One line, as a browser's bar: the host plain, giving up its start and
-                    // keeping the end that says whose it is. The whole address is in the field
-                    // it opens.
+                    // keeping the end that says whose it is, never a second line under the
+                    // agent's in the capsule's one height. The whole address is in the field it
+                    // opens.
                     <HostLine
                       host={props.site}
                       maxFontSizeMultiplier={limit}
+                      oneLine
                       role="secondaryMedium"
                       style={styles.siteText}
                     />
@@ -162,7 +156,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               )}
             </PlaceIdentity>
           </Pressable>
-          {device === null ? null : <DeviceGlyph device={device} />}
           {props.loading ? (
             <ActivityLine tone="loading" />
           ) : props.acting ? (
@@ -175,37 +168,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
 });
 
 const arrive = FadeIn.duration(180);
-
-/** Where a page runs, when that is another device than the one in the person's hand. */
-export interface PageDevice {
-  readonly glyph: ComputerSymbol;
-  readonly name: string;
-  readonly online: boolean;
-  /** That device's own page. */
-  readonly onOpen: () => void;
-}
-
-/**
- * The device's shape alone, at the address's far end: the capsule has no room
- * for its name, so the name, and whether the device is offline, are what
- * tapping it says, with the way to that device's page.
- */
-function DeviceGlyph(props: { readonly device: PageDevice }): ReactNode {
-  const { glyph, name, online, onOpen } = props.device;
-  const where = online ? name : `${name} · Offline`;
-  return (
-    <NativeMenu
-      accessibilityHint="Shows the device this tab runs on"
-      accessibilityLabel={`Runs on ${where}`}
-      options={[{ icon: glyph, id: "device", label: where, onPress: onOpen }]}
-      style={styles.device}
-      title="This tab runs on"
-      triggerStyle={styles.deviceFace}
-    >
-      <Symbol name={glyph} size={15} tint={online ? color.muted : color.amber} weight="medium" />
-    </NativeMenu>
-  );
-}
 
 function PageHistoryButton(props: {
   readonly enabled: boolean;
@@ -367,17 +329,8 @@ const styles = StyleSheet.create({
     minWidth: 0,
     paddingEnd: space[8],
   },
-  addressBeforeDevice: { paddingEnd: 0 },
   addressLeading: { paddingStart: space[14] },
   cancel: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[4] },
-  device: { alignSelf: "stretch" },
-  deviceFace: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    paddingEnd: space[14],
-    paddingStart: space[8],
-  },
   editRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
   editor: {
     gap: space[8],

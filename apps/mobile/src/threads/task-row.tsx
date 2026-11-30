@@ -183,7 +183,13 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           )}
         </View>
       )}
-      <TaskRowState drafted={props.drafted === true} row={row} shelf={props.shelf} time={time} />
+      <TaskRowState
+        asked={ask !== null && line === null}
+        drafted={props.drafted === true}
+        row={row}
+        shelf={props.shelf}
+        time={time}
+      />
     </Pressable>
   );
 
@@ -217,10 +223,16 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
 
 /**
  * State in its own words; unread is never used as task identity. A task with
- * nothing to say draws nothing, so its title keeps the row's width.
+ * nothing to say draws nothing, so its title keeps the row's width. Under its
+ * amber ask, a task that needs the reader wears the compact attention mark
+ * rather than "Needs you": the ask already says it, and the title keeps the
+ * width.
  */
 export function TaskRowState(
-  props: Pick<TaskRowProps, "drafted" | "row" | "shelf" | "time">,
+  props: Pick<TaskRowProps, "drafted" | "row" | "shelf" | "time"> & {
+    /** The row draws the amber ask under its title. */
+    readonly asked?: boolean;
+  },
 ): ReactNode {
   const { row, shelf, time } = props;
   const drafted = props.drafted === true;
@@ -229,7 +241,11 @@ export function TaskRowState(
   const live = useShowsLive(useSelectedHostClient()?.connection ?? null);
   const tone =
     row.tone === "needs-you" ? (
-      <NeedsYouTag />
+      props.asked === true ? (
+        <NeedsYouMark />
+      ) : (
+        <NeedsYouTag />
+      )
     ) : row.tone === "working" ? (
       reducedMotion || !live ? (
         <Symbol name="circle.dotted" size={16} tint={color.ember} />
@@ -271,6 +287,15 @@ export function NeedsYouTag(): ReactNode {
       </AppText>
     </View>
   );
+}
+
+/**
+ * "Needs you" as a mark, beside the amber ask that says it in words: the
+ * attention symbol the Home's card and the sidebar's count wear, so a shape,
+ * not colour alone, carries it.
+ */
+function NeedsYouMark(): ReactNode {
+  return <Symbol name="exclamationmark.circle" size={16} tint={color.amber} weight="semibold" />;
 }
 
 export function UnreadDot(): ReactNode {

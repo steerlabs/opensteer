@@ -18,34 +18,18 @@ import {
   type DisplaySnapshot,
   type DisplayLease,
 } from "@opensteer/client/integrations";
-import {
-  useHostSelector,
-  usePlaceActivity,
-  type useOwnerViewReconnect,
-} from "@opensteer/client/react";
+import { useHostSelector, type useOwnerViewReconnect } from "@opensteer/client/react";
 import {
   displayViewerCloseCodes,
   displayViewerWindowFrames,
   type ComputerAppIdentity,
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, AppState, PixelRatio, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
-import { MacAppIcon } from "./app-mark.js";
-import { ActivityLine } from "../browser/activity-line.js";
-import { capsuleLinesFontScaleLimit, PlaceIdentity } from "../browser/place-agent-line.js";
 import {
   ToolbarAsk,
   ToolbarLeave,
@@ -54,19 +38,14 @@ import {
   useTabsInMore,
 } from "../browser/place-bar.js";
 import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
-import {
-  Toolbar,
-  ToolbarButton,
-  ToolbarCapsule,
-  ToolbarMenu,
-  toolbarRoom,
-} from "../browser/toolbar.js";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
+import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { ViewNotMountedError } from "../platform/view-not-mounted.js";
+import { displayBarRoom, PlaceNameCapsule } from "./place-name-capsule.js";
 import {
   DisplayControls,
   type DisplayPicture,
@@ -159,14 +138,11 @@ export function ComputerDisplay({
   // stage keeps its size, so the picture it asks for does not change.
   const banner = usePlaceBanner(hostClient, bar?.tabId ?? null, false);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
-  // A phone's Keyboard stands with its keys. A window's stands in its bar, before Tabs: where the
-  // bar is narrow Tabs waits in More first, and narrower still Keyboard too.
-  const keyboardInMore =
-    interactive && !phone && viewerWidth !== null && viewerWidth < windowBarWithKeyboard;
-  const keyboardInBar = interactive && !phone && !keyboardInMore;
-  // The room the bar every tab has keeps, beside a window's Keyboard.
-  const sharedWidth =
-    viewerWidth === null ? null : viewerWidth - (keyboardInBar ? touchTarget + space[8] : 0);
+  const { keyboardInBar, keyboardInMore, sharedWidth } = displayBarRoom({
+    interactive,
+    phone,
+    width: viewerWidth,
+  });
   const tabsInMore = useTabsInMore(sharedWidth);
   const { reserve } = banner;
   const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
@@ -752,64 +728,6 @@ export function ComputerDisplay({
     </View>
   );
 }
-/**
- * The window or phone itself in its bar: its icon, its name, and under it the
- * agent leading the tab, or, with none, the Mac it is on. A line along its foot
- * is green while an agent acts in it, as a page's address is.
- */
-const PlaceNameCapsule = memo(function PlaceNameCapsule(props: {
-  readonly app: ComputerAppIdentity | undefined;
-  readonly detail: string | null;
-  readonly hostClient: HostClient;
-  readonly machineId: string | undefined;
-  readonly phone: boolean;
-  readonly tabId: string;
-  readonly title: string;
-}): ReactNode {
-  const { detail, hostClient, tabId } = props;
-  const acting = usePlaceActivity(hostClient, tabId).length > 0;
-  return (
-    <ToolbarCapsule style={styles.name}>
-      {props.app !== undefined && props.machineId !== undefined ? (
-        <MacAppIcon app={props.app} hostClient={hostClient} machineId={props.machineId} size={22} />
-      ) : (
-        <Symbol name={props.phone ? "smartphone" : "laptopcomputer"} size={15} tint={color.muted} />
-      )}
-      <PlaceIdentity hostClient={hostClient} style={styles.nameWords} tabId={tabId}>
-        {(limit, lined) => (
-          <>
-            <AppText
-              maxFontSizeMultiplier={lined || detail === null ? limit : capsuleLinesFontScaleLimit}
-              numberOfLines={1}
-              role="secondaryMedium"
-            >
-              {props.title}
-            </AppText>
-            {lined || detail === null ? null : (
-              <AppText
-                maxFontSizeMultiplier={capsuleLinesFontScaleLimit}
-                numberOfLines={1}
-                role="caption"
-                tone="muted"
-              >
-                {detail}
-              </AppText>
-            )}
-          </>
-        )}
-      </PlaceIdentity>
-      {acting ? <ActivityLine tone="acting" /> : null}
-    </ToolbarCapsule>
-  );
-});
-
-/**
- * What a window's bar needs for the way out, its name, Keyboard, Ask and More,
- * once Tabs waits in More. Narrower, Keyboard waits there too, so the window's
- * name keeps room to be read.
- */
-const windowBarWithKeyboard = toolbarRoom(5);
-
 /** A view this close to its expiry when it comes into sight is renewed at once. */
 const renewSoonMs = 90_000;
 
@@ -943,8 +861,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[12],
     paddingTop: space[8],
   },
-  name: { flex: 1, gap: space[10], minWidth: 0, paddingHorizontal: space[14] },
-  nameWords: { flex: 1, minWidth: 0 },
   pressed: { opacity: 0.6 },
   stage: {
     backgroundColor: color.background,

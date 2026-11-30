@@ -21,6 +21,9 @@ import { NativeMenu, type NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { countFace } from "./toolbar-model.js";
+
+export { toolbarRoom } from "./toolbar-model.js";
 
 /**
  * A bar floating over a page on this phone, shrunk by `progress` (0 to 1) as the page is read:
@@ -41,18 +44,6 @@ const ToolbarShrinkContext = createContext<ToolbarShrink | null>(null);
 export const ToolbarShrinkProvider = ToolbarShrinkContext.Provider;
 export function useToolbarShrink(): ToolbarShrink | null {
   return useContext(ToolbarShrinkContext);
-}
-
-/** The narrowest a toolbar's capsule is drawn: room for a glyph and a few characters of a name. */
-const capsuleLeast = 2 * touchTarget;
-
-/**
- * How wide a toolbar must be for its capsule to keep `capsuleLeast` beside this many round
- * controls, with the gaps and padding between them. The way out counts as two (Back and the
- * Menu). Narrower, a bar moves a control into its More, as Safari does.
- */
-export function toolbarRoom(controls: number): number {
-  return 2 * space[12] + controls * (touchTarget + space[8]) + capsuleLeast;
 }
 
 /** The shrunk capsule's size against the full one, and how far it settles toward the edge. */
@@ -98,6 +89,7 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
   readonly accessibilityHint?: string;
   /** A count drawn over the control's corner; the label must say it too. */
   readonly badge?: string;
+  /** A count drawn as the control's face, which its label says after `label` ("Tabs, 3"). */
   readonly count?: number;
   readonly disabled?: boolean;
   /** What the control shows, where a symbol does not say enough. */
@@ -110,10 +102,11 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
 }): ReactNode {
   const disabled = props.disabled === true;
   const tint = disabled ? color.mutedDim : props.selected === true ? color.inkOnEmber : color.text;
+  const count = props.count === undefined ? null : countFace(props.count);
   return (
     <Pressable
       accessibilityHint={props.accessibilityHint}
-      accessibilityLabel={props.label}
+      accessibilityLabel={count === null ? props.label : `${props.label}, ${count.said}`}
       accessibilityRole="button"
       accessibilityState={{
         disabled,
@@ -126,7 +119,7 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
     >
       <ToolbarRound selected={props.selected === true}>
         {props.face}
-        {props.count === undefined ? (
+        {count === null ? (
           props.symbol === undefined ? null : (
             <Symbol name={props.symbol} size={19} tint={tint} weight="medium" />
           )
@@ -137,7 +130,7 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
               numberOfLines={1}
               style={[styles.countText, { color: tint }]}
             >
-              {props.count > 99 ? "∞" : String(props.count)}
+              {count.drawn}
             </AppText>
           </View>
         )}

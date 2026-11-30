@@ -78,7 +78,7 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BrowserPage, type PagePairChrome } from "../browser/browser-page.js";
+import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
   appMenuSections,
@@ -89,7 +89,6 @@ import {
   type AskTarget,
 } from "../browser/page-header.js";
 import { CompanionCapsule } from "../browser/pair-chrome.js";
-import type { PageDevice } from "../browser/address-bar.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
@@ -929,7 +928,8 @@ function PlaceHeader(
 
 /**
  * The Tabs button on a tab's own bar: as many tabs as the list it opens shows as it opens
- * (`useListedTabCount`). It reads the count itself, so the tab redraws nothing for it.
+ * (`useListedTabCount`), the one number it draws and says. It reads the count itself, so the tab
+ * redraws nothing for it.
  */
 const PlaceTabsButton = memo(function PlaceTabsButton(props: {
   readonly hostClient: HostClient;
@@ -942,7 +942,7 @@ const PlaceTabsButton = memo(function PlaceTabsButton(props: {
     <ToolbarButton
       accessibilityHint={props.threadId === null ? "Shows your tabs" : "Shows this task’s tabs"}
       count={count}
-      label={`Tabs, ${count}`}
+      label="Tabs"
       onPress={props.onPress}
     />
   );

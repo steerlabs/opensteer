@@ -159,13 +159,12 @@ vi.mock("../thread/folded-page.js", () => ({ FoldedPage: () => null, foldedPageW
 vi.mock("../navigation-header.js", () => ({
   browserHeaderActions: () => ({}),
   headerActions: () => ({}),
+  useBarLeadingItems: () => 1,
 }));
 vi.mock("../ui/bar-title.js", () => ({
   barGlassInset: 8,
   barItemWidth: 44,
-  barNameFloor: 64,
   barTitleWidth: () => 260,
-  barYield: () => 0,
   useBarTitleRoom: () => 300,
   useBarTitleWidth: () => 260,
 }));

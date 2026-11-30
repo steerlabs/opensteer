@@ -84,6 +84,22 @@ export function useIsTopLevel(): boolean {
   return useNavigationState((state) => isTopLevel(state, key));
 }
 
+/**
+ * How many buttons lead this screen's bar: Back below the top level, and the
+ * Menu inside a Home while the sidebar is a drawer, as `rootScreenOptions` and
+ * `InstallMenu` put them there.
+ */
+export function useBarLeadingItems(): number {
+  const { key } = useRoute();
+  const docked = useSidebarDocked();
+  return useNavigationState((state) => {
+    const index = state.routes.findIndex((route) => route.key === key);
+    const back = index > 0 && !isTopLevel(state, key);
+    const menu = !docked && showsSidebarMenu(state, key);
+    return (back ? 1 : 0) + (menu ? 1 : 0);
+  });
+}
+
 export function useIsPresented(): boolean {
   const { key } = useRoute();
   return useNavigationState((state) => {

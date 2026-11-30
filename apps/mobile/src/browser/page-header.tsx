@@ -13,6 +13,7 @@ import {
   type NativeMenuOption,
   type NativeMenuSection,
 } from "../thread/composer-menu.js";
+import { useBarLeadingItems } from "../navigation-header.js";
 import { barItemWidth, useBarTitleWidth } from "../ui/bar-title.js";
 import { AgentOrb } from "../ui/agent-orb.js";
 import { GlassSurface, useLiquidGlass } from "../ui/glass.js";
@@ -100,6 +101,7 @@ export function usePageHeader(props: {
   // An app's bar holds Tabs beside Ask, and Android's More too.
   const titleWidth = useBarTitleWidth(
     isApp ? (Platform.OS === "android" ? 3 : 2) * barItemWidth : barItemWidth,
+    useBarLeadingItems(),
   );
 
   useLayoutEffect(() => {

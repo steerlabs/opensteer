@@ -24,6 +24,19 @@ export function moveGroupBefore(group: TabGroup, anchorId: TabId): TabOrganizeIn
   };
 }
 
+/**
+ * How many tabs a list of the strip shows: every tab in the Host's layout, or those of them a
+ * filter keeps. A tab with a row but no place in the layout yet is not in the list, so it is not
+ * counted, whichever tab the list is opened over. A collapsed group's tabs are in the list,
+ * folded under its head, and count.
+ */
+export function listedTabCount(
+  ordered: readonly TabId[],
+  matches: ReadonlySet<string> | null,
+): number {
+  return matches === null ? ordered.length : ordered.filter((tabId) => matches.has(tabId)).length;
+}
+
 export const tabKindGlyph: Record<TabKind, SFSymbolName> = {
   app: "square.grid.2x2",
   page: "globe",

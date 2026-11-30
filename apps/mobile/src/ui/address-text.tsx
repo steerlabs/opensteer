@@ -87,8 +87,9 @@ export function AddressSentence(
  * while it fits (a host wrapped at a dot reads as two hosts). It never cuts inside its registrable
  * domain (`host-line-parts.ts`): the words before and after it go first, entirely, then whole
  * labels from its left behind an ellipsis, and when even its registrable domain does not fit it
- * takes another line, wrapping at its joints, never cut. A scheme it is shown with (one that is
- * not https, a warning) never goes. A screen reader hears the line once, whole.
+ * takes another line, wrapping at its joints, never cut; in a bar of one fixed height
+ * (`oneLine`) it keeps its one line and gives up that domain's end instead. A scheme it is shown
+ * with (one that is not https, a warning) never goes. A screen reader hears the line once, whole.
  *
  * Not for a decision about a site, where a person must see the whole origin: there the address is
  * drawn whole (`AddressSentence`). `tests/mobile-address-text.test.ts` lists where it may be used.
@@ -103,6 +104,11 @@ type HostLineProps = Omit<
   readonly host: string;
   readonly before?: string;
   readonly after?: string;
+  /**
+   * Never takes a second line, as in a toolbar's capsule of one height: a registrable domain
+   * that does not fit gives up its end rather than wrap.
+   */
+  readonly oneLine?: boolean;
   /** Where the line stands among its neighbours. */
   readonly style?: StyleProp<ViewStyle>;
 };
@@ -118,12 +124,13 @@ export function HostLine(props: HostLineProps): ReactNode {
     fontScale,
     props.role ?? "",
     props.maxFontSizeMultiplier ?? "",
+    props.oneLine === true ? "one" : "",
   ].join("\u0000");
   return <MeasuredHostLine key={drawing} {...props} />;
 }
 
 function MeasuredHostLine(props: HostLineProps): ReactNode {
-  const { accessibilityLabel, after = "", before = "", host, style, ...text } = props;
+  const { accessibilityLabel, after = "", before = "", host, oneLine, style, ...text } = props;
   const parts = useMemo(() => hostLineParts(host), [host]);
   const pieces = useMemo(
     () =>
@@ -143,7 +150,12 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
   const plan =
     room === null || !measured
       ? null
-      : planHostLine({ parts, room, width: (piece) => widths[piece] ?? 0 });
+      : planHostLine({
+          oneLine: oneLine === true,
+          parts,
+          room,
+          width: (piece) => widths[piece] ?? 0,
+        });
   const whole = `${parts.scheme}${parts.labels.join("")}${parts.kept}`;
   const unseen = {
     accessibilityElementsHidden: true,
@@ -191,7 +203,18 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
               {`${before}${host}${after}`}
             </AppText>
           </View>
-          {plan === null ? null : (
+          {plan === null ? null : plan.kind === "cut" ? (
+            <View {...unseen} style={styles.drawn}>
+              {parts.scheme === "" ? null : (
+                <AppText {...text} numberOfLines={1} style={styles.kept}>
+                  {parts.scheme}
+                </AppText>
+              )}
+              <AppText {...text} ellipsizeMode="tail" numberOfLines={1} style={styles.stump}>
+                {parts.kept}
+              </AppText>
+            </View>
+          ) : (
             <View {...unseen} style={styles.drawn}>
               {plan.before && before !== "" ? (
                 <AppText {...text} numberOfLines={1} style={styles.kept}>
