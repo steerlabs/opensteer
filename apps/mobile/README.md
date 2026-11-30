@@ -10,3 +10,19 @@ development or preview build profile on a build that reaches anyone but develope
 profiles allow simulated authentication and Host behavior in Release bundles. A bundle without
 `EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN` cannot register Account push or use Connect. Android push
 needs the build's private `google-services.json`, which is never committed.
+
+## How screens are arranged
+
+One stack, with the sidebar around it ([src/navigation.tsx](src/navigation.tsx),
+[src/top-level.ts](src/top-level.ts)). Keep to these when adding a screen:
+
+- **The sidebar** holds the tasks, one Tabs row and the Home's row. What it opens is top-level: it
+  replaces the screen in front and its bar leads with the Menu.
+- **A page** is pushed from inside another screen and its bar leads with the native Back alone.
+  One object has one page (a task, a tab, a device), the same from every way in.
+- **A sheet** (`sheet()`) is a short look or choice. It draws `SheetBar` with one Close, and a row
+  in it closes it before leading anywhere.
+- **A flow** (`flow()`) is a task with an end, with one way out: Cancel or Done. A flow with steps
+  is one modal with its own stack inside it, as adding a Home is.
+- A task and a tab point at each other the same way everywhere: a task lists the tabs it holds in
+  its strip, and a tab names the agents in it in its address and its "In this tab" sheet.
