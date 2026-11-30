@@ -143,17 +143,55 @@ export const AgentOperationViewSchema = z.object({
 export type AgentOperationView = z.infer<typeof AgentOperationViewSchema>;
 
 /**
- * Where a connected agent's session on a task is working now, for the person who owns the Home
- * only: the tab or device its last command targeted. Neither: the place has ended.
+ * How long after its last work ends a connected agent still counts as acting: a call that
+ * follows quickly reads as one stretch of work, not a flicker. The same window as a browser's
+ * and an app's acting presence, so every surface says the same thing at the same moment.
  */
-export const AgentWorkingInSchema = z.object({
+export const agentActingWindowMs = 15_000;
+
+/** One operation a connected agent's session is running now, as the Home describes it. */
+export const AgentLiveOperationSchema = z.object({
+  id: AgentOperationIdSchema,
+  tool: z.string().min(1).max(100),
+  target: AgentOperationTargetViewSchema,
+  since: z.iso.datetime({ offset: true }),
+});
+export type AgentLiveOperation = z.infer<typeof AgentLiveOperationSchema>;
+
+/**
+ * What a connected agent's session on a task is doing now, for the person who owns the Home only.
+ * The Home's process is the one authority on it: work runs there, so a restart that forgets it is
+ * the truth (nothing from before can still act). The agent's own thinking between calls is never
+ * seen; `acting` says only what the Home can prove: an operation runs, a raw browser connection is
+ * open, or one of them ended within `agentActingWindowMs`.
+ *
+ * The place (`tabId`, or `computerId` with its `target`) is where its latest command went, kept
+ * between calls so Watch follows the agent; neither names no place. `ended`: the session ended,
+ * and nothing else in the notice applies.
+ *
+ * It travels as the released `host.agent-working-in` frame, which first carried the place alone:
+ * everything after the place is optional, so an app that reads only the place keeps working, and
+ * a reader can tell an older Home by a notice without `acting` (that Home cannot say whether work
+ * runs, so such a session reads as at work, as it always did).
+ */
+export const AgentLiveWorkSchema = z.object({
   threadId: ThreadIdSchema,
   sessionId: AgentSessionIdSchema,
   tabId: TabIdSchema.nullable(),
   computerId: DeviceIdSchema.optional(),
   target: AgentOperationTargetViewSchema.optional(),
+  acting: z.boolean().optional(),
+  /** Running now, oldest first. */
+  operations: z.array(AgentLiveOperationSchema).max(64).optional(),
+  /** Raw browser connections (`browser_connect`) open now. */
+  connections: z.number().int().nonnegative().optional(),
+  /** When the Home last saw this session work: an operation starting or ending, a connection closing. */
+  lastActivityAt: z.iso.datetime({ offset: true }).optional(),
+  /** What its latest operation targeted. */
+  lastTarget: AgentOperationTargetViewSchema.optional(),
+  ended: z.literal(true).optional(),
 });
-export type AgentWorkingIn = z.infer<typeof AgentWorkingInSchema>;
+export type AgentLiveWork = z.infer<typeof AgentLiveWorkSchema>;
 
 /**
  * One command an agent sent through the door, as the person's activity list shows it beside the

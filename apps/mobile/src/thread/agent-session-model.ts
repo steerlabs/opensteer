@@ -32,10 +32,14 @@ function slotOf(snapshot: AgentWorkSource, threadId: string): AgentSessionSlot |
   return sessionSlotFromHome(snapshot.threads.find(({ id }) => id === threadId)?.externalWork);
 }
 
-/** A task's session view, or null for any task a connected agent doesn't work itself. */
+/**
+ * A task's session view, or null for any task a connected agent doesn't work itself. `acting`
+ * is whether the Home says its session works now (`sessionActingIn`).
+ */
 export function sessionTaskOf(
   snapshot: AgentWorkSource,
   threadId: string,
+  acting: boolean,
   operations?: readonly AgentOperationView[],
 ): SessionTaskView | null {
   const thread = snapshot.threads.find(({ id }) => id === threadId);
@@ -44,6 +48,7 @@ export function sessionTaskOf(
   return sessionTaskView({
     thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
     slot,
+    acting,
   });
 }
 
@@ -51,12 +56,14 @@ export function sessionTaskOf(
 export function sessionRowOf(
   snapshot: AgentWorkSource,
   threadId: string,
+  acting: boolean,
 ): ReturnType<typeof sessionTaskRow> {
   const thread = snapshot.threads.find(({ id }) => id === threadId);
   if (!thread) return null;
   return sessionTaskRow({
     thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
     slot: slotOf(snapshot, threadId),
+    acting,
   });
 }
 

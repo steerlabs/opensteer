@@ -34,7 +34,11 @@ import {
 } from "../packages/database/src/index.js";
 import { BrowserSourceService } from "../apps/host/src/browser/browser-source-service.js";
 import { ChromeSharedTabs } from "../apps/host/src/browser/chrome-shared-tabs.js";
-import { AgentWorkingInRegistry } from "../apps/host/src/agent-sessions/agent-working-in.js";
+import { AgentLiveWork, type AgentPlace } from "../apps/host/src/agent-sessions/agent-live-work.js";
+import {
+  knowSession,
+  placeChanges,
+} from "../apps/host/src/agent-sessions/agent-live-work.test-support.js";
 import { HarnessAuthenticationCoordinator } from "../apps/host/src/identity/harness-authentication-coordinator.js";
 import { signHostDiscovery } from "../apps/host/src/identity/host-keys.js";
 import { createHostServer } from "../apps/host/src/server.js";
@@ -48,7 +52,6 @@ import {
   RequestIdSchema,
   TabIdSchema,
   createId,
-  type AgentWorkingIn,
   type ThreadAccessMode,
 } from "../packages/core/src/index.js";
 import { connectionAttempts } from "../packages/database/src/connection-disconnect.js";
@@ -279,8 +282,8 @@ it.skipIf(databaseMissing)(
       userId: ownerId,
       agentConnectionId: connection.id,
     });
-    const told: AgentWorkingIn[] = [];
-    const working = new AgentWorkingInRegistry((_owner, notice) => told.push(notice));
+    const told: AgentPlace[] = [];
+    const working = new AgentLiveWork(placeChanges((_owner, notice) => told.push(notice)));
     const homeTabs = new ChromeSharedTabs(fixture.store, {
       attempts: sharedChromeAttempts(fixture.database),
       device: async () => "Hosting computer",
@@ -315,9 +318,9 @@ it.skipIf(databaseMissing)(
           maxDepth: 16,
           maxEntries: 256,
         });
-      working.begin(session.id, session.threadId, ownerId);
+      knowSession(working, session.id, session.threadId, ownerId);
       working.note(authority.agentBindingId, shareId as never);
-      expect(working.current(ownerId)).toHaveLength(1);
+      expect(working.places(ownerId)).toHaveLength(1);
       // The narrowing withdraws this Chrome and keeps another: the session is not ended by it.
       const current = (await connections.list(ownerId)).find(({ id }) => id === connection.id)!;
       await connections.update(ownerId, {
@@ -354,7 +357,7 @@ it.skipIf(databaseMissing)(
         ).status,
       ).toBe("active");
       expect(told.at(-1)).toMatchObject({ sessionId: session.id, tabId: null });
-      expect(working.current(ownerId)).toEqual([]);
+      expect(working.places(ownerId)).toEqual([]);
     } finally {
       homeTabs.close();
     }

@@ -66,6 +66,7 @@ function ActiveSession({
                 <SentenceText parts={parts} quoteNames={false} />
               </div>
             ))}
+            {row.quiet ? <div>{row.status}</div> : null}
           </div>
         </div>
         <div className="connected-agent__session-actions">

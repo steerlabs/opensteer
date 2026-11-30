@@ -17,8 +17,10 @@ import Foundation
 struct OverlayModel {
   /// How long an agent still counts as working after its work ends.
   /// Back-to-back calls, or two Runs taking turns on the serial executor,
-  /// read as one stretch of work instead of a flicker.
-  static let holdAfterWork: TimeInterval = 0.3
+  /// read as one stretch of work instead of a flicker. The Home's own acting
+  /// window (`agentActingWindowMs`, `computerUseActingWindowMs`), so this chip
+  /// and the person's phone say an agent works at the same moments.
+  static let holdAfterWork: TimeInterval = 15
   /// What the amber chip says when the person points at it.
   static let connectionLostSentence = "Connection lost · last action unconfirmed"
 

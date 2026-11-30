@@ -74,8 +74,10 @@ function ConnectedAgentsList({
   const chatHost = chatScreenHost(client);
   const { view: active } = useActiveConnectedAgentSessions(chatHost);
   const work = new Map<string, ConnectedAgentNow["state"]>();
+  // A quiet session is open but runs nothing: its agent is not shown as working.
   for (const entry of active.agents) {
-    if (!work.has(entry.connectionId)) work.set(entry.connectionId, entry.state);
+    if (entry.state !== "quiet" && !work.has(entry.connectionId))
+      work.set(entry.connectionId, entry.state);
   }
   const identity = shell.snapshot.identityConfig;
   const personal = identity?.exposure === "loopback";

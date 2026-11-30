@@ -134,6 +134,7 @@ import {
   answeredQuestionWithin,
   matchModelSelection,
   storedModelSelection as coreStoredModelSelection,
+  type AgentOperationView,
 } from "@opensteer/core";
 import {
   EnvironmentIdSchema,
@@ -202,7 +203,7 @@ import {
   SequenceSchema,
   ThreadAccessModeSchema,
   ThreadIdSchema,
-  AgentWorkingInSchema,
+  AgentLiveWorkSchema,
   ThreadInputQueueViewSchema,
   ThreadInputSchema,
   ThreadSchema,
@@ -5252,7 +5253,7 @@ export class MockHostClient implements HostClient {
 
   /**
    * For tests and journeys: the Home says the task's connected agent works in this tab now, or,
-   * with null, that it works in none (its session ended, or the tab closed).
+   * with null, that it names no place (the tab closed); the rest of its live state stays.
    */
   mockAgentWorksIn(
     threadId: string,
@@ -5261,6 +5262,14 @@ export class MockHostClient implements HostClient {
     target?: import("@opensteer/core").AgentOperationTarget,
   ): void {
     this.#state.mockAgentWorksIn(threadId, tabId, computerId, target);
+  }
+
+  /** For tests and journeys: what the Home says the task's session is doing now. */
+  mockAgentLiveWork(
+    threadId: string,
+    patch: Parameters<MockHostState["mockAgentLiveWork"]>[1],
+  ): void {
+    this.#state.mockAgentLiveWork(threadId, patch);
   }
 
   /** Ends one of the preview's direct operations and publishes its task again, as the Home does. */
@@ -6402,8 +6411,23 @@ class MockHostState {
         : row,
     );
     const taskId = entry.operation.taskId;
+    // As the Home's live record: the operation no longer runs, and the session worked until now.
+    const live = this.snapshot.agentLiveWork?.[taskId];
+    const agentLiveWork =
+      live?.sessionId === entry.operation.sessionId
+        ? {
+            ...this.snapshot.agentLiveWork,
+            [taskId]: {
+              ...live,
+              operations: (live.operations ?? []).filter((operation) => operation.id !== id),
+              lastActivityAt: at,
+              lastTarget: entry.operation.target,
+            },
+          }
+        : this.snapshot.agentLiveWork;
     this.snapshot = {
       ...this.snapshot,
+      ...(agentLiveWork ? { agentLiveWork } : {}),
       threads: this.snapshot.threads.map((thread) =>
         thread.id === taskId
           ? { ...thread, revision: String(BigInt(thread.revision ?? "0") + 1n) }
@@ -6809,10 +6833,10 @@ class MockHostState {
     this.onReferenceEvent?.(event);
     const previous = this.snapshot.threads.find(({ id }) => id === event.threadId);
     this.sequence = Math.max(this.sequence, Number(event.sequence));
-    const { [event.threadId]: _released, ...workingIn } = this.snapshot.agentWorkingIn ?? {};
+    const { [event.threadId]: _released, ...liveWork } = this.snapshot.agentLiveWork ?? {};
     this.update({
       ...this.snapshot,
-      ...(endedWork ? { agentWorkingIn: workingIn } : {}),
+      ...(endedWork ? { agentLiveWork: liveWork } : {}),
       threads: this.snapshot.threads.map((thread) =>
         thread.id === event.threadId
           ? this.#threadState.reconcile(
@@ -8165,11 +8189,45 @@ class MockHostState {
       options.livePanel === "cloud-tab" && cloudTab?.placement.kind === "runner"
         ? [mockBrowserPoolReport("awake", cloudTab.placement.runnerId, "mock-tab-1-0")]
         : undefined;
+    // What the Home says each working session is doing now: its operations still running, at
+    // work since its latest one, and where that went. A session waiting on the person runs nothing.
+    const agentLiveWork = { ...this.snapshot.agentLiveWork };
+    for (const thread of seed.threads) {
+      const work = thread.externalWork;
+      delete agentLiveWork[thread.id];
+      if (work?.status !== "active" || thread.status !== "running") continue;
+      const time = (operation: AgentOperationView) =>
+        operation.completedAt ?? operation.handedOffAt ?? operation.createdAt;
+      // `sort` on a fresh array: the phone's engine (Hermes) has no `toSorted`.
+      const operations = seed.operations
+        .map(({ operation }) => operation)
+        .filter(({ taskId, sessionId }) => taskId === thread.id && sessionId === work.sessionId)
+        .sort((left, right) => time(left).localeCompare(time(right)));
+      const latest = operations.at(-1);
+      agentLiveWork[thread.id] = AgentLiveWorkSchema.parse({
+        threadId: thread.id,
+        sessionId: work.sessionId,
+        tabId: null,
+        acting: true,
+        operations: operations
+          .filter(({ outcome, state }) => outcome === null && state === "handed-off")
+          .map(({ id, tool, target, handedOffAt, createdAt }) => ({
+            id,
+            tool,
+            target,
+            since: handedOffAt ?? createdAt,
+          })),
+        connections: 0,
+        lastActivityAt: latest ? time(latest) : at,
+        ...(latest ? { lastTarget: latest.target } : {}),
+      });
+    }
     this.update({
       ...this.snapshot,
       threads: [...this.snapshot.threads.filter(({ id }) => !seededIds.has(id)), ...seed.threads],
       requests: { ...this.snapshot.requests, ...seed.requests } as typeof this.snapshot.requests,
       browserSessions,
+      agentLiveWork,
       ...(pooled ? { browserPools: pooled } : {}),
     });
   }
@@ -8210,20 +8268,67 @@ class MockHostState {
     computerId?: string,
     target?: import("@opensteer/core").AgentOperationTarget,
   ): void {
+    const {
+      tabId: _tab,
+      computerId: _computer,
+      target: _target,
+      ...held
+    } = this.#liveWorkOf(threadId);
+    // The schema the notice is parsed by below brands each ID, as the Home's notice is parsed.
+    // A device place comes only from an operation on that target, so it is also the latest one.
+    this.#tellLiveWork({
+      ...held,
+      tabId: tabId as import("@opensteer/core").AgentLiveWork["tabId"],
+      ...(computerId
+        ? {
+            computerId: computerId as NonNullable<
+              import("@opensteer/core").AgentLiveWork["computerId"]
+            >,
+            ...(target ? { target, lastTarget: target } : {}),
+          }
+        : {}),
+    });
+  }
+
+  /** What the Home says the task's session is doing now, as its notice would (whole state). */
+  mockAgentLiveWork(
+    threadId: string,
+    patch: Partial<
+      Pick<
+        import("@opensteer/core").AgentLiveWork,
+        "acting" | "operations" | "connections" | "lastActivityAt" | "lastTarget"
+      >
+    >,
+  ): void {
+    this.#tellLiveWork({ ...this.#liveWorkOf(threadId), ...patch });
+  }
+
+  /** The task's session record as the Home last told it, or a session at work since now. */
+  #liveWorkOf(threadId: string): import("@opensteer/core").AgentLiveWork {
     const thread = this.snapshot.threads.find(({ id }) => id === threadId);
     const sessionId = thread?.externalWork?.sessionId;
     if (!sessionId) throw new Error("No connected agent works this mock task.");
-    const notice = AgentWorkingInSchema.parse({
-      threadId,
-      sessionId,
-      tabId,
-      computerId,
-      target,
-    });
-    const { [threadId]: _previous, ...rest } = this.snapshot.agentWorkingIn ?? {};
+    const held = this.snapshot.agentLiveWork?.[threadId];
+    return held?.sessionId === sessionId
+      ? held
+      : AgentLiveWorkSchema.parse({
+          threadId,
+          sessionId,
+          tabId: null,
+          acting: true,
+          operations: [],
+          connections: 0,
+          lastActivityAt: this.now().toISOString(),
+        });
+  }
+
+  #tellLiveWork(notice: import("@opensteer/core").AgentLiveWork): void {
     this.update({
       ...this.snapshot,
-      agentWorkingIn: tabId === null && !computerId ? rest : { ...rest, [threadId]: notice },
+      agentLiveWork: {
+        ...this.snapshot.agentLiveWork,
+        [notice.threadId]: AgentLiveWorkSchema.parse(notice),
+      },
     });
   }
 

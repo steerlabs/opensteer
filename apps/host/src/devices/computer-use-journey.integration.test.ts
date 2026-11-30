@@ -6090,7 +6090,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       wake: (notice) => {
         if (notice.doneAgentSessions) {
           s.sessions.taskDone(notice.doneAgentSessions);
-          expect(s.sessions.workingIn.current(s.world.owner.userId)).toEqual([]);
+          expect(s.sessions.liveWork.places(s.world.owner.userId)).toEqual([]);
         }
       },
       onFailure: (error) => {
@@ -6144,8 +6144,8 @@ integration.sequential("Computer use for a connected agent, through its session"
             .where("sessionId", "=", sessionId)
             .execute();
         expect(await evidence()).toHaveLength(1);
-        s.sessions.workingIn.note(`session:${sessionId}`, createId("tab"));
-        expect(s.sessions.workingIn.current(s.world.owner.userId)).toHaveLength(1);
+        s.sessions.liveWork.note(`session:${sessionId}`, createId("tab"));
+        expect(s.sessions.liveWork.places(s.world.owner.userId)).toHaveLength(1);
         const actor: NonNullable<Parameters<typeof setDone>[3]> = await (async () => {
           const { world } = s;
           if (sender === "the person") return {};
@@ -6210,7 +6210,7 @@ integration.sequential("Computer use for a connected agent, through its session"
           doneWhenRunEnds: false,
         });
         expect(await row()).toEqual({ status: "ended", endReason: "done" });
-        expect(s.sessions.workingIn.current(s.world.owner.userId)).toEqual([]);
+        expect(s.sessions.liveWork.places(s.world.owner.userId)).toEqual([]);
         expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
         await s.world.fakeMac.reached("close");
         expect(await evidence()).toHaveLength(1);
@@ -6292,8 +6292,8 @@ integration.sequential("Computer use for a connected agent, through its session"
       const { sessionId } = await s.operation("work-place-task");
       const ownerId = s.world.owner.userId;
       const tabId = createId("tab");
-      s.sessions.workingIn.note(`session:${sessionId}`, tabId);
-      expect(s.sessions.workingIn.current(ownerId)).toEqual([
+      s.sessions.liveWork.note(`session:${sessionId}`, tabId);
+      expect(s.sessions.liveWork.places(ownerId)).toEqual([
         { threadId: started.taskId, sessionId, tabId },
       ]);
       const played = await s.call(
@@ -6305,7 +6305,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         "work-place-mac",
       );
       expect(played.isError).not.toBe(true);
-      expect(s.sessions.workingIn.current(ownerId)).toEqual([
+      expect(s.sessions.liveWork.places(ownerId)).toEqual([
         {
           threadId: started.taskId,
           sessionId,

@@ -290,30 +290,19 @@ describe("one connected agent", () => {
   it("names a device only once when it is the session's place", async () => {
     const client = seeded();
     host = client;
-    const read = client.rpc["threads.activity"];
-    Object.defineProperty(client.rpc, "threads.activity", {
-      value: async (...args: Parameters<typeof read>) => {
-        const result = await read(...args);
-        if (!result.ok) return result;
-        return {
-          ...result,
-          data: {
-            ...result.data,
-            operations: result.data.operations.map((operation) => ({
-              ...operation,
-              target: {
-                ...operation.target,
-                grant: { kind: "device" },
-                name: operation.target.device!.name,
-              },
-            })),
-          },
-        };
-      },
-      configurable: true,
-    });
     const page = await mount(client, `${base}/${chatgpt}`);
-    await act(async () => client.mockAgentWork({ livePanel: "one" }));
+    await act(async () => {
+      client.mockAgentWork({ livePanel: "one" });
+      // What runs now is work on the device itself, which the Home names by the device's name.
+      const thread = mockAgentWorkThreads.shopping;
+      const work = client.getSnapshot().agentLiveWork![thread]!;
+      const studio = work.lastTarget!.device!;
+      const device = { grant: { kind: "device" as const }, name: studio.name, device: studio };
+      client.mockAgentLiveWork(thread, {
+        operations: (work.operations ?? []).map((operation) => ({ ...operation, target: device })),
+        lastTarget: device,
+      });
+    });
     expect(page.querySelector(".connected-agent__session-place")?.textContent).toBe("Studio Mac");
   });
 

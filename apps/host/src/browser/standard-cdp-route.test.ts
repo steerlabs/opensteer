@@ -14,7 +14,11 @@ import { WebSocket } from "ws";
 import { installPersonalVersionGate } from "../server/host-api-registration.js";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import { BrowserCdpConnectionEnded } from "./browser-service.js";
-import { registerStandardCdpRoute, standardCdpRecheckMs } from "./standard-cdp-route.js";
+import {
+  registerStandardCdpRoute,
+  standardCdpRecheckMs,
+  type StandardCdpLiveWork,
+} from "./standard-cdp-route.js";
 import {
   StandardCdpTickets,
   standardCdpConnectPrefix,
@@ -100,7 +104,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function fixture() {
+async function fixture(liveWork?: StandardCdpLiveWork) {
   const tickets = new StandardCdpTickets();
   const runtime = new AbortController();
   const received = Promise.withResolvers<Buffer>();
@@ -138,7 +142,12 @@ async function fixture() {
   installPersonalVersionGate(app);
   installHostHttpBoundary(app);
   await app.register(websocket, { options: { maxPayload: standardCdpMessageMaxBytes } });
-  registerStandardCdpRoute(app, { standardCdpTickets: tickets, attachStandardCdpForAgent: attach });
+  registerStandardCdpRoute(
+    app,
+    { standardCdpTickets: tickets, attachStandardCdpForAgent: attach },
+    undefined,
+    liveWork,
+  );
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   const sockets: WebSocket[] = [];
   cleanup.push(async () => {
@@ -168,6 +177,38 @@ async function fixture() {
     emit: (frame: Buffer) => read?.(frame),
   };
 }
+
+it("counts a connected agent's connection as work only once the browser admits it, by that browser, and releases it once", async () => {
+  const released = vi.fn();
+  const opened = vi.fn((_binding: string, _browser: string | null) => released);
+  const f = await fixture({ note: vi.fn(), connectionOpened: opened });
+  const binding = `session:${createId("agentSession")}`;
+  const profileId = "bpr_00000000-0000-4000-8000-000000000001";
+  const session: StandardCdpTicketClaims = {
+    ...claims,
+    authority: { ...claims.authority, agentBindingId: binding },
+    facts: { ...claims.facts, profileId: profileId as never },
+  };
+  // A refused attachment never reached the browser: no work, however long the socket stays.
+  f.attach.mockRejectedValueOnce(new Error("Browser attachment refused."));
+  const refused = await f.connect(f.tickets.issue(session));
+  await vi.waitFor(() => expect(f.attach).toHaveBeenCalledOnce());
+  const gone = once(refused, "close");
+  refused.close();
+  await gone;
+  expect(opened).not.toHaveBeenCalled();
+  // An admitted one is the agent's work on that browser until the relay ends, released once.
+  const socket = await f.connect(f.tickets.issue(session));
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+  expect(opened).toHaveBeenCalledWith(binding, `browser-profile:${profileId}`);
+  expect(released).not.toHaveBeenCalled();
+  const closed = once(socket, "close");
+  socket.close();
+  await closed;
+  await vi.waitFor(() => expect(released).toHaveBeenCalledOnce());
+  f.runtime.abort();
+  expect(released).toHaveBeenCalledOnce();
+});
 
 it("transfers the same pooled reservation into the upgrade and keeps it during pending attach cleanup", async () => {
   const f = await fixture();

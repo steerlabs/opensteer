@@ -1262,9 +1262,7 @@ export function AppShell({
   return (
     <ShellContext value={shell}>
       <ConnectionGateScope>
-        <ConnectedAgentsProvider hostClient={hostClient} readActivity={!fullWindow}>
-          {workspace}
-        </ConnectedAgentsProvider>
+        <ConnectedAgentsProvider hostClient={hostClient}>{workspace}</ConnectedAgentsProvider>
       </ConnectionGateScope>
     </ShellContext>
   );

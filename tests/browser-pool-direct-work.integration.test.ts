@@ -34,10 +34,14 @@ import {
 import {
   OpensteerError,
   TabSchema,
-  type AgentWorkingIn,
   type RequestId,
   type ThreadId,
 } from "../packages/core/src/index.js";
+import type { AgentPlace } from "../apps/host/src/agent-sessions/agent-live-work.js";
+import {
+  cdpLiveWorkOf,
+  placeChanges,
+} from "../apps/host/src/agent-sessions/agent-live-work.test-support.js";
 import { type TabRecord } from "../packages/database/src/index.js";
 import { listBrowserPoolDocumentLosses } from "./browser-pool-journey.test-support.js";
 import { TabSleeper } from "../packages/browser-runtime-core/src/browser/tab-sleeper.js";
@@ -135,7 +139,7 @@ async function directWork(
   };
   let endBrowserWork: (bindingId: string, reason: string) => void = () => {};
   /** What the person who owns the Home was told of where each session works, in order. */
-  const workingIn: { readonly ownerUserId: string; readonly notice: AgentWorkingIn }[] = [];
+  const workingIn: { readonly ownerUserId: string; readonly notice: AgentPlace }[] = [];
   const { changed: workingChanged, until: untilWorking } = eventWait();
   const sessions = new AgentSessionService({
     store: j.store,
@@ -143,10 +147,10 @@ async function directWork(
     ...(options.onPooledBrowserUseTiming
       ? { onPooledBrowserUseTiming: options.onPooledBrowserUseTiming }
       : {}),
-    onWorkingIn: (ownerUserId, notice) => {
+    onLiveWork: placeChanges((ownerUserId, notice) => {
       workingIn.push({ ownerUserId, notice });
       workingChanged();
-    },
+    }),
     // As the Home's runtime wires it: a session a narrowing leaves running starts afresh.
     resetBinding: (bindingId, revision) =>
       scripts.resetBrowserScriptsForBinding(bindingId, revision),
@@ -174,7 +178,7 @@ async function directWork(
     // As the Home's runtime wires it.
     workingIn: (bindingId: string, tabId: never) => {
       options.onScriptCommand?.(tabId);
-      sessions.workingIn.note(bindingId, tabId);
+      sessions.liveWork.note(bindingId, tabId);
     },
   } as never);
   // As the Home's runtime: the session's end closes its raw CDP and its scripts' browser work.
@@ -2667,7 +2671,7 @@ it("releases the badge and Watch when a script closes its page", async () => {
     const home = await j.startHome();
     const work = await directWork(j, () => home, { realAuthority: true });
     forget = (ownerId, tabIds) => {
-      for (const tabId of tabIds) work.sessions.workingIn.forgetTab(ownerId, tabId);
+      for (const tabId of tabIds) work.sessions.liveWork.forgetTab(ownerId, tabId);
     };
     const tab = tabOf(
       await work.use(
@@ -2678,7 +2682,7 @@ it("releases the badge and Watch when a script closes its page", async () => {
     const { threadId, id: sessionId } = await sessionOf(j);
     const readHold = async () => (await home.service.pageTabs.state!(j.task.userId, saved)).usedBy;
     expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: tab },
     ]);
 
@@ -2687,7 +2691,7 @@ it("releases the badge and Watch when a script closes its page", async () => {
     await home.service.flushPendingTabDescriptors();
     expect((await j.tabs.get(j.task.userId, saved.id, true))?.closedAt).toBeInstanceOf(Date);
     expect.soft(await readHold()).toEqual([]);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();
@@ -3360,8 +3364,8 @@ async function pagesSite() {
 }
 
 /** What the person's client holds after these notices, as it applies them. */
-function heldWorkingIn(notices: readonly { readonly notice: AgentWorkingIn }[]) {
-  const held: Record<string, AgentWorkingIn> = {};
+function heldWorkingIn(notices: readonly { readonly notice: AgentPlace }[]) {
+  const held: Record<string, AgentPlace> = {};
   for (const { notice } of notices)
     if (notice.tabId !== null) held[notice.threadId] = notice;
     else if (held[notice.threadId]?.sessionId === notice.sessionId) delete held[notice.threadId];
@@ -3373,7 +3377,7 @@ async function watchLands(
   j: Journey,
   home: Home,
   threadId: string,
-  notices: readonly { readonly notice: AgentWorkingIn }[],
+  notices: readonly { readonly notice: AgentPlace }[],
 ) {
   const rows = new Map<string, unknown>();
   for (const tab of (await j.tabs.snapshot(j.task.userId)).rows) {
@@ -3399,7 +3403,7 @@ async function watchLands(
   }
   const source = {
     tabs: { rows, get: (id: string) => rows.get(id) },
-    agentWorkingIn: heldWorkingIn(notices),
+    agentLiveWork: heldWorkingIn(notices),
     threads: [],
     activeTasks: [],
   };
@@ -3508,7 +3512,7 @@ it("publishes the first page from a pooled call after its delayed admission", as
     result = opening;
     await blocked.promise;
     const { threadId } = await sessionOf(j);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
     wake.resolve();
     const tab = tabOf(await opening);
     await work.untilWorking(async () =>
@@ -3580,7 +3584,7 @@ it("tells only the owner, within one notice of the first command, and no read an
       { ownerUserId: j.task.userId, notice: { threadId, sessionId, tabId: tab } },
     ]);
     // The owner's socket, attaching now, is told the same.
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([work.workingIn[0]!.notice]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([work.workingIn[0]!.notice]);
     // While it works there: every area this connection reads, and a Selected connection with no
     // resources, name no tab of it.
     const empty = await work.connectAs({ scope: "selected", tasks: false, resources: [] });
@@ -3670,14 +3674,14 @@ it("clears the tab badge and Watch before publishing a connected agent's task as
       (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId))).usedBy;
     expect(await holder()).toContainEqual(expect.objectContaining({ taskId: threadId }));
     const published = Promise.withResolvers<{
-      watch: readonly AgentWorkingIn[];
+      watch: readonly AgentPlace[];
       holders: Awaited<ReturnType<typeof holder>>;
     }>();
     const removeHooks = j.fixture.observePersonalReactions({
       notice: (notice) => {
         if (!notice.doneAgentSessions) return;
         work.sessions.taskDone(notice.doneAgentSessions);
-        const watch = work.sessions.workingIn.current(j.task.userId);
+        const watch = work.sessions.liveWork.places(j.task.userId);
         void holder().then((holders) => published.resolve({ watch, holders }), published.reject);
       },
       reaction: () => undefined,
@@ -3711,7 +3715,7 @@ it("names no tab for a whole-context browser_connect client: neither at its atta
   try {
     const home = await j.startHome();
     const work = await directWork(j, () => home);
-    endpoint = await standardCdpEndpoint(() => home.service, work.sessions.workingIn);
+    endpoint = await standardCdpEndpoint(() => home.service, cdpLiveWorkOf(work.sessions));
     const first = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
     const second = tabOf(await work.use(`return (await newPage("${origin}/two")).tabId;`));
     const { threadId } = await sessionOf(j);
@@ -3732,7 +3736,7 @@ it("names no tab for a whole-context browser_connect client: neither at its atta
     }
     // Nothing new was said: the session's value is still the tab its script worked in last.
     expect(work.workingIn).toHaveLength(told);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       expect.objectContaining({ threadId, tabId: second }),
     ]);
   } finally {
@@ -3754,15 +3758,15 @@ it("clears where an agent works when the person closes that tab, and tells the o
     const saved = await row(j, tab);
     const readHold = async () => (await home.service.pageTabs.state!(j.task.userId, saved)).usedBy;
     expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: tab },
     ]);
     await personTabs(j, home, (ownerId, tabId) =>
-      work.sessions.workingIn.forgetTab(ownerId, tabId),
+      work.sessions.liveWork.forgetTab(ownerId, tabId),
     ).close({ kind: "person", ownerId: j.task.userId }, [tab as TabRecord["id"]], "person-close");
     expect(await readHold()).toEqual([]);
     expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();
@@ -3816,7 +3820,7 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
         ({ taskId }) => taskId === threadId,
       );
     expect([await holds(own.id), await holds(mine)]).toEqual([true, true]);
-    expect(work.sessions.workingIn.current(j.task.userId)).toHaveLength(1);
+    expect(work.sessions.liveWork.places(j.task.userId)).toHaveLength(1);
     expect(attachments.length).toBeGreaterThan(0);
     expect(attachments.every(({ closed }) => !closed)).toBe(true);
     const connection = commands(j.fixture, j.task.userId, {
@@ -3843,7 +3847,7 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
     // The agent keeps its page's hold. No old script attachment still sends.
     expect([await holds(own.id), await holds(mine)]).toEqual([false, true]);
     expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
     expect(attachments.map(({ closed }) => closed)).toEqual(attachments.map(() => true));
     // Its next command can still bind its own page, while the person's reads as absent.
     const refused = await work.use(`await openPage(${JSON.stringify(own.id)}); return 1;`);
@@ -3853,7 +3857,7 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
     );
     expect(again.isError, text(again)).not.toBe(true);
     expect([await holds(own.id), await holds(mine)]).toEqual([false, true]);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: mine },
     ]);
   } finally {
@@ -3953,7 +3957,7 @@ it.each([false, true])(
       expect(keptHolders).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       expect(await holders(person.id)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       const watched = [{ threadId, sessionId, tabId: person.id }];
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual(watched);
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual(watched);
 
       // The update commits before the cleanup callback. Run a call with the new grant on the
       // same task before invoking that cleanup, without taking up a different place in Watch.
@@ -3962,7 +3966,7 @@ it.each([false, true])(
       expect(answer.isError, text(answer)).not.toBe(true);
       expect(text(answer)).toContain("new grant");
       expect(await sessionOf(j)).toMatchObject({ id: sessionId, threadId });
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual(watched);
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual(watched);
       if (retry) {
         vi.spyOn(home.service, "pruneBindingTabs").mockRejectedValueOnce(
           new Error("The authority read failed."),
@@ -3979,7 +3983,7 @@ it.each([false, true])(
       expect(await sessionOf(j)).toMatchObject({ id: sessionId, threadId });
       expect.soft(await holders(person.id)).toEqual([]);
       expect.soft(await holders(kept)).toEqual(keptHolders);
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
     } finally {
       await j.close();
       site.close();
@@ -4071,14 +4075,12 @@ it("keeps a later call's tab and Watch until it settles across two narrowings", 
       (await home.service.pageTabs.state!(j.task.userId, await row(j, tab))).usedBy;
     expect.soft(await holders(tabB)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
     expect
-      .soft(work.sessions.workingIn.current(j.task.userId))
+      .soft(work.sessions.liveWork.places(j.task.userId))
       .toEqual([{ threadId, sessionId, tabId: tabB }]);
 
     release[1].resolve();
     await running[1];
-    await work.untilWorking(() =>
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]),
-    );
+    await work.untilWorking(() => expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]));
     expect(await holders(tabA)).toEqual([]);
     expect(await holders(tabB)).toEqual([]);
   } finally {
@@ -4144,7 +4146,7 @@ it.each([false, true])(
       await work.sessions.drain();
       expect(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       if (nextTab) {
-        expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+        expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
           { threadId, sessionId, tabId: nextTab },
         ]);
         expect(
@@ -4152,7 +4154,7 @@ it.each([false, true])(
         ).toEqual([{ taskId: threadId, since: expect.any(String) }]);
         return;
       }
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
         { threadId, sessionId, tabId: tab },
       ]);
       expect(
@@ -4349,11 +4351,11 @@ it("clears where an agent works and its holds when its browser session ends, as 
     const home = await j.startHome();
     const work = await directWork(j, () => home);
     forget = (ownerId, tabIds) => {
-      for (const tabId of tabIds) work.sessions.workingIn.forgetTab(ownerId as never, tabId);
+      for (const tabId of tabIds) work.sessions.liveWork.forgetTab(ownerId as never, tabId);
     };
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
     const { threadId, id: sessionId } = await sessionOf(j);
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: tab },
     ]);
     // A deleted profile stops each of its browser sessions (deleteProfile -> stop); in this pooled
@@ -4362,7 +4364,7 @@ it("clears where an agent works and its holds when its browser session ends, as 
     // Let go of with the session's end, which republishes the tabs' rows.
     await j.untilTabs(() => expect(told.some(({ tabIds }) => tabIds.includes(tab))).toBe(true));
     expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();
@@ -4443,7 +4445,7 @@ it.each([
           ({ taskId }) => taskId === threadId,
         );
       expect(await holds()).toBe(true);
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual([
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
         { threadId, sessionId, tabId: tab },
       ]);
       const connection = commands(j.fixture, j.task.userId, {
@@ -4484,7 +4486,7 @@ it.each([
       }
       await j.store.driveConnectionCleanups();
       await j.untilTabs(async () => expect(await holds()).toBe(false));
-      expect(work.sessions.workingIn.current(j.task.userId)).toEqual([]);
+      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
       expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
     } finally {
       await j.close();

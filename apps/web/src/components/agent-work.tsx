@@ -10,6 +10,7 @@ import {
   requestDecision,
   requestsWaitingOn,
   needsYouAgentRequest,
+  sessionActingIn,
   sessionTaskView,
   tabAgentLine,
   tabNeedsYouParts,
@@ -48,11 +49,17 @@ export function useSessionTask(hostClient: HostClient, threadId: string): Sessio
     useCallback((current) => threadInDirectory(threadId, current), [threadId]),
   );
   const operations = useTaskActivity(hostClient, threadId, taskActivityKey(thread));
+  // Working only while the Home says its session works: an open session is a lease.
+  const acting = useHostSelector(
+    hostClient,
+    useCallback((current) => sessionActingIn(current, threadId), [threadId]),
+  );
   if (!thread) return null;
   const slot = sessionSlotFromHome(thread.externalWork, operations);
   return sessionTaskView({
     thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
     slot,
+    acting,
   });
 }
 

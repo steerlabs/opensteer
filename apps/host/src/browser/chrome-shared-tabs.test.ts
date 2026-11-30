@@ -21,8 +21,9 @@ import type { OpensteerStore } from "@opensteer/database";
 import { SessionCdpRouter } from "@opensteer/browser-runtime-core";
 import { describe, expect, it, vi } from "vitest";
 import { ChromeSharedTabs } from "./chrome-shared-tabs.js";
-import { AgentWorkingInRegistry } from "../agent-sessions/agent-working-in.js";
-import type { AgentWorkingIn, TabId } from "@opensteer/core";
+import { AgentLiveWork, type AgentPlace } from "../agent-sessions/agent-live-work.js";
+import { knowSession, placeChanges } from "../agent-sessions/agent-live-work.test-support.js";
+import type { TabId } from "@opensteer/core";
 import { ChromeTabBackend } from "./chrome-tab-backend.js";
 
 it("shares the standard CDP byte and pending-command budgets", () => {
@@ -896,8 +897,8 @@ it.each(["unshare", "source disconnect"] as const)(
       { admitExecution: vi.fn() as never },
       { removed: (ownerId, tabId) => working.forgetTab(ownerId, tabId) },
     );
-    const told: AgentWorkingIn[] = [];
-    const working = new AgentWorkingInRegistry((_owner, notice) => told.push(notice));
+    const told: AgentPlace[] = [];
+    const working = new AgentLiveWork(placeChanges((_owner, notice) => told.push(notice)));
     const ownerId = createId("user");
     const sessionId = createId("agentSession");
     const threadId = createId("thread");
@@ -911,14 +912,14 @@ it.each(["unshare", "source disconnect"] as const)(
     const tab = shared();
     try {
       await source.receive(tab);
-      working.begin(sessionId, threadId, ownerId);
+      knowSession(working, sessionId, threadId, ownerId);
       working.note(`session:${sessionId}`, tab.shareId as TabId);
-      expect(working.current(ownerId)).toEqual([{ threadId, sessionId, tabId: tab.shareId }]);
+      expect(working.places(ownerId)).toEqual([{ threadId, sessionId, tabId: tab.shareId }]);
       if (ending === "unshare")
         await source.receive({ type: "tab.unshared", shareId: tab.shareId });
       else source.close();
       expect(told.at(-1)).toEqual({ threadId, sessionId, tabId: null });
-      expect(working.current(ownerId)).toEqual([]);
+      expect(working.places(ownerId)).toEqual([]);
     } finally {
       service.close();
     }

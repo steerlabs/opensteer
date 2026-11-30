@@ -853,10 +853,11 @@ export interface HostSnapshot {
   readonly appsRevision: number;
   readonly appVersions?: Readonly<Record<string, number>>;
   /**
-   * Where each task's connected agent is working now, by task id: what the Home that owns it said
-   * on this socket (`host.agent-working-in`), dropped as each socket attaches.
+   * What each task's connected agent is doing now and where, by task id: what the Home that owns
+   * it said on this socket (`host.agent-working-in`), dropped as each socket attaches (the Home
+   * then sends every session's state again).
    */
-  readonly agentWorkingIn?: Readonly<Record<string, import("@opensteer/core").AgentWorkingIn>>;
+  readonly agentLiveWork?: Readonly<Record<string, import("@opensteer/core").AgentLiveWork>>;
   readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been

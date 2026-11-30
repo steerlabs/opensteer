@@ -239,7 +239,7 @@ it("shows direct work above Tasks while active, and takes Stop off the drawer wh
   expect(page.textContent).toContain("Connected agents");
   expect(page.textContent).toContain("Working");
   await vi.waitFor(() =>
-    expect(page.textContent).toContain("Run a script on \u2068Shopping\u2069"),
+    expect(page.textContent).toContain("Running a script on \u2068Shopping\u2069"),
   );
   await act(async () =>
     [...page.querySelectorAll("button")]
@@ -298,9 +298,9 @@ it("distinguishes matching drawer rows and their controls by when each agent con
     ...first.connection,
     id: second.connection.id,
   };
-  Object.defineProperty(client.rpc, "threads.activity", {
-    value: async () => ({ ok: true, data: { operations: [], nextBefore: null } }),
-  });
+  // Both at work with nothing named yet: two rows that read the same.
+  for (const id of [mockAgentWorkThreads.working, mockAgentWorkThreads.waiting])
+    client.mockAgentLiveWork(id, { acting: true, operations: [], lastTarget: undefined });
   const page = await render(<ConnectedAgentsSection host={client} onOpen={vi.fn()} />);
   await vi.waitFor(() => {
     expect(

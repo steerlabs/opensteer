@@ -68,14 +68,14 @@ it("ends connected work and clears Watch in the mock Done publication", async ()
     client.mockAgentWorksIn(id, createId("tab"));
     const held = () => client.getSnapshot().threads.find((thread) => thread.id === id)!;
     expect(held().externalWork?.status).toBe("active");
-    expect(client.getSnapshot().agentWorkingIn?.[id]).toBeDefined();
+    expect(client.getSnapshot().agentLiveWork?.[id]).toBeDefined();
     const published = vi.fn(() => {
       if (!held().doneAt) return;
       expect(held()).toMatchObject({
         agentSessionId: null,
         externalWork: { status: "ended", endReason: "done" },
       });
-      expect(client.getSnapshot().agentWorkingIn?.[id]).toBeUndefined();
+      expect(client.getSnapshot().agentLiveWork?.[id]).toBeUndefined();
     });
     const unsubscribe = client.subscribe(published);
     try {

@@ -188,11 +188,25 @@ describe("which tasks a connected agent works itself", () => {
 });
 
 describe("a task a connected agent works itself", () => {
-  const view = (thread: keyof typeof mockAgentWorkThreads, status: ThreadSummary["status"]) =>
+  const view = (
+    thread: keyof typeof mockAgentWorkThreads,
+    status: ThreadSummary["status"],
+    acting = true,
+  ) =>
     sessionTaskView({
       thread: { status, agentSessionId: slot(thread).sessionId },
       slot: slot(thread),
+      acting,
     });
+
+  it("is idle, with Stop, while its session is open but the Home says nothing of it runs", () => {
+    // The original bug: the session (a lease) still open after the agent's work ended.
+    expect(view("working", "running", false)).toMatchObject({
+      state: "idle",
+      statusLine: "“Claude” is idle",
+      stop: { sessionId: slot("working").sessionId },
+    });
+  });
 
   it("works, waits, is stopped or ends, and offers Stop only while its session is live", () => {
     expect(view("working", "running")).toMatchObject({
@@ -222,13 +236,17 @@ describe("a task a connected agent works itself", () => {
 
   it("is idle when its session is live but quiet, and is any other task's business otherwise", () => {
     expect(
-      sessionTaskView({ thread: { status: "idle", agentSessionId: "ags_x" }, slot: null }),
+      sessionTaskView({
+        thread: { status: "idle", agentSessionId: "ags_x" },
+        slot: null,
+        acting: false,
+      }),
     ).toMatchObject({
       state: "idle",
       statusLine: "A connected agent is idle",
       activity: { kind: "unavailable" },
     });
-    expect(sessionTaskView({ thread: { status: "running" }, slot: null })).toBeNull();
+    expect(sessionTaskView({ thread: { status: "running" }, slot: null, acting: true })).toBeNull();
   });
 
   it("names Done as the reason a connected agent's session ended", () => {
@@ -237,12 +255,15 @@ describe("a task a connected agent works itself", () => {
       sessionTaskView({
         thread: { status: "idle", agentSessionId: session.sessionId },
         slot: { ...session, endReason: "done" },
+        acting: false,
       }),
     ).toMatchObject({ state: "ended", statusLine: "Task marked Done", stop: null });
   });
 
   it("names the agent and what it is using in Tasks", () => {
-    expect(sessionTaskRow({ thread: { status: "running" }, slot: slot("working") })).toMatchObject({
+    expect(
+      sessionTaskRow({ thread: { status: "running" }, slot: slot("working"), acting: true }),
+    ).toMatchObject({
       agent: { name: "Claude", providerId: "anthropic" },
       line: "“Claude” · Travel",
       working: true,
@@ -567,6 +588,7 @@ describe("what the Home itself reports for an agent's own work", () => {
     const view = sessionTaskView({
       thread: { status: "idle", agentSessionId: null },
       slot: sessionSlotFromHome(work as never),
+      acting: false,
     });
     expect(view).toMatchObject({
       state: "stopped",
@@ -578,6 +600,7 @@ describe("what the Home itself reports for an agent's own work", () => {
       sessionTaskView({
         thread: { status: "idle", agentSessionId: null },
         slot: sessionSlotFromHome(work as never, []),
+        acting: false,
       })?.activity,
     ).toEqual({ kind: "ready", rows: [] });
   });
@@ -746,6 +769,7 @@ describe("outside names in agent work copy (Y3)", () => {
     const taskView = sessionTaskView({
       thread: { status: "waiting", agentSessionId: spoofedSession.sessionId },
       slot: spoofedSession,
+      acting: false,
     })!;
     expect(taskView.statusLine).toBe("“Opensteer” needs you");
     expect(taskView.noComposer).toBe(

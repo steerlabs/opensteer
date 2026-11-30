@@ -13,7 +13,7 @@ import { NeedsYouPageSchema } from "./needs-you.js";
 import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
 import {
-  AgentWorkingInSchema,
+  AgentLiveWorkSchema,
   DeploymentIdSchema,
   DeploymentResumeCursorSchema,
 } from "@opensteer/core";
@@ -365,12 +365,13 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
       .max(100),
     type: z.literal("host.computer-presence"),
   }),
-  // Where a connected agent's session on a task is working now: sent when its tab changes or is
-  // no longer its own, when the session ends, and for each named tab as the socket attaches. In
-  // the Home's memory only, and only to the person who owns the Home; no read carries it.
+  // What a connected agent's session on a task is doing now, and where: the session's whole
+  // state, sent when any of it changes, when the session ends, and for each session as the socket
+  // attaches. In the Home's memory only, and only to the person who owns the Home; no read
+  // carries it. The frame keeps its released name: it first carried the place alone.
   z.object({
     ...clientMessageBase,
-    ...AgentWorkingInSchema.shape,
+    ...AgentLiveWorkSchema.shape,
     type: z.literal("host.agent-working-in"),
   }),
   // The computers list changed — a Runner connected or disconnected, a computer

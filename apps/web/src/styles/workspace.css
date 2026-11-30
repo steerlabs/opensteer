@@ -4495,8 +4495,9 @@ html[data-tab-sorting] * {
 }
 
 .agents-now__quick-stop {
-  margin-inline-end: var(--space-2);
-  padding-inline: var(--space-6);
+  flex: none;
+  align-self: center;
+  margin-inline-end: var(--space-4);
 }
 
 .agents-now--compact .agents-now__trigger {

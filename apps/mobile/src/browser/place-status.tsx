@@ -228,7 +228,7 @@ export function usePlaceStatusRow(props: {
           })?.stop
         )
           return true;
-        if (sessionTaskOf(snapshot, threadId) !== null) return false;
+        if (sessionTaskOf(snapshot, threadId, false) !== null) return false;
         const status = snapshot.threads.find(({ id }) => id === threadId)?.status;
         return (
           status === "running" ||

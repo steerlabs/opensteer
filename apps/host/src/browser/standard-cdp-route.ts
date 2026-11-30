@@ -10,7 +10,7 @@ import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { unversionedRoute } from "../server/unversioned-route.js";
 import { OpensteerError, type TabId } from "@opensteer/core";
-import type { AgentWorkingInRegistry } from "../agent-sessions/agent-working-in.js";
+import { browserGrantKey, type AgentLiveWork } from "../agent-sessions/agent-live-work.js";
 import {
   cdpCommandRefusal,
   connectionAutoAttachParameters,
@@ -43,11 +43,20 @@ const commandKey = (id: number, sessionId?: string) => JSON.stringify([id, sessi
 
 type StandardCdpBrowser = Pick<BrowserService, "standardCdpTickets" | "attachStandardCdpForAgent">;
 
+/**
+ * What the route tells a connected agent's live work: each raw connection of a binding once the
+ * browser admitted it, by the browser it reaches (`browserGrantKey`), and released once as the
+ * relay ends (the agent is at work while one is attached); and the tab its commands reach.
+ */
+export interface StandardCdpLiveWork extends Pick<AgentLiveWork, "note"> {
+  connectionOpened(bindingId: string, browser: string | null): (() => void) | undefined;
+}
+
 export function registerStandardCdpRoute(
   app: FastifyInstance,
   browser: StandardCdpBrowser,
   chromeTabs?: ChromeSharedTabs,
-  workingIn?: Pick<AgentWorkingInRegistry, "note">,
+  liveWork?: StandardCdpLiveWork,
 ): void {
   const upgrades = new WeakMap<object, { upgrade: StandardCdpUpgrade; transferred?: () => void }>();
   const liveByBinding = new Map<string, number>();
@@ -119,7 +128,7 @@ export function registerStandardCdpRoute(
         claims,
         claims.sharedChromeTab && chromeTabs ? chromeTabs : browser,
         pool,
-        workingIn,
+        liveWork,
       );
     },
   );
@@ -130,9 +139,12 @@ function relayStandardCdp(
   claims: StandardCdpTicketClaims,
   browser: StandardCdpBrowser,
   pool?: StandardCdpPoolReservation,
-  workingIn?: Pick<AgentWorkingInRegistry, "note">,
+  liveWork?: StandardCdpLiveWork,
 ): void {
   const stopping = new AbortController();
+  // The agent's work while the browser holds this attachment: counted once the browser admits
+  // it, released once as the relay ends, whichever way it ends.
+  let attachedWork: (() => void) | undefined;
   // Where its frames work, when the ticket reaches one tab only (a shared Chrome tab, a session
   // ticket). A whole-context client may address any page of its context, and this route does not
   // know which tab a frame's target is: it names none.
@@ -158,6 +170,8 @@ function relayStandardCdp(
   const end = (code: number, reason: string) => {
     if (stopping.signal.aborted) return;
     stopping.abort();
+    attachedWork?.();
+    attachedWork = undefined;
     clearInterval(recheck);
     clearTimeout(refusalTimer);
     clearTimeout(expiryTimer);
@@ -215,6 +229,17 @@ function relayStandardCdp(
         ended();
         return undefined;
       }
+      // Admitted: from here the agent controls this browser through it, until `end`.
+      attachedWork = liveWork?.connectionOpened(
+        claims.authority.agentBindingId,
+        browserGrantKey(
+          claims.sharedChromeTab
+            ? { kind: "chrome-tabs", sourceId: claims.sharedChromeTab.sourceId }
+            : claims.facts.profileId
+              ? { kind: "browser-profile", profileId: claims.facts.profileId }
+              : { kind: "none" },
+        ),
+      );
       attached.onFrame((frame) => {
         if (stopping.signal.aborted) return;
         if (
@@ -354,7 +379,7 @@ function relayStandardCdp(
         }
         await authorize(attached.reauthorize);
         // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
-        if (tabId !== undefined) workingIn?.note(claims.authority.agentBindingId, tabId as TabId);
+        if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
         const sent =
           connectionWork &&
           request.method === "Target.setAutoAttach" &&
