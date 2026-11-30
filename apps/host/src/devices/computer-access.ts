@@ -218,10 +218,7 @@ export async function gatherComputerAccess(
       ),
       connectedAgent,
     });
-    const reason = entry.availability?.reason?.kind;
-    return entry.definitionId === "iphone-screen" && reason && access.access
-      ? { ...access, lastKnown: reason }
-      : access;
+    return access;
   };
   return {
     ...inventory,

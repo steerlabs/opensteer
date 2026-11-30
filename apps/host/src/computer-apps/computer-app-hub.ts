@@ -753,8 +753,6 @@ export class ComputerAppHub {
       if (!route) return;
       const previous = entry.deviceStatuses.get(message.deviceId);
       entry.deviceStatuses.set(message.deviceId, message);
-      if (message.availability.state !== "ready" && previous?.availability.state === "ready")
-        this.invalidateDevice(route, true);
       if (previous?.inputVersion === 1 && message.inputVersion !== 1)
         this.#options.onDeviceInputWithdrawn?.(message.deviceId);
       if (JSON.stringify(previous) !== JSON.stringify(message)) {
@@ -768,7 +766,7 @@ export class ComputerAppHub {
           protocolVersion: stream.identity.modules.integrations?.protocolVersion ?? null,
           runtimeVersion: stream.identity.runtimeVersion ?? null,
           state: "reported",
-          displayAvailable: message.displayVersion === 1 && message.availability.state === "ready",
+          displayAvailable: message.displayVersion === 1,
           reason: null,
           availabilityReason: message.availability.reason,
         });
@@ -1171,7 +1169,7 @@ export class ComputerAppHub {
     const entry = this.#targetEntry(runnerId);
     if (this.#isScreen(runnerId)) {
       const status = this.deviceStatus(runnerId);
-      return status?.ownerViewVersion === 1 && status.availability.state === "ready";
+      return status?.ownerViewVersion === 1;
     }
     if (entry?.stream.identity.modules.integrations?.platform === "ios") return false;
     if (entry?.stream.identity.modules.integrations?.platform === "android")
@@ -1185,15 +1183,11 @@ export class ComputerAppHub {
     );
   }
 
-  displayUnavailableReason(
-    target: ComputerTargetId,
-  ): "unsupported" | "locked" | "paused" | "protected" | null {
+  displayUnavailableReason(target: ComputerTargetId): "unsupported" | null {
     if (this.#isScreen(target)) {
       const status = this.deviceStatus(target);
       if (status?.displayVersion !== 1) return "unsupported";
-      const reason = status.availability.reason?.kind;
-      if (reason === "locked" || reason === "paused" || reason === "protected") return reason;
-      return status.availability.state === "ready" ? null : "unsupported";
+      return null;
     }
     return this.#targetEntry(target)?.displayAvailable === false ? "unsupported" : null;
   }
@@ -1470,7 +1464,7 @@ export class ComputerAppHub {
     const module = stream.identity.modules.integrations;
     if (route?.role === "screen") {
       const status = this.deviceStatus(runnerId);
-      return status?.displayVersion === 1 && status.availability.state === "ready"
+      return status?.displayVersion === 1
         ? {
             fence: { ...stream.fence, module: "integrations" },
             route,
@@ -1590,14 +1584,7 @@ export class ComputerAppHub {
     const device = this.deviceStatus(runnerId);
     if (device)
       return definitionId === device.definitionId
-        ? {
-            definitionId,
-            operations: device.operations.map((operation) =>
-              device.availability.state === "ready"
-                ? operation
-                : { ...operation, state: "unavailable" as const },
-            ),
-          }
+        ? { definitionId, operations: device.operations }
         : null;
     if (this.#isScreen(runnerId)) return null;
     const apps = this.#targetEntry(runnerId)?.apps;

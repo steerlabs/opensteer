@@ -1527,26 +1527,111 @@ function sessionIdOf(params: unknown): ComputerUseSessionId | null {
   return parsed.success ? parsed.data : null;
 }
 
+function iphoneFailureDetail(code: string): {
+  readonly code: ComputerUseErrorCode;
+  readonly message: string;
+} {
+  switch (code) {
+    case "no-session":
+    case "stale-native-epoch":
+      return { code: "no-session", message: "The iPhone connection changed; observe again." };
+    case "phone-in-use":
+    case "input-media-conflict":
+    case "owned-by-another-deployment":
+      return {
+        code: "busy",
+        message: "This iPhone is busy with another session or app on its Mac.",
+      };
+    case "phone-disconnected":
+    case "candidate-gone":
+    case "wifi-phone-not-found":
+      return {
+        code: "device-offline",
+        message:
+          "This iPhone could not be reached over USB or the same Wi-Fi network. Connect it to its Mac with a cable or join the same Wi-Fi, then try again.",
+      };
+    case "cancelled":
+      return { code: "stopped-by-user", message: "The iPhone request was cancelled." };
+    case "phone-locked":
+      return {
+        code: "permission-required",
+        message:
+          "This iPhone is locked. Ask the person to unlock it physically, then observe again. Never enter or ask for its passcode.",
+      };
+    case "screen-off":
+    case "wake-on-phone-required":
+      return {
+        code: "failed",
+        message:
+          "This iPhone's screen is off. Wake it or ask the person to wake it, then observe again.",
+      };
+    case "tunnel-failed":
+    case "deadline-exceeded":
+    case "not-initialized":
+    case "native-service-failed":
+      return {
+        code: "failed",
+        message: `Could not reach this iPhone's screen service (${code}). Try again, or ask the person to check its cable or Wi-Fi connection.`,
+      };
+    case "trust-required":
+    case "trust-pending":
+    case "trust-denied":
+    case "pairing-revoked":
+    case "wifi-pairing-required":
+    case "wifi-pairing-denied":
+    case "wifi-pairing-failed":
+      return {
+        code: "permission-required",
+        message:
+          "This iPhone needs the person to unlock it and trust its Mac (or finish setup in Opensteer on the Mac).",
+      };
+    case "developer-mode-required":
+    case "developer-mode-status-unknown":
+      return {
+        code: "permission-required",
+        message:
+          "Developer Mode is off on this iPhone. Ask the person to fix iPhone setup in Opensteer on its Mac.",
+      };
+    case "local-network-permission-required":
+      return {
+        code: "permission-required",
+        message:
+          "Opensteer needs Local Network permission on the Mac to reach this iPhone over Wi-Fi.",
+      };
+    case "developer-image-missing":
+    case "developer-image-incompatible":
+    case "developer-image-mount-failed":
+    case "personalization-network-unavailable":
+    case "personalization-rejected":
+      return {
+        code: "failed",
+        message: `This iPhone needs Xcode developer support on its Mac (${code}). Ask the person to check iPhone setup in Opensteer on the Mac.`,
+      };
+    case "unsupported":
+    case "unsupported-ios":
+    case "qualification-required":
+    case "wifi-transport-unsupported":
+    case "display-configuration-unsupported":
+      return {
+        code: "unsupported",
+        message: `This iPhone does not support this operation (${code}).`,
+      };
+    default:
+      return { code: "failed", message: `iPhone: ${code}.` };
+  }
+}
+
 function asFailure(error: unknown): {
   readonly code: ComputerUseErrorCode;
   readonly message: string;
 } {
   if (error instanceof IphoneServiceError) {
-    return {
-      code:
-        error.effect !== "not-started"
-          ? "outcome-unknown"
-          : error.code === "no-session" || error.code === "stale-native-epoch"
-            ? "no-session"
-            : error.code === "phone-in-use"
-              ? "busy"
-              : error.code === "phone-disconnected" || error.code === "candidate-gone"
-                ? "device-offline"
-                : error.code === "cancelled"
-                  ? "stopped-by-user"
-                  : "failed",
-      message: `iPhone: ${error.code}.`,
-    };
+    if (error.effect !== "not-started")
+      return {
+        code: "outcome-unknown",
+        message: `iPhone: ${error.code}.`,
+      };
+    return iphoneFailureDetail(error.code);
   }
   if (error instanceof ComputerUseHelperFailure) {
     return { code: error.code, message: error.message };

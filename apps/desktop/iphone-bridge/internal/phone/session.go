@@ -44,9 +44,8 @@ type Session struct {
 	screen         *screenSession
 	mediaAvailable bool
 	visionOCR      VisionOCRFunc
+	directWifi     bool
 	closed         bool
-	state          DeviceState
-	stateReason    wire.Reason
 	ddiReason      wire.Reason
 }
 

@@ -2087,17 +2087,12 @@ export class DeviceService {
   async #replPhoneControls(deviceId: DeviceId, definitionId: PhoneDisplayDefinitionId) {
     if (definitionId === iphoneScreenDefinitionId) {
       const status = this.#computerApps.deviceStatus(deviceId);
-      const input = status?.operations.some(
-        ({ operation, state }) => operation === "act" && state === "ready",
-      );
       return {
         definitionId,
         platform: "ios",
         navigation: status?.navigationButtons.map(({ id }) => id) ?? [],
         actions: (status?.actions ?? []).filter(
-          (action) =>
-            (action !== "wake" || status?.wake === true) &&
-            (input || action === "wait" || action === "wake"),
+          (action) => action !== "wake" || status?.wake === true,
         ),
       };
     }

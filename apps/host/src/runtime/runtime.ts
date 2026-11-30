@@ -3321,12 +3321,7 @@ export async function createHostRuntime(
         } catch {
           return false;
         }
-        if (binding.role === "screen")
-          return (
-            capability === "apps" &&
-            computerApps.attached(id) &&
-            computerApps.deviceStatus(id)?.availability.state === "ready"
-          );
+        if (binding.role === "screen") return capability === "apps" && computerApps.attached(id);
         return runners.isRunnerConnected(binding.runnerId);
       },
     });
