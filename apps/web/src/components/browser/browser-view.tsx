@@ -236,30 +236,31 @@ export function PlaceBrowserView({
     visible && watchable && !awaitingBinding,
   );
   useLayoutEffect(() => {
-    if (!watchable) {
+    if (!watchable || mode.error || awaitingBinding) {
       retained.current?.release();
       retained.current = null;
       for (const release of retired.current.splice(0)) release();
       return;
     }
-    if (mode.error) {
-      retained.current?.release();
-      retained.current = null;
-      for (const release of retired.current.splice(0)) release();
-      return;
-    }
-    if (mode.mode === "pending" || awaitingBinding) return;
+    if (mode.mode === "pending") return;
     const key = viewerKey;
     if (retained.current?.key === key) return;
     try {
+      const previous = retained.current;
+      // Same-session switch: release first so BrowserWatchStore hands off the already-admitted
+      // Control WebSocket synchronously with zero reconnect.
+      if (previous && previous.sessionId === sessionId) {
+        retained.current = null;
+        previous.release();
+      }
       const release = hostClient.retainBrowserViewer(sessionId, tabId, {
         picture: !native,
         captureRegion: true,
         frameWindow: true,
         rasterDemand: true,
+        selected: true,
       });
-      const previous = retained.current;
-      if (previous) {
+      if (previous && previous.sessionId !== sessionId) {
         const status = hostClient.browserViewerState(previous.sessionId, previous.surfaceId);
         if (status.admitted || status.status === "live") retired.current.push(previous.release);
         else previous.release();
@@ -349,6 +350,7 @@ export function PlaceBrowserView({
     sessionId,
     surfaceId: tabId,
     stageRef,
+    onUnavailable: (surfaceId) => hostClient.invalidatePageBinding?.(surfaceId, sessionId) ?? false,
   });
   useEffect(() => {
     if (

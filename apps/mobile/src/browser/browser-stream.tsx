@@ -253,6 +253,7 @@ function BrowserStreamView({
             captureRegion: true,
             rasterDemand: true,
             frameWindow: native,
+            selected: true,
           })
         : awake
           ? hostClient.retainBrowserWatch(session.id, tabId, {

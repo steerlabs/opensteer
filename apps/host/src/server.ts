@@ -3332,6 +3332,7 @@ export function advertisedCapabilities(
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-frame-window-v1",
     "browser-raster-demand-v1",
+    "browser-control-retarget-v1",
     "browser-capture-region-v1",
     "browser-search-suggestions-v1",
     "tab-reopen-v1",

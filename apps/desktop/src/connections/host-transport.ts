@@ -73,7 +73,11 @@ export type DesktopBrowserControlObservation =
   | (Omit<DesktopBrowserSocketObservation, "type"> &
       (
         | { readonly type: "message"; readonly message: BrowserServerMessage }
-        | { readonly type: "presentation"; readonly surfaceId: string | null }
+        | {
+            readonly type: "presentation";
+            readonly surfaceId: string | null;
+            readonly selected?: boolean;
+          }
       ));
 
 const forwardedMethods = ["DELETE", "GET", "PATCH", "POST", "PUT"];
@@ -637,6 +641,11 @@ export class DesktopHostTransport extends HostTransport {
       }
     };
     let presentedSurface: string | null = null;
+    let pendingSubscription: {
+      readonly surfaceId: string;
+      readonly revision: number;
+      readonly selected: boolean;
+    } | null = null;
     let consumerToken: string | null = null;
     let viewerToken: string | null = null;
     const diagnoseTarget = (data: string | Uint8Array) => {
@@ -649,17 +658,40 @@ export class DesktopHostTransport extends HostTransport {
           message.success &&
           (message.data.type === "stream.subscribe" || message.data.type === "stream.unsubscribe")
         ) {
-          presentedSurface =
-            message.data.type === "stream.subscribe" ? (message.data.surfaceId ?? null) : null;
-          for (const listener of this.#browserControlListeners)
-            listener({
-              connectionId,
-              ownerId,
-              ...browser,
-              type: "presentation",
-              surfaceId:
-                message.data.type === "stream.subscribe" ? (message.data.surfaceId ?? null) : null,
-            });
+          if (
+            message.data.type === "stream.subscribe" &&
+            message.data.surfaceId &&
+            message.data.subscriptionRevision !== undefined
+          ) {
+            const selected = message.data.selected === true;
+            pendingSubscription = {
+              surfaceId: message.data.surfaceId,
+              revision: message.data.subscriptionRevision,
+              selected,
+            };
+            presentedSurface = null;
+            for (const listener of this.#browserControlListeners)
+              listener({
+                connectionId,
+                ownerId,
+                ...browser,
+                type: "presentation",
+                surfaceId: null,
+                selected,
+              });
+          } else {
+            pendingSubscription = null;
+            presentedSurface =
+              message.data.type === "stream.subscribe" ? (message.data.surfaceId ?? null) : null;
+            for (const listener of this.#browserControlListeners)
+              listener({
+                connectionId,
+                ownerId,
+                ...browser,
+                type: "presentation",
+                surfaceId: presentedSurface,
+              });
+          }
         }
         if (
           message.success &&
@@ -812,6 +844,25 @@ export class DesktopHostTransport extends HostTransport {
               try {
                 raw = JSON.parse(data);
                 const message = BrowserServerMessageSchema.parse(raw);
+                if (
+                  message.type === "browser.surface" &&
+                  pendingSubscription !== null &&
+                  message.surfaceId === pendingSubscription.surfaceId &&
+                  message.subscriptionRevision === pendingSubscription.revision
+                ) {
+                  const selected = pendingSubscription.selected;
+                  pendingSubscription = null;
+                  presentedSurface = message.surface ? message.surfaceId : null;
+                  for (const listener of this.#browserControlListeners)
+                    listener({
+                      connectionId,
+                      ownerId,
+                      ...browser,
+                      type: "presentation",
+                      surfaceId: presentedSurface,
+                      selected,
+                    });
+                }
                 for (const listener of this.#browserControlListeners)
                   listener({ connectionId, ownerId, ...browser, type: "message", message });
                 // Main presents the request; the renderer learns only that its offer ended.

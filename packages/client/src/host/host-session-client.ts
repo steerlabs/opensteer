@@ -419,11 +419,37 @@ export class HttpHostClient {
   readonly #presenceMarks = new Map<string, number>();
   #presenceCounter = 0;
   readonly #tabs = new TabStore();
-  /** The page session each tab's viewer was bound to by this device's own activation. */
+  /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
+  /** Open page tabs whose current viewer binding came from the tab resource rather than activateTab. */
+  readonly #resourceBoundPages = new Map<string, string>();
+  /** Resource bindings rejected as stale (tabId -> rejected sessionIds) so in-flight reads cannot reinstall them. */
+  readonly #rejectedResourceBindings = new Map<string, Set<string>>();
+  /** Monotonic counter incremented when a tab resource read begins or activateTab answers. */
+  #tabBindingEpoch = 0;
+  /** Epoch at which the currently applying tab resource read began. */
+  #currentTabReadEpoch = 0;
+  /** Epoch of the latest authoritative activateTab answer per page tab. */
+  readonly #activatedPageEpoch = new Map<string, number>();
   readonly #viewers = new TabViewers();
   tabViewer(tabId: string) {
     return this.#viewers.get(tabId, this.#snapshot.machines);
+  }
+  invalidatePageBinding(tabId: string, expectedSessionId?: string): boolean {
+    const rejectedSession = this.#resourceBoundPages.get(tabId);
+    if (!rejectedSession) return false;
+    if (expectedSessionId !== undefined && rejectedSession !== expectedSessionId) return false;
+    this.#resourceBoundPages.delete(tabId);
+    let rejected = this.#rejectedResourceBindings.get(tabId);
+    if (!rejected) {
+      rejected = new Set();
+      this.#rejectedResourceBindings.set(tabId, rejected);
+    }
+    rejected.add(rejectedSession);
+    if (this.#pageSessions.get(tabId) === rejectedSession) this.#pageSessions.delete(tabId);
+    this.#viewers.delete(tabId);
+    this.#update(this.#snapshot);
+    return true;
   }
   #tabRows: ReadonlyMap<TabId, Tab> | null = null;
   #tabInventoryComplete = false;
@@ -442,9 +468,11 @@ export class HttpHostClient {
     (sessionId, message, surfaceId) => {
       this.#browserCursor.receive(sessionId, message);
       this.browserPasskeys.receive(sessionId, surfaceId, message);
-      if (message.type === "browser.popup.opened")
-        for (const listener of this.#browserPopups.get(`${sessionId}:${surfaceId}`) ?? [])
+      if (message.type === "browser.popup.opened") {
+        const opener = message.openerSurfaceId ?? surfaceId;
+        for (const listener of this.#browserPopups.get(`${sessionId}:${opener}`) ?? [])
           listener(message.surfaceId);
+      }
       if (message.type === "browser.snapshot")
         this.#browserEditing.negotiate(
           sessionId,
@@ -454,7 +482,14 @@ export class HttpHostClient {
           message.basicInput,
         );
       else this.#browserEditing.receive(sessionId, message, surfaceId);
-      if (message.type === "browser.surface") this.#update(this.#snapshot);
+      if (message.type === "browser.surface") {
+        if (
+          this.#resourceBoundPages.get(surfaceId) === sessionId &&
+          (message.surface === null || message.surface.state === "suspended")
+        )
+          this.invalidatePageBinding(surfaceId, sessionId);
+        else this.#update(this.#snapshot);
+      }
       if (message.type === "browser.snapshot" || message.type === "browser.dialog.changed")
         this.#patchBrowserSession(sessionId, { dialog: message.dialog });
     },
@@ -468,6 +503,13 @@ export class HttpHostClient {
     },
     () => this.#capabilities?.includes("browser-frame-window-v1") === true,
     () => this.#capabilities?.includes("browser-raster-demand-v1") === true,
+    (sessionId, surfaceId, code) => {
+      // A stale resource-bound session/target can end with 4002 before browser.surface arrives;
+      // drop that exact session's hint once so SelectedPlace falls back to activateTab (never on 4003).
+      if (code === 4002 && this.#resourceBoundPages.get(surfaceId) === sessionId)
+        this.invalidatePageBinding(surfaceId, sessionId);
+    },
+    () => this.#capabilities?.includes("browser-control-retarget-v1") === true,
   );
   readonly #targetedWatch = new BrowserWatchStore(
     (sessionId, surfaceId) => this.#targetedBrowserSocket(sessionId, surfaceId, "watch"),
@@ -599,6 +641,15 @@ export class HttpHostClient {
       // A tab the stream closed while its activation was answering stays closed;
       // one a still-loading list has not reached yet is bound as answered.
       if (this.#tabs.complete && !this.#tabs.get(tab.tabId)) return;
+      this.#resourceBoundPages.delete(tab.tabId);
+      if (viewer.kind === "page") {
+        const rejected = this.#rejectedResourceBindings.get(tab.tabId);
+        if (rejected) {
+          rejected.delete(viewer.sessionId);
+          if (!rejected.size) this.#rejectedResourceBindings.delete(tab.tabId);
+        }
+        this.#activatedPageEpoch.set(tab.tabId, ++this.#tabBindingEpoch);
+      }
       this.#viewers.set(tab.tabId, viewer, this.#snapshot.machines);
       if (viewer.kind === "page") this.#bindPage(tab, viewer.sessionId);
       else if (viewer.kind !== "app") this.#acceptOwnerView(viewer.view, wake);
@@ -748,8 +799,13 @@ export class HttpHostClient {
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
-      read: (kind, cursor, signal) =>
-        this.rpc["resources.detail.get"]({ kind, ...(cursor ? { cursor } : {}) }, { signal }),
+      read: (kind, cursor, signal) => {
+        if (kind === "tab" && !cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
+        return this.rpc["resources.detail.get"](
+          { kind, ...(cursor ? { cursor } : {}) },
+          { signal },
+        );
+      },
       apply: (pages) => this.#applyResource(pages),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.
       canRead: () =>
@@ -1817,6 +1873,8 @@ export class HttpHostClient {
     this.#computerViews.clear();
     this.#ownerViews.clear();
     this.#pageSessions.clear();
+    this.#resourceBoundPages.clear();
+    this.#rejectedResourceBindings.clear();
     this.#viewers.clear();
     this.#tabs.clear();
     this.#threadState.clear();
@@ -2461,17 +2519,83 @@ export class HttpHostClient {
       typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
     >[],
   ) {
-    const tabPages = pages.flatMap((data) => (data.kind === "tab" ? [data.tabs] : []));
-    if (tabPages.length) {
-      this.#tabs.replaceRows(
-        mergeResourceRows(
-          [],
-          tabPages.flatMap((page) => page.tabs),
-          (tab) => tab.tabId,
-        ),
-        // Each page says whether the rows end with it; the last one speaks for the whole read.
-        tabPages.at(-1)!.complete,
+    const tabEntries = pages.flatMap((data) => (data.kind === "tab" ? [data] : []));
+    if (tabEntries.length) {
+      const merged = mergeResourceRows(
+        [],
+        tabEntries.flatMap((page) => page.tabs.tabs),
+        (tab) => tab.tabId,
       );
+      const byId = new Map(merged.map((tab) => [tab.tabId, tab]));
+      const addedSessions: BrowserSessionSummary[] = [];
+      const knownSessions = new Set(this.#snapshot.browserSessions.map((session) => session.id));
+      let bindingChanged = false;
+      for (const page of tabEntries) {
+        if (!page.pageSessions) continue;
+        for (const [tabId, sessionId] of Object.entries(page.pageSessions)) {
+          const tab = byId.get(tabId as TabId);
+          if (!tab || tab.kind !== "page" || tab.state !== "open") continue;
+          if (this.#rejectedResourceBindings.get(tabId)?.has(sessionId)) continue;
+          const activatedEpoch = this.#activatedPageEpoch.get(tabId);
+          if (activatedEpoch !== undefined && activatedEpoch > this.#currentTabReadEpoch) continue;
+          if (activatedEpoch !== undefined) this.#activatedPageEpoch.delete(tabId);
+          const existing = this.#viewers.get(tabId, this.#snapshot.machines);
+          const same =
+            existing?.kind === "page" &&
+            existing.sessionId === sessionId &&
+            existing.surfaceId === tabId;
+          if (this.#pageSessions.get(tabId) !== sessionId) {
+            this.#pageSessions.set(tabId, sessionId);
+            bindingChanged = true;
+          }
+          if (!same) {
+            this.#viewers.set(tabId, {
+              kind: "page",
+              sessionId,
+              surfaceId: BrowserSurfaceIdSchema.parse(tabId),
+            });
+            this.#resourceBoundPages.set(tabId, sessionId);
+            bindingChanged = true;
+          }
+          if (!knownSessions.has(sessionId)) {
+            knownSessions.add(sessionId);
+            addedSessions.push({
+              id: sessionId,
+              access: "read-write",
+              attachedRunIds: [],
+              dialog: null,
+              error: null,
+              origin: "person",
+              placement: { kind: "runner", runnerId: tab.computer.computerId },
+              profileId: tab.profile?.profileId ?? null,
+              runtimeId: sessionId,
+              state: "ready",
+              viewerError: null,
+              viewerState: "disconnected",
+            });
+          }
+        }
+      }
+      if (tabEntries.at(-1)!.tabs.complete) {
+        for (const tabId of this.#rejectedResourceBindings.keys())
+          if (!byId.has(tabId as TabId)) this.#rejectedResourceBindings.delete(tabId);
+        for (const tabId of this.#activatedPageEpoch.keys())
+          if (!byId.has(tabId as TabId)) this.#activatedPageEpoch.delete(tabId);
+      }
+      this.#tabs.replaceRows(
+        merged,
+        // Each page says whether the rows end with it; the last one speaks for the whole read.
+        tabEntries.at(-1)!.tabs.complete,
+      );
+      if (addedSessions.length || bindingChanged)
+        this.#update(
+          addedSessions.length
+            ? {
+                ...this.#snapshot,
+                browserSessions: [...this.#snapshot.browserSessions, ...addedSessions],
+              }
+            : this.#snapshot,
+        );
       return;
     }
     const layouts = pages.flatMap((data) => (data.kind === "tab-layout" ? [data.tabs.layout] : []));
@@ -3340,6 +3464,7 @@ export class HttpHostClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      readonly selected?: boolean;
       readonly connect?: boolean;
     },
   ): (() => void) => {
@@ -3387,6 +3512,17 @@ export class HttpHostClient {
       !this.#capabilities?.includes("browser-capture-region-v1")
     ) {
       const { captureRegion: _captureRegion, ...legacy } = command;
+      command = legacy;
+    }
+    if (
+      command.type === "stream.subscribe" &&
+      !this.#capabilities?.includes("browser-control-retarget-v1")
+    ) {
+      const {
+        subscriptionRevision: _subscriptionRevision,
+        selected: _selected,
+        ...legacy
+      } = command;
       command = legacy;
     }
     if (
@@ -5224,7 +5360,13 @@ export class HttpHostClient {
     if (this.#tabs.complete && (tabsChanged || inventoryCompleted)) {
       // A page binding lasts while its tab is listed; a closed tab's session is no longer this device's.
       for (const tabId of this.#pageSessions.keys())
-        if (!tabRows.has(tabId as TabId)) this.#pageSessions.delete(tabId);
+        if (!tabRows.has(tabId as TabId)) {
+          this.#pageSessions.delete(tabId);
+          this.#resourceBoundPages.delete(tabId);
+          this.#rejectedResourceBindings.delete(tabId);
+        }
+      for (const tabId of this.#rejectedResourceBindings.keys())
+        if (!tabRows.has(tabId as TabId)) this.#rejectedResourceBindings.delete(tabId);
       this.#viewers.retain(tabRows as ReadonlyMap<string, Tab>);
       const bound = new Set(this.#pageSessions.values());
       if (snapshot.browserSessions.some((session) => !bound.has(session.id)))

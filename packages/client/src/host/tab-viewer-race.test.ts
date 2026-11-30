@@ -113,3 +113,149 @@ it("does not bind a tab activation whose reconnect was cancelled before the answ
   await expect(opening).rejects.toMatchObject({ name: "AbortError" });
   expect(activated).not.toHaveBeenCalled();
 });
+
+it("binds open page tabs from tab resource pageSessions without activateTab and clears on invalidation", async () => {
+  const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000009");
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const response = await host.fetch(input, init);
+      if (
+        !url.pathname.endsWith("/resources.detail.get") ||
+        JSON.parse(url.searchParams.get("input")!).kind !== "tab"
+      )
+        return response;
+      const body = (await response.json()) as {
+        ok: true;
+        data: { data: { tabs: { tabs: unknown[] }; pageSessions?: Record<string, string> } };
+      };
+      body.data.data.tabs.tabs = [listed];
+      body.data.data.pageSessions = { [listed.tabId]: sessionId };
+      return Response.json(body);
+    },
+    webSocketFactory: () => host.connect() as unknown as WebSocketClient,
+    capabilities: ["browser-target-control-v1"],
+  });
+  disposals.push(() => {
+    client.dispose();
+    host.dispose();
+  });
+  disposals.push(client.watchPersonalResource("tab", () => {}));
+  await client.load();
+  await vi.waitFor(() =>
+    expect(client.tabViewer(listed.tabId)).toEqual({
+      kind: "page",
+      sessionId,
+      surfaceId: listed.tabId,
+    }),
+  );
+  expect(client.getSnapshot().browserSessions.some((session) => session.id === sessionId)).toBe(
+    true,
+  );
+  // Stable object identity across reads without changes.
+  const viewerRef = client.tabViewer(listed.tabId);
+  expect(client.tabViewer(listed.tabId)).toBe(viewerRef);
+  // Invalidation clears the resource-supplied binding so SelectedPlace falls back to activateTab.
+  expect(client.invalidatePageBinding(listed.tabId)).toBe(true);
+  expect(client.tabViewer(listed.tabId)).toBeNull();
+  expect(client.invalidatePageBinding(listed.tabId)).toBe(false);
+});
+
+it("refuses to reinstall a rejected resource binding from an in-flight read and publishes binding-only changes", async () => {
+  const sessionA = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000010");
+  const sessionB = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000011");
+  let currentSessions: Record<string, string> = { [listed.tabId]: sessionA };
+  let tabReadCount = 0;
+  let currentRevision: string | null = null;
+  let liveSocket: ReturnType<MockPersonalHost["connect"]> | null = null;
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const response = await host.fetch(input, init);
+      if (
+        !url.pathname.endsWith("/resources.detail.get") ||
+        JSON.parse(url.searchParams.get("input")!).kind !== "tab"
+      )
+        return response;
+      tabReadCount += 1;
+      const body = (await response.json()) as {
+        ok: true;
+        data: {
+          revision: string;
+          data: { tabs: { tabs: unknown[] }; pageSessions?: Record<string, string> };
+        };
+      };
+      if (currentRevision !== null) body.data.revision = currentRevision;
+      body.data.data.tabs.tabs = [listed];
+      body.data.data.pageSessions = { ...currentSessions };
+      return Response.json(body);
+    },
+    webSocketFactory: () => {
+      const socket = host.connect();
+      liveSocket = socket;
+      return socket as unknown as WebSocketClient;
+    },
+    capabilities: ["browser-target-control-v1"],
+  });
+  disposals.push(() => {
+    client.dispose();
+    host.dispose();
+  });
+  let updates = 0;
+  disposals.push(
+    client.subscribe(() => {
+      updates += 1;
+    }),
+  );
+  disposals.push(client.watchPersonalResource("tab", () => {}));
+  const viewerSession = () => {
+    const viewer = client.tabViewer(listed.tabId);
+    return viewer?.kind === "page" ? viewer.sessionId : undefined;
+  };
+  await client.load();
+  await vi.waitFor(() => expect(viewerSession()).toBe(sessionA));
+
+  // Reject sessionA, then deliver a tab resource update still carrying sessionA: must NOT reinstall it.
+  expect(client.invalidatePageBinding(listed.tabId)).toBe(true);
+  expect(client.tabViewer(listed.tabId)).toBeNull();
+  const attachFrame = await vi.waitFor(() => {
+    const found = liveSocket?.sent
+      .map((raw) => JSON.parse(raw) as { type?: string; generation?: number })
+      .findLast((frame) => frame.type === "client.attach");
+    expect(found).toBeDefined();
+    return found!;
+  });
+  const subscriptionId = "shell";
+  const generation = attachFrame.generation!;
+  const readsBeforeRetry = tabReadCount;
+  currentRevision = "200";
+  liveSocket!.deliver({
+    type: "host.resource",
+    subscriptionId,
+    generation,
+    revisions: { tab: "200" },
+  });
+  await vi.waitFor(() => expect(tabReadCount).toBeGreaterThan(readsBeforeRetry));
+  await Promise.resolve();
+  expect(client.tabViewer(listed.tabId)).toBeNull();
+
+  // When a newer resource read binds the same unchanged tab row to sessionB, publish the change.
+  currentSessions = { [listed.tabId]: sessionB };
+  currentRevision = "201";
+  const before = updates;
+  liveSocket!.deliver({
+    type: "host.resource",
+    subscriptionId,
+    generation,
+    revisions: { tab: "201" },
+  });
+  await vi.waitFor(() => expect(viewerSession()).toBe(sessionB));
+  expect(updates).toBeGreaterThan(before);
+  // A late invalidation from stale sessionA must not clear sessionB's newer binding.
+  expect(client.invalidatePageBinding(listed.tabId, sessionA)).toBe(false);
+  expect(viewerSession()).toBe(sessionB);
+});

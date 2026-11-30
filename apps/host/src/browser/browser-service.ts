@@ -11736,12 +11736,17 @@ export class HostedBrowserBroker {
       throw new OpensteerError({ code: "conflict", message: "Browser consumer already attached." });
     }
     let outlet: BrowserConsumerOutlet;
-    const visible = async () =>
-      (await stillVisible()) &&
-      (!this.#personTabGeneration ||
-        !outlet.surfaceId ||
-        (await this.#personTabGeneration(BrowserSurfaceIdSchema.parse(outlet.surfaceId))) ===
-          outlet.tabGeneration);
+    const visible = async () => {
+      if (!(await stillVisible())) return false;
+      if (!this.#personTabGeneration || !outlet.surfaceId) return true;
+      const surfaceId = outlet.surfaceId;
+      const tabGeneration = outlet.tabGeneration;
+      const epoch = outlet.targetEpoch;
+      const current = await this.#personTabGeneration(BrowserSurfaceIdSchema.parse(surfaceId));
+      // If the outlet re-targeted to another surface while awaiting, this check is obsolete.
+      if (outlet.targetEpoch !== epoch) return true;
+      return current === tabGeneration;
+    };
     outlet = new BrowserConsumerOutlet(peer, mode, visible, () => {
       onClose();
       const wasSubscribed = outlet.subscription !== null;
@@ -12825,8 +12830,25 @@ export class HostedBrowserBroker {
       )
         continue;
       if (
+        message.type === "browser.error" &&
+        message.inputGeneration !== undefined &&
+        message.inputGeneration < consumer.subscriptionInputGeneration &&
+        message.error.reason !== "browser-input-canceled"
+      )
+        continue;
+      const popupOpener =
+        message.type === "browser.popup.opened"
+          ? (message.openerSurfaceId ??
+            this.#tabs.rows.get(message.surfaceId)?.openerId ??
+            undefined)
+          : undefined;
+      if (
         message.type === "browser.popup.opened" &&
-        (!consumer.popups || message.consumerToken !== consumer.clipboardToken)
+        (!consumer.popups ||
+          message.consumerToken !== consumer.clipboardToken ||
+          (popupOpener !== undefined &&
+            consumer.surfaceId !== null &&
+            popupOpener !== consumer.surfaceId))
       )
         continue;
       if (
@@ -12835,10 +12857,36 @@ export class HostedBrowserBroker {
       ) {
         consumer.clipboardOperations.delete(message.operationId);
         if (consumer.failedClipboardOperations.delete(message.operationId)) continue;
+        if (consumer.subscription === null || message.surfaceId !== consumer.surfaceId) {
+          if (consumer.retiredClipboardOperations.size >= 64) {
+            const oldest = consumer.retiredClipboardOperations.values().next().value;
+            if (oldest !== undefined) consumer.retiredClipboardOperations.delete(oldest);
+          }
+          consumer.retiredClipboardOperations.add(message.operationId);
+          continue;
+        }
         consumer.recordEditing(`clipboard.${message.outcome}`);
       }
-      if (message.type === "clipboard.written" && message.consumerToken === consumer.clipboardToken)
+      if (
+        message.type === "clipboard.written" &&
+        message.consumerToken === consumer.clipboardToken
+      ) {
+        if (consumer.subscription === null || message.surfaceId !== consumer.surfaceId) {
+          if (consumer.retiredClipboardOperations.size >= 64) {
+            const oldest = consumer.retiredClipboardOperations.values().next().value;
+            if (oldest !== undefined) consumer.retiredClipboardOperations.delete(oldest);
+          }
+          consumer.retiredClipboardOperations.add(message.operationId);
+          continue;
+        }
         consumer.recordEditing("clipboard.written");
+      }
+      if (
+        message.type === "clipboard.part" &&
+        consumer.retiredClipboardOperations.has(message.part.operationId)
+      ) {
+        continue;
+      }
       if (
         !consumer.clipboard &&
         !consumer.basicInput &&
@@ -12856,6 +12904,11 @@ export class HostedBrowserBroker {
           message.type === "clipboard.part" ||
           message.type === "browser.contextmenu") &&
         (!message.consumerToken || message.consumerToken !== consumer.clipboardToken)
+      )
+        continue;
+      if (
+        message.type === "browser.contextmenu" &&
+        (consumer.subscription === null || message.surfaceId !== consumer.surfaceId)
       )
         continue;
       if (consumer.basicInput) {
@@ -12909,24 +12962,47 @@ export class HostedBrowserBroker {
           consumer.surfaceId
       )
         continue;
-      void consumer
-        .sendText(
-          JSON.stringify(
-            browserViewerMessage(
-              message,
-              consumer.editing,
-              consumer.passkeys,
-              consumer.clipboardToken,
-              consumer.popups,
-              {
-                basicInput: consumer.basicInput,
-                surfaceState: consumer.surfaceState,
-                autofill: consumer.autofill,
-              },
-            ),
-          ),
-        )
-        .catch(() => undefined);
+      const outbound = browserViewerMessage(
+        message,
+        consumer.editing,
+        consumer.passkeys,
+        consumer.clipboardToken,
+        consumer.popups,
+        {
+          basicInput: consumer.basicInput,
+          surfaceState: consumer.surfaceState,
+          autofill: consumer.autofill,
+        },
+      );
+      const viewerMessage =
+        outbound.type === "browser.popup.opened"
+          ? consumer.retargetProtocol
+            ? {
+                ...outbound,
+                ...(popupOpener !== undefined ? { openerSurfaceId: popupOpener } : {}),
+              }
+            : (() => {
+                const { openerSurfaceId: _opener, ...legacyPopup } = outbound;
+                return legacyPopup;
+              })()
+          : outbound;
+      const tagged =
+        consumer.subscriptionRevision !== null &&
+        [
+          "browser.editing",
+          "browser.dialog.changed",
+          "browser.cursor",
+          "browser.contextmenu",
+          "clipboard.result",
+          "clipboard.written",
+          "clipboard.data",
+          "clipboard.part",
+          "browser.error",
+          "browser.popup.opened",
+        ].includes(viewerMessage.type)
+          ? { ...viewerMessage, subscriptionRevision: consumer.subscriptionRevision }
+          : viewerMessage;
+      void consumer.sendText(JSON.stringify(tagged)).catch(() => undefined);
     }
     if (message.type === "browser.status" && message.state === "closed") {
       // A pooled session the runtime ended on its own (its browser went, or its host was
@@ -13140,159 +13216,10 @@ export class HostedBrowserBroker {
         : "surfaceId" in message && typeof message.surfaceId === "string"
           ? message.surfaceId
           : outlet.surfaceId;
-    if (this.#personTabGeneration && requestedSurface) {
-      const generation = await this.#personTabGeneration(
-        BrowserSurfaceIdSchema.parse(requestedSurface),
-      );
-      if (
-        generation === null ||
-        (outlet.surfaceId === requestedSurface &&
-          outlet.tabGeneration !== null &&
-          outlet.tabGeneration !== generation)
-      )
-        throw new OpensteerError({
-          code: "not_found",
-          message: "This tab has closed or its viewer was replaced.",
-        });
-      if (message.type === "stream.subscribe") outlet.tabGeneration = generation;
-    }
-    if (
-      message.type === "passkey.claim" ||
-      message.type === "passkey.respond" ||
-      (message.type === "passkey.cancel" && "requestId" in message)
-    ) {
-      if (!outlet.passkeys || outlet.mode !== "control")
-        return Promise.reject(new Error("Browser passkeys were not negotiated."));
-      return this.#passkeys?.viewer(outlet.clipboardToken, message) ?? Promise.resolve();
-    }
-    if (message.type === "passkey.result" || message.type === "passkey.cancel")
-      return Promise.reject(new Error("Viewer cannot answer a runtime ceremony."));
-    if (message.type === "autofill.fill" || message.type === "passwordSave.answer") {
-      const needed = message.type === "passwordSave.answer" ? 2 : 1;
-      if (
-        outlet.mode !== "control" ||
-        Math.min(this.#snapshot?.personFillVersion ?? 0, outlet.autofill) < needed
-      )
-        return Promise.reject(new Error("Browser autofill was not negotiated."));
-    }
-    outlet.recordEditing(message.type);
-    if (
-      message.type === "clipboard.part" &&
-      outlet.failedClipboardOperations.has(message.part.operationId)
-    )
-      return Promise.resolve();
-    if ("consumerToken" in message) {
-      const { consumerToken: _consumerToken, ...input } = message;
-      message = input;
-    }
-    if (
-      !outlet.editing &&
-      !outlet.basicInput &&
-      (editingClientKinds.has(message.type) ||
-        (message.type === "input.key" &&
-          (message.modifiers.includes("primary") ||
-            message.location !== undefined ||
-            message.repeat !== undefined)))
-    )
-      return Promise.reject(
-        new OpensteerError({ code: "forbidden", message: "Browser editing was not negotiated." }),
-      );
-    if (
-      !outlet.clipboard &&
-      !outlet.basicInput &&
-      (message.type === "clipboard.copy" ||
-        message.type === "clipboard.cut" ||
-        message.type === "clipboard.paste-data" ||
-        message.type === "clipboard.part")
-    )
-      return Promise.reject(
-        new OpensteerError({
-          code: "forbidden",
-          message: "The engine clipboard was not negotiated.",
-        }),
-      );
-    if (
-      outlet.basicInput &&
-      (!browserBasicInputAllows(message) ||
-        (message.type === "clipboard.part" &&
-          !outlet.clipboardOperations.has(message.part.operationId)))
-    ) {
-      const operationId =
-        "operationId" in message
-          ? message.operationId
-          : message.type === "clipboard.part"
-            ? message.part.operationId
-            : undefined;
-      return outlet.sendText(
-        JSON.stringify({
-          type: "browser.error",
-          ...(operationId ? { operationId } : {}),
-          error: {
-            code: "conflict",
-            reason: "unsupported-operation",
-            message:
-              "Basic input supports only text, backward deletion, Enter, select-all, composition and plain-text copy/paste.",
-            retryable: false,
-          },
-        }),
-      );
-    }
-    if (message.type === "stream.subscribe" || message.type === "stream.unsubscribe") {
-      const subscription =
-        message.type === "stream.subscribe"
-          ? message.frames === false
-            ? "control"
-            : "frames"
-          : null;
-      const surfaceId = message.type === "stream.subscribe" ? (message.surfaceId ?? null) : null;
-      if (subscription !== null && !surfaceId)
-        return Promise.reject(
-          new OpensteerError({
-            code: "bad_request",
-            message: "A viewer subscription requires a surface.",
-          }),
-        );
-      if (subscription === "control" && outlet.mode !== "control")
-        return Promise.reject(
-          new OpensteerError({
-            code: "forbidden",
-            message: "Only control viewers may observe a target without pictures.",
-          }),
-        );
-      if (subscription === "control" && !this.targetControl) {
-        const error = {
-          code: "conflict" as const,
-          reason: "browser-target-control-unsupported",
-          message: "Update the browser computer for control-only target subscriptions.",
-          retryable: false,
-        };
-        return outlet.sendText(JSON.stringify({ type: "browser.error", error })).then(() => {
-          throw new OpensteerError(error);
-        });
-      }
-      if (surfaceId && !this.#surfaces.some((surface) => surface.id === surfaceId))
-        return Promise.reject(
-          new OpensteerError({ code: "not_found", message: "Browser tab not found." }),
-        );
-      const frameWindow =
-        message.type === "stream.subscribe" && !!surfaceId && message.frameWindow === 1;
-      const captureRegion = message.type === "stream.subscribe" && message.captureRegion === true;
-      if (
-        outlet.subscription === subscription &&
-        outlet.surfaceId === surfaceId &&
-        outlet.captureRegion === captureRegion &&
-        outlet.frameWindow === frameWindow
-      )
-        return Promise.resolve();
-      // A viewer's queued input is cancelled when it stops showing its tab (another tab, or none;
-      // a closed socket cancels too). A change of picture options on the same tab changes the
-      // meaning of nothing queued: keys carry no picture coordinates, a pointer or wheel event
-      // names its capture and geometry revisions and the runtime refuses it when they moved, and
-      // `frames`, `frameWindow` and `captureRegion` only choose and pace this viewer's pictures.
+    const rejectRetarget = async (surfaceId: string, revision: number): Promise<void> => {
       if (
         outlet.mode === "control" &&
         outlet.subscription !== null &&
-        outlet.surfaceId !== surfaceId &&
         this.#snapshot?.inputLanesVersion === 1
       )
         void this.#sendCommand({
@@ -13300,61 +13227,339 @@ export class HostedBrowserBroker {
           producerId: outlet.clipboardToken,
           inputGeneration: outlet.inputGeneration++,
         }).catch(() => undefined);
-      const previous = {
-        subscription: outlet.subscription,
-        surfaceId: outlet.surfaceId,
-        captureRegion: outlet.captureRegion,
-        frameWindow: outlet.frameWindow,
-        rasterDensity: outlet.rasterDensity,
-      };
-      if (outlet.surfaceId !== surfaceId || outlet.subscription === null) outlet.rasterDensity = 2;
-      outlet.surfaceId = surfaceId;
-      outlet.subscription = subscription;
-      this.refreshSessionState();
-      // A pooled runtime may just have been adopted: the viewer's protection reaches it before
-      // the subscription does, so no frame passes ahead of it.
-      if (this.#poolAdmission) await this.#flushSessionState();
-      this.#passkeys?.refresh();
-      // Editing reaches a viewer only once it names what it shows, so each
-      // subscription starts from that surface's current field.
-      const shown =
-        subscription === null
-          ? undefined
-          : this.#surfaces.find((surface) => surface.id === surfaceId);
-      const context = shown && this.#editingContexts.get(shown.id);
-      if (
-        (outlet.editing || outlet.basicInput) &&
-        context &&
-        context.geometryRevision === shown.geometryRevision
-      )
-        void outlet.sendText(JSON.stringify(context)).catch(() => undefined);
-      outlet.frameWindow = frameWindow;
-      outlet.captureRegion = captureRegion;
+      outlet.surfaceId = null;
+      outlet.tabGeneration = null;
+      outlet.subscription = null;
+      outlet.subscriptionRevision = null;
+      outlet.targetEpoch++;
       outlet.resetSubscription();
-      outlet.subscription = subscription;
-      this.#sendViewerSurface(outlet);
-      // Already streaming for someone else: this viewer starts from the
-      // current picture rather than a blank until the page next paints.
-      const latest = surfaceId ? this.#latestFrames.get(surfaceId) : undefined;
-      if (subscription === "frames" && latest) outlet.sendFrame(latest.frame, latest.header);
-      if (subscription !== null && surfaceId) {
-        const dialog = this.#dialogs.get(surfaceId) ?? null;
-        void outlet
-          .sendText(JSON.stringify({ type: "browser.dialog.changed", surfaceId, dialog }))
-          .catch(() => undefined);
-      }
-      return this.#reconcileStreaming().catch((error: unknown) => {
-        if (outlet.subscription === subscription && outlet.surfaceId === surfaceId) {
+      this.refreshSessionState();
+      this.#passkeys?.refresh();
+      void this.#reconcileStreaming().catch(() => undefined);
+      await outlet.sendText(
+        JSON.stringify({
+          type: "browser.surface",
+          surfaceId,
+          surface: null,
+          subscriptionRevision: revision,
+        }),
+      );
+    };
+    let subscribedTabGeneration: number | null = null;
+    let detachedOutgoing = false;
+    let reconciledAfterDetach = false;
+    try {
+      if (message.type === "stream.subscribe" && message.surfaceId) {
+        if (message.subscriptionRevision !== undefined) outlet.retargetProtocol = true;
+        // Detach the outgoing surface synchronously before awaiting generation checks
+        // so closing the outgoing tab or an in-flight access recheck never kills the
+        // incoming tab's shared socket.
+        if (outlet.surfaceId !== null && outlet.surfaceId !== message.surfaceId) {
+          detachedOutgoing = outlet.subscription !== null;
+          if (
+            outlet.mode === "control" &&
+            outlet.subscription !== null &&
+            this.#snapshot?.inputLanesVersion === 1
+          )
+            void this.#sendCommand({
+              type: "input.cancel",
+              producerId: outlet.clipboardToken,
+              inputGeneration: outlet.inputGeneration++,
+            }).catch(() => undefined);
+          outlet.subscriptionInputGeneration = outlet.inputGeneration;
+          outlet.surfaceId = null;
+          outlet.tabGeneration = null;
+          outlet.subscription = null;
+          outlet.subscriptionRevision = null;
+          outlet.targetEpoch++;
           outlet.resetSubscription();
-          outlet.subscription = previous.subscription;
-          outlet.captureRegion = previous.captureRegion;
-          outlet.frameWindow = previous.frameWindow;
-          outlet.rasterDensity = previous.rasterDensity;
-          outlet.surfaceId = previous.surfaceId;
           this.refreshSessionState();
+          this.#passkeys?.refresh();
         }
-        throw error;
-      });
+      }
+      if (this.#personTabGeneration && requestedSurface) {
+        const generation = await this.#personTabGeneration(
+          BrowserSurfaceIdSchema.parse(requestedSurface),
+        );
+        if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
+        if (
+          generation === null ||
+          (outlet.surfaceId === requestedSurface &&
+            outlet.tabGeneration !== null &&
+            outlet.tabGeneration !== generation)
+        ) {
+          if (
+            message.type === "stream.subscribe" &&
+            outlet.mode === "control" &&
+            message.subscriptionRevision !== undefined
+          ) {
+            reconciledAfterDetach = true;
+            await rejectRetarget(requestedSurface, message.subscriptionRevision);
+            return Promise.resolve();
+          }
+          throw new OpensteerError({
+            code: "not_found",
+            message: "This tab has closed or its viewer was replaced.",
+          });
+        }
+        if (message.type === "stream.subscribe") subscribedTabGeneration = generation;
+      }
+      if (
+        message.type === "passkey.claim" ||
+        message.type === "passkey.respond" ||
+        (message.type === "passkey.cancel" && "requestId" in message)
+      ) {
+        if (!outlet.passkeys || outlet.mode !== "control")
+          return Promise.reject(new Error("Browser passkeys were not negotiated."));
+        return this.#passkeys?.viewer(outlet.clipboardToken, message) ?? Promise.resolve();
+      }
+      if (message.type === "passkey.result" || message.type === "passkey.cancel")
+        return Promise.reject(new Error("Viewer cannot answer a runtime ceremony."));
+      if (message.type === "autofill.fill" || message.type === "passwordSave.answer") {
+        const needed = message.type === "passwordSave.answer" ? 2 : 1;
+        if (
+          outlet.mode !== "control" ||
+          Math.min(this.#snapshot?.personFillVersion ?? 0, outlet.autofill) < needed
+        )
+          return Promise.reject(new Error("Browser autofill was not negotiated."));
+      }
+      outlet.recordEditing(message.type);
+      if (
+        message.type === "clipboard.part" &&
+        outlet.failedClipboardOperations.has(message.part.operationId)
+      )
+        return Promise.resolve();
+      if ("consumerToken" in message) {
+        const { consumerToken: _consumerToken, ...input } = message;
+        message = input;
+      }
+      if (
+        !outlet.editing &&
+        !outlet.basicInput &&
+        (editingClientKinds.has(message.type) ||
+          (message.type === "input.key" &&
+            (message.modifiers.includes("primary") ||
+              message.location !== undefined ||
+              message.repeat !== undefined)))
+      )
+        return Promise.reject(
+          new OpensteerError({ code: "forbidden", message: "Browser editing was not negotiated." }),
+        );
+      if (
+        !outlet.clipboard &&
+        !outlet.basicInput &&
+        (message.type === "clipboard.copy" ||
+          message.type === "clipboard.cut" ||
+          message.type === "clipboard.paste-data" ||
+          message.type === "clipboard.part")
+      )
+        return Promise.reject(
+          new OpensteerError({
+            code: "forbidden",
+            message: "The engine clipboard was not negotiated.",
+          }),
+        );
+      if (
+        outlet.basicInput &&
+        (!browserBasicInputAllows(message) ||
+          (message.type === "clipboard.part" &&
+            !outlet.clipboardOperations.has(message.part.operationId)))
+      ) {
+        const operationId =
+          "operationId" in message
+            ? message.operationId
+            : message.type === "clipboard.part"
+              ? message.part.operationId
+              : undefined;
+        return outlet.sendText(
+          JSON.stringify({
+            type: "browser.error",
+            ...(operationId ? { operationId } : {}),
+            error: {
+              code: "conflict",
+              reason: "unsupported-operation",
+              message:
+                "Basic input supports only text, backward deletion, Enter, select-all, composition and plain-text copy/paste.",
+              retryable: false,
+            },
+          }),
+        );
+      }
+      if (message.type === "stream.subscribe" || message.type === "stream.unsubscribe") {
+        const subscription =
+          message.type === "stream.subscribe"
+            ? message.frames === false
+              ? "control"
+              : "frames"
+            : null;
+        const surfaceId = message.type === "stream.subscribe" ? (message.surfaceId ?? null) : null;
+        if (subscription !== null && !surfaceId)
+          return Promise.reject(
+            new OpensteerError({
+              code: "bad_request",
+              message: "A viewer subscription requires a surface.",
+            }),
+          );
+        if (subscription === "control" && outlet.mode !== "control")
+          return Promise.reject(
+            new OpensteerError({
+              code: "forbidden",
+              message: "Only control viewers may observe a target without pictures.",
+            }),
+          );
+        if (subscription === "control" && !this.targetControl) {
+          const error = {
+            code: "conflict" as const,
+            reason: "browser-target-control-unsupported",
+            message: "Update the browser computer for control-only target subscriptions.",
+            retryable: false,
+          };
+          return outlet.sendText(JSON.stringify({ type: "browser.error", error })).then(() => {
+            throw new OpensteerError(error);
+          });
+        }
+        if (surfaceId && !this.#surfaces.some((surface) => surface.id === surfaceId)) {
+          if (
+            message.type === "stream.subscribe" &&
+            outlet.mode === "control" &&
+            message.subscriptionRevision !== undefined
+          ) {
+            await rejectRetarget(surfaceId, message.subscriptionRevision);
+            return Promise.resolve();
+          }
+          return Promise.reject(
+            new OpensteerError({ code: "not_found", message: "Browser tab not found." }),
+          );
+        }
+        const frameWindow =
+          message.type === "stream.subscribe" && !!surfaceId && message.frameWindow === 1;
+        const captureRegion = message.type === "stream.subscribe" && message.captureRegion === true;
+        const requestedRevision =
+          message.type === "stream.subscribe" ? (message.subscriptionRevision ?? null) : null;
+        if (
+          outlet.subscription === subscription &&
+          outlet.surfaceId === surfaceId &&
+          outlet.captureRegion === captureRegion &&
+          outlet.frameWindow === frameWindow &&
+          outlet.subscriptionRevision === requestedRevision
+        )
+          return Promise.resolve();
+        // A viewer's queued input is cancelled when it stops showing its tab (another tab, or none;
+        // a closed socket cancels too). A change of picture options on the same tab changes the
+        // meaning of nothing queued: keys carry no picture coordinates, a pointer or wheel event
+        // names its capture and geometry revisions and the runtime refuses it when they moved, and
+        // `frames`, `frameWindow` and `captureRegion` only choose and pace this viewer's pictures.
+        const switchedSurface = outlet.surfaceId !== surfaceId;
+        if (
+          outlet.mode === "control" &&
+          outlet.subscription !== null &&
+          switchedSurface &&
+          this.#snapshot?.inputLanesVersion === 1
+        )
+          void this.#sendCommand({
+            type: "input.cancel",
+            producerId: outlet.clipboardToken,
+            inputGeneration: outlet.inputGeneration++,
+          }).catch(() => undefined);
+        const previous = {
+          subscription: outlet.subscription,
+          surfaceId: outlet.surfaceId,
+          tabGeneration: outlet.tabGeneration,
+          subscriptionRevision: outlet.subscriptionRevision,
+          captureRegion: outlet.captureRegion,
+          frameWindow: outlet.frameWindow,
+          rasterDensity: outlet.rasterDensity,
+        };
+        if (switchedSurface || outlet.subscription === null) outlet.rasterDensity = 2;
+        if (switchedSurface) outlet.subscriptionInputGeneration = outlet.inputGeneration;
+        outlet.surfaceId = surfaceId;
+        outlet.tabGeneration = subscribedTabGeneration;
+        outlet.subscription = subscription;
+        outlet.subscriptionRevision = requestedRevision;
+        const epoch = ++outlet.targetEpoch;
+        if (
+          message.type === "stream.subscribe" &&
+          message.selected === true &&
+          outlet.mode === "control" &&
+          surfaceId &&
+          this.live &&
+          this.#tabs.rows.has(surfaceId) &&
+          !this.#personUse.ended &&
+          !this.#personUse.tabs.has(surfaceId)
+        ) {
+          this.#personUse.tabs.add(surfaceId);
+          this.#pendingPersonUse.add(surfaceId);
+          this.#onPersonUseChanged();
+        }
+        this.refreshSessionState();
+        // A pooled runtime may just have been adopted: the viewer's protection reaches it before
+        // the subscription does, so no frame passes ahead of it.
+        if (this.#poolAdmission) await this.#flushSessionState();
+        if (outlet.targetEpoch !== epoch) return Promise.resolve();
+        this.#passkeys?.refresh();
+        // Editing reaches a viewer only once it names what it shows, so each
+        // subscription starts from that surface's current field.
+        const shown =
+          subscription === null
+            ? undefined
+            : this.#surfaces.find((surface) => surface.id === surfaceId);
+        const context = shown && this.#editingContexts.get(shown.id);
+        if (
+          (outlet.editing || outlet.basicInput) &&
+          context &&
+          context.geometryRevision === shown.geometryRevision
+        )
+          void outlet
+            .sendText(
+              JSON.stringify(
+                requestedRevision !== null
+                  ? { ...context, subscriptionRevision: requestedRevision }
+                  : context,
+              ),
+            )
+            .catch(() => undefined);
+        outlet.frameWindow = frameWindow;
+        outlet.captureRegion = captureRegion;
+        outlet.resetSubscription();
+        outlet.subscription = subscription;
+        this.#sendViewerSurface(outlet);
+        // Already streaming for someone else: this viewer starts from the
+        // current picture rather than a blank until the page next paints.
+        const latest = surfaceId ? this.#latestFrames.get(surfaceId) : undefined;
+        if (subscription === "frames" && latest) outlet.sendFrame(latest.frame, latest.header);
+        if (subscription !== null && surfaceId) {
+          const dialog = this.#dialogs.get(surfaceId) ?? null;
+          void outlet
+            .sendText(
+              JSON.stringify({
+                type: "browser.dialog.changed",
+                surfaceId,
+                dialog,
+                ...(requestedRevision !== null ? { subscriptionRevision: requestedRevision } : {}),
+              }),
+            )
+            .catch(() => undefined);
+        }
+        reconciledAfterDetach = true;
+        return this.#reconcileStreaming().catch((error: unknown) => {
+          if (outlet.targetEpoch === epoch) {
+            outlet.resetSubscription();
+            outlet.subscription = previous.subscription;
+            outlet.captureRegion = previous.captureRegion;
+            outlet.frameWindow = previous.frameWindow;
+            outlet.rasterDensity = previous.rasterDensity;
+            outlet.surfaceId = previous.surfaceId;
+            outlet.tabGeneration = previous.tabGeneration;
+            outlet.subscriptionRevision = previous.subscriptionRevision;
+            outlet.targetEpoch++;
+            this.refreshSessionState();
+          }
+          throw error;
+        });
+      }
+    } finally {
+      if (detachedOutgoing && !reconciledAfterDetach)
+        void this.#reconcileStreaming().catch(() => undefined);
     }
     if (message.type === "stream.demand") {
       if (outlet.subscription !== "frames" || outlet.surfaceId !== message.surfaceId)
@@ -13385,6 +13590,16 @@ export class HostedBrowserBroker {
         new OpensteerError({
           code: "forbidden",
           message: "This browser command is reserved for the Host.",
+        }),
+      );
+    }
+    if (outlet.retargetProtocol && outlet.surfaceId === null) {
+      if (message.type === "surface.activate" || message.type === "input.cancel")
+        return Promise.resolve();
+      return Promise.reject(
+        new OpensteerError({
+          code: "conflict",
+          message: "This viewer is not subscribed to an active tab.",
         }),
       );
     }
@@ -13893,7 +14108,12 @@ const browserFrameRateEstimateMs = 10_000;
 export class BrowserConsumerOutlet {
   #surfaceLast: string | null = null;
   #streamState: "admitted" | "capacity" | null = null;
-  #surfacePending: { data: string; icon: { key: string; favicon: string } | null } | null = null;
+  #surfacePending: {
+    readonly surfaceId: string;
+    readonly revision: number | null;
+    readonly data: string;
+    readonly icon: { key: string; favicon: string } | null;
+  } | null = null;
   readonly #sentIcons = new Set<string>();
   #surfaceSending = false;
   frameWindow = false;
@@ -13914,9 +14134,11 @@ export class BrowserConsumerOutlet {
   readonly clipboardToken = randomUUID();
   readonly clipboardOperations = new Map<string, BrowserSurfaceId>();
   readonly failedClipboardOperations = new Set<string>();
+  readonly retiredClipboardOperations = new Set<string>();
   readonly editingCounters: Record<string, number> = {};
   inputSequence = 0;
   inputGeneration = 0;
+  subscriptionInputGeneration = 0;
   readonly peer: BrowserConsumerPeer;
   readonly mode: BrowserConsumerMode;
   readonly #stillVisible: () => Promise<boolean>;
@@ -13952,8 +14174,11 @@ export class BrowserConsumerOutlet {
   #lastFrameId = -1;
   #accessRead = false;
   subscription: null | "frames" | "control" = null;
+  retargetProtocol = false;
   surfaceId: string | null = null;
   tabGeneration: number | null = null;
+  subscriptionRevision: number | null = null;
+  targetEpoch = 0;
   captureRegion = false;
   rasterDensity: BrowserRasterDensity = 2;
   basicInput = false;
@@ -14016,7 +14241,14 @@ export class BrowserConsumerOutlet {
       return;
     this.#streamState = state;
     void this.sendText(
-      JSON.stringify({ type: "browser.stream.state", surfaceId: this.surfaceId, state }),
+      JSON.stringify({
+        type: "browser.stream.state",
+        surfaceId: this.surfaceId,
+        state,
+        ...(this.subscriptionRevision !== null
+          ? { subscriptionRevision: this.subscriptionRevision }
+          : {}),
+      }),
     ).catch(() => undefined);
   }
 
@@ -14026,15 +14258,17 @@ export class BrowserConsumerOutlet {
     icon: { key: string; favicon: string } | null = null,
   ): void {
     if (this.#closed || this.subscription === null || this.surfaceId !== surfaceId) return;
+    const revision = this.subscriptionRevision;
     const data = JSON.stringify({
       type: "browser.surface",
       surfaceId,
       surface,
       ...(surface ? { icon: icon?.key ?? null } : {}),
+      ...(revision !== null ? { subscriptionRevision: revision } : {}),
     });
     if (data === this.#surfaceLast) return;
     this.#surfaceLast = data;
-    this.#surfacePending = { data, icon };
+    this.#surfacePending = { surfaceId, revision, data, icon };
     if (!this.#surfaceSending) void this.#flushSurface();
   }
 
@@ -14042,12 +14276,15 @@ export class BrowserConsumerOutlet {
     this.#surfaceSending = true;
     try {
       while (!this.#closed && this.#surfacePending !== null) {
-        const { data, icon } = this.#surfacePending;
+        const { surfaceId, revision, data, icon } = this.#surfacePending;
         this.#surfacePending = null;
         if (icon && !this.#sentIcons.has(icon.key)) {
           await this.sendText(JSON.stringify({ type: "browser.tab.icon", ...icon }));
           this.#sentIcons.add(icon.key);
         }
+        // Never flush a retired surface's metadata after the outlet re-targeted.
+        if (this.#closed || this.surfaceId !== surfaceId || this.subscriptionRevision !== revision)
+          continue;
         await this.sendText(data);
       }
     } catch {
@@ -14124,7 +14361,12 @@ export class BrowserConsumerOutlet {
       );
       timer.unref();
       const { capture: _capture, ...legacyHeader } = header;
-      outbound = watchFrameEnvelope(frame, this.captureRegion ? header : legacyHeader, token);
+      const baseHeader = this.captureRegion ? header : legacyHeader;
+      const framedHeader =
+        this.subscriptionRevision !== null
+          ? { ...baseHeader, subscriptionRevision: this.subscriptionRevision }
+          : baseHeader;
+      outbound = watchFrameEnvelope(frame, framedHeader, token);
       this.#outstanding.set(token, {
         sentAt: performance.now(),
         bytes: outbound.byteLength,

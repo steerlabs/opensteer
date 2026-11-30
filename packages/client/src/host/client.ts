@@ -1156,6 +1156,11 @@ export interface HostClient extends TabsClient {
    */
   tabViewer(tabId: string): import("@opensteer/protocol").TabViewer | null;
   /**
+   * Clears a resource-supplied live page binding when the surface turns out to
+   * be asleep or unavailable, so the view falls back to `activateTab`.
+   */
+  invalidatePageBinding?(tabId: string, expectedSessionId?: string): boolean;
+  /**
    * The page a viewer of this tab holds now, exactly (its address, icon and
    * size owner); undefined until a viewer of it is admitted. A list row reads
    * the tab's row instead, which carries only its site. The same object
@@ -1410,6 +1415,8 @@ export interface HostClient extends TabsClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      /** True when the person selected this tab interactively (marks personUsed on Control admission). */
+      readonly selected?: boolean;
       /** False: keep the tab and its last picture without a socket: no viewer to the Home. */
       readonly connect?: boolean;
     },

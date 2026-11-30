@@ -1676,7 +1676,19 @@ export class TabService implements TabServicePort {
     const byId = new Map(tabs.map((tab) => [tab.tabId, tab]));
     const shared = (await this.options.sharedChromeTabs?.({ kind: "person", ownerId })) ?? [];
     return [
-      ...rows.map(({ id }) => ({ id, tab: byId.get(id) })),
+      ...rows.map((row) => {
+        const tab = byId.get(row.id);
+        return {
+          id: row.id,
+          tab,
+          ...(tab?.kind === "page" &&
+          tab.state === "open" &&
+          row.pageBinding &&
+          row.pageBinding.surfaceId === row.id
+            ? { sessionId: row.pageBinding.sessionId }
+            : {}),
+        };
+      }),
       ...shared
         .filter(
           ({ tabId }) => (!input.after || tabId > input.after) && (!input.id || input.id === tabId),

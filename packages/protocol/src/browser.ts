@@ -509,6 +509,8 @@ const BaselineBrowserClientMessageSchema = z
       frames: z.literal(false).optional(),
       frameWindow: z.literal(1).optional(),
       captureRegion: z.literal(true).optional(),
+      /** Marks this tab as selected by the person on Control admission (person-used parity with activateTab). */
+      selected: z.literal(true).optional(),
       surfaceId: BrowserSurfaceIdSchema.optional(),
       type: z.literal("stream.subscribe"),
     }),
@@ -1158,6 +1160,7 @@ const BaselineBrowserServerMessageSchema = z.discriminatedUnion("type", [
     ...browserBase,
     type: z.literal("browser.popup.opened"),
     surfaceId: BrowserSurfaceIdSchema,
+    openerSurfaceId: BrowserSurfaceIdSchema.optional(),
     consumerToken: z.uuid(),
   }),
   z.strictObject({
@@ -1220,6 +1223,7 @@ export const BrowserServerMessageSchema = z.union([
     surfaceId: BrowserSurfaceIdSchema,
     surface: BrowserViewerSurfaceSchema.nullable(),
     icon: BrowserIconKeySchema.nullable().optional(),
+    subscriptionRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   }),
   BaselineBrowserServerMessageSchema,
   PasskeyCeremonySchema,
@@ -1244,6 +1248,7 @@ export const BrowserBinaryFrameHeaderSchema = z
     geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     rasterHeight: z.number().int().positive().max(browserFrameLimits.maxHeight),
     rasterWidth: z.number().int().positive().max(browserFrameLimits.maxWidth),
+    subscriptionRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     surfaceId: BrowserSurfaceIdSchema,
     viewportHeight: BrowserViewportDimensionSchema,
     viewportWidth: BrowserViewportDimensionSchema,

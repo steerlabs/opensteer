@@ -46,7 +46,12 @@ export type SurfaceLedgerEvent =
     }
   | { surfaces: BrowserSurface[]; type: "snapshot" }
   /** The viewer whose own input opened this popup; see `recordViewerInput`. */
-  | { consumerToken: string; surfaceId: BrowserSurfaceId; type: "popup" }
+  | {
+      consumerToken: string;
+      openerId: BrowserSurfaceId | null;
+      surfaceId: BrowserSurfaceId;
+      type: "popup";
+    }
   /** A size that waited for a page's dialog reached it once the dialog closed. */
   | { surfaceId: BrowserSurfaceId; type: "resized" }
   /** A page's JavaScript dialog opened or closed. */
@@ -1087,10 +1092,32 @@ export class SurfaceLedger {
       const record = this.liveRecord(surfaceId);
       if (!record)
         throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-      return record.sizeLock.run(() => {
-        if (this.closed || this.records.get(surfaceId) !== record || record.live.page.isClosed())
+      const live = record.live;
+      return record.sizeLock.run(async () => {
+        if (
+          this.closed ||
+          this.records.get(surfaceId) !== record ||
+          record.live !== live ||
+          live.page.isClosed()
+        )
           throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-        return operation(record.live.cdp, record.live.appliedGeometry);
+        if (live.appliedGeometry === null && !live.dialog) {
+          const write = await this.applyMetrics(
+            record,
+            this.metricsFor(record, record.agentMetrics),
+            undefined,
+          );
+          if (
+            this.closed ||
+            this.records.get(surfaceId) !== record ||
+            record.live !== live ||
+            live.page.isClosed()
+          )
+            throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
+          if (write.changed && record.announced)
+            this.emit({ surfaceId: record.id, type: "resized" });
+        }
+        return operation(live.cdp, live.appliedGeometry);
       });
     });
   }
@@ -1419,6 +1446,11 @@ export class SurfaceLedger {
     this.creatingPage = new Promise<void>((resolve) => {
       created = resolve;
     });
+    let releaseCreation = () => {
+      this.creatingPage = null;
+      created();
+      releaseCreation = () => undefined;
+    };
     let page: BrowserPage;
     // Whatever page this creation yields is the session's; an abandoned one is ended.
     const creation = this.pages.create(
@@ -1436,7 +1468,10 @@ export class SurfaceLedger {
       options.signal?.addEventListener("abort", abort, { once: true });
       try {
         await withTimeout(
-          this.register(page, options.activate ?? true, options.viewport, options.surfaceId),
+          this.register(page, options.activate ?? true, options.viewport, options.surfaceId, {
+            explicitOpen: true,
+            onAdmitted: () => releaseCreation(),
+          }),
           18_000,
           {
             ...(options.signal ? { signal: options.signal } : {}),
@@ -1451,8 +1486,7 @@ export class SurfaceLedger {
       creation.abandon();
       throw error;
     } finally {
-      this.creatingPage = null;
-      created();
+      releaseCreation();
     }
     const id = this.pageIds.get(page);
     const record = id ? this.liveRecord(id) : undefined;
@@ -1717,9 +1751,11 @@ export class SurfaceLedger {
     makeActive: boolean,
     viewport?: Viewport,
     surfaceId?: BrowserSurfaceId,
+    options?: { explicitOpen?: boolean; onAdmitted?: () => void },
   ): Promise<void> {
     const existing = this.registrations.get(page);
     if (existing || this.pageIds.has(page)) {
+      options?.onAdmitted?.();
       await existing;
       // The engine announced the page and another path registered it first;
       // an explicit open still decides its size and selection.
@@ -1729,7 +1765,14 @@ export class SurfaceLedger {
       if (makeActive) await this.activate(id);
       return;
     }
-    const registration = this.registerOnce(page, makeActive, viewport, surfaceId).finally(() => {
+    const registration = this.registerOnce(
+      page,
+      makeActive,
+      viewport,
+      surfaceId,
+      undefined,
+      options,
+    ).finally(() => {
       this.registrations.delete(page);
     });
     this.registrations.set(page, registration);
@@ -1742,6 +1785,7 @@ export class SurfaceLedger {
     requestedViewport: Viewport | undefined,
     surfaceId: BrowserSurfaceId | undefined,
     waking?: TabRecord,
+    options?: { explicitOpen?: boolean; onAdmitted?: () => void },
   ): Promise<void> {
     // Only this session's page, never one asked to end, however late discovery reaches it.
     if (this.closed || this.pageIds.has(page) || !this.pages.claim(page, this.session)) return;
@@ -1929,7 +1973,7 @@ export class SurfaceLedger {
                 this.loadingChanged(record, parameters, true),
               onFrameStoppedLoading: (parameters: unknown) =>
                 this.loadingChanged(record, parameters, false),
-              loading: false,
+              loading: page.navigations?.read().pending ?? false,
               applied: null,
               appliedGeometry: null,
               stopObservingHumanInput: undefined,
@@ -1957,6 +2001,8 @@ export class SurfaceLedger {
                 if (!record.live.applied)
                   this.keepForDialog(record, record.ordinary, true, undefined);
                 announce();
+                record.live.scriptTargets?.start();
+                void this.refresh(id).catch(() => undefined);
                 sawDialog();
               },
               onMetadataChanged: () => {
@@ -1998,7 +2044,6 @@ export class SurfaceLedger {
         announce = () => {
           if (waking || record.announced || this.closed || this.records.get(id) !== record) return;
           record.announced = true;
-          record.live.scriptTargets?.start();
           if (forward || !this.activeId) this.activeId = id;
           this.emit({
             change: "created",
@@ -2006,8 +2051,13 @@ export class SurfaceLedger {
             type: "changed",
           });
           if (forward) this.emitSnapshot();
-          if (follower) this.emit({ consumerToken: follower, surfaceId: id, type: "popup" });
-          void this.refresh(id).catch(() => undefined);
+          if (follower)
+            this.emit({
+              consumerToken: follower,
+              openerId: record.openerId,
+              surfaceId: id,
+              type: "popup",
+            });
         };
         registered = record;
         record.live.unbindGeometry = page.bindGeometry?.(
@@ -2073,47 +2123,108 @@ export class SurfaceLedger {
       });
       const record = registered;
       if (!record) return;
-      // Target metadata is browser-side. Page.enable and size writes also
-      // reach the renderer, which answers neither while its dialog is open.
-      // The record and listeners exist first, so that dialog can be answered.
-      const initialized = record.sizeLock.run(async () => {
+      // Identity is bound to the ledger: release creation ordering before slow
+      // renderer initialization so background popup discovery never queues behind it.
+      options?.onAdmitted?.();
+      // Target metadata is browser-side: announce the tab immediately once admitted
+      // so the sidebar and switcher never wait on a busy renderer's Page.enable,
+      // getFrameTree, or initial size write.
+      if (!waking) announce();
+      const runInitialization = async () => {
         await acquiredCdp.send("Page.enable");
         if (record.live?.page !== page || page.isClosed()) return;
+        if (page.navigations) {
+          const pending = page.navigations.read().pending;
+          if (record.live.loading !== pending) {
+            record.live.loading = pending;
+            if (!pending && record.wakeLoad && !record.live.committedUrl.startsWith("about:blank"))
+              delete record.wakeLoad;
+            if (!pending) this.touch(record.id);
+            if (record.announced && this.records.get(id) === record)
+              this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+          }
+        }
         await this.initializeDocument(record);
         await this.refreshNavigation(record);
         if (this.closed || this.records.get(id) !== record || page.isClosed()) return;
-        if (record.live.dialog) {
-          this.keepForDialog(record, record.ordinary, true, undefined);
+        await record.sizeLock.run(async () => {
+          if (
+            this.closed ||
+            this.records.get(id) !== record ||
+            record.live?.page !== page ||
+            page.isClosed()
+          )
+            return;
+          if (record.live.dialog) {
+            this.keepForDialog(record, record.ordinary, true, undefined);
+            return;
+          }
+          const write = await this.applyMetrics(
+            record,
+            this.metricsFor(record, record.agentMetrics),
+            undefined,
+          );
+          if (write.changed && record.announced)
+            this.emit({ surfaceId: record.id, type: "resized" });
+        });
+        if (
+          this.closed ||
+          this.records.get(id) !== record ||
+          record.live?.page !== page ||
+          page.isClosed()
+        )
           return;
-        }
-        const write = await this.applyMetrics(
-          record,
-          this.metricsFor(record, record.agentMetrics),
-          undefined,
-        );
-        // A first-script dialog can announce the page before initialization
-        // finishes. Publish its eventual geometry before a stream uses it.
-        if (write.changed && record.announced) this.emit({ surfaceId: record.id, type: "resized" });
+        record.live.scriptTargets?.start();
+        if (record.announced) void this.refresh(id).catch(() => undefined);
+      };
+      // Hold an active lease while initializing so TabSleeper cannot race this incarnation.
+      const initialized = waking ? runInitialization() : record.lease.use(runInitialization);
+      let dialogResolved = false;
+      const dialogRace = dialogOpening.then(() => {
+        dialogResolved = true;
       });
-      // A dialog makes the page reachable immediately; initialization keeps
-      // its per-page lock until Chromium answers, without holding other pages.
+      const preserveOnFailure = () =>
+        Boolean(
+          waking ||
+          dialogResolved ||
+          (!options?.explicitOpen && record.announced && record.url !== "about:blank"),
+        );
+      // A dialog or recoverable announced tab lets registration preserve the row
+      // as asleep if background initialization later fails on this incarnation.
       void initialized
         .catch(() => {
-          if (record.live?.page !== page || (!waking && !record.announced)) return;
+          if (record.live?.page !== page || !preserveOnFailure()) return;
           // A listed tab whose page failed lets go first and sleeps; nobody asked to close it.
           this.keepAsleep(record);
           this.pages.destroy(page, ending);
         })
         .catch(() => undefined);
-      await Promise.race([initialized, dialogOpening]);
-      announce();
+      await Promise.race([initialized, dialogRace]);
     } catch (error) {
-      // A waking tab lets go first, so its failed page's confirmation finds no binding.
-      if (waking && registered?.live?.page === page) this.detachLive(registered);
+      const sameIncarnation = registered?.live?.page === page;
+      const preserveRow = Boolean(
+        waking ||
+        (sameIncarnation &&
+          !options?.explicitOpen &&
+          registered?.announced &&
+          registered.url !== "about:blank"),
+      );
+      // A waking or recoverable announced tab lets go first, so its failed page's
+      // confirmation finds no binding and never closes the listed row.
+      if (sameIncarnation && registered) {
+        if (waking) this.detachLive(registered);
+        else if (preserveRow) this.keepAsleep(registered);
+      }
       // Owned until confirmed; a caller's creation lock never waits on the engine.
       this.pages.destroy(page, ending);
       const cleanup = await Promise.allSettled(
-        registered ? (waking ? [] : [this.remove(registered)]) : cdp ? [cdp.detach()] : [],
+        registered
+          ? preserveRow || !sameIncarnation
+            ? []
+            : [this.remove(registered)]
+          : cdp
+            ? [cdp.detach()]
+            : [],
       );
       const cleanupFailures = cleanup.flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
@@ -2236,14 +2347,15 @@ export class SurfaceLedger {
     beforeResize: BeforePageResize | undefined,
     agentSizeRemoved: boolean,
   ): Promise<PageSizeWrite> {
+    const live = record.live;
     const next = this.metricsFor(record, record.agentMetrics);
     // An agent's size that would follow a larger view past the frame bound
     // stays where it is until the agent changes it or the person fits.
     if (!metricsFit(next)) return { changed: false };
-    const before = record.live.applied ? metricsSize(record.live.applied) : null;
+    const before = live.applied ? metricsSize(live.applied) : null;
     const write = await this.applyMetrics(record, next, beforeResize);
-    if (this.records.get(record.id) !== record) return write;
-    const after = record.live.applied ? metricsSize(record.live.applied) : null;
+    if (this.records.get(record.id) !== record || record.live !== live) return write;
+    const after = live.applied ? metricsSize(live.applied) : null;
     if (
       after &&
       before &&
@@ -2315,30 +2427,31 @@ export class SurfaceLedger {
     beforeResize: BeforePageResize | undefined,
     agent: CdpParameters | null = record.agentMetrics,
   ): Promise<PageSizeWrite> {
+    const live = record.live;
     const geometry: PageGeometry = {
       person: { ...record.ordinary },
       agent: agent ? resolveAgentSize(record.ordinary, agent) : null,
     };
-    const same = record.live.applied && sameMetrics(record.live.applied, next);
+    const same = live.applied && sameMetrics(live.applied, next);
     if (
       same &&
-      (!record.live.page.applyGeometry ||
-        canonicalJson(record.live.appliedGeometry) === canonicalJson(geometry))
+      (!live.page.applyGeometry || canonicalJson(live.appliedGeometry) === canonicalJson(geometry))
     )
       return { changed: false };
     if (!same) await beforeResize?.();
+    if (this.records.get(record.id) !== record || record.live !== live) return { changed: false };
     try {
-      if (record.live.page.applyGeometry) await record.live.page.applyGeometry(geometry);
-      else await record.live.cdp.send("Emulation.setDeviceMetricsOverride", next);
+      if (live.page.applyGeometry) await live.page.applyGeometry(geometry);
+      else await live.cdp.send("Emulation.setDeviceMetricsOverride", next);
     } catch (error) {
-      if (!record.live.page.isClosed()) throw error;
+      if (!live.page.isClosed()) throw error;
       throw new BrowserRuntimeError("not_found", "The browser surface does not exist.", {
         cause: error,
       });
     }
-    if (this.records.get(record.id) === record) {
-      record.live.applied = next;
-      record.live.appliedGeometry = geometry;
+    if (this.records.get(record.id) === record && record.live === live) {
+      live.applied = next;
+      live.appliedGeometry = geometry;
       if (!same) record.geometryRevision++;
       this.emit({
         type: "geometry",

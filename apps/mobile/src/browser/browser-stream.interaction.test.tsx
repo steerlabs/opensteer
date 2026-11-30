@@ -1011,7 +1011,12 @@ describe.each(["image", "picture"] as const)(
       expect(hostClient.retainBrowserViewer).toHaveBeenCalledWith(
         session("synchronized").id,
         surfaceId,
-        { captureRegion: true, rasterDemand: true, frameWindow: presenter === "picture" },
+        {
+          captureRegion: true,
+          rasterDemand: true,
+          frameWindow: presenter === "picture",
+          selected: true,
+        },
       );
       expect(hostClient.browserFrames.subscribe).toHaveBeenCalledWith(
         session("synchronized").id,

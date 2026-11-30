@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WebContents } from "electron";
-import { BrowserPaintTimeoutError } from "@opensteer/browser-runtime-core";
 import type { NativePresentationSource, PresentedSurface } from "@opensteer/browser-runtime-core";
 import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import type { ElectronAppWindow } from "../app/electron-window.js";
@@ -76,6 +75,14 @@ function fixture(
   },
 ) {
   let observe = (_event: DesktopBrowserSocketObservation) => {};
+  let observeControl = (_event: {
+    type: "presentation";
+    connectionId: string;
+    ownerId: number;
+    sessionId: typeof sessionId;
+    mode: "control";
+    surfaceId: string | null;
+  }) => {};
   let input = () => {};
   let humanInput = () => {};
   const passkeyConsumerToken = vi.fn<() => string | null>(() => null);
@@ -87,6 +94,10 @@ function fixture(
       viewerConsumerToken,
       observeBrowserSockets: (fn) => {
         observe = fn;
+        return () => {};
+      },
+      observeBrowserControl: (fn) => {
+        observeControl = fn as typeof observeControl;
         return () => {};
       },
       closeSocketsForOwner,
@@ -104,10 +115,11 @@ function fixture(
     focus: vi.fn(),
     getZoomFactor: () => 1,
   });
-  const children: unknown[] = [];
+  const appView = {};
+  const children: unknown[] = [appView];
   const window = Object.assign(new EventEmitter(), {
     webContents: contents,
-    appView: {},
+    appView,
     isDestroyed: () => false,
     isFocused: () => true,
     isVisible: () => true,
@@ -184,12 +196,28 @@ function fixture(
   const request = { sessionId, surfaceId, rect };
   const socket = (type: "admitted" | "closed", connectionId = "control", ownerId = 1) =>
     observe({ type, connectionId, ownerId, sessionId, mode: "control" });
+  const controlPresentation = (
+    presentedSurfaceId: string | null,
+    connectionId = "control",
+    selected?: boolean,
+    ownerId = 1,
+  ) =>
+    observeControl({
+      type: "presentation",
+      connectionId,
+      ownerId,
+      sessionId,
+      mode: "control",
+      surfaceId: presentedSurfaceId,
+      ...(selected !== undefined ? { selected } : {}),
+    });
   return {
     manager,
     window,
     sender,
     request,
     socket,
+    controlPresentation,
     source,
     surface,
     native,
@@ -387,8 +415,6 @@ it("publishes committed native bounds after an origin-only stage move without a 
   const f = fixture();
   const initial = { ...rect, x: 44 };
   let committed = initial;
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = () => paint.promise;
   f.native.mount.mockImplementation((_window, _stage, placed) =>
     placed({ bounds: committed, crop: { right: false, bottom: false }, emulation: null }),
   );
@@ -400,9 +426,6 @@ it("publishes committed native bounds after an origin-only stage move without a 
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed");
   f.socket("admitted");
   const target = await f.manager.present(f.sender, { ...f.request, rect: initial });
-  expect(placements()).toEqual([]);
-  paint.resolve();
-  await paint.promise;
   expect(placements()).toHaveLength(1);
   f.contents.send.mockClear();
 
@@ -547,28 +570,45 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
   );
   await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
   expect(next.mount).toHaveBeenCalledOnce();
-  expect(contentView.children).toEqual([appView, f.native.view]);
-  expect(glass.update).toHaveBeenLastCalledWith(rect, null, true);
+  // The outgoing page stays mounted (inert, without glass or passkeys) until the incoming
+  // page attaches at placement, avoiding a blank-stage flash during resize switches.
+  expect(f.native.unmount).not.toHaveBeenCalled();
+  expect(contentView.children).toContain(f.native.view);
+  expect(contentView.children).not.toContain(next.view);
+  expect(
+    f.manager.passkeyBinding(f.sender.id, f.request.sessionId, f.request.surfaceId),
+  ).toBeNull();
+  expect(glass.update).toHaveBeenLastCalledWith(null, null, true);
+  // Ordinary keyboard and mouse input on the outgoing page is intercepted while B waits for placement.
+  const keyEvent = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyEvent, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyEvent.preventDefault).toHaveBeenCalledOnce();
+  const mouseEvent = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-mouse-event", mouseEvent, { type: "mouseDown" });
+  expect(mouseEvent.preventDefault).toHaveBeenCalledOnce();
   contentView.addChildView(next.view);
   next.mount.mock.calls[0]![2]({
     bounds: rect,
     crop: { right: false, bottom: false },
     emulation: null,
   });
-  expect(contentView.children).toEqual([appView, next.view, f.native.view]);
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(contentView.children.at(-1)).toBe(next.view);
 });
 
-it("keeps the previous native view when first paint is late and retries on update", async () => {
-  const onError = vi.fn();
-  const f = fixture(onError);
+it("disposes a closing outgoing page during a switch without ending the incoming page", async () => {
+  const f = fixture();
   f.socket("admitted");
-  f.native.waitForPaint = async () => {};
   const target = await f.manager.present(f.sender, f.request);
-  await Promise.resolve();
-
-  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000003");
-  const first = Promise.withResolvers<void>();
-  const lateFrame = Promise.withResolvers<void>();
+  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000004");
   const next = {
     ...f.native,
     view: {
@@ -578,8 +618,152 @@ it("keeps the previous native view when first paint is late and retries on updat
         stopFindInPage: vi.fn(),
       }),
     },
+    mount: vi.fn<(window: unknown, stage: unknown, placed: (p: NativePlacement) => void) => void>(),
     unmount: vi.fn(),
-    waitForPaint: vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(lateFrame.promise),
+  };
+  f.source.presentSurface.mockReturnValue({
+    ...f.surface,
+    surfaceId: nextId,
+    page: { ...f.surface.page, native: next },
+    onEvent: vi.fn(() => () => {}),
+    release: vi.fn(),
+  } as unknown as PresentedSurface);
+
+  await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
+  // Outgoing page closes before incoming page finishes placing.
+  f.native.view.webContents.emit("render-process-gone");
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(next.unmount).not.toHaveBeenCalled();
+
+  f.window.contentView.addChildView(next.view);
+  next.mount.mock.calls[0]![2]({
+    bounds: rect,
+    crop: { right: false, bottom: false },
+    emulation: null,
+  });
+  expect(f.window.contentView.children.at(-1)).toBe(next.view);
+  expect(next.unmount).not.toHaveBeenCalled();
+});
+
+it("keeps a visible tab interactive across background control sockets while blocking input during retarget and A->B->C", async () => {
+  const f = fixture();
+  f.socket("admitted", "main");
+  f.controlPresentation(surfaceId, "main");
+  const target = await f.manager.present(f.sender, f.request);
+
+  // Background control socket (e.g. background tab reload) in the same session does NOT block A.
+  f.socket("admitted", "bg");
+  f.controlPresentation("bg-surface", "bg", false);
+  const keyOnA = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyOnA, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyOnA.preventDefault).not.toHaveBeenCalled();
+  f.socket("closed", "bg");
+
+  // Demoting the last selected socket (e.g. switching away while a background reload keeps it open)
+  // leaves surfaces empty, yet A MUST immediately block input while the next tab's socket opens.
+  f.controlPresentation(null, "main", false);
+  const keyAfterDemote = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyAfterDemote, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyAfterDemote.preventDefault).toHaveBeenCalledOnce();
+
+  // Main control socket starts retargeting away from A (surfaceId: null) BEFORE #swap runs:
+  // A immediately blocks keyboard/mouse input during Host admission wait.
+  f.controlPresentation(null, "main");
+  const keyDuringAdmission = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyDuringAdmission, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyDuringAdmission.preventDefault).toHaveBeenCalledOnce();
+
+  // Rapid A -> B -> C: B is mounted while main socket has already retargeted to C (null);
+  // B's delayed placement commit MUST still block input because no socket holds B.
+  const bId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000005");
+  const bNative = {
+    ...f.native,
+    view: {
+      webContents: Object.assign(new EventEmitter(), {
+        isCrashed: () => false,
+        isFocused: () => false,
+        getZoomFactor: () => 1,
+        stopFindInPage: vi.fn(),
+      }),
+    },
+    mount: vi.fn<(window: unknown, stage: unknown, placed: (p: NativePlacement) => void) => void>(),
+    unmount: vi.fn(),
+  };
+  f.source.presentSurface.mockReturnValue({
+    ...f.surface,
+    surfaceId: bId,
+    page: { ...f.surface.page, native: bNative },
+    release: vi.fn(),
+  } as unknown as PresentedSurface);
+  await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: bId });
+  f.window.contentView.addChildView(bNative.view);
+  bNative.mount.mock.calls[0]![2]({
+    bounds: rect,
+    crop: { right: false, bottom: false },
+    emulation: null,
+  });
+  const keyOnStaleB = { preventDefault: vi.fn() };
+  bNative.view.webContents.emit("before-input-event", keyOnStaleB, {
+    type: "keyDown",
+    key: "b",
+    code: "KeyB",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyOnStaleB.preventDefault).toHaveBeenCalledOnce();
+});
+
+it("promotes a switched native view immediately without waiting on renderer paint", async () => {
+  const onError = vi.fn();
+  const f = fixture(onError);
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  expect(f.window.contentView.children.at(-1)).toBe(f.native.view);
+
+  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000003");
+  const next = {
+    ...f.native,
+    view: {
+      webContents: Object.assign(new EventEmitter(), {
+        isCrashed: () => false,
+        getZoomFactor: () => 1,
+        stopFindInPage: vi.fn(),
+      }),
+    },
+    mount: vi.fn(
+      (_window: unknown, _stage: unknown, placed: (placement: NativePlacement) => void) => {
+        f.window.contentView.addChildView(next.view);
+        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+      },
+    ),
+    unmount: vi.fn(),
+    waitForPaint: vi.fn(() => new Promise<void>(() => {})),
   };
   f.source.presentSurface.mockReturnValue({
     ...f.surface,
@@ -588,50 +772,18 @@ it("keeps the previous native view when first paint is late and retries on updat
     release: vi.fn(),
   } as unknown as PresentedSurface);
   await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
-  const timeout = new BrowserPaintTimeoutError();
-  // Production reports terminal handoff errors to main; record them here.
-  const error = expect(first.promise).rejects.toBe(timeout);
-  first.reject(timeout);
-  await error;
   expect(onError).not.toHaveBeenCalled();
-  expect(f.native.unmount).not.toHaveBeenCalled();
-  expect(next.unmount).not.toHaveBeenCalled();
-  await f.manager.update(f.sender, { presentationId: target.presentationId, rect });
-  expect(next.waitForPaint).toHaveBeenCalledTimes(2);
-  lateFrame.resolve();
-  await lateFrame.promise;
+  expect(next.waitForPaint).not.toHaveBeenCalled();
   expect(f.native.unmount).toHaveBeenCalledOnce();
   expect(next.unmount).not.toHaveBeenCalled();
+  expect(f.window.contentView.children.at(-1)).toBe(next.view);
 });
 
-it("promotes a placed pending page on paint timeout when no incumbent page is on screen", async () => {
+it("keeps an unplaced incoming page out of the window until its placement arrives", async () => {
   const onError = vi.fn();
   const f = fixture(onError);
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = vi.fn(() => paint.promise);
-  const invalidate = vi.fn();
-  (f.native.view.webContents as unknown as { invalidate: ReturnType<typeof vi.fn> }).invalidate =
-    invalidate;
-  f.socket("admitted");
-  await f.manager.present(f.sender, f.request);
-
-  const timeout = new BrowserPaintTimeoutError();
-  const settled = expect(paint.promise).rejects.toBe(timeout);
-  paint.reject(timeout);
-  await settled;
-  await Promise.resolve();
-
-  expect(onError).not.toHaveBeenCalled();
-  expect(invalidate).toHaveBeenCalledOnce();
-  expect(f.window.contentView.children.at(-1)).toBe(f.native.view);
-  expect(f.native.unmount).not.toHaveBeenCalled();
-});
-
-it("promotes a pending page when placement arrives after a paint timeout with no incumbent page", async () => {
-  const onError = vi.fn();
-  const f = fixture(onError);
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = vi.fn(() => paint.promise);
+  const waitForPaint = vi.fn(() => new Promise<void>(() => {}));
+  f.native.waitForPaint = waitForPaint;
   let deliverPlacement!: (placement: NativePlacement) => void;
   f.native.mount = vi.fn((_window, _stage, placed) => {
     deliverPlacement = (placement) => {
@@ -643,11 +795,7 @@ it("promotes a pending page when placement arrives after a paint timeout with no
   f.socket("admitted");
   await f.manager.present(f.sender, f.request);
 
-  const timeout = new BrowserPaintTimeoutError();
-  const settled = expect(paint.promise).rejects.toBe(timeout);
-  paint.reject(timeout);
-  await settled;
-  await Promise.resolve();
+  expect(waitForPaint).not.toHaveBeenCalled();
   expect(f.window.contentView.children).not.toContain(f.native.view);
 
   deliverPlacement({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });

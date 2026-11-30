@@ -2802,6 +2802,65 @@ it("holds passkey messages in main before renderer delivery and binds native inp
       data: JSON.stringify({ type: "stream.unsubscribe", surfaceId: "tab" }),
     });
     expect(transport.passkeyConsumerToken(7, connectionId, "tab")).toBeNull();
+    // Revision-tagged stream.subscribe clears attribution until Host confirms browser.surface.
+    transport.sendWebSocket(7, {
+      connectionId,
+      type: "text",
+      data: JSON.stringify({
+        type: "stream.subscribe",
+        surfaceId: "tab-2",
+        subscriptionRevision: 2,
+      }),
+    });
+    expect(transport.passkeyConsumerToken(7, connectionId, "tab-2")).toBeNull();
+    expect(transport.viewerConsumerToken(7, connectionId, "tab-2")).toBeNull();
+    // Stale revision does not attribute tab-2.
+    events!.message(
+      JSON.stringify({
+        type: "browser.surface",
+        surfaceId: "tab-2",
+        subscriptionRevision: 1,
+        surface: {
+          id: "tab-2",
+          title: "Stale",
+          url: "https://login.example.test",
+          favicon: null,
+          state: "live",
+          documentId: "doc-stale",
+          geometryRevision: 1,
+          loading: false,
+          navigationFailed: false,
+          canGoBack: false,
+          canGoForward: false,
+          sizedByAgent: false,
+        },
+      }),
+    );
+    expect(transport.passkeyConsumerToken(7, connectionId, "tab-2")).toBeNull();
+    // Host confirmation at revision 2 activates attribution on tab-2.
+    events!.message(
+      JSON.stringify({
+        type: "browser.surface",
+        surfaceId: "tab-2",
+        subscriptionRevision: 2,
+        surface: {
+          id: "tab-2",
+          title: "Second",
+          url: "https://login.example.test",
+          favicon: null,
+          state: "live",
+          documentId: "doc-second",
+          geometryRevision: 1,
+          loading: false,
+          navigationFailed: false,
+          canGoBack: false,
+          canGoForward: false,
+          sizedByAgent: false,
+        },
+      }),
+    );
+    expect(transport.passkeyConsumerToken(7, connectionId, "tab-2")).toBe(token);
+    expect(transport.viewerConsumerToken(7, connectionId, "tab-2")).toBe(token);
   } finally {
     unsubscribe();
     transport.closeAllSockets();

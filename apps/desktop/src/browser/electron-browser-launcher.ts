@@ -512,6 +512,7 @@ export interface ElectronPagePresentation {
     window: BaseWindow,
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
+    parked?: boolean,
   ): void;
   invalidateSurface(): Promise<void>;
   setStage(stage: WindowRect, personFollows?: boolean): void;
@@ -1444,6 +1445,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
   #parked = false;
+  #awaitingRendererMetrics = false;
   #activeSurfaceCopies = 0;
   #stalledSurfaceCopies = 0;
   #controlDown = false;
@@ -1461,6 +1463,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #surfaceRevision = 0;
   #appliedSurfaceRevision = -1;
   #surfaceAbort = new AbortController();
+  #pageLifecycle = new AbortController();
   #paintLifecycle = new AbortController();
   #reconciliation: Promise<void> | null = null;
   #serializeGeometry: ((operation: () => Promise<void>) => Promise<void>) | null = null;
@@ -2120,9 +2123,13 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     this.#paintLifecycle.abort();
     this.#paintLifecycle = new AbortController();
     if (reason === "terminal") this.#surfaceAbort.abort();
-    this.#capture = null;
-    if (reason !== "reparent") this.#captureKey = null;
-    for (const listener of this.#captureListeners) listener();
+    if (reason !== "reparent") {
+      this.#pageLifecycle.abort();
+      this.#pageLifecycle = new AbortController();
+      this.#capture = null;
+      this.#captureKey = null;
+      for (const listener of this.#captureListeners) listener();
+    }
     this.#endPaintSubscription();
     for (const waiter of this.#paintWaiters)
       waiter.reject(new Error("Electron browser page is closed."));
@@ -2155,6 +2162,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     window: BaseWindow,
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
+    parked = false,
   ): void {
     if (this.isClosed() || window.isDestroyed())
       throw new Error("The browser presentation is closed.");
@@ -2169,7 +2177,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     window.on("focus", presented);
     // The view stays in its resting host until placement moves it here: it
     // keeps resting bounds until then, and placement can wait on agent work.
-    this.#parked = false;
+    this.#parked = parked;
     this.#mount = {
       window,
       stage: { ...stage },
@@ -2182,7 +2190,34 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         window.off("focus", presented);
       },
     };
-    this.#invalidateAppliedSurface();
+    if (
+      !parked &&
+      this.#capture &&
+      this.#capture.rasterScale !== screen.getDisplayMatching(window.getBounds()).scaleFactor
+    )
+      this.#invalidateAppliedSurface();
+    // When placement already holds the size lock only to wait on renderer layout
+    // metrics (e.g. a newly opened or navigating page), attaching at unchanged
+    // dimensions does not alter viewport geometry and must not block switching.
+    if (this.#awaitingRendererMetrics && !parked) {
+      const placement = this.#placement();
+      const actual = this.view.getBounds();
+      const desiredEmulation = placement.emulation ? JSON.stringify(placement.emulation) : null;
+      if (
+        actual.width === placement.bounds.width &&
+        actual.height === placement.bounds.height &&
+        desiredEmulation === this.#metricsOverride
+      ) {
+        this.#desiredPlacement = placement;
+        if (actual.x !== placement.bounds.x || actual.y !== placement.bounds.y)
+          this.view.setBounds(placement.bounds);
+        this.view.setBorderRadius(15);
+        window.contentView.addChildView(this.view);
+        this.#mount.attached = true;
+        this.#syncRenderingDemand();
+        onPlaced(placement);
+      }
+    }
     void this.#reconcile().catch(() => undefined);
     this.#syncRenderingDemand();
     if (window.isFocused()) presented();
@@ -2221,7 +2256,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.view.setBorderRadius(0);
       this.#restingHost.contentView.addChildView(this.view);
       this.view.setBounds({ ...this.#placement().bounds, width, height });
+      if (this.#capture && this.#capture.rasterScale !== this.#displayScale())
+        this.#invalidateAppliedSurface();
       this.#syncRenderingDemand();
+    } else if (
+      !parked &&
+      !mount.window.isDestroyed() &&
+      this.#capture &&
+      this.#capture.rasterScale !== screen.getDisplayMatching(mount.window.getBounds()).scaleFactor
+    ) {
+      this.#invalidateAppliedSurface();
     }
     // Unparking returns the view to the window through the one apply path.
     void this.#reconcile().catch(() => undefined);
@@ -2242,9 +2286,19 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     if (this.isClosed() || this.#restingHost.isDestroyed()) return;
     const { width, height } = this.view.getBounds();
     this.#resizeRestingHost({ width, height });
-    this.#invalidateAppliedSurface();
     this.#restingHost.contentView.addChildView(this.view);
     this.view.setBorderRadius(0);
+    const next = this.#placement();
+    if (
+      width === next.bounds.width &&
+      height === next.bounds.height &&
+      JSON.stringify(next.emulation) === JSON.stringify(this.#desiredPlacement.emulation)
+    ) {
+      this.view.setBounds(next.bounds);
+      this.#desiredPlacement = next;
+      if (this.#capture && this.#capture.rasterScale !== this.#displayScale())
+        this.#invalidateAppliedSurface();
+    }
     void this.#reconcile().catch(() => undefined);
     this.#syncRenderingDemand();
   }
@@ -2412,7 +2466,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       const timeoutError = () =>
         new BrowserPaintTimeoutError("Electron browser geometry timed out.");
       if (remaining <= 0) throw timeoutError();
-      const lifecycle = this.#paintLifecycle.signal;
+      const lifecycle = this.#pageLifecycle.signal;
       const signal = epoch ? AbortSignal.any([lifecycle, epoch]) : lifecycle;
       signal.throwIfAborted();
       return withTimeout(start(), remaining, { signal, timeoutError });
@@ -2475,6 +2529,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         const signal = this.#surfaceAbort.signal;
         const metrics = placement.emulation;
         if (!metrics && this.#metricsOverride === null) this.#metricsSurfaceRevision = revision;
+        this.#awaitingRendererMetrics = true;
         try {
           if (this.#boundsRevision !== this.#metricsBoundsRevision)
             await wait(() => cdp.send("Page.getLayoutMetrics"), signal);
@@ -2517,6 +2572,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         } catch (error) {
           this.#assertPlacementLive(owner);
           if (!signal.aborted) throw error;
+        } finally {
+          this.#awaitingRendererMetrics = false;
         }
       } while (this.#appliedSurfaceRevision !== this.#surfaceRevision);
     } finally {

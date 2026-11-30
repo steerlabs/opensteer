@@ -5106,9 +5106,9 @@ describe("Electron geometry lifecycle", () => {
     }
   });
 
-  it("stops an origin-only unmount reconciliation canceled by page close", async () => {
+  it("stops a size-changing unmount reconciliation canceled by page close", async () => {
     const { browser, page, native, view, host, drain, unbind } = await launch();
-    native.mount(host as unknown as BaseWindow, { x: 10, y: 20, width: 800, height: 600 }, vi.fn());
+    native.mount(host as unknown as BaseWindow, { x: 10, y: 20, width: 700, height: 500 }, vi.fn());
     await drain();
     const getBounds = view.getBounds.getMockImplementation()!;
     let reads = 0;
@@ -5128,12 +5128,13 @@ describe("Electron geometry lifecycle", () => {
     }
   });
 
-  it("keeps capture identity across equal-size mount and unmount", async () => {
-    const { browser, page, native, host, drain } = await launch();
+  it("keeps capture identity and sends no CDP metrics across equal-size mount and unmount", async () => {
+    const { browser, page, native, view, host, drain } = await launch();
     try {
       const resting = page.capture!.read();
       expect(resting).not.toBeNull();
       expect(resting).not.toHaveProperty("mounted");
+      const commands = view.webContents.debugger.sendCommand.mock.calls.length;
       native.mount(
         host as unknown as BaseWindow,
         { x: 10, y: 20, width: 800, height: 600 },
@@ -5141,10 +5142,75 @@ describe("Electron geometry lifecycle", () => {
       );
       await drain();
       expect(page.capture!.read()).toEqual(resting);
+      expect(view.webContents.debugger.sendCommand.mock.calls).toHaveLength(commands);
       native.unmount();
       await drain();
       expect(page.capture!.read()).toEqual(resting);
+      expect(view.webContents.debugger.sendCommand.mock.calls).toHaveLength(commands);
     } finally {
+      await browser.close();
+    }
+  });
+
+  it("attaches immediately on mount while renderer layout metrics are still in flight", async () => {
+    const { browser, native, view, drain } = await launch();
+    const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
+    const metrics = Promise.withResolvers<Record<string, unknown>>();
+    const sendCommand = view.webContents.debugger.sendCommand.getMockImplementation()!;
+    view.webContents.debugger.sendCommand.mockImplementation((method, parameters) =>
+      method === "Page.getLayoutMetrics" ? metrics.promise : sendCommand(method, parameters),
+    );
+    const stage = { x: 280, y: 52, width: 800, height: 600 };
+    const placed = vi.fn();
+    const layoutCalls = () =>
+      view.webContents.debugger.sendCommand.mock.calls.filter(
+        ([method]) => method === "Page.getLayoutMetrics",
+      ).length;
+    const before = layoutCalls();
+    try {
+      const invalidating = native.invalidateSurface();
+      await vi.waitFor(() => expect(layoutCalls()).toBeGreaterThan(before));
+      native.mount(window as unknown as BaseWindow, stage, placed);
+      expect(window.contentView.addChildView).toHaveBeenCalledExactlyOnceWith(view);
+      expect(view.getBounds()).toEqual(stage);
+      expect(placed).toHaveBeenCalledWith(expect.objectContaining({ bounds: stage }));
+      metrics.resolve({});
+      await invalidating;
+      await drain();
+    } finally {
+      metrics.resolve({});
+      await browser.close();
+    }
+  });
+
+  it("does not abort in-flight geometry initialization when unmounted or parked during metrics wait", async () => {
+    const { browser, page, native, view, drain } = await launch();
+    const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
+    const metrics = Promise.withResolvers<Record<string, unknown>>();
+    const sendCommand = view.webContents.debugger.sendCommand.getMockImplementation()!;
+    view.webContents.debugger.sendCommand.mockImplementation((method, parameters) =>
+      method === "Page.getLayoutMetrics" ? metrics.promise : sendCommand(method, parameters),
+    );
+    const stage = { x: 280, y: 52, width: 800, height: 600 };
+    const layoutCalls = () =>
+      view.webContents.debugger.sendCommand.mock.calls.filter(
+        ([method]) => method === "Page.getLayoutMetrics",
+      ).length;
+    const before = layoutCalls();
+    try {
+      const applying = page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+      const invalidating = native.invalidateSurface();
+      await vi.waitFor(() => expect(layoutCalls()).toBeGreaterThan(before));
+      native.mount(window as unknown as BaseWindow, stage, vi.fn());
+      // Parking and unmounting cancel paint waits only — never the page's geometry owner.
+      native.setParked(true);
+      native.unmount();
+      metrics.resolve({});
+      await expect(applying).resolves.toBeUndefined();
+      await expect(invalidating).resolves.toBeUndefined();
+      await drain();
+    } finally {
+      metrics.resolve({});
       await browser.close();
     }
   });

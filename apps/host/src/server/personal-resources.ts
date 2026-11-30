@@ -10,6 +10,7 @@ import {
   excludedBackgroundAccounts,
   runnerAgentToolsFailure,
   type AuthenticatedSession,
+  type BrowserSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -237,14 +238,21 @@ export class PersonalResources {
           ...(input.id ? { id: TabIdSchema.parse(input.id) } : {}),
           limit: maxRows + 1,
         });
-        return page(rows, (selected, complete) => ({
-          kind,
-          tabs: {
-            tabs: selected.flatMap(({ tab }) => (tab ? [tab] : [])),
-            layout: { revision: 0, items: [] },
-            complete,
-          },
-        }));
+        return page(rows, (selected, complete) => {
+          const pageSessions: Record<string, BrowserSessionId> = {};
+          for (const entry of selected) {
+            if ("sessionId" in entry && entry.sessionId) pageSessions[entry.id] = entry.sessionId;
+          }
+          return {
+            kind,
+            tabs: {
+              tabs: selected.flatMap(({ tab }) => (tab ? [tab] : [])),
+              layout: { revision: 0, items: [] },
+              complete,
+            },
+            ...(Object.keys(pageSessions).length ? { pageSessions } : {}),
+          };
+        });
       }
       if (kind === "tab-layout") {
         const layout = await this.#dependencies.tabs.resourceLayout(ownerId, tx, {

@@ -7982,7 +7982,8 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
   );
   harness.close();
   const attach = async (id: string, mode: "control" | "watch", frames = true) => {
-    const viewer = await service.attach(ownerId, sessionId, new RecordingPeer(id), {
+    const peer = new RecordingPeer(id);
+    const viewer = await service.attach(ownerId, sessionId, peer, {
       ...consumerOptions(),
       mode,
     });
@@ -7996,11 +7997,11 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
       ),
       false,
     );
-    return viewer;
+    return { viewer, peer };
   };
-  const one = await attach("one", "control", false);
-  const two = await attach("two", "control");
-  const watch = await attach("watch", "watch");
+  const { viewer: one } = await attach("one", "control", false);
+  const { viewer: two, peer: twoPeer } = await attach("two", "control");
+  const { viewer: watch } = await attach("watch", "watch");
   await vi.waitFor(() =>
     expect(lastState()).toMatchObject({
       runs: 1,
@@ -8032,6 +8033,45 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
   await vi.waitFor(() =>
     expect(lastState()).toMatchObject({ runs: 0, personUsed: [], viewed: [], pinned: [] }),
   );
+  // Explicit person tab selection on a Control subscription marks personUsed without activateTab.
+  await two.handle(
+    Buffer.from(
+      JSON.stringify({
+        type: "stream.subscribe",
+        surfaceId: "page-1",
+        frames: false,
+        subscriptionRevision: 1,
+        selected: true,
+      }),
+    ),
+    false,
+  );
+  await vi.waitFor(() =>
+    expect(lastState()).toMatchObject({ runs: 0, personUsed: ["page-1"], viewed: ["page-1"] }),
+  );
+  // A rejected re-target on a revisioned Control socket returns browser.surface: null without closing.
+  await two.handle(
+    Buffer.from(
+      JSON.stringify({
+        type: "stream.subscribe",
+        surfaceId: "missing-page",
+        frames: false,
+        subscriptionRevision: 2,
+      }),
+    ),
+    false,
+  );
+  expect(twoPeer.closed).toBeNull();
+  expect(
+    twoPeer.textFrames
+      .map((frame) => JSON.parse(frame) as Record<string, unknown>)
+      .find((msg) => msg.type === "browser.surface" && msg.surfaceId === "missing-page"),
+  ).toMatchObject({
+    type: "browser.surface",
+    surfaceId: "missing-page",
+    surface: null,
+    subscriptionRevision: 2,
+  });
   two.close();
 });
 

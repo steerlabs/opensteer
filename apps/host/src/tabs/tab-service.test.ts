@@ -1285,4 +1285,41 @@ describe("closing a group", () => {
     expect({ ...replay, layout: undefined }).toEqual({ ...first, layout: undefined });
     f.service.dispose();
   });
+
+  it("returns owner-only sessionId on resourceTabs only for open page tabs", async () => {
+    const sessionId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
+    const makePage = (id = tabId()): TabRecord => ({
+      ...row("phone"),
+      id,
+      kind: "page",
+      url: "https://example.test/",
+      pageBinding: {
+        lineageId: sessionId,
+        sessionId,
+        surfaceId: BrowserSurfaceIdSchema.parse(id),
+      },
+    });
+    const openPage = makePage();
+    const asleepPage = makePage();
+    const windowTab = row("window");
+    const f = fixture([openPage, asleepPage, windowTab]);
+    const storeMock = f.options.store as unknown as Record<string, unknown>;
+    storeMock.resourceTabs = vi.fn(async () => [openPage, asleepPage, windowTab]);
+    storeMock.resourceTabGroups = vi.fn(async () => new Map());
+    f.options.pages.state = vi.fn(async (_actor, record) =>
+      record.id === asleepPage.id
+        ? { state: "asleep" as const, usedBy: [] }
+        : { state: "open" as const, usedBy: [] },
+    );
+    const entries = await f.service.resourceTabs(ownerId, {} as never, { limit: 10 });
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    expect(byId.get(openPage.id)).toMatchObject({
+      id: openPage.id,
+      sessionId,
+      tab: { tabId: openPage.id, state: "open" },
+    });
+    expect("sessionId" in (byId.get(asleepPage.id) ?? {})).toBe(false);
+    expect("sessionId" in (byId.get(windowTab.id) ?? {})).toBe(false);
+    f.service.dispose();
+  });
 });

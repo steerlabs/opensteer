@@ -1,6 +1,7 @@
 import {
   tabAskStep,
   tabAsleepAfterAnswer,
+  tabViewerStands,
   type HostClient,
   type TabAsk,
 } from "@opensteer/client/host";
@@ -53,6 +54,7 @@ export function useTabViewer(
   const foreground = useAppForeground();
   const live = enabled && connected && foreground;
   const [attempt, setAttempt] = useState(0);
+  const [forcedTab, setForcedTab] = useState<TabId | null>(null);
   const tried = useRef(0);
   const [answer, setAnswer] = useState<{
     readonly tabId: TabId;
@@ -65,12 +67,35 @@ export function useTabViewer(
     enabled && foreground ? tabId : null,
     (viewer) => setAnswer({ state: { status: "ready", viewer }, tabId }),
   );
-  const state = answer?.tabId === tabId ? answer.state : { status: "activating" as const };
+  const bound = useHostSelector(hostClient, () => hostClient.tabViewer(tabId));
+  const boundPageSession = bound?.kind === "page" ? bound.sessionId : null;
+  const fastPage =
+    bound?.kind === "page" && tabViewerStands(bound, row?.state) && forcedTab !== tabId
+      ? bound
+      : null;
+  const answerCurrent =
+    answer?.tabId === tabId &&
+    !(
+      fastPage !== null &&
+      answer.state.status === "ready" &&
+      answer.state.viewer.kind === "page" &&
+      answer.state.viewer.sessionId !== fastPage.sessionId
+    );
+  const state = answerCurrent
+    ? answer.state
+    : fastPage
+      ? ({ status: "ready", viewer: fastPage } as const)
+      : ({ status: "activating" } as const);
   const current = state.status === "ready" ? state.viewer : null;
   const view = current?.kind === "window" || current?.kind === "phone" ? current.view : null;
   useOwnerViewRemoval(hostClient, view?.viewId ?? "", view?.generation ?? 0, reconnect.removed);
   useEffect(() => {
-    if (!live || reconnect.getSnapshot() !== "idle" || (!available && tried.current === attempt))
+    if (
+      !live ||
+      fastPage ||
+      reconnect.getSnapshot() !== "idle" ||
+      (!available && tried.current === attempt)
+    )
       return;
     tried.current = attempt;
     let current = true;
@@ -93,6 +118,7 @@ export function useTabViewer(
             return;
           }
           const rowAtAnswer = hostClient.getSnapshot().tabs.get(tabId);
+          setForcedTab((prev) => (prev === tabId ? null : prev));
           setAnswer({
             ask: { answeredState, rowAtAnswer },
             state: { status: "ready", viewer },
@@ -100,7 +126,8 @@ export function useTabViewer(
           });
         },
         (error: unknown) => {
-          if (current)
+          if (current) {
+            setForcedTab((prev) => (prev === tabId ? null : prev));
             setAnswer({
               state: {
                 error: failureWords(error, tabActionSpecs.open, "This tab could not open.") ?? "",
@@ -108,12 +135,13 @@ export function useTabViewer(
               },
               tabId,
             });
+          }
         },
       );
     return () => {
       current = false;
     };
-  }, [attempt, available, hostClient, intent, live, reconnect.getSnapshot, tabId]);
+  }, [attempt, available, fastPage, hostClient, intent, live, reconnect.getSnapshot, tabId]);
   // V8: what follows an answer is decided by the answer and the tab's row, not by timing. A tab
   // that slept under the shown view is asked for once more (a new ask; it keeps what is shown and
   // spends no Open); a tab the answer itself found asleep shows its status with Try again.
@@ -136,9 +164,11 @@ export function useTabViewer(
   const retry = useCallback(() => {
     reconnect.reset();
     intent.current = tabId;
+    hostClient.invalidatePageBinding?.(tabId, boundPageSession ?? undefined);
+    setForcedTab(tabId);
     setAnswer(null);
     setAttempt((value) => value + 1);
-  }, [intent, reconnect.reset, tabId]);
+  }, [boundPageSession, hostClient, intent, reconnect.reset, tabId]);
   // Asking again keeps what is shown; a tab is never shown with another's viewer.
   return {
     retry,

@@ -1306,6 +1306,46 @@ describe("SurfaceLedger", () => {
     await ledger.close();
   });
 
+  it("announces a discovered background tab before Page.enable or sizing finishes", async () => {
+    const root = new FakePage({ title: "Root" });
+    const context = new FakeContext([root]);
+    const ledger = new SurfaceLedger(context);
+    await ledger.start();
+    const events: SurfaceLedgerEvent[] = [];
+    ledger.subscribe((event) => events.push(event));
+
+    const enable = Promise.withResolvers<void>();
+    const popup = Object.assign(
+      new FakePage({ opener: root, title: "Heavy Page", url: "https://heavy.test/" }),
+      { openedInBackground: true },
+    );
+    popup.cdpSession.responses.set("Page.enable", () => enable.promise);
+
+    context.addPage(popup);
+    await flushMicrotasks();
+
+    // Announced immediately while Page.enable is still blocked on the renderer.
+    const created = events.filter(
+      (event) => event.type === "changed" && event.change === "created",
+    );
+    expect(created).toHaveLength(1);
+    const createdSurface = created[0]!.type === "changed" ? created[0]!.surface : null;
+    expect(createdSurface).toMatchObject({ active: false, url: "https://heavy.test/" });
+    expect(ledger.snapshot()).toHaveLength(2);
+
+    // Once Page.enable and sizing finish, the tab stays listed and receives its title/resize.
+    enable.resolve();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(ledger.snapshot()).toContainEqual(
+      expect.objectContaining({ id: createdSurface!.id, title: "Heavy Page" }),
+    );
+    expect(
+      events.some((event) => event.type === "resized" && event.surfaceId === createdSurface!.id),
+    ).toBe(true);
+    await ledger.close();
+  });
+
   it("keeps target-local viewports isolated across sessions sharing one context", async () => {
     const first = new FakePage({ title: "First session" });
     const second = new FakePage({ title: "Second session" });
@@ -1707,6 +1747,123 @@ it("claims a page with a null opener without a parent targetId so it does not in
     await flushMicrotasks();
     const popupTargetId = await agentPopup.targetId();
     expect(claimTarget).toHaveBeenCalledWith(popupTargetId, agentTargetId);
+  } finally {
+    await ledger.closeOwnedPages();
+    await ledger.close();
+  }
+});
+
+it("applies geometry on demand for early-announced surfaces and reconciles initial loading after Page.enable", async () => {
+  const root = new FakePage({ title: "Root", url: "https://root.test/" });
+  const context = new FakeContext([root]);
+  const ledger = new SurfaceLedger(context);
+  await ledger.start();
+  const rootId = ledger.active()!.surface.id;
+  const events: SurfaceLedgerEvent[] = [];
+  ledger.subscribe((event) => events.push(event));
+  ledger.recordViewerInput(rootId, "viewer-token");
+
+  const pageEnable = Promise.withResolvers<Record<string, unknown>>();
+  let pending = true;
+  const popup = new FakePage({ opener: root, title: "Heavy", url: "https://heavy.test/" });
+  Object.assign(popup, {
+    navigations: {
+      read: () => ({ pending, blankDocument: false, finished: pending ? 0 : 1 }),
+      subscribe: () => () => {},
+    },
+  });
+  popup.cdpSession.responses.set("Page.enable", () => pageEnable.promise);
+
+  try {
+    context.addPage(popup);
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          (e) =>
+            e.type === "changed" &&
+            e.change === "created" &&
+            e.surface.url === "https://heavy.test/",
+        ),
+      ).toBe(true),
+    );
+    const created = events.find(
+      (e) =>
+        e.type === "changed" && e.change === "created" && e.surface.url === "https://heavy.test/",
+    );
+    if (!created || created.type !== "changed") throw new Error("Missing created event");
+    const popupId = created.surface.id;
+    expect(created.surface.loading).toBe(true);
+    // Popup attribution carries the exact opener surface id.
+    expect(events).toContainEqual({
+      type: "popup",
+      consumerToken: "viewer-token",
+      openerId: rootId,
+      surfaceId: popupId,
+    });
+
+    // withGeometry on an early-announced page applies initial metrics instead of returning null.
+    const geometry = await ledger.withGeometry(popupId, async (_cdp, g) => g);
+    expect(geometry).not.toBeNull();
+    expect(geometry?.person).toEqual({ width: 709, height: 729 });
+
+    // Load finishes before Page.enable takes effect: reconciling after Page.enable clears loading.
+    pending = false;
+    pageEnable.resolve({});
+    await vi.waitFor(() =>
+      expect(ledger.snapshot().find((s) => s.id === popupId)?.loading).toBeFalsy(),
+    );
+  } finally {
+    pageEnable.resolve({});
+    await ledger.closeOwnedPages();
+    await ledger.close();
+  }
+});
+
+it("preserves a discovered non-blank popup as asleep instead of closing it when late initialization fails", async () => {
+  const root = new FakePage({ title: "Root", url: "https://root.test/" });
+  const context = new FakeContext([root]);
+  const ledger = new SurfaceLedger(context);
+  await ledger.start();
+  const events: SurfaceLedgerEvent[] = [];
+  ledger.subscribe((event) => events.push(event));
+
+  const pageEnable = Promise.withResolvers<Record<string, unknown>>();
+  const popup = new FakePage({
+    opener: root,
+    title: "Recoverable",
+    url: "https://recoverable.test/",
+  });
+  popup.cdpSession.responses.set("Page.enable", () => pageEnable.promise);
+
+  try {
+    context.addPage(popup);
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          (e) =>
+            e.type === "changed" &&
+            e.change === "created" &&
+            e.surface.url === "https://recoverable.test/",
+        ),
+      ).toBe(true),
+    );
+    const created = events.find(
+      (e) =>
+        e.type === "changed" &&
+        e.change === "created" &&
+        e.surface.url === "https://recoverable.test/",
+    );
+    if (!created || created.type !== "changed") throw new Error("Missing created event");
+
+    pageEnable.reject(new Error("renderer died during init"));
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(ledger.stateOf(created.surface.id)).toBe("suspended");
+    expect(
+      events.some(
+        (e) => e.type === "changed" && e.change === "closed" && e.surface.id === created.surface.id,
+      ),
+    ).toBe(false);
   } finally {
     await ledger.closeOwnedPages();
     await ledger.close();

@@ -392,6 +392,10 @@ function ViewedTab(
     props.tab,
   );
   const last = useRef<TabViewer | null>(null);
+  const reactivate = useCallback(() => {
+    last.current = null;
+    retry();
+  }, [retry]);
   const viewer: TabViewer | null =
     state.status === "ready"
       ? state.viewer
@@ -409,7 +413,7 @@ function ViewedTab(
     return (
       <Screen>
         {state.status === "failed" ? (
-          <TabStatus action={{ label: "Try again", onPress: retry }} title={state.error} />
+          <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
         ) : props.tab.kind === "page" && props.tab.state === "asleep" ? (
           // V10: a sleeping tab says it is waking, with its address.
           <TabStatus
@@ -422,7 +426,7 @@ function ViewedTab(
         )}
       </Screen>
     );
-  return <Focused {...rest} onReactivate={retry} reconnect={reconnect} viewer={viewer} />;
+  return <Focused {...rest} onReactivate={reactivate} reconnect={reconnect} viewer={viewer} />;
 }
 
 /** What is beside the page: a Thread, or Home's new task being started from it. */

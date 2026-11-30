@@ -1,6 +1,8 @@
 import {
+  BrowserSessionIdSchema,
   ExecutionPreferencesViewSchema,
   QuietTaskDaysSchema,
+  TabIdSchema,
   utf8ByteLength,
 } from "@opensteer/core";
 import { z } from "zod";
@@ -119,7 +121,12 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("harness-catalog"),
     environments: PersonalEnvironmentsViewSchema,
   }),
-  z.object({ kind: z.enum(["tab", "tab-layout"]), tabs: TabBootstrapSchema }),
+  z.object({
+    kind: z.enum(["tab", "tab-layout"]),
+    tabs: TabBootstrapSchema,
+    /** Owner-only live session bindings for open page tabs on this page of the inventory. */
+    pageSessions: z.record(TabIdSchema, BrowserSessionIdSchema).optional(),
+  }),
   z.object({
     kind: z.literal("browser-profile"),
     profiles: BrowserProfilesViewSchema,
