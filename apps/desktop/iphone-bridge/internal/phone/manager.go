@@ -36,6 +36,8 @@ type localPhone struct {
 	inspection      Inspection
 	unpaired        bool
 	readinessReason wire.Reason
+	transport       *transportAttempt
+	ready           *linkAttempt
 	routeCtx        context.Context
 	routeCancel     context.CancelFunc
 	access          string
@@ -81,7 +83,7 @@ type Manager struct {
 func NewManager(parent context.Context, usb USB, publish func(wire.Roster)) *Manager {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	workCtx, stopWork := context.WithCancel(ctx)
-	return &Manager{ctx: ctx, cancel: cancel, workCtx: workCtx, stopWork: stopWork, usb: usb, wifi: make(map[string]wirelessState), restoring: make(map[string]bool), browse: browseRemote, interfaces: lanInterfaces, dial: dialLAN, publish: publish, phones: make(map[string]*localPhone), mountImage: MountDeveloperImage, identities: make(map[string]string), inspectionWake: make(chan struct{}, 1)}
+	return &Manager{ctx: ctx, cancel: cancel, workCtx: workCtx, stopWork: stopWork, usb: usb, wifi: make(map[string]wirelessState), restoring: make(map[string]bool), interfaces: lanInterfaces, dial: dialLAN, publish: publish, phones: make(map[string]*localPhone), mountImage: MountDeveloperImage, identities: make(map[string]string), inspectionWake: make(chan struct{}, 1)}
 }
 func (m *Manager) Call(ctx context.Context, r wire.Request) (interface{}, error) {
 	m.mu.Lock()
@@ -424,19 +426,19 @@ func (m *Manager) reconcile() error {
 		if phone.sessionID != "" && (phone.entry.DeviceID == -1 || m.inventory.Has(phone.entry)) {
 			d = phone.entry
 		}
-		changedRoute := phone.entry.DeviceID != d.DeviceID || phone.entry.Properties.ConnectionType != d.Properties.ConnectionType
+		// Direct Remote Pairing Wi-Fi sessions (and idle Network entries) do not depend on
+		// usbmuxd's ephemeral Network DeviceID, so usbmuxd flapping must not tear them down.
+		bothNetwork := phone.entry.Properties.ConnectionType == "Network" && d.Properties.ConnectionType == "Network"
+		changedRoute := phone.entry.Properties.ConnectionType != d.Properties.ConnectionType ||
+			(!bothNetwork && phone.entry.DeviceID != d.DeviceID) ||
+			(bothNetwork && phone.session != nil && !phone.session.directWifi && phone.entry.DeviceID != d.DeviceID)
 		if changedRoute {
-			phone.epoch++
-			phone.readinessReason = ""
+			m.bumpEpochLocked(phone)
 			phone.inspection = Inspection{}
 			phone.unpaired = false
-			if phone.routeCancel != nil {
-				phone.routeCancel()
-			}
 			if phone.inspectionDone != nil {
 				inspections = append(inspections, phone.inspectionDone)
 			}
-			phone.routeCtx, phone.routeCancel = context.WithCancel(m.ctx)
 			if phone.cancel != nil {
 				phone.cancel()
 			}
@@ -456,12 +458,8 @@ func (m *Manager) reconcile() error {
 	}
 	for id, p := range m.phones {
 		if !present[id] && p.entry.DeviceID != 0 {
-			p.epoch++
-			p.readinessReason = ""
+			m.bumpEpochLocked(p)
 			p.entry = ios.DeviceEntry{}
-			if p.routeCancel != nil {
-				p.routeCancel()
-			}
 			if p.inspectionDone != nil {
 				inspections = append(inspections, p.inspectionDone)
 			}
@@ -550,9 +548,9 @@ func (m *Manager) roster() wire.Roster {
 				reason = wire.WifiPhoneNotFound
 			}
 		}
-		caps := unavailableCapabilities(reason)
+		caps := unavailableCapabilities(reason, m.mediaFactory != nil)
 		if p.readinessReason != "" {
-			caps = unavailableCapabilities(p.readinessReason)
+			caps = unavailableCapabilities(p.readinessReason, m.mediaFactory != nil)
 		} else if p.session != nil {
 			caps = p.session.capabilities()
 		}
@@ -690,8 +688,7 @@ func (m *Manager) release(token string, forget bool) error {
 	p.reservation = nil
 	p.pairing = nil
 	p.sessionID = ""
-	p.epoch++
-	p.readinessReason = ""
+	m.bumpEpochLocked(p)
 	m.revision++
 	m.mu.Unlock()
 	if m.publish != nil {
@@ -748,11 +745,8 @@ func (m *Manager) open(ctx context.Context, params *wire.SessionParams) (interfa
 				_ = m.closeSession(params.BindingToken, params.SessionID)
 			}
 		}()
-		session, err := m.ensureTransport(ctx, p)
+		session, err := m.ensureReady(ctx, p, ref, params.BindingToken, "")
 		if err != nil {
-			return nil, err
-		}
-		if err := m.ensureDeveloperServices(ctx, p, session); err != nil {
 			return nil, err
 		}
 		m.mu.Lock()
@@ -761,15 +755,10 @@ func (m *Manager) open(ctx context.Context, params *wire.SessionParams) (interfa
 			_ = session.stopControl()
 			return nil, wire.Fail(wire.StaleEpoch)
 		}
-		p.readinessReason = ""
 		p.access = params.Access
 		p.sessionID = params.SessionID
 		opened = true
-		m.revision++
 		m.mu.Unlock()
-		if m.publish != nil {
-			m.publish(m.roster())
-		}
 
 		return ref, nil
 	})

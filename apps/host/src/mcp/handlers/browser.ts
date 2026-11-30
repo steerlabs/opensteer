@@ -481,7 +481,7 @@ export class BrowserToolHandlers {
     }
     // A shared Chrome tab is the one tab its client can work in: it is where this work is now. A
     // profile's client works in its whole context, so its frames name no tab.
-    if (target.profileId === null) this.#ports.sessions?.workingIn.note(context.bindingId, tabId);
+    if (target.profileId === null) this.#ports.sessions?.liveWork.note(context.bindingId, tabId);
     const origin = new URL(this.#ports.origin);
     origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
     return {

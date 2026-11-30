@@ -1362,7 +1362,7 @@ export async function createHostRuntime(
       onMissingActor: (sessionId, bindingId) => logMissingBrowserActor(sessionId, bindingId),
       // A closed tab or ended browser session has no remaining Watch place.
       onHoldsDropped: (ownerId, tabIds) => {
-        for (const tabId of tabIds) agentSessionsLate?.workingIn.forgetTab(ownerId, tabId);
+        for (const tabId of tabIds) agentSessionsLate?.liveWork.forgetTab(ownerId, tabId);
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
@@ -1477,7 +1477,7 @@ export async function createHostRuntime(
         announceResources("tab");
       },
       // A shared tab gone is no longer where any connected agent works.
-      removed: (ownerId, tabId) => agentSessionsLate?.workingIn.forgetTab(ownerId, tabId),
+      removed: (ownerId, tabId) => agentSessionsLate?.liveWork.forgetTab(ownerId, tabId),
       device: async (ownerId, deviceId, list, person) => {
         const computer = await tabComputer(ownerId, deviceId, database);
         if (computer.removed || !computer.selfRunnerId)
@@ -1793,7 +1793,7 @@ export async function createHostRuntime(
       deniedRows: deniedTabRows,
       onError: (error) => reportBrowserUsageError(error),
       // A closed tab is no longer where any connected agent works (late: the sessions come later).
-      closed: (ownerId, tabId) => agentSessionsLate?.workingIn.forgetTab(ownerId, tabId),
+      closed: (ownerId, tabId) => agentSessionsLate?.liveWork.forgetTab(ownerId, tabId),
     });
     // A connection gaining authority settles Requests targeting the hosting
     // computer and resumes their agents. The reaction is bound once the platform
@@ -3321,12 +3321,7 @@ export async function createHostRuntime(
         } catch {
           return false;
         }
-        if (binding.role === "screen")
-          return (
-            capability === "apps" &&
-            computerApps.attached(id) &&
-            computerApps.deviceStatus(id)?.availability.state === "ready"
-          );
+        if (binding.role === "screen") return capability === "apps" && computerApps.attached(id);
         return runners.isRunnerConnected(binding.runnerId);
       },
     });
@@ -3596,7 +3591,7 @@ export async function createHostRuntime(
       tabs: browserScriptConfinement.tabs(tabs),
       sharedChromeTabs: chromeTabs,
       ...(options.replWorkerEntry ? { workerEntry: options.replWorkerEntry } : {}),
-      workingIn: (bindingId, tabId) => agentSessions.workingIn.note(bindingId, tabId),
+      workingIn: (bindingId, tabId) => agentSessions.liveWork.note(bindingId, tabId),
     });
     const agentSessions = new AgentSessionService({
       store,
@@ -3625,8 +3620,8 @@ export async function createHostRuntime(
         browserScripts.resetBrowserScriptsForBinding(bindingId, revision),
       releaseBindingPlaces: (bindingId) => browser.releaseHolds(bindingId),
       pruneBindingTabs: (...args) => browser.pruneBindingTabs(...args),
-      // Where a session works now goes to the person who owns the Home, and to no one else.
-      onWorkingIn: (ownerUserId, notice) =>
+      // What a session is doing now goes to the person who owns the Home, and to no one else.
+      onLiveWork: (ownerUserId, notice) =>
         realtime.sendToUsers([ownerUserId], { type: "host.agent-working-in", ...notice }),
     });
     agentSessionsLate = agentSessions;

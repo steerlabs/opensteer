@@ -173,12 +173,30 @@ function qualificationBlocker(reason: string | null | undefined): string | null 
     case "qualification-required":
     case "unsupported":
     case "unsupported-ios":
-    case "protocol-unsupported":
-    case "native-service-missing":
+    case "unsupported-text":
+    case "unsupported-clear":
       return reason;
     default:
       return null;
   }
+}
+type PhoneCapabilities = NonNullable<NonNullable<Phone["target"]>["capabilities"]>;
+function capabilitySupported<K extends keyof PhoneCapabilities>(
+  capabilities: PhoneCapabilities | undefined,
+  key: K,
+): boolean {
+  if (!capabilities) return false;
+  const reason = capabilities[key];
+  if (reason === null) return true;
+  if (qualificationBlocker(reason) !== null) return false;
+  // Once linked and DDI services are live (observe === null), native-service-missing
+  // or geometry-unavailable means this iOS device structurally lacks that service.
+  if (
+    capabilities.observe === null &&
+    (reason === "native-service-missing" || reason === "geometry-unavailable")
+  )
+    return false;
+  return true;
 }
 function failure(code: ComputerUseErrorCode, message: string): never {
   throw new ComputerUseBridgeError(code, message);
@@ -499,12 +517,11 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       failure("stale-observation", "The iPhone connection changed; observe again.");
     }
     if ("reason" in native) {
-      await this.#status(phone, native.reason);
       if (
         native.state.display === "off" &&
         native.wakeToken &&
         native.geometryRevision !== undefined &&
-        phone.target?.capabilities?.wake === null
+        capabilitySupported(phone.target?.capabilities, "wake")
       ) {
         const observation = IphoneScreenObservationSchema.parse({
           capturedAt: new Date(this.#now()).toISOString(),
@@ -583,7 +600,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     const hidden = iphoneScreenshotHiddenReason(native);
     const { targets, ...tree } = hidden
       ? { tree: "", elementCount: 0, truncated: false, targets: new Map<number, PhoneTreeTarget>() }
-      : phoneTree(native, phone.target?.capabilities?.indexedTargets === null);
+      : phoneTree(native, capabilitySupported(phone.target?.capabilities, "indexedTargets"));
     const observation = IphoneScreenObservationSchema.parse({
       capturedAt: new Date(this.#now()).toISOString(),
       observationId: randomUUID(),
@@ -614,20 +631,6 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       session,
       targets,
     };
-    await this.#status(
-      phone,
-      hidden === "locked"
-        ? "phone-locked"
-        : hidden === "protected"
-          ? "lock-state-unknown"
-          : hidden === "screen-off"
-            ? "wake-on-phone-required"
-            : qualificationBlocker(
-                phone.target?.capabilities?.observe ??
-                  (phone.target?.capabilities ? null : phone.target?.reason),
-              ),
-      native,
-    );
     return { observation };
   }
   observe(context: PhoneScreenContext, params: PhoneDisplayDispatchObserveParams) {
@@ -649,10 +652,22 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         const params = IphoneScreenDispatchActParamsSchema.parse(input);
         if (context.access !== "read-write")
           failure("permission-required", "This iPhone session permits observation only.");
-        const snapshot = phone.latest;
+        const wakeOnly = params.actions.length === 1 && params.actions[0]?.type === "wake";
+        let snapshot = phone.latest;
+        if (
+          wakeOnly &&
+          (!snapshot ||
+            !sameSession(snapshot.session, context) ||
+            snapshot.session !== phone.session)
+        ) {
+          const pre = await this.#observe(phone, work, check, params.includeScreenshot);
+          if (!pre.observation || pre.observation.screen === "on")
+            return { performed: [], error: null, ...pre };
+          snapshot = phone.latest;
+        }
         if (
           !snapshot ||
-          snapshot.public.observationId !== params.observationId ||
+          (!wakeOnly && snapshot.public.observationId !== params.observationId) ||
           !sameSession(snapshot.session, context) ||
           snapshot.session !== phone.session
         )
@@ -735,7 +750,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     const indexed = (target: { index: number }) => {
       if (
         snapshot.native.coverage.coordinateSpace !== "qualified" ||
-        phone.target?.capabilities?.indexedTargets !== null
+        !capabilitySupported(phone.target?.capabilities, "indexedTargets")
       )
         failure("unsupported", "iPhone element indices are unavailable; use screenshot pixels.");
       const node = snapshot.targets.get(target.index);
@@ -883,13 +898,16 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         case "launch":
           return [{ kind: "launch", appId: action.appId }];
         case "wake":
-          if (phone.target?.capabilities?.wake !== null)
+          if (!capabilitySupported(phone.target?.capabilities, "wake"))
             failure("unsupported", "Wake this iPhone on the phone.");
           return [{ kind: "wake" }];
         case "wait":
           return [{ kind: "wait", durationMs: action.ms }];
         case "type":
-          if (phone.target?.capabilities?.text !== null || snapshot.native.textReason !== null)
+          if (
+            !capabilitySupported(phone.target?.capabilities, "text") ||
+            snapshot.native.textReason !== null
+          )
             failure("unsupported", "This iPhone does not support typing here.");
           checkTextTarget(action.target);
           return [
@@ -901,7 +919,10 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
             },
           ];
         case "clear":
-          if (phone.target?.capabilities?.clear !== null || snapshot.native.clearReason !== null)
+          if (
+            !capabilitySupported(phone.target?.capabilities, "clear") ||
+            snapshot.native.clearReason !== null
+          )
             failure("unsupported", "This iPhone does not support clearing text here.");
           checkTextTarget(action.target);
           return [{ kind: "clear", target: nativeTarget(action.target) }];
@@ -953,7 +974,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     if (signal.aborted) failure("stopped-by-user", "The iPhone view was cancelled.");
     if (frame.operation === "close")
       return { ...ref, state: "closed" as const, captureTargetId: null };
-    if (phone.target?.capabilities?.liveVideo === null)
+    if (capabilitySupported(phone.target?.capabilities, "liveVideo"))
       return { ...ref, state: "ready" as const, captureTargetId: null };
     return { ...ref, kind: "unavailable" as const, reason: "unsupported" };
   }
@@ -1004,7 +1025,9 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       )
         this.#refuseDisplayInput(
           frame,
-          phone.target?.capabilities?.liveVideo === null ? "unavailable" : "unsupported",
+          capabilitySupported(phone.target?.capabilities, "liveVideo")
+            ? "unavailable"
+            : "unsupported",
         );
       return;
     }
@@ -1061,7 +1084,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
             if (
               active.inputEpoch !== inputEpoch ||
               !this.#displayInputAllowed(active, source) ||
-              phone.target?.capabilities?.act !== null
+              !capabilitySupported(phone.target?.capabilities, "act")
             ) {
               this.#refuseDisplayInput(frame, "unavailable");
               return;
@@ -1091,7 +1114,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
           case "host.integrations.display.power": {
             if (
               !this.#displayInputAllowed(active, frame.source) ||
-              phone.target?.capabilities?.wake !== null
+              !capabilitySupported(phone.target?.capabilities, "wake")
             ) {
               this.#refuseDisplayInput(frame, "unavailable");
               return;
@@ -1173,7 +1196,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     const signal = entry.abort.signal;
     await this.#sync;
     if (signal.aborted) return;
-    if (!this.#options.transport || phone.target?.capabilities?.liveVideo !== null) {
+    if (!this.#options.transport || !capabilitySupported(phone.target?.capabilities, "liveVideo")) {
       this.#failDisplay(entry, "target-unavailable");
       return;
     }
@@ -1544,7 +1567,6 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       return;
     const session = phone.session;
     this.#invalidate(phone, true);
-    void this.#status(phone, event.params.reason);
     if (event.params.reason === "cancelled")
       void this.#emit({
         type: "runner.integrations.computer-use-event",
@@ -1565,18 +1587,15 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     return qualificationBlocker(capabilities ? capabilities[operation] : phone.target?.reason);
   }
 
-  #status(phone: Phone, reason: string | null | undefined, observation = phone.latest?.native) {
+  #status(phone: Phone, reason: string | null | undefined) {
     const available = reason === null;
     const capabilities = phone.target?.capabilities;
-    // Keep locked/screen-off routes ready when wake or live view is supported so Host
-    // does not invalidate in-flight wake observations or tear down active owner views.
-    const privacyShieldRouteReady =
-      !available &&
-      Boolean(phone.target?.nativeEpoch) &&
-      (reason === "wake-on-phone-required" || reason === "phone-locked") &&
-      (capabilities?.wake === null || capabilities?.liveVideo === null);
-    const routeAvailable = available || privacyShieldRouteReady;
-    const capabilityReason = routeAvailable ? null : iphoneCapabilityReason(reason);
+    const capabilityReason = available ? null : iphoneCapabilityReason(reason);
+    const liveVideoSupported = capabilitySupported(capabilities, "liveVideo");
+    const inputSupported = capabilities
+      ? capabilitySupported(capabilities, "act")
+      : available && qualificationBlocker(phone.target?.reason) === null;
+    const wakeSupported = capabilitySupported(capabilities, "wake");
     const inventoryReady =
       available ||
       (Boolean(phone.target?.nativeEpoch) &&
@@ -1584,10 +1603,9 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
           ["locked", "paused", "protected"].includes(capabilityReason?.kind ?? "")));
     const operationReasons = {
       observe: reason ?? null,
-      act:
-        available && observation
-          ? this.#observationCapability(phone, "act")
-          : (reason ?? capabilities?.act ?? null),
+      act: available
+        ? this.#observationCapability(phone, "act")
+        : (reason ?? capabilities?.act ?? null),
       close: null,
       installed_apps: capabilities
         ? capabilities.installedApps
@@ -1595,49 +1613,30 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
           ? null
           : (reason ?? "not-initialized"),
     };
-    const inputReady = operationReasons.act === null;
-    const selfApp = observation?.foreground?.appId === "com.opensteer.opensteer";
     const actions: Extract<
       PhoneScreenDriverEvent,
       { type: "runner.integrations.device-status" }
     >["actions"] = [];
-    if (available) {
-      if (observation) {
-        if (inputReady)
-          actions.push(
-            ...(selfApp
-              ? ["navigate" as const]
-              : (["tap", "longPress", "swipe", "drag", "scroll", "navigate"] as const)),
-          );
-        if (!this.#observationCapability(phone, "launch")) actions.push("launch");
-        if (inputReady && !selfApp) {
-          if (capabilities?.text === null && observation.textReason === null) actions.push("type");
-          if (capabilities?.clear === null && observation.clearReason === null)
-            actions.push("clear");
-        }
-        actions.push("wait");
-      } else if (capabilities?.liveVideo === null && inputReady) {
-        // Advertise interactive viewer controls immediately before an agent observes.
-        actions.push("tap", "longPress", "swipe", "drag", "scroll", "navigate");
-        if (capabilities.launch === null) actions.push("launch");
-        if (capabilities.text === null) actions.push("type");
-        if (capabilities.clear === null) actions.push("clear");
-        actions.push("wait");
-      }
+    if (inputSupported) {
+      actions.push("tap", "longPress", "swipe", "drag", "scroll", "navigate");
+      if (
+        capabilities
+          ? capabilitySupported(capabilities, "launch")
+          : !this.#observationCapability(phone, "launch")
+      )
+        actions.push("launch");
+      if (capabilitySupported(capabilities, "text")) actions.push("type");
+      if (capabilitySupported(capabilities, "clear")) actions.push("clear");
+      actions.push("wait");
     }
-    if (capabilities?.wake === null) actions.push("wake");
-    const buttons = inputReady
-      ? (observation?.buttons ?? (capabilities?.liveVideo === null ? defaultNavigationButtons : []))
-      : [];
-    const ownerControlReady =
-      capabilities?.liveVideo === null &&
-      (inputReady || (privacyShieldRouteReady && capabilities?.wake === null));
+    if (wakeSupported) actions.push("wake");
+    const buttons = inputSupported ? defaultNavigationButtons : [];
     return this.#emit({
       deviceId: phone.assignment.deviceId,
       driverGeneration: phone.assignment.generation,
       type: "runner.integrations.device-status",
       definitionId: "iphone-screen",
-      availability: routeAvailable
+      availability: available
         ? { state: "ready", reason: null }
         : { state: "unavailable", reason: capabilityReason },
       operations: (["observe", "act", "close", "installed_apps"] as const).map((operation) => ({
@@ -1651,12 +1650,12 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         label: navigationLabels[id],
       })),
       actions,
-      wake: capabilities?.wake === null,
-      lock: capabilities?.wake === null ? true : null,
-      displayVersion: capabilities?.liveVideo === null ? 1 : null,
-      ownerViewVersion: capabilities?.liveVideo === null ? 1 : null,
-      inputVersion: ownerControlReady ? 1 : null,
-      powerVersion: capabilities?.wake === null ? 1 : null,
+      wake: wakeSupported,
+      lock: wakeSupported ? true : null,
+      displayVersion: liveVideoSupported ? 1 : null,
+      ownerViewVersion: liveVideoSupported ? 1 : null,
+      inputVersion: liveVideoSupported && inputSupported ? 1 : null,
+      powerVersion: liveVideoSupported && wakeSupported ? 1 : null,
     });
   }
   #emit(event: PhoneScreenDriverEvent) {

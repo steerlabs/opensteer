@@ -62,7 +62,7 @@ import { familyAutomations } from "./task-family.js";
 import { catalogModelDisplayName } from "./model-catalog.js";
 import type { NodeDetailSubscription, NodeDetailSnapshot } from "./node-detail.js";
 import { BrowserCursorStore } from "./browser-cursor.js";
-import type { AgentWorkingIn } from "@opensteer/core";
+import type { AgentLiveWork } from "@opensteer/core";
 import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
 import { BrowserPasskeys, type BrowserPasskeyPort } from "./browser-passkeys.js";
@@ -3103,32 +3103,49 @@ export class HttpHostClient {
     }
   }
 
-  #dropWorkingIn(): void {
-    if (this.#snapshot.agentWorkingIn === undefined) return;
-    const { agentWorkingIn: _dropped, ...snapshot } = this.#snapshot;
+  /**
+   * The socket that carried what agents do now has gone: with no word from the Home, nothing is
+   * shown at work. Where each worked stays, for Watch, until the next socket says it again.
+   */
+  #quietLiveWork(): void {
+    const current = this.#snapshot.agentLiveWork;
+    if (!current) return;
+    const quiet: Record<string, AgentLiveWork> = {};
+    let changed = false;
+    for (const [threadId, work] of Object.entries(current)) {
+      if (work.acting === false && !work.operations?.length && !work.connections) {
+        quiet[threadId] = work;
+        continue;
+      }
+      changed = true;
+      quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
+    }
+    if (changed) this.#update({ ...this.#snapshot, agentLiveWork: quiet });
+  }
+
+  #dropLiveWork(): void {
+    if (this.#snapshot.agentLiveWork === undefined) return;
+    const { agentLiveWork: _dropped, ...snapshot } = this.#snapshot;
     this.#update(snapshot);
   }
 
-  /** Where a task's connected agent works now; a session's end removes only its own record. */
-  #applyWorkingIn(notice: AgentWorkingIn): void {
-    const current = this.#snapshot.agentWorkingIn ?? {};
+  /**
+   * What a task's connected agent is doing now: each notice is its session's whole state, so it
+   * replaces the record; a session's end removes only its own record.
+   */
+  #applyLiveWork(notice: AgentLiveWork): void {
+    const current = this.#snapshot.agentLiveWork ?? {};
     const held = current[notice.threadId];
-    if (notice.tabId === null && !notice.computerId) {
+    if (notice.ended) {
       if (held?.sessionId !== notice.sessionId) return;
       const { [notice.threadId]: _ended, ...rest } = current;
-      this.#update({ ...this.#snapshot, agentWorkingIn: rest });
+      this.#update({ ...this.#snapshot, agentLiveWork: rest });
       return;
     }
-    if (
-      held?.sessionId === notice.sessionId &&
-      held.tabId === notice.tabId &&
-      held.computerId === notice.computerId &&
-      canonicalJson(held.target ?? null) === canonicalJson(notice.target ?? null)
-    )
-      return;
+    if (held && canonicalJson(held) === canonicalJson(notice)) return;
     this.#update({
       ...this.#snapshot,
-      agentWorkingIn: { ...current, [notice.threadId]: notice },
+      agentLiveWork: { ...current, [notice.threadId]: notice },
     });
   }
 
@@ -4864,7 +4881,7 @@ export class HttpHostClient {
         if (this.#socket !== socket) return;
         try {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
-          this.#dropWorkingIn();
+          this.#dropLiveWork();
           this.#stream.attach((message) => socket.send(JSON.stringify(message)));
         } catch {
           this.#socketFailed();
@@ -4916,6 +4933,7 @@ export class HttpHostClient {
     });
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return;
+      this.#quietLiveWork();
       if (
         event.code === 4401 ||
         event.code === 4403 ||
@@ -4973,6 +4991,7 @@ export class HttpHostClient {
     this.#probe?.abort();
     const socket = this.#socket;
     this.#socket = null;
+    this.#quietLiveWork();
     this.#stream.disconnect();
     this.#invalidateAttention();
     this.#resources.abort();
@@ -5062,7 +5081,7 @@ export class HttpHostClient {
         break;
       case "host.agent-working-in": {
         const { type: _type, ...notice } = message;
-        this.#applyWorkingIn(notice);
+        this.#applyLiveWork(notice);
         break;
       }
       case "host.computer-view.changed":

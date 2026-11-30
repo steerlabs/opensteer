@@ -192,18 +192,10 @@ export function phoneDiscovery(facts: PhoneDiscoveryFacts): ComputerAccess {
       `${name} is blocked by its owner.`,
       "The owner can unblock it from any Opensteer app.",
     );
-  // An iPhone's last lock/display reading describes hardware, not this task's grant.
-  // The driver checks live state when the authorized task observes it.
-  const reason = facts.phone.availability?.reason?.kind;
-  const refreshScreenState =
-    facts.phone.definitionId === "iphone-screen" &&
-    facts.phone.state !== "offline" &&
-    (reason === "locked" || reason === "protected") &&
-    facts.callable &&
-    !facts.heldByAnotherRun;
-  const problem = refreshScreenState
-    ? computerToolVersionProblem(facts.phone)
-    : phoneProblem(facts.phone, facts.connectedAgent);
+  // Mac-driven iPhones gate only on Host-owned authority/connectivity facts.
+  // Hardware link and screen state are sampled on the Mac and verified/healed live
+  // when the authorized task calls observe(), wake(), or installedApps().
+  const problem = phoneProblem(facts.phone, facts.connectedAgent);
   if (problem) return problem;
   if (facts.callable && !facts.heldByAnotherRun)
     return { access: facts.canAct ? "read-write" : "read" };
@@ -227,13 +219,14 @@ function phoneProblem(
   phone: PhoneDiscoveryFacts["phone"],
   connection = false,
 ): { blocked: Blocked } | null {
+  const isIphone = phone.definitionId === "iphone-screen";
   const reason = phone.availability?.reason?.kind;
   const mac =
     phone.setup?.location === "driver-mac"
       ? phone.setup.driverRunnerName
       : `the Mac connected to ${phone.name}`;
   const location = ` in Opensteer on ${mac}`;
-  const subject = phone.definitionId === "iphone-screen" ? mac : phone.name;
+  const subject = isIphone ? mac : phone.name;
   const named = subject[0]!.toUpperCase() + subject.slice(1);
   if (reason === "driver-stopped")
     return blocked(
@@ -251,43 +244,41 @@ function phoneProblem(
     return blocked(
       "computer_offline",
       `${named} is offline.`,
-      phone.definitionId === "iphone-screen"
+      isIphone
         ? `The person can wake ${mac} and open Opensteer there, or you can continue other work.`
         : "The person can bring the phone online, or you can continue other work.",
     );
+  if (reason === "access-off")
+    return blocked(
+      "permission_required",
+      `Apps access is off on ${phone.name}.`,
+      connection
+        ? `Ask the person to turn on Apps access for ${phone.name} in Opensteer.`
+        : `Ask with computer_access_request {computerId:${JSON.stringify(phone.computerId)}, access:"apps", reason:"<why you need it>"}.`,
+    );
+  if (reason === "driver-update-required")
+    return blocked(
+      "update_required",
+      `Screen control for ${phone.name} needs an update.`,
+      `The person can update Opensteer${location}.`,
+    );
+  if (isIphone) {
+    if (phone.state === "offline" && reason === "not-connected")
+      return blocked(
+        "unavailable",
+        `${phone.name} is not connected to its Mac.`,
+        `The person can connect the iPhone to its Mac with a cable or the same Wi-Fi, then finish or fix setup${location}.`,
+      );
+    return computerToolVersionProblem(phone);
+  }
   switch (reason) {
     case "approval-required":
       return computerToolVersionProblem(phone);
-    case "locked":
-      return blocked(
-        "permission_required",
-        `${phone.name} is locked.`,
-        "Ask the person to unlock the iPhone physically, then observe again. Never enter or ask for its passcode.",
-      );
-    case "access-off":
-      return blocked(
-        "permission_required",
-        `Apps access is off on ${phone.name}.`,
-        connection
-          ? `Ask the person to turn on Apps access for ${phone.name} in Opensteer.`
-          : `Ask with computer_access_request {computerId:${JSON.stringify(phone.computerId)}, access:"apps", reason:"<why you need it>"}.`,
-      );
-    case "driver-update-required":
-      return blocked(
-        "update_required",
-        `Screen control for ${phone.name} needs an update.`,
-        `The person can update Opensteer${location}.`,
-      );
-    case "trust-required":
-    case "developer-mode-required":
-    case "setup-required":
     case "permission-required":
       return blocked(
         "permission_required",
-        `${phone.name} needs ${reason === "trust-required" ? "the person to trust its connected Mac" : reason === "developer-mode-required" ? "Developer Mode" : reason === "setup-required" ? "screen setup" : "screen permissions"}.`,
-        phone.definitionId === "android-phone"
-          ? "The person can enable Opensteer's accessibility service in the phone's settings."
-          : `The person can finish or fix the iPhone's screen setup${location}.`,
+        `${phone.name} needs screen permissions.`,
+        "The person can enable Opensteer's accessibility service in the phone's settings.",
       );
     case "paused":
       return blocked(
@@ -295,18 +286,7 @@ function phoneProblem(
         `${phone.name}'s screen is paused.`,
         "The person can resume screen control in Opensteer or on the phone; other work can continue.",
       );
-    case "protected":
-      return blocked(
-        "permission_required",
-        `${phone.name}'s screen is protected.`,
-        "The person can leave the protected screen; other work can continue.",
-      );
     case "not-connected":
-      return blocked(
-        "unavailable",
-        `${phone.name} is not connected to its Mac.`,
-        `The person can connect the iPhone to its Mac with a cable or the same Wi-Fi, then finish or fix setup${location}.`,
-      );
     case "helper-unavailable":
     case "connecting":
     case "unreported":
@@ -322,21 +302,13 @@ function phoneProblem(
     return blocked(
       "permission_required",
       `${phone.name} needs screen permissions.`,
-      phone.definitionId === "iphone-screen"
-        ? `The person can check screen permissions and fix setup${location}.`
-        : "The person can enable Opensteer's accessibility service in the phone's settings.",
+      "The person can enable Opensteer's accessibility service in the phone's settings.",
     );
-  if (phone.definitionId === "android-phone" && phone.state === "unavailable")
+  if (phone.state === "unavailable")
     return blocked(
       "paused",
       `${phone.name} is paused on the phone.`,
       "The person can resume it on the phone; other work can continue.",
-    );
-  if (phone.definitionId === "iphone-screen" && phone.state !== "ready")
-    return blocked(
-      "unavailable",
-      `${phone.name}'s screen is unavailable.`,
-      `The person can check its screen connection and fix setup${location}.`,
     );
   return computerMachineProblem(phone);
 }

@@ -1,4 +1,5 @@
 import {
+  sessionActingIn,
   taskActivityKey,
   threadInDirectory,
   type HostClient,
@@ -25,16 +26,27 @@ export function useSessionThread(hostClient: HostClient | null, threadId: string
   return useHostValue(hostClient, select, null);
 }
 
+/** Whether the Home says the task's connected agent works now: an open session is a lease. */
+function useSessionActing(hostClient: HostClient | null, threadId: string): boolean {
+  const select = useCallback(
+    (snapshot: HostSnapshot) => sessionActingIn(snapshot, threadId),
+    [threadId],
+  );
+  return useHostValue(hostClient, select, false);
+}
+
 /** A task's session view while a connected agent works it itself; null for any other task. */
 export function useSessionTask(
   hostClient: HostClient | null,
   threadId: string,
 ): SessionTaskView | null {
   const thread = useSessionThread(hostClient, threadId);
+  const acting = useSessionActing(hostClient, threadId);
   const operations = useTaskActivity(hostClient, threadId, taskActivityKey(thread));
   return useMemo(
-    () => (thread === null ? null : sessionTaskOf({ threads: [thread] }, threadId, operations)),
-    [operations, thread, threadId],
+    () =>
+      thread === null ? null : sessionTaskOf({ threads: [thread] }, threadId, acting, operations),
+    [acting, operations, thread, threadId],
   );
 }
 
@@ -44,9 +56,10 @@ export function useSessionRow(
   threadId: string,
 ): ReturnType<typeof sessionRowOf> {
   const thread = useSessionThread(hostClient, threadId);
+  const acting = useSessionActing(hostClient, threadId);
   return useMemo(
-    () => (thread === null ? null : sessionRowOf({ threads: [thread] }, threadId)),
-    [thread, threadId],
+    () => (thread === null ? null : sessionRowOf({ threads: [thread] }, threadId, acting)),
+    [acting, thread, threadId],
   );
 }
 

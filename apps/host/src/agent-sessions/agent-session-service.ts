@@ -8,6 +8,7 @@ import {
   agentOperationEndingSentence,
   agentOperationEndingWords,
   agentOperationHoldMs,
+  agentSessionIdleMs,
   refused,
   requestOperationCallsMaxLength,
   threadAccessModeAtMost,
@@ -17,8 +18,8 @@ import {
   type AgentOperationId,
   type AgentOperationTarget,
   type AgentSessionEndReason,
+  type AgentLiveWork as AgentLiveWorkNotice,
   type AgentSessionId,
-  type AgentWorkingIn,
   type RequestId,
   type RequestResponse,
   type RequestPresentation,
@@ -50,6 +51,7 @@ import {
   respondToAgentOperation,
   settleAgentOperation,
   settleOrphanedAgentOperations,
+  touchAgentSession,
   type AgentOperationRow,
   type BrowserPoolTargetIdentity,
   type ExecutionAuthority,
@@ -57,7 +59,7 @@ import {
 } from "@opensteer/database";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { DeadlineDrain } from "../runtime/deadline-drain.js";
-import { AgentWorkingInRegistry } from "./agent-working-in.js";
+import { AgentLiveWork } from "./agent-live-work.js";
 import { isSettledScriptDeadline } from "../computer-use/computer-repl/computer-repl-service.js";
 import { ReplFailureSchema, type ReplFailure } from "../computer-use/computer-repl/messages.js";
 import type { BrowserPoolReservation } from "../browser/browser-pool-gate.js";
@@ -404,8 +406,8 @@ export class AgentSessionService {
     }
   >();
   readonly #decisions = new EventEmitter();
-  /** Where each session is working now, for its owner's Watch; in memory only. */
-  readonly workingIn: AgentWorkingInRegistry;
+  /** What each session is doing now and where, for its owner; in memory only. */
+  readonly liveWork: AgentLiveWork;
   readonly #resetBinding: (
     bindingId: string,
     minimumGrantRevision?: number,
@@ -428,8 +430,8 @@ export class AgentSessionService {
     readonly holdMs?: number;
     /** An operation's own bound when it names none (two minutes; tests shorten it). */
     readonly executionMs?: number;
-    /** Tells the person who owns the Home where a session is working now, when that changes. */
-    readonly onWorkingIn?: (ownerUserId: UserId, notice: AgentWorkingIn) => void;
+    /** Tells the person who owns the Home what a session is doing now and where, when that changes. */
+    readonly onLiveWork?: (ownerUserId: UserId, notice: AgentLiveWorkNotice) => void;
     /**
      * After older work settles on a narrowing: dispose the old script contexts and attachments.
      */
@@ -444,7 +446,7 @@ export class AgentSessionService {
     readonly onPooledBrowserUseTiming?: (trace: PooledBrowserUseTrace) => void;
   }) {
     this.#store = options.store;
-    this.workingIn = new AgentWorkingInRegistry(options.onWorkingIn ?? (() => {}));
+    this.liveWork = new AgentLiveWork(options.onLiveWork ?? (() => {}));
     this.#resetBinding = options.resetBinding ?? (() => {});
     this.#releaseBindingPlaces = options.releaseBindingPlaces ?? (() => {});
     this.#pruneBindingTabs = options.pruneBindingTabs ?? (async () => false);
@@ -498,7 +500,7 @@ export class AgentSessionService {
     }
     this.#worked.clear();
     this.#resetRevision.clear();
-    this.workingIn.clear();
+    this.liveWork.clear();
   }
 
   /** The one entry point every direct tool calls. */
@@ -725,7 +727,7 @@ export class AgentSessionService {
           const running = older.filter(([, attempt]) => attempt.sessionId === id);
           const binding = `session:${id}`;
           const releasePlaces = () => {
-            this.workingIn.clearSession(id);
+            this.liveWork.clearSession(id);
             this.#releaseBindingPlaces(binding);
           };
           if (ending !== "narrowed") releasePlaces();
@@ -733,7 +735,7 @@ export class AgentSessionService {
             if (revision !== undefined) {
               const work = this.#worked.get(id);
               if (!work || (this.#resetRevision.get(id) ?? -1) >= revision) return;
-              const watchedTab = this.workingIn.tabOf(id);
+              const watchedTab = this.liveWork.tabOf(id);
               const lostWatch = await this.#pruneBindingTabs(
                 connectionId,
                 {
@@ -756,12 +758,12 @@ export class AgentSessionService {
                 },
               );
               if (lostWatch === null) return;
-              if (lostWatch && watchedTab) this.workingIn.forgetTab(userId, watchedTab, id);
+              if (lostWatch && watchedTab) this.liveWork.forgetTab(userId, watchedTab, id);
               if (
                 (this.#worked.get(id)?.grantRevision ?? revision) < revision &&
-                !this.workingIn.tabOf(id)
+                !this.liveWork.tabOf(id)
               )
-                this.workingIn.clearSession(id);
+                this.liveWork.clearSession(id);
             } else if (ending === "narrowed" && this.#worked.has(id)) {
               releasePlaces();
             }
@@ -787,6 +789,14 @@ export class AgentSessionService {
     for (const operation of await expireAgentOperationRequests(this.#store.database, idleAt))
       this.#decisions.emit(operation.id);
     for (const session of await idleAgentSessions(this.#store.database, idleAt)) {
+      // Work this process saw that the database may not yet: a raw browser connection holds its
+      // session open however long since a call, and its close is recorded a moment after it.
+      const seen = this.liveWork.lastActivity(session.id);
+      if (
+        this.liveWork.holdsConnection(session.id) ||
+        (seen !== undefined && now - seen < agentSessionIdleMs)
+      )
+        continue;
       const ended = await endAgentSessions(this.#store.database, {
         userId: session.userId,
         sessionIds: [session.id],
@@ -795,6 +805,23 @@ export class AgentSessionService {
       });
       this.#ended(ended, "idle");
     }
+  }
+
+  /**
+   * A raw browser connection of `bindingId`, reaching `browser` (`browserGrantKey`), attached
+   * (the standard CDP route). Returns its release, to call once as it ends: the session worked
+   * until then, so its quiet time, and its idle limit, start there.
+   */
+  connectionOpened(bindingId: string, browser: string | null): (() => void) | undefined {
+    const release = this.liveWork.connectionOpened(bindingId, browser);
+    if (!release) return undefined;
+    return () => {
+      const sessionId = release();
+      if (sessionId)
+        void touchAgentSession(this.#store.database, sessionId).catch((error: unknown) =>
+          this.#onError(error),
+        );
+    };
   }
 
   /** Done committed with these sessions ended. Release their places before the Done publish. */
@@ -817,7 +844,7 @@ export class AgentSessionService {
     entry?.controller.abort(error);
     this.#worked.delete(sessionId);
     this.#resetRevision.delete(sessionId);
-    this.workingIn.close(sessionId);
+    this.liveWork.close(sessionId);
     if (ending === "task-done") this.#releaseBindingPlaces(`session:${sessionId}`);
     await this.#closeBinding(`session:${sessionId}`, error.message);
     if (this.#sessions.get(sessionId) === entry) this.#sessions.delete(sessionId);
@@ -1367,7 +1394,13 @@ export class AgentSessionService {
       let scriptError: ReplFailure | undefined;
       try {
         if (pooled || closing) signal.throwIfAborted();
-        this.workingIn.begin(row.sessionId, taskId, operation.ownerUserId);
+        // Live from here until the `finally` below, whatever the outcome: the one place work
+        // runs, so what the person sees as acting is exactly what is running.
+        this.liveWork.operationStarted(row.sessionId, taskId, operation.ownerUserId, {
+          id: row.id,
+          tool: operation.tool,
+          target: row.target,
+        });
         result = await operation.execute({
           sessionId: row.sessionId,
           taskId,
@@ -1385,7 +1418,7 @@ export class AgentSessionService {
                 computerSubmitted: () => {
                   submitted++;
                   if (!signal.aborted && operation.target?.device)
-                    this.workingIn.noteComputer(
+                    this.liveWork.noteComputer(
                       row.sessionId,
                       operation.target.device.id,
                       operation.target,
@@ -1576,6 +1609,7 @@ export class AgentSessionService {
         };
       return { status: "completed", ...base, result, summary };
     } finally {
+      this.liveWork.operationEnded(row.sessionId, row.id);
       if (--entry.work === 0 && this.#sessions.get(row.sessionId) === entry)
         this.#sessions.delete(row.sessionId);
     }

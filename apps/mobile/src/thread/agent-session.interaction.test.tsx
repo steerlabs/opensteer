@@ -97,6 +97,7 @@ vi.mock("./waiting-questions.js", () => ({
 const { ConnectedAgentsSection } = await import("../sidebar/connected-agents-section.js");
 const { AgentSessionPane, useSessionTask } = await import("./agent-session.js");
 const { sessionTaskOf } = await import("./agent-session-model.js");
+const { sessionActingIn } = await import("@opensteer/client/host");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -174,14 +175,24 @@ describe("a connected agent's own task on the phone", () => {
   it("ends the agent's session with Stop, bound to the session the person saw", async () => {
     const client = seeded();
     const threadId = idOf(client, "Find flights to Lisbon");
-    const sessionId = sessionTaskOf(client.getSnapshot(), threadId)!.stop!.sessionId;
+    const sessionId = sessionTaskOf(
+      client.getSnapshot(),
+      threadId,
+      sessionActingIn(client.getSnapshot(), threadId),
+    )!.stop!.sessionId;
     const dispatch = vi.spyOn(client, "dispatch");
     const page = await render(client, threadId);
     await act(async () => button(page, "Stop “\u2068Claude\u2069”")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.session.stop", threadId, agentSessionId: sessionId }),
     );
-    expect(sessionTaskOf(client.getSnapshot(), threadId)).toMatchObject({
+    expect(
+      sessionTaskOf(
+        client.getSnapshot(),
+        threadId,
+        sessionActingIn(client.getSnapshot(), threadId),
+      ),
+    ).toMatchObject({
       state: "stopped",
       stop: null,
     });

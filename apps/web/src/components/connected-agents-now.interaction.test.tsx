@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { ClientOperationError } from "@opensteer/client/connections";
-import { BrowserProfileIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { AgentOperationIdSchema, BrowserProfileIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { placeList, readTaskActivity } from "@opensteer/client/host";
 import {
   mockAgentWorkThreads,
@@ -77,7 +77,7 @@ it("names one agent’s place above Tasks and stops the session shown in the pan
   expect(trigger()?.closest("#app-sidebar")).not.toBeNull();
   const dialog = await openPanel();
   expect(dialog.textContent).toContain("Studio Mac");
-  expect(dialog.textContent).toContain("Run a script on Shopping");
+  expect(dialog.textContent).toContain("Running a script on Shopping");
   const threadId = mockAgentWorkThreads.shopping;
   const sessionId = client.getSnapshot().threads.find(({ id }) => id === threadId)!.agentSessionId;
   const dispatch = vi.spyOn(client, "dispatch");
@@ -229,10 +229,9 @@ it("distinguishes matching rows for different connections by their catalog age",
         ...first.connection,
         id: second.connection.id,
       };
-      Object.defineProperty(source.rpc, "threads.activity", {
-        value: async () => ({ ok: true, data: { operations: [], nextBefore: null } }),
-        configurable: true,
-      });
+      // Both at work with nothing named yet: two rows that read the same.
+      for (const id of [mockAgentWorkThreads.working, mockAgentWorkThreads.waiting])
+        source.mockAgentLiveWork(id, { acting: true, operations: [], lastTarget: undefined });
       return source;
     },
   });
@@ -246,16 +245,32 @@ it("distinguishes matching rows for different connections by their catalog age",
   });
 });
 
-it("keeps the last operations for a task whose activity refresh fails", async () => {
+it("says what runs now from the Home's live record, reading no task's history", async () => {
   await mount("/", options("one"));
   expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
   const refresh = vi.fn(async () => {
-    throw new Error("Activity read did not answer");
+    throw new Error("Now must not read a task's activity");
   });
   Object.defineProperty(client.rpc, "threads.activity", { value: refresh, configurable: true });
   const dialog = await openPanel();
-  expect(refresh).toHaveBeenCalledTimes(1);
-  expect(dialog.textContent).toContain("Run a script on Shopping");
+  expect(dialog.textContent).toContain("Running a script on Shopping");
+  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("leaves the sidebar once the agent's work has ended, its session still open", async () => {
+  await mount("/", options("one"));
+  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  const threadId = mockAgentWorkThreads.shopping;
+  // The script returned and nothing else ran in the window after it: quiet, not working.
+  await act(async () => client.mockAgentLiveWork(threadId, { acting: false, operations: [] }));
+  expect(trigger()).toBeNull();
+  expect(document.querySelector(".agents-now")).toBeNull();
+  // Its session is still open and the task still says so; the next call is at work at once.
+  expect(client.getSnapshot().threads.find(({ id }) => id === threadId)?.externalWork?.status).toBe(
+    "active",
+  );
+  await act(async () => client.mockAgentLiveWork(threadId, { acting: true }));
   expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
 });
 
@@ -303,16 +318,28 @@ it("follows a device place in Now before Watch or another activity read", async 
       .machines.find(({ computerUse }) =>
         computerUse?.sessions.some((session) => session.threadId === threadId),
       )!;
-    client.mockAgentWorksIn(threadId, null, machine.id, {
+    const safari = {
       grant: {
-        kind: "computer-app",
+        kind: "computer-app" as const,
         deviceId: machine.id,
         approvalId: "approval-safari",
-        app: { kind: "mac-app", bundleId: "com.apple.Safari", teamId: null },
+        app: { kind: "mac-app" as const, bundleId: "com.apple.Safari", teamId: null },
       },
       name: "Safari",
       device: { id: DeviceIdSchema.parse(machine.id), name: machine.name },
+    };
+    // Its browser script returned; what runs now is its app work, which went to Safari.
+    client.mockAgentLiveWork(threadId, {
+      operations: [
+        {
+          id: AgentOperationIdSchema.parse("aop_00000000-0000-4000-8000-0000000003a1"),
+          tool: "computer_use",
+          target: safari,
+          since: new Date().toISOString(),
+        },
+      ],
     });
+    client.mockAgentWorksIn(threadId, null, machine.id, safari);
   });
   expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Safari");
   expect(refresh).not.toHaveBeenCalled();

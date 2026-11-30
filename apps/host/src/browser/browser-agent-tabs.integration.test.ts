@@ -608,11 +608,11 @@ integration("page tab adapter", () => {
       },
       effect: "read",
       execute: async ({ bindingId, signal }) => {
-        sessions.workingIn.note(bindingId, tabId);
+        sessions.liveWork.note(bindingId, tabId);
         reached.resolve();
         await release.promise;
         await browser.pageTabs.bindBrowserScript!({ ...agentActor, signal }, record);
-        sessions.workingIn.note(bindingId, tabId);
+        sessions.liveWork.note(bindingId, tabId);
         return "bound";
       },
     });
@@ -642,7 +642,7 @@ integration("page tab adapter", () => {
       await settled;
       await vi.waitFor(async () => {
         expect(await holder()).toEqual([]);
-        expect(sessions.workingIn.current(f.userId)).toEqual([]);
+        expect(sessions.liveWork.places(f.userId)).toEqual([]);
       });
     } finally {
       release.resolve();

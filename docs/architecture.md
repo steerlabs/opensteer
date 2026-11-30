@@ -214,8 +214,11 @@ Each call is one reviewed **operation** of an **agent session**:
   The task never starts a Run of the person's own agents and accepts no typed input. A Home needs
   no engine for it.
 - A session starts with the first direct call and ends on Stop, Disconnect, expiry, narrowing,
-  Done, or 15 minutes idle. Idle expiry waits while an operation is handed off or a Request is
-  open. An immediate Done interrupts in-flight work just as it does for a Run, ends the session
+  Done, or 15 minutes idle. The idle limit counts from the session's last work: a call's start, an
+  operation's end, or a raw browser connection's close. Idle expiry waits while an operation is
+  handed off, a Request is open, or a raw browser connection (`browser_connect`) is open.
+  An open session is a lease, not a claim that the agent works: see "What the person sees as
+  working" below. An immediate Done interrupts in-flight work just as it does for a Run, ends the session
   in the same commit, and releases its tab and device holds through session cleanup. A Run can
   mark its own task Done at the end of its turn. The connection stays active. Reopening the task
   does not reopen the session. Direct tools take an optional `taskId`: left out, the call continues the connection's
@@ -228,6 +231,36 @@ Each call is one reviewed **operation** of an **agent session**:
   grant revision, the effective mode, who decided (`structural-read`, `full-access`, `person`,
   `refused`; a past `reviewer` decision stays readable as recorded), the hand-off time and the
   outcome: `completed`, `failed`, `refused` or `unknown`.
+
+### What the person sees as working
+
+A connected agent's own thinking between calls is never seen: MCP has no signal for a turn's end,
+and the Home asks for none. What the Home can prove, and all it says, is kept by one registry in
+the Host's memory (`AgentLiveWork`, `apps/host/src/agent-sessions/agent-live-work.ts`), fed only
+from where work runs: `AgentSessionService` brackets each handed-off operation, and the standard
+CDP route each raw browser connection from the moment the browser admits it until its relay ends
+(released once, whichever way it ends), as the work of the `browser_connect` that issued its
+ticket, on that browser. A session is **acting** while an operation runs or a raw connection is
+attached, and for `agentActingWindowMs` (15 seconds, the same window as a browser's and an app's
+acting presence) after the last of them ends, so calls in quick succession read as one stretch of
+work. It also keeps where the latest command went, between calls, for Watch. The idle sweep
+counts work this process saw (an attached connection, or work within the idle limit) before the
+database hears of it.
+
+Each change goes to the person who owns the Home alone, as the session's whole state in one
+notice (the released `host.agent-working-in` frame; everything after the place is optional), and
+every session's state is told again as their socket attaches. Work runs only in this process, so
+a restart that forgets it is the truth. Every surface reads one rule (`sessionActing`,
+`packages/client/src/host/agent-live.ts`): the task's current session works only while its record
+says so. No record proves nothing (a session that ran nothing in this Home's life, a socket not yet
+attached, a client whose socket has gone, which shows nothing at work until the Home says it again):
+it is never called working. A notice without `acting` is an older Home's place notice, sent only as
+work moved, and reads as at work, as it did there. On that rule the Now row (`connectedAgentsNow`)
+says working, needs you, or quiet ("Last in Helium · Last active 3:42 PM"); a task's page says the
+agent is working or idle, with Stop while its session is open; and its row in Tasks is working or
+`idle`, which keeps its place among tasks under way. The sidebar's Now row shows only working and
+needs you; a quiet session keeps its Stop on its task and its agent's page. The Mac's window chip
+uses the same window (`OverlayModel.holdAfterWork`).
 
 ### The guarantees
 

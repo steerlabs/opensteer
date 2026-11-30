@@ -44,7 +44,6 @@ type AgentsView = ReturnType<typeof useConnectedAgentWork>["view"];
 
 const ConnectedAgentsContext = createContext<{
   readonly view: AgentsView;
-  readonly refresh: () => void;
   readonly stops: ReadonlyMap<string, StopStatus>;
   readonly stop: (entries: readonly ConnectedAgentNow[]) => void;
 } | null>(null);
@@ -52,14 +51,13 @@ const ConnectedAgentsContext = createContext<{
 /** One action per session, above the sidebar and header so moving the control keeps its outcome. */
 export function ConnectedAgentsProvider({
   hostClient,
-  readActivity,
   children,
 }: {
   readonly hostClient: HostClient;
-  readonly readActivity: boolean;
   readonly children: ReactNode;
 }) {
-  const { view, refresh } = useConnectedAgentWork(hostClient, undefined, readActivity);
+  // What each agent does now is the Home's live record; no session's history is read for it.
+  const { view } = useConnectedAgentWork(hostClient, undefined, false);
   const [actions] = useState(() => new Map<string, SessionStop["run"]>());
   const [stops, setStops] = useState<ReadonlyMap<string, StopStatus>>(() => new Map());
   const report = useCallback<ReportStop>((id, state) => {
@@ -86,7 +84,7 @@ export function ConnectedAgentsProvider({
     },
     [actions],
   );
-  const value = useMemo(() => ({ view, refresh, stops, stop }), [view, refresh, stops, stop]);
+  const value = useMemo(() => ({ view, stops, stop }), [view, stops, stop]);
   return (
     <ConnectedAgentsContext value={value}>
       {view.agents.map((entry) => (
@@ -132,15 +130,20 @@ export function ConnectedAgentsNow({
   readonly onNavigate?: () => void;
 }) {
   const work = useContext(ConnectedAgentsContext);
-  if (!work?.view.headline) return null;
+  // Only what works or waits on the person now; a quiet session is on its agent's page.
+  const agents = useMemo(
+    () => work?.view.agents.filter(({ state }) => state !== "quiet") ?? [],
+    [work?.view.agents],
+  );
+  if (!work?.view.headline || !agents.length) return null;
   return (
     <ActiveAgents
-      agents={work.view.agents}
+      agents={agents}
       compact={compact}
+      detailParts={work.view.detailParts}
       headlineParts={work.view.headlineParts}
       hostClient={hostClient}
       onNavigate={onNavigate}
-      onOpen={work.refresh}
       stop={work.stop}
       stops={work.stops}
     />
@@ -150,19 +153,19 @@ export function ConnectedAgentsNow({
 function ActiveAgents({
   agents,
   compact,
+  detailParts,
   headlineParts,
   hostClient,
   onNavigate,
-  onOpen,
   stop,
   stops,
 }: {
   readonly agents: readonly ConnectedAgentNow[];
   readonly compact: boolean;
+  readonly detailParts: AgentsView["detailParts"];
   readonly headlineParts: AgentsView["headlineParts"];
   readonly hostClient: HostClient;
   readonly onNavigate: (() => void) | undefined;
-  readonly onOpen: () => void;
   readonly stop: (entries: readonly ConnectedAgentNow[]) => void;
   readonly stops: ReadonlyMap<string, StopStatus>;
 }) {
@@ -220,11 +223,7 @@ function ActiveAgents({
         data-single-agent={connections.size === 1 || undefined}
         onClick={(event) => {
           if (anchor) close();
-          else {
-            setAnchor(event.currentTarget);
-            // A new action can arrive while the directory still says "working."
-            onOpen();
-          }
+          else setAnchor(event.currentTarget);
         }}
         title={headline}
         type="button"
@@ -247,7 +246,7 @@ function ActiveAgents({
                     <SentenceText parts={headlineParts.slice(0, 1)} quoteNames />
                   </span>
                   <span className="agents-now__headline-line agents-now__headline-detail">
-                    <SentenceText parts={headlineParts.slice(1)} />
+                    <SentenceText parts={detailParts} quoteNames={false} />
                   </span>
                 </>
               ) : (
@@ -261,12 +260,13 @@ function ActiveAgents({
       {oneWorking ? (
         <button
           aria-label={sessionActionLabel("work.stop", first.agent)}
-          className="btn btn--small agents-now__quick-stop"
+          className="icon-btn icon-btn--small agents-now__quick-stop"
           disabled={stopping}
           onClick={() => stop([first])}
+          title={workWords("tab.stop")}
           type="button"
         >
-          {workWords("tab.stop")}
+          <Icon name="stop" />
         </button>
       ) : null}
       {!anchor && warning.length ? (

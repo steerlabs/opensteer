@@ -108,6 +108,7 @@ export * from "./automatic-models.js";
 export * from "./browser-last-picture.js";
 export * from "./browser-sleep.js";
 export * from "./agent-place-links.js";
+export * from "./agent-live.js";
 export * from "./approved-app-names.js";
 export * from "./harness-authentication.js";
 export * from "./setup-ai.js";

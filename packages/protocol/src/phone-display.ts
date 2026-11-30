@@ -150,12 +150,35 @@ export const PhoneDisplayDispatchActParamsSchema = PhoneDisplayActParamsSchema.e
   includeScreenshot: z.boolean(),
   loginContext: LoginActContextSchema.optional(),
 }).superRefine(validateSealedLoginActionBindings);
-export const IphoneScreenActParamsSchema = PhoneDisplayActParamsSchema.extend({
-  actions: IphoneScreenActionsSchema,
-});
-export const IphoneScreenDispatchActParamsSchema = IphoneScreenActParamsSchema.extend({
-  includeScreenshot: z.boolean(),
-});
+function validateIphoneActObservationId(
+  value: {
+    readonly actions: readonly { readonly type: string }[];
+    readonly observationId: string | null;
+  },
+  ctx: z.RefinementCtx,
+) {
+  const wakeOnly = value.actions.length === 1 && value.actions[0]?.type === "wake";
+  if (value.observationId === null && !wakeOnly) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["observationId"],
+      message: "Observe the phone before acting on it.",
+    });
+  }
+}
+export const IphoneScreenActParamsSchema = z
+  .strictObject({
+    actions: IphoneScreenActionsSchema,
+    observationId: ComputerUseObservationIdSchema.nullable(),
+  })
+  .superRefine(validateIphoneActObservationId);
+export const IphoneScreenDispatchActParamsSchema = z
+  .strictObject({
+    actions: IphoneScreenActionsSchema,
+    observationId: ComputerUseObservationIdSchema.nullable(),
+    includeScreenshot: z.boolean(),
+  })
+  .superRefine(validateIphoneActObservationId);
 export type PhoneDisplayDispatchActParams = z.infer<typeof PhoneDisplayDispatchActParamsSchema>;
 export const PhoneDisplayScreenshotUnavailableSchema = z.enum([
   "not-requested",
@@ -403,7 +426,10 @@ export interface PhoneDisplayCodec {
   encodeParams(operation: PhoneDisplayOperation, value: unknown): unknown;
   encodeActParams(
     value: unknown,
-  ): z.infer<typeof AndroidPhoneDispatchActParamsSchema> | PhoneDisplayDispatchActParams;
+  ):
+    | z.infer<typeof AndroidPhoneDispatchActParamsSchema>
+    | PhoneDisplayDispatchActParams
+    | IphoneScreenDispatchActParams;
   decodeResult(operation: PhoneDisplayOperation, value: unknown): ReturnType<typeof neutralResult>;
   encodeResult(operation: PhoneDisplayOperation, value: unknown): unknown;
 }

@@ -5,6 +5,7 @@ import {
   connectedAgentIdentity,
   needsYouAgentRequest,
   plainSentence,
+  sessionActingIn,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
@@ -54,43 +55,87 @@ const requestsOf = (snapshot: HostSnapshot, threadId: string): readonly Request[
 describe("a connected agent's own task on the phone", () => {
   it("is working, waiting, stopped by you, or ended, and only a live one has Stop", () => {
     const snapshot = seeded();
-    expect(sessionTaskOf(snapshot, mockAgentWorkThreads.working)).toMatchObject({
+    expect(
+      sessionTaskOf(
+        snapshot,
+        mockAgentWorkThreads.working,
+        sessionActingIn(snapshot, mockAgentWorkThreads.working),
+      ),
+    ).toMatchObject({
       state: "working",
       statusLine: "“Claude” is working",
       stop: { label: "Stop “Claude”" },
     });
-    expect(sessionTaskOf(snapshot, mockAgentWorkThreads.waiting)).toMatchObject({
+    expect(
+      sessionTaskOf(
+        snapshot,
+        mockAgentWorkThreads.waiting,
+        sessionActingIn(snapshot, mockAgentWorkThreads.waiting),
+      ),
+    ).toMatchObject({
       state: "waiting",
       statusLine: "“Grok” needs you",
     });
-    expect(sessionTaskOf(snapshot, mockAgentWorkThreads.stopped)).toMatchObject({
+    expect(
+      sessionTaskOf(
+        snapshot,
+        mockAgentWorkThreads.stopped,
+        sessionActingIn(snapshot, mockAgentWorkThreads.stopped),
+      ),
+    ).toMatchObject({
       state: "stopped",
       statusLine: "Stopped by you",
       stop: null,
     });
-    expect(sessionTaskOf(snapshot, mockAgentWorkThreads.ended)).toMatchObject({
+    expect(
+      sessionTaskOf(
+        snapshot,
+        mockAgentWorkThreads.ended,
+        sessionActingIn(snapshot, mockAgentWorkThreads.ended),
+      ),
+    ).toMatchObject({
       state: "ended",
       stop: null,
     });
     const native = snapshot.threads.find(({ agentSessionId }) => !agentSessionId)!;
-    expect(sessionTaskOf(snapshot, native.id)).toBeNull();
+    expect(sessionTaskOf(snapshot, native.id, sessionActingIn(snapshot, native.id))).toBeNull();
   });
 
   it("names the agent and what it uses in Tasks", () => {
     const snapshot = seeded();
-    expect(sessionRowOf(snapshot, mockAgentWorkThreads.working)).toMatchObject({
+    expect(
+      sessionRowOf(
+        snapshot,
+        mockAgentWorkThreads.working,
+        sessionActingIn(snapshot, mockAgentWorkThreads.working),
+      ),
+    ).toMatchObject({
       agent: { name: "Claude", providerId: "anthropic" },
       line: "“Claude” is working",
       working: true,
     });
-    expect(sessionRowOf(snapshot, "thr_00000000-0000-4000-8000-00000000ffff")).toBeNull();
+    expect(
+      sessionRowOf(
+        snapshot,
+        "thr_00000000-0000-4000-8000-00000000ffff",
+        sessionActingIn(snapshot, "thr_00000000-0000-4000-8000-00000000ffff"),
+      ),
+    ).toBeNull();
   });
 
   it("stays the agent's after Stop, with the same session's activity", async () => {
     const snapshot = seeded();
-    const view = sessionTaskOf(snapshot, mockAgentWorkThreads.working)!;
+    const view = sessionTaskOf(
+      snapshot,
+      mockAgentWorkThreads.working,
+      sessionActingIn(snapshot, mockAgentWorkThreads.working),
+    )!;
     expect(host!.stopAgentSession(mockAgentWorkThreads.working, view.stop!.sessionId)).toBe(true);
-    const after = sessionTaskOf(host!.getSnapshot(), mockAgentWorkThreads.working);
+    const after = sessionTaskOf(
+      host!.getSnapshot(),
+      mockAgentWorkThreads.working,
+      sessionActingIn(host!.getSnapshot(), mockAgentWorkThreads.working),
+    );
     expect(after).toMatchObject({ state: "stopped", stop: null });
     expect(after?.activity).toEqual(view.activity);
   });
@@ -128,7 +173,11 @@ describe("a direct operation's Request on the phone", () => {
 
   it("says no longer needed once its session was stopped", () => {
     const snapshot = seeded();
-    const view = sessionTaskOf(snapshot, mockAgentWorkThreads.waiting)!;
+    const view = sessionTaskOf(
+      snapshot,
+      mockAgentWorkThreads.waiting,
+      sessionActingIn(snapshot, mockAgentWorkThreads.waiting),
+    )!;
     host!.stopAgentSession(mockAgentWorkThreads.waiting, view.stop!.sessionId);
     const after = host!.getSnapshot();
     const [item] = operationRequestsOf(

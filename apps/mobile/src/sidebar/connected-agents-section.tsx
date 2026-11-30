@@ -17,7 +17,8 @@ export function ConnectedAgentsSection({
   readonly host: HostClient;
   readonly onOpen: (threadId: string, requestId?: string) => void;
 }) {
-  const { view } = useConnectedAgentWork(host);
+  // What each agent does now is the Home's live record; no session's history is read for it.
+  const { view } = useConnectedAgentWork(host, undefined, false);
   const distinctions = useConnectedAgentRowDistinctions(host, view.agents);
   if (!view.agents.length) return null;
   return (

@@ -198,6 +198,18 @@ describe("a task a connected agent works itself", () => {
       ...options,
       hostClient: (source: MockHostClient) => {
         source.mockAgentWork();
+        // What the Home says runs now: the same app work, by the Home's trusted name.
+        source.mockAgentLiveWork(mockAgentWorkThreads.working, {
+          operations: [
+            {
+              id: "aop_00000000-0000-4000-8000-0000000003b1" as never,
+              tool: "computer_use",
+              target: safari as never,
+              since: new Date().toISOString(),
+            },
+          ],
+          lastTarget: safari as never,
+        });
         const activity = source.rpc["threads.activity"].bind(source.rpc);
         Object.defineProperty(source.rpc, "threads.activity", {
           configurable: true,
@@ -252,6 +264,24 @@ describe("a task a connected agent works itself", () => {
     const panel = () => document.querySelector(".agents-now-panel")?.textContent ?? "";
     await vi.waitFor(() => expect(panel()).toContain("Safari · Managed’s Virtual Machine"));
     expect(panel()).not.toContain("com.apple.Safari");
+  });
+
+  it("says the agent is idle, keeping Stop, once the Home says nothing of its open session runs", async () => {
+    await mount(task(mockAgentWorkThreads.working), options);
+    await vi.waitFor(() =>
+      expect(document.querySelector(".session-bar")?.textContent).toContain("“Claude” is working"),
+    );
+    // The agent finished; its session stays open for its next call.
+    await act(async () =>
+      client.mockAgentLiveWork(mockAgentWorkThreads.working, { acting: false, operations: [] }),
+    );
+    const bar = document.querySelector(".session-bar")!;
+    expect(bar.textContent).toContain("“Claude” is idle");
+    expect(bar.textContent).not.toContain("is working");
+    expect(button("Stop “Claude”")).toBeDefined();
+    // Its next call is work at once.
+    await act(async () => client.mockAgentLiveWork(mockAgentWorkThreads.working, { acting: true }));
+    expect(document.querySelector(".session-bar")?.textContent).toContain("“Claude” is working");
   });
 
   it("shows its activity, has no composer, and Stop ends that agent's session", async () => {

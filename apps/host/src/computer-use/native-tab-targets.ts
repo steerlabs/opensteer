@@ -42,9 +42,7 @@ export interface NativeTabTargetsOptions {
     computerId: ComputerTargetId,
     windowId?: WindowId,
   ): NativeTabTargetState["usedBy"];
-  phoneUnavailable(
-    computerId: ComputerTargetId,
-  ): "paused" | "protected" | "locked" | "unsupported" | null;
+  phoneUnavailable(computerId: ComputerTargetId): "unsupported" | null;
   readonly now?: () => number;
   readonly windowRefreshTtlMs?: number;
   readonly maxObservedWindows?: number;
@@ -631,7 +629,6 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     const reason = this.#options.phoneUnavailable(computerId);
     if (reason === "unsupported")
       return unavailable(reason, "Live viewing is unavailable for this phone.");
-    if (reason) return unavailable(reason, `This phone is ${reason}.`);
     const usedBy = this.#options.users(ownerId, computerId);
     const views = await this.#options.views.list(ownerId, computerId);
     const viewed = views.some((view) => view.state === "ready" && view.target.kind === "phone");

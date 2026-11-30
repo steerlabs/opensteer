@@ -279,7 +279,7 @@ func (m *Manager) invalidateNetwork(p *localPhone) {
 	m.mu.Lock()
 	var s *Session
 	if p.entry.Properties.ConnectionType == "Network" {
-		p.epoch++
+		m.bumpEpochLocked(p)
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -296,6 +296,32 @@ func (m *Manager) invalidateNetwork(p *localPhone) {
 		m.publish(m.roster())
 	}
 }
+
+const systemNetworkProbeTimeout = 5 * time.Second
+
+// isAuthoritativeNetworkRefusal reports failures from a usbmuxd Network probe that
+// reflect a real security, policy, or setup refusal and must not downgrade to direct Wi-Fi.
+// Every transport/usbmuxd failure falls through to direct Remote Pairing.
+func isAuthoritativeNetworkRefusal(code wire.Reason, hasPair bool) bool {
+	switch code {
+	case wire.WifiIdentityMismatch,
+		wire.IdentityMismatch,
+		wire.DeveloperModeRequired,
+		wire.DeveloperModeUnknown,
+		wire.Unsupported,
+		wire.UnsupportedIOS,
+		wire.TrustPending,
+		wire.TrustDenied,
+		wire.LocalNetworkPermissionRequired,
+		wire.Cancelled:
+		return true
+	case wire.PhoneLocked:
+		return !hasPair
+	default:
+		return false
+	}
+}
+
 func (m *Manager) openTransport(lifetime, ctx context.Context, p *localPhone) (*Session, error) {
 	d := m.device(p)
 	if d.Properties.ConnectionType == "USB" {
@@ -307,28 +333,48 @@ func (m *Manager) openTransport(lifetime, ctx context.Context, p *localPhone) (*
 	if !state.Enabled {
 		return nil, wire.Fail(wire.WifiNotEnabled)
 	}
+	hasPair := state.Pair.Valid()
 	if d.DeviceID > 0 {
-		s, err := m.usb.Open(lifetime, ctx, d)
+		probeCtx := ctx
+		var cancelProbe context.CancelFunc
+		if hasPair {
+			probeCtx, cancelProbe = context.WithTimeout(ctx, systemNetworkProbeTimeout)
+		}
+		s, err := m.usb.Open(lifetime, probeCtx, d)
+		if cancelProbe != nil {
+			cancelProbe()
+		}
 		if err == nil {
 			return s, nil
 		}
-		reason := networkFailure(err)
-		// Only a failed transport probe permits the contingency; setup/security refusals remain authoritative.
-		switch reason.Code {
-		case wire.WifiTransportUnsupported, wire.TunnelFailed, wire.ServiceMissing, wire.ProtocolUnsupported, wire.USBMuxUnavailable, wire.PhoneDisconnected:
-		default:
-			return nil, reason
+		if hasPair && ctx.Err() == nil && probeCtx.Err() != nil {
+			slog.Debug("bridge.wifi-transport", "stage", "usbmux-fallback", "reason", string(wire.DeadlineExceeded))
+		} else {
+			reason := networkFailure(err)
+			if isAuthoritativeNetworkRefusal(reason.Code, hasPair) {
+				return nil, reason
+			}
+			slog.Debug("bridge.wifi-transport", "stage", "usbmux-fallback", "reason", string(reason.Code))
 		}
 	}
-	if !state.Pair.Valid() {
+	if !hasPair {
 		return nil, wire.Fail(wire.WifiPairingRequired)
 	}
-	candidates, err := m.browse(ctx)
+	var candidates []NetworkCandidate
+	var err error
+	if m.browse != nil {
+		candidates, err = m.browse(ctx)
+	} else {
+		candidates, err = browseRemoteFor(ctx, state.Pair.PeerIRK)
+	}
 	if err != nil {
-		return nil, networkFailure(err)
+		reason := networkFailure(err)
+		slog.Debug("bridge.wifi-transport", "stage", "browse", "reason", string(reason.Code))
+		return nil, reason
 	}
 	selected, err := selectRemoteCandidate(candidates, state.Pair.PeerIRK, time.Now())
 	if err != nil {
+		slog.Debug("bridge.wifi-transport", "stage", "select", "reason", string(Classify(err, wire.WifiPhoneNotFound).Code))
 		return nil, err
 	}
 	dial := func(ctx context.Context, port uint16) (net.Conn, error) {
@@ -355,16 +401,24 @@ func (m *Manager) openTransport(lifetime, ctx context.Context, p *localPhone) (*
 	}
 	control, err := dial(ctx, selected.Port)
 	if err != nil {
-		return nil, networkFailure(err)
+		reason := networkFailure(err)
+		slog.Debug("bridge.wifi-transport", "stage", "dial", "reason", string(reason.Code))
+		return nil, reason
 	}
 	t, err := tunnel.OpenRemoteUserspace(lifetime, ctx, control, state.Pair, dial)
 	if err != nil {
-		return nil, networkFailure(err)
+		reason := networkFailure(err)
+		slog.Debug("bridge.wifi-transport", "stage", "remote-tunnel", "reason", string(reason.Code))
+		return nil, reason
 	}
 	s, err := sessionFromTunnel(ctx, t, p.identity)
 	if err != nil {
-		return nil, networkFailure(err)
+		reason := networkFailure(err)
+		slog.Debug("bridge.wifi-transport", "stage", "rsd", "reason", string(reason.Code))
+		return nil, reason
 	}
+	s.directWifi = true
+	slog.Debug("bridge.wifi-transport", "stage", "ready", "reason", "")
 	return s, nil
 }
 func (m *Manager) loadWifi() error {
@@ -437,12 +491,8 @@ func (m *Manager) preemptWifi(ref wire.PhoneRef) (wire.PhoneRef, error) {
 	}
 	var session *Session
 	if p.entry.Properties.ConnectionType == "Network" {
-		p.epoch++
+		m.bumpEpochLocked(p)
 		ref.NativeEpoch = p.epoch
-		if p.routeCancel != nil {
-			p.routeCancel()
-		}
-		p.routeCtx, p.routeCancel = context.WithCancel(m.ctx)
 		if p.cancel != nil {
 			p.cancel()
 		}

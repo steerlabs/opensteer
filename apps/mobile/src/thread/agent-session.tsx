@@ -114,7 +114,7 @@ export function AgentSessionPane(props: {
           <PlaceLink
             label={workWords("work.openPlace", { place: place.title })}
             onPress={() => showTab(place.tabId)}
-            title={workWords("work.usingNow")}
+            title={workWords(view.state === "working" ? "work.usingNow" : "work.lastUsed")}
           />
         )}
         {questions.map((request) => (

@@ -1,3 +1,4 @@
+import { sessionActing, sessionLiveWork } from "./agent-live.js";
 import { isConnectedAgentTask } from "./agent-work.js";
 import { assignmentTitle, workerAssignment } from "./assignment-presentation.js";
 import {
@@ -22,8 +23,11 @@ import { formatRelativeTime } from "./thread-list-model.js";
 import { isThreadUnread } from "./thread-unread.js";
 import { providerRetryLabel } from "./provider-retry.js";
 
-/** What a task is doing, in the order a reader has to care. */
-export type TaskTone = "needs-you" | "working" | "waiting" | "failed" | "finished";
+/**
+ * What a task is doing, in the order a reader has to care. `idle`: a connected agent's session
+ * is open but the Home says nothing of it runs (`sessionActing`); still under way, not working.
+ */
+export type TaskTone = "needs-you" | "working" | "waiting" | "idle" | "failed" | "finished";
 
 export interface TaskRow {
   readonly threadId: string;
@@ -96,6 +100,7 @@ const taskListSourceKeys = [
   "environments",
   "harnesses",
   "runQueue",
+  "agentLiveWork",
 ] as const satisfies readonly (keyof HostSnapshot)[];
 
 export type TaskListSource = Pick<HostSnapshot, (typeof taskListSourceKeys)[number]>;
@@ -314,7 +319,17 @@ function rowOf(
   const originConnectionId = connectedAgentTask
     ? undefined
     : (thread.originConnectionId ?? held.originConnectionId);
-  const tone = thread.pendingRequests > 0 || asks.length > 0 ? "needs-you" : taskTone(thread);
+  // A connected agent's open session is a lease: its task works only while the Home says so.
+  const session = held.externalWork ?? thread.externalWork;
+  const tone =
+    thread.pendingRequests > 0 || asks.length > 0
+      ? "needs-you"
+      : connectedAgentTask &&
+          thread.status === "running" &&
+          session?.status === "active" &&
+          !sessionActing(sessionLiveWork(snapshot.agentLiveWork, thread.id, session.sessionId))
+        ? "idle"
+        : taskTone(thread);
   const failureCode = entry.failureCode ?? thread.failureCode ?? null;
   const done = thread.doneAt !== null;
   const stopped = tone === "finished" || tone === "failed";
@@ -406,6 +421,8 @@ function taskLine(
       return "Working";
     case "waiting":
       return "Waiting";
+    case "idle":
+      return "Idle";
     case "failed":
       return (entry.failureCode ?? entry.thread.failureCode) === runTerminationUnprovenCode
         ? "Couldn’t confirm it stopped"
@@ -446,6 +463,7 @@ function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
     case "working":
       return "working";
     case "waiting":
+    case "idle":
       // The line already says it.
       return null;
     case "failed":

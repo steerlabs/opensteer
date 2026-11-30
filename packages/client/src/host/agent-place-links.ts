@@ -53,21 +53,27 @@ export function threadAgentPlace(
   return best && { tabId: best.tabId, kind: best.kind, title: placeTitle(best) };
 }
 
-/** The Home's place belongs to the current session alone. */
+/**
+ * The place the Home names for the task's current session (a tab, or a device), or null: a
+ * session's record can say what it does without naming a place yet, which is no place for Watch.
+ */
 export function watchSessionPlace(
-  source: Pick<HostSnapshot, "agentWorkingIn" | "threads" | "tasks" | "activeTasks">,
+  source: Pick<HostSnapshot, "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
   threadId: string,
 ) {
-  const working = source.agentWorkingIn?.[threadId];
+  const working = source.agentLiveWork?.[threadId];
   const work = threadInDirectory(threadId, source)?.externalWork;
-  return working && (!work || (work.status === "active" && work.sessionId === working.sessionId))
+  return working &&
+    !working.ended &&
+    (working.tabId !== null || working.computerId !== undefined) &&
+    (!work || (work.status === "active" && work.sessionId === working.sessionId))
     ? working
     : null;
 }
 
 /** Watch's tab, if the named place has one here. A device place never falls back to a browser. */
 export function watchPage(
-  source: Pick<HostSnapshot, "tabs" | "agentWorkingIn" | "threads" | "tasks" | "activeTasks">,
+  source: Pick<HostSnapshot, "tabs" | "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
   threadId: string,
 ): BrowserTabDestination | null {
   const working = watchSessionPlace(source, threadId);
@@ -91,7 +97,7 @@ export function watchPage(
 
 /** The device the Home says a connected agent worked on most recently. */
 export function watchComputerId(
-  source: Pick<HostSnapshot, "agentWorkingIn" | "threads" | "tasks" | "activeTasks">,
+  source: Pick<HostSnapshot, "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
   threadId: string,
 ): string | null {
   return watchSessionPlace(source, threadId)?.computerId ?? null;

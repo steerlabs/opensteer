@@ -2,7 +2,6 @@ import {
   DeviceIdSchema,
   TabIdSchema,
   createId,
-  type AgentWorkingIn,
   type RunnerId,
   type ThreadId,
   type UserId,
@@ -27,7 +26,8 @@ import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { AdministrationService } from "../administration/administration-service.js";
-import { AgentWorkingInRegistry } from "../agent-sessions/agent-working-in.js";
+import { AgentLiveWork, type AgentPlace } from "../agent-sessions/agent-live-work.js";
+import { knowSession, placeChanges } from "../agent-sessions/agent-live-work.test-support.js";
 import {
   authorizeTabActor,
   authorizeTabTarget,
@@ -686,9 +686,11 @@ describeStore("Host browser homes", (it) => {
         throw error;
       },
     });
-    const workingNotices: AgentWorkingIn[] = [];
-    const workingIn = new AgentWorkingInRegistry((_owner, notice) => workingNotices.push(notice));
-    const placesAtSessionPublish: (readonly AgentWorkingIn[])[] = [];
+    const workingNotices: AgentPlace[] = [];
+    const workingIn = new AgentLiveWork(
+      placeChanges((_owner, notice) => workingNotices.push(notice)),
+    );
+    const placesAtSessionPublish: (readonly AgentPlace[])[] = [];
     const errors: unknown[] = [];
     const browser = new BrowserService({
       deploymentId: createId("deployment"),
@@ -702,7 +704,7 @@ describeStore("Host browser homes", (it) => {
         repository: fixture.store,
       }),
       profileRequestRunner: async () => run.runnerId,
-      onSessionsChanged: () => placesAtSessionPublish.push(workingIn.current(run.userId)),
+      onSessionsChanged: () => placesAtSessionPublish.push(workingIn.places(run.userId)),
       onHoldsDropped: (ownerId, tabIds) => {
         for (const tabId of tabIds) workingIn.forgetTab(ownerId, tabId);
       },
@@ -810,9 +812,9 @@ describeStore("Host browser homes", (it) => {
 
       // Connected agent holds a Watch record on the deleted profile's tab.
       const agentSessionId = createId("agentSession");
-      workingIn.begin(agentSessionId, run.threadId, run.userId);
+      knowSession(workingIn, agentSessionId, run.threadId, run.userId);
       workingIn.note(`session:${agentSessionId}`, standaloneTab);
-      expect(workingIn.current(run.userId)).toEqual([
+      expect(workingIn.places(run.userId)).toEqual([
         { threadId: run.threadId, sessionId: agentSessionId, tabId: standaloneTab },
       ]);
       // Warm TabService catalog before deletion.
@@ -875,7 +877,7 @@ describeStore("Host browser homes", (it) => {
       // Connected agent's Watch record on the deleted profile's tab was cleared.
       expect(placesAtSessionPublish).toContainEqual([]);
       expect(placesAtSessionPublish.flat()).toEqual([]);
-      expect(workingIn.current(run.userId)).toEqual([]);
+      expect(workingIn.places(run.userId)).toEqual([]);
       expect(workingNotices.at(-1)).toEqual({
         threadId: run.threadId,
         sessionId: agentSessionId,

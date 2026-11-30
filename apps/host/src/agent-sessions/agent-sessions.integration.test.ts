@@ -19,6 +19,7 @@ import {
 import {
   connectedAgentsNow,
   operationRow,
+  sessionActing,
   sessionSlotFromHome,
   sessionTaskView,
 } from "@opensteer/client/host";
@@ -1632,17 +1633,28 @@ describeStore("an external agent's direct work through sessions", (it) => {
       expect(activity.data.operations).toMatchObject([
         { id: pending.operationId, state: "handed-off" },
       ]);
+      // What the Home tells its owner of the running script, as their socket attaches, is what
+      // makes the person's app say the agent works: from the live record, not its history.
+      const liveWork = Object.fromEntries(
+        s.sessions.liveWork.current(s.f.userId).map((notice) => [notice.threadId, notice]),
+      );
+      expect(liveWork[threadId]).toMatchObject({
+        sessionId,
+        acting: true,
+        operations: [{ id: pending.operationId, tool: "browser_use" }],
+      });
       const now = connectedAgentsNow({
         tasks: [{ ...row, externalWork: row.externalWork ?? null }],
         waitingRequests: [],
-        operations: activity.data.operations,
+        liveWork,
       });
-      expect(now.agents).toMatchObject([{ threadId, sessionId }]);
+      expect(now.agents).toMatchObject([{ threadId, sessionId, state: "working" }]);
       const view = sessionTaskView({
         thread: detail.data.thread,
         slot: sessionSlotFromHome(detail.data.thread.externalWork, activity.data.operations),
+        acting: sessionActing(liveWork[threadId] ?? null),
       });
-      expect(view?.stop?.sessionId).toBe(sessionId);
+      expect(view).toMatchObject({ state: "working", stop: { sessionId } });
 
       await s.sessions.stopSession({ ownerUserId: s.f.userId, threadId, sessionId });
       expect(await running).toMatchObject({
@@ -2524,6 +2536,98 @@ describeStore("an external agent's direct work through sessions", (it) => {
     expect((await sessions()).find(({ connectionId }) => connectionId === asking.id)).toMatchObject(
       { status: "ended", endReason: "idle" },
     );
+  });
+
+  it("counts its idle limit from when its work ended, and tells its owner exactly while it runs", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const s = await setUp(storeFixture, "session-idle-from-settle");
+    const lastActive = async () =>
+      await database
+        .selectFrom("agentSessions")
+        .select(["lastActiveAt", "status", "endReason"])
+        .where("connectionId", "=", s.agent.id)
+        .executeTakeFirstOrThrow();
+    const live = () => s.sessions.liveWork.current(s.f.userId);
+    const held = s.holdNext();
+    const running = s.direct("long-work");
+    await held.started;
+    expect(live()).toMatchObject([
+      { acting: true, operations: [{ tool: "tab_open", target: { name: "Work" } }] },
+    ]);
+    // The call started long ago (an approval that came late, or work that ran long).
+    const started = new Date(Date.now() - 2 * agentSessionIdleMs);
+    await database
+      .updateTable("agentSessions")
+      .set({ lastActiveAt: started })
+      .where("connectionId", "=", s.agent.id)
+      .execute();
+    await s.sessions.endIdle();
+    expect(await lastActive()).toMatchObject({ status: "active" });
+    held.release();
+    await running;
+    // Its end is its last activity: the session is not quiet past its limit the moment it ends.
+    const settled = await lastActive();
+    expect(settled.lastActiveAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+    expect(live()).toMatchObject([{ acting: true, operations: [], lastTarget: { name: "Work" } }]);
+    await s.sessions.endIdle();
+    expect(await lastActive()).toMatchObject({ status: "active" });
+    // Past the limit from its last work, as the database recorded it and as this process saw it
+    // (the operation's end, a moment after the commit).
+    const seen = s.sessions.liveWork.lastActivity(live()[0]!.sessionId)!;
+    expect(seen).toBeGreaterThanOrEqual(settled.lastActiveAt.getTime());
+    await s.sessions.endIdle(seen + agentSessionIdleMs + 1);
+    expect(await lastActive()).toMatchObject({ status: "ended", endReason: "idle" });
+    // Its end is told, and it is forgotten.
+    expect(live()).toEqual([]);
+  });
+
+  it("keeps a session holding a raw browser connection open past its idle limit, until it closes", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const s = await setUp(storeFixture, "session-idle-connection");
+    await s.direct("connect-work");
+    const session = await database
+      .selectFrom("agentSessions")
+      .select(["id"])
+      .where("connectionId", "=", s.agent.id)
+      .executeTakeFirstOrThrow();
+    const binding = `session:${session.id}`;
+    const status = async () =>
+      await database
+        .selectFrom("agentSessions")
+        .select(["status", "lastActiveAt"])
+        .where("id", "=", session.id)
+        .executeTakeFirstOrThrow();
+    const release = s.sessions.connectionOpened(binding, null)!;
+    expect(s.sessions.liveWork.current(s.f.userId)).toMatchObject([
+      { acting: true, connections: 1 },
+    ]);
+    const quietSince = new Date(Date.now() - 2 * agentSessionIdleMs);
+    await database
+      .updateTable("agentSessions")
+      .set({ lastActiveAt: quietSince })
+      .where("id", "=", session.id)
+      .execute();
+    // Past every limit the database and this process know of, the held connection alone keeps it.
+    await s.sessions.endIdle(Date.now() + 2 * agentSessionIdleMs);
+    expect(await status()).toMatchObject({ status: "active" });
+    // The connection ends: the session worked until now. A sweep before the database hears of
+    // that still keeps it, from what this process saw.
+    release();
+    await s.sessions.endIdle();
+    expect(await status()).toMatchObject({ status: "active" });
+    await vi.waitFor(async () =>
+      expect((await status()).lastActiveAt.getTime()).toBeGreaterThan(quietSince.getTime()),
+    );
+    expect(s.sessions.liveWork.current(s.f.userId)).toMatchObject([
+      { acting: true, connections: 0 },
+    ]);
+    // Nothing holds it now: past its limit, it ends.
+    await s.sessions.endIdle(Date.now() + agentSessionIdleMs + 1_000);
+    expect(await status()).toMatchObject({ status: "ended" });
   });
 
   it("answers a repeat that read the operation running with the outcome it completed with", async ({

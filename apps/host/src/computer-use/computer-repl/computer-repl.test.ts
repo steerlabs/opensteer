@@ -668,6 +668,45 @@ describe("computer REPL worker boundary", () => {
       ["android", [{ type: "navigate", to: "back" }]],
     ]);
   });
+  it("dispatches wake() directly with null observationId so the driver owns wake pre-observe", async () => {
+    const calls: Array<{ operation: string; observationId?: unknown; actions?: unknown }> = [];
+    const { run } = setup(async (request) => {
+      if (request.operation === "phones")
+        return {
+          value: [
+            {
+              id: "iphone",
+              name: "Work iPhone",
+              computerId: "dev_00000000-0000-4000-8000-000000000002",
+              definitionId: "iphone-screen",
+              platform: "ios",
+              navigation: ["home"],
+              actions: ["tap", "wake"],
+              access: "read-write",
+            },
+          ],
+        };
+      if (request.operation === "bind") return { value: { tabId: "tab-iphone" } };
+      if (request.operation === "act") {
+        calls.push({
+          operation: "act",
+          observationId: request.args.observationId,
+          actions: request.args.actions,
+        });
+        return {
+          value: {
+            observation: { observationId: "obs-awake", screen: "on", locked: false },
+          },
+        };
+      }
+      return { value: null };
+    });
+    const result = await run(
+      'const p = await phone("Work iPhone"); const res = await p.wake(); return res.screen',
+    );
+    expect(output(result)).toBe('"on"');
+    expect(calls).toEqual([{ operation: "act", observationId: null, actions: [{ type: "wake" }] }]);
+  });
   it("requires a new observation after explicitly reacquiring a native target", async () => {
     const snapshots: unknown[] = [];
     const { run } = setup(async (request) => {

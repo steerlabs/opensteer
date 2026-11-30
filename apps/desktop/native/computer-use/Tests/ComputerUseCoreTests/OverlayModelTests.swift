@@ -84,7 +84,8 @@ final class OverlayModelTests: XCTestCase {
     model.workEnded(holder("a", safari), at: at(1))
     XCTAssertEqual(look(model, safari, 5), .agent(.working))
     model.workEnded(holder("a", safari), at: at(5))
-    XCTAssertEqual(look(model, safari, 6), .agent(.still))
+    XCTAssertEqual(look(model, safari, 5 + OverlayModel.holdAfterWork - 0.1), .agent(.working))
+    XCTAssertEqual(look(model, safari, 5 + OverlayModel.holdAfterWork), .agent(.still))
   }
 
   func testEachHeldAppHasItsOwnChip() {

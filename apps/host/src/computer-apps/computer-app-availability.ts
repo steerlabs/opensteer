@@ -120,6 +120,24 @@ export function phoneAvailabilityDetail(input: {
   readonly status: MachineAppOperationStatus | readonly MachineAppOperationStatus[] | null;
   readonly connection?: boolean | undefined;
 }): string | null {
+  if (input.definitionId === "iphone-screen") {
+    const reason = input.availability?.reason?.kind;
+    if (
+      reason === "driver-offline" ||
+      reason === "driver-asleep" ||
+      reason === "driver-stopped" ||
+      reason === "driver-update-required" ||
+      reason === "access-off" ||
+      (!input.attached && reason === "not-connected")
+    ) {
+      return phoneDeviceUnavailableDetail({ ...input, name: input.phone });
+    }
+    if (!input.runnerConnected)
+      return `${input.phone} is offline. It will work again when it is back.`;
+    if (!input.attached) return integrationsServiceUnavailableDetail(input.phone);
+    // Mac-driven iPhones verify link and screen state live on observe/act.
+    return null;
+  }
   const unavailable = phoneDeviceUnavailableDetail({ ...input, name: input.phone });
   if (unavailable) return unavailable;
   if (!input.runnerConnected)
@@ -131,9 +149,7 @@ export function phoneAvailabilityDetail(input: {
   const blocked = statuses.find(({ state }) => state === "permission-required") ?? statuses[0];
   switch (blocked?.state) {
     case "permission-required":
-      return input.definitionId === "iphone-screen"
-        ? `${input.phone} needs screen permission on its connected Mac.`
-        : `${input.phone} needs its Opensteer accessibility service turned back on in the phone's settings.`;
+      return `${input.phone} needs its Opensteer accessibility service turned back on in the phone's settings.`;
     case "unavailable":
       // The phone reports itself unavailable only while its owner paused it.
       return `${input.phone} is paused on the phone. The person can resume it there.`;

@@ -211,6 +211,22 @@ async function sessionPlacement(tx: Tx) {
   return { environmentId: environment.id, harnessInstanceId: harness.id as HarnessInstanceId };
 }
 
+/**
+ * The session was at work until now outside any operation (a raw browser connection just
+ * closed): its idle limit counts from here. An ended session is left as it ended.
+ */
+export async function touchAgentSession(
+  database: Kysely<DatabaseSchema>,
+  sessionId: AgentSessionId,
+): Promise<void> {
+  await database
+    .updateTable("agentSessions")
+    .set({ lastActiveAt: new Date() })
+    .where("id", "=", sessionId)
+    .where("status", "=", "active")
+    .execute();
+}
+
 async function touch(tx: Tx, session: AgentSessionRow): Promise<AgentSessionRow> {
   return tx
     .updateTable("agentSessions")
@@ -1340,17 +1356,33 @@ export async function settleAgentOperation(
 ): Promise<AgentOperationRow | null> {
   const state: AgentOperationState = outcome;
   return commitPersonalMutation(database, async (tx) => {
+    const now = new Date();
+    // The session was at work until this moment: its idle limit counts from here, not from the
+    // call's start, so work approved late or running long never ends its session early. Its row
+    // is taken before the operation's, in the declared lock order (`databaseLockOrder`).
+    await tx
+      .updateTable("agentSessions")
+      .set({ lastActiveAt: now })
+      .where("status", "=", "active")
+      .where("id", "=", (eb) =>
+        eb
+          .selectFrom("agentOperations")
+          .select("agentOperations.sessionId")
+          .where("agentOperations.id", "=", id)
+          .where("agentOperations.state", "=", "handed-off"),
+      )
+      .execute();
     const settled =
       (await tx
         .updateTable("agentOperations")
         .set({
           state,
           outcome,
-          completedAt: new Date(),
-          updatedAt: new Date(),
+          completedAt: now,
+          updatedAt: now,
           // The executor ran in this process and has returned: that is the end of the attempt.
-          terminalEvidenceAt: new Date(),
-          ...(outcome === "unknown" ? { contactLostAt: new Date(), ending } : {}),
+          terminalEvidenceAt: now,
+          ...(outcome === "unknown" ? { contactLostAt: now, ending } : {}),
           resultSummary: summary ? jsonValue(summary) : null,
         })
         .where("id", "=", id)

@@ -471,6 +471,11 @@ export function sessionTaskView(input: {
     readonly agentSessionId?: string | null | undefined;
   };
   readonly slot: AgentSessionSlot | null | undefined;
+  /**
+   * Whether the Home says the session works now (`sessionActing`). An open session is a lease,
+   * not work: without this it is idle, never working.
+   */
+  readonly acting: boolean;
   readonly withdrawnAt?: string | null | undefined;
 }): SessionTaskView | null {
   const { thread, slot } = input;
@@ -486,7 +491,7 @@ export function sessionTaskView(input: {
       : "ended"
     : thread.status === "waiting"
       ? "waiting"
-      : thread.status === "running"
+      : thread.status === "running" && input.acting
         ? "working"
         : "idle";
   const statusLineParts: readonly SentencePart[] =
@@ -537,6 +542,8 @@ export function sessionTaskRow(input: {
     readonly agentSessionId?: string | null | undefined;
   };
   readonly slot: AgentSessionSlot | null | undefined;
+  /** Whether the Home says the session works now (`sessionActing`). */
+  readonly acting: boolean;
 }): {
   readonly agent: SessionAgent;
   readonly line: string;
