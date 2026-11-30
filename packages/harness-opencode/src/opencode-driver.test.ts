@@ -2290,17 +2290,20 @@ it("retains tool-result image files without provider base64", async () => {
   }
 });
 
-it("refuses a task that is not the person's own before starting OpenCode", async () => {
+it("runs connected-agent and stripped tasks on OpenCode without refusing", async () => {
   const fixture = await setup("happy");
   try {
-    await expect(
-      fixture.adapter.startSession({ ...fixture.context, personLineage: false }),
-    ).rejects.toMatchObject({
-      code: "forbidden",
-      message: "This engine is not available for this task.",
-      ownerMessage:
-        "OpenCode is not yet verified to keep your settings out of tasks a connected agent or chat started, so it runs only tasks you started yourself that no connected agent or chat has written to.",
-    });
+    for (const overrides of [
+      { personalContext: true, personLineage: false },
+      { personalContext: false, personLineage: false },
+    ] as const) {
+      const session = await fixture.adapter.startSession({
+        ...fixture.context,
+        ...overrides,
+        threadId: createId("thread"),
+      });
+      await session.stop();
+    }
   } finally {
     await fixture.adapter.close();
   }

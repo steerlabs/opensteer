@@ -1438,7 +1438,7 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           messageId: followUpMessageId,
         },
       }),
-    ).rejects.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+    ).resolves.toBeUndefined();
     expect(receivedPrompts).toHaveLength(2);
     expect(receivedPrompts[1]).toEqual([
       { text: expect.stringContaining("change direction now"), type: "text" },
@@ -1461,11 +1461,8 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     await adapter.close();
     await f.adapter.close();
 
-    expect(
-      observed.events.some(
-        (event) => event.type === "message.injected" && event.data.messageId === followUpMessageId,
-      ),
-    ).toBe(true);
+    // Runner emits `message.injected` as soon as `steer()` resolves, so the session must not duplicate it.
+    expect(observed.events.some((event) => event.type === "message.injected")).toBe(false);
     expect(observed.events.some((event) => event.type === "run.completed")).toBe(true);
     expect(observed.events.find((event) => event.type === "assistant.message")).toMatchObject({
       data: { content: [{ text: "steered reply", type: "text" }] },
@@ -1707,9 +1704,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           messageId: createId("message"),
         },
       }),
-    ).rejects.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+    ).resolves.toBeUndefined();
     // Steer remained pending on the wire; a later execution error must surface as run.failed,
-    // never silently vanish, and never emit message.injected.
+    // never silently vanish.
     secondPrompt.reject(new Error("upstream failure"));
     await execution;
     await session.stop();
@@ -2154,13 +2151,15 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       const followUp = steerInput("silent steer");
       const steerPromise = session.steer!({ input: followUp });
       await vi.waitFor(() => expect(calls).toBe(2));
-      // Unrelated session/update carries no prompt correlation and must not confirm steer delivery.
       handlers!.update("new-session", {
         content: { text: "still talking", type: "text" },
         sessionUpdate: "agent_message_chunk",
       });
-      await expect(steerPromise).rejects.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+      // Accepted without refusal after the admission window: steer() confirms delivery
+      // and flushes pre-steer text durably so Runner can emit `message.injected` immediately.
+      await expect(steerPromise).resolves.toBeUndefined();
       expect(observed.events.some((event) => event.type === "message.injected")).toBe(false);
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true);
 
       first.resolve({ stopReason: "cancelled" });
       second.resolve({ stopReason: "end_turn" });
@@ -2169,12 +2168,8 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       await observed.done;
       await adapter.close();
 
-      const injectedIndex = observed.events.findIndex(
-        (event) => event.type === "message.injected" && event.data.messageId === followUp.messageId,
-      );
-      const completedIndex = observed.events.findIndex((event) => event.type === "run.completed");
-      expect(injectedIndex).toBeGreaterThanOrEqual(0);
-      expect(completedIndex).toBeGreaterThan(injectedIndex);
+      expect(observed.events.some((event) => event.type === "message.injected")).toBe(false);
+      expect(observed.events.some((event) => event.type === "run.completed")).toBe(true);
     }
 
     // 2. Non-RPC error (transport drop) after send is unknown (not conflict) and redacts secrets.
@@ -3846,5 +3841,173 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       }
     }
     await f.adapter.close();
+  });
+
+  it("flushes reasoning and assistant segments durably at step transitions and before steer with distinct blockIds", async () => {
+    const f = await setup("replay");
+    const firstPrompt = new Deferred<{ readonly stopReason: string }>();
+    const secondPrompt = new Deferred<{ readonly stopReason: string }>();
+    let handlers: AcpProtocolHandlers | undefined;
+    let calls = 0;
+    const adapter = new AcpHarnessAdapter(
+      f.context.harnessInstanceId,
+      {
+        capabilities: {
+          approvals: true,
+          attachments: true,
+          interruption: true,
+          mcpImageContent: false,
+          resume: true,
+          steering: true,
+          toolCalls: true,
+          userInput: true,
+        },
+        engineLabel: "Steerable ACP",
+        hooks: {
+          classifyError: (error) =>
+            error instanceof OpensteerError
+              ? error
+              : new OpensteerError({ code: "harness_error", message: String(error) }),
+          permissionChoices: () => [],
+        },
+        launch: ({ context }) => ({
+          args: ["-e", "process.stdin.resume()"],
+          cwd: context.workspacePath,
+          environment: context.environment,
+          executable: process.execPath,
+        }),
+        maxEventBytes: 1_000_000,
+        maxEventItems: 1_000,
+        policy: {
+          accessModeIds: {
+            "approval-required": "default",
+            "auto-accept-edits": "default",
+            auto: "auto",
+            "full-access": "default",
+          },
+          cancel: { behavior: "wait-for-prompt" },
+          clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+          clientInfo: { name: "opensteer_test", version: "0.0.0" },
+          eagerAuthentication: false,
+          initializeDeadlineMs: 100,
+          model: { type: "set-model" },
+          protocolVersion: 1,
+          resume: { method: "resume", suppressReplay: false },
+          steering: "prompt",
+        },
+      },
+      {
+        createClient: ((input: { readonly handlers: AcpProtocolHandlers }) => {
+          handlers = input.handlers;
+          const base = fakeClient(
+            "replay",
+            input.handlers,
+            () => undefined,
+            {
+              child: {} as SupervisedProcess["child"],
+              exited: new Promise(() => undefined),
+              stderr: (async function* () {})(),
+              stdout: (async function* () {})(),
+              terminate: async () => undefined,
+            },
+            () => undefined,
+            [],
+          );
+          return {
+            ...base,
+            prompt: async () => {
+              calls += 1;
+              return calls === 1 ? firstPrompt.promise : secondPrompt.promise;
+            },
+          };
+        }) as typeof import("./protocol.js").createAcpProtocolClient,
+      },
+    );
+
+    const session = await adapter.startSession(f.context);
+    const observed = observe(session.events);
+    const execution = session.execute(f.turn("initial prompt"));
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    // 1. Thought -> tool start flushes first reasoning block before tool.started.
+    handlers!.update("new-session", {
+      content: { text: "First thought", type: "text" },
+      sessionUpdate: "agent_thought_chunk",
+    });
+    handlers!.update("new-session", {
+      kind: "read",
+      sessionUpdate: "tool_call",
+      status: "in_progress",
+      title: "Read file",
+      toolCallId: "call_1",
+    });
+    handlers!.update("new-session", {
+      sessionUpdate: "tool_call_update",
+      status: "completed",
+      toolCallId: "call_1",
+    });
+    // 2. Second thought before steer flushes when steer is admitted, with a distinct blockId.
+    handlers!.update("new-session", {
+      content: { text: "Pre-steer thought", type: "text" },
+      sessionUpdate: "agent_thought_chunk",
+    });
+
+    await expect(
+      session.steer!({
+        input: {
+          author: {
+            displayName: "Person",
+            kind: "human",
+            principalId: "person:test",
+            userId: createId("user"),
+          },
+          content: [{ text: "Change direction", type: "text" }],
+          createdAt: new Date().toISOString(),
+          kind: "input",
+          messageId: createId("message"),
+        },
+      }),
+    ).resolves.toBeUndefined();
+
+    // 3. Post-steer thought -> assistant chunk flushes third reasoning block before final reply.
+    handlers!.update("new-session", {
+      content: { text: "Post-steer thought", type: "text" },
+      sessionUpdate: "agent_thought_chunk",
+    });
+    handlers!.update("new-session", {
+      content: { text: "Done with new direction.", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    firstPrompt.resolve({ stopReason: "cancelled" });
+    secondPrompt.resolve({ stopReason: "end_turn" });
+    await execution;
+    await session.stop();
+    await observed.done;
+    await adapter.close();
+    await f.adapter.close();
+
+    const completedReasoning = observed.events.filter(
+      (event): event is Extract<(typeof observed.events)[number], { type: "reasoning.completed" }> =>
+        event.type === "reasoning.completed",
+    );
+    expect(completedReasoning.map((event) => event.data.text)).toEqual([
+      "First thought",
+      "Pre-steer thought",
+      "Post-steer thought",
+    ]);
+    // Every flushed reasoning segment carries a unique blockId so durable transcript items never collide.
+    expect(new Set(completedReasoning.map((event) => event.data.blockId)).size).toBe(3);
+
+    const firstReasoningIdx = observed.events.findIndex(
+      (event) => event.type === "reasoning.completed" && event.data.text === "First thought",
+    );
+    const toolStartedIdx = observed.events.findIndex((event) => event.type === "tool.started");
+    const postSteerReasoningIdx = observed.events.findIndex(
+      (event) => event.type === "reasoning.completed" && event.data.text === "Post-steer thought",
+    );
+    const assistantIdx = observed.events.findIndex((event) => event.type === "assistant.message");
+    expect(firstReasoningIdx).toBeGreaterThanOrEqual(0);
+    expect(firstReasoningIdx).toBeLessThan(toolStartedIdx);
+    expect(postSteerReasoningIdx).toBeLessThan(assistantIdx);
   });
 });

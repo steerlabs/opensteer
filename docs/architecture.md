@@ -330,8 +330,9 @@ For the agent builder's view of this contract, see [connecting-an-agent.md](conn
 
 ## How your own agents start
 
-A task in the person's own lineage starts its engine with the engine's own configuration, as if the
-person had started it in Agent home themselves: their user, project and local settings, the
+A task carrying personal context — the person's own tasks, their `"me"`-only chats, their connected
+agents, and their automations — starts its engine with the engine's own configuration (`own`), as if
+the person had started it in Agent home themselves: their user, project and local settings, the
 folder's `CLAUDE.md` or `AGENTS.md`, the engine's own tools (web search included), and their own
 MCP servers, hooks and skills. Opensteer adds its MCP server, its instructions and its skills, and
 overrides only what it needs, each with its reason beside it in the driver. A server of theirs named
@@ -340,63 +341,56 @@ Opensteer's fails. Codex merges the two, Opensteer's fields winning, so their `e
 hide Opensteer's tools; when theirs runs a command, the Run fails with one sentence asking them to
 rename it.
 
-The person wrote those settings for their own use. A task outside the person's own lineage
-starts the engine with none of them, with or without personal context: applying them would give a
-connected agent or a chat more than the person approved. The lineage walk that decides personal
-context decides this too (`runContextLineage`, `packages/database/src/run-personal-context.ts`): a
-task is not the person's own when its Run has a connection, a task on the walk was started by a
-connection, any message in it or the tasks it descends from was written by a connection, or the walk
-meets a chat. A memory pass is one of the person's own automations, driven by Opensteer's own fixed
-script for them, so it stays in the person's own lineage. Lineage narrows and never widens back:
-the person writing into such a task again, a task linked under it, and an automation of theirs that
-fires from it are not their own either. When `personLineage` narrows, the provider session rotates
-too (`provider_sessions.person_lineage`), so a non-own Run never resumes a native conversation made
-under the person's configuration. The Runner is told `personLineage`, and `engineConfiguration`
-(`packages/harness/src/engine-configuration.ts`) is the one place that chooses.
+For connected agents and `"me"` chats, authority is enforced by the connection's access mode ceiling
+and grant scope (`everything` vs `selected`) at admission and dispatch — not by permanently tainting
+the task or refusing engines. Every engine runs every task that carries personal context, and
+provider sessions stay live across owner and connected-agent turns instead of rotating.
 
-Such a task keeps the task's mode, runs nothing of theirs (hooks, notify commands, command
-prefixes, credential commands, MCP servers) and reads none of their instructions or memory; what
-the engine needs to sign in stays. An engine runs such a task only where an engine-lane test plants
-one of each kind in a temporary home and project and shows all three on the real engine. Otherwise
-`assertEngineMayRun`, in the same file, refuses it before any process starts, with code `forbidden`
-and two audiences (`EngineUnavailableForTaskError`): the starting party (a connected agent, a chat
-reply, a delegation result, or a follow-up Run) reads only the neutral sentence `"This engine is not
-available for this task."` for every engine and every refusal reason, while the person on their own
-screens (task view, task list preview, and notifications) reads `ownerMessage` with the exact
-reason and what they can change. The Home offers every engine to every task and does not refuse by
-engine itself, so the Runner refuses. Background text (task
-naming and Auto-mode review) always starts without the person's configuration on every engine,
-using the Opensteer-owned home on Codex (refusing as unavailable when no file login is present or
-the active provider runs a credential program) and the others'-tasks folder on Pi (refusing as
-unavailable when `models.json` or `auth.json` contains a `"!"` shell command).
+A task without personal context (an `"anyone"` chat where other people besides the owner can speak)
+starts its engine with none of the person's own configuration (`stripped`). `runContextLineage`
+(`packages/database/src/run-personal-context.ts`) decides `personalContext` across the task's
+ancestry, excluding inputs that were cancelled before any Run started (`run-ended-before-start`).
+When `personalContext` narrows (`true -> false`), the provider session rotates so a non-personal
+Run never resumes a native conversation made with personal context. `engineConfiguration`
+(`packages/harness/src/engine-configuration.ts`) is the one place that chooses (`personalContext ?
+"own" : "stripped"`).
 
-- **Claude Code** runs both. Its own task gets the person's settings, instructions, auto-memory,
-  plugins, tools and MCP servers. Another's task loads no settings source, no auto-memory, no user
-  plugins, only Opensteer's MCP server, and no web tools (`WebSearch`, `WebFetch`), and gates shell
-  commands through Opensteer's hook (`packages/harness-claude/src/own-configuration.engine.test.ts`).
-- **Pi** runs both when its `models.json` and `auth.json` contain no `"!"`-prefixed shell command
-  values (or on an isolated profile). Another's task starts with an agent folder of Opensteer's
-  that links only the person's `auth.json` and `models.json` (when present) and with an empty
-  system prompt, so their settings, command prefix, `SYSTEM.md`, `APPEND_SYSTEM.md`, `AGENTS.md`,
-  prompts and the project's `.pi` stay out, Pi keeps its own prompt, and the driver's extension
-  enforces Supervised mode. If either file contains a `"!"` value (which Pi executes as a shell
-  command to fetch a credential) or cannot be parsed, `assertEngineMayRun` refuses others' tasks
-  with code `forbidden` and background text returns `unavailable` before spawning Pi
+In `stripped` mode, the Run keeps its mode, runs nothing of the person's (hooks, notify commands,
+command prefixes, credential commands, MCP servers) and reads none of their instructions or memory;
+what the engine needs to sign in stays. If an engine cannot start without the person's own
+configuration in `stripped` mode, `assertEngineMayRun`, in the same file, refuses it before any
+process starts, with code `forbidden` and two audiences (`EngineUnavailableForTaskError`): external
+callers and chat replies read only the neutral sentence `"This engine is not available for this
+task."`, while the person on their own screens reads `ownerMessage` with the exact reason.
+Background text (task naming and Auto-mode review) always starts without the person's configuration
+on every engine, using the Opensteer-owned home on Codex (refusing as unavailable when no file login
+is present or the active provider runs a credential program) and the others'-tasks folder on Pi
+(refusing as unavailable when `models.json` or `auth.json` contains a `"!"` shell command).
+
+- **Claude Code** runs both. With personal context it gets the person's settings, instructions,
+  auto-memory, plugins, tools and MCP servers. Without personal context it loads no settings source,
+  no auto-memory, no user plugins, only Opensteer's MCP server, and no web tools (`WebSearch`,
+  `WebFetch`), and gates shell commands through Opensteer's hook
+  (`packages/harness-claude/src/own-configuration.engine.test.ts`).
+- **Antigravity** runs both. Every profile starts from an isolated Runner-owned `GEMINI_HOME`
+  (keeping credentials, hooks, and MCP isolated from `~/.gemini`). Without personal context,
+  `HOME`, `CLOUDSDK_CONFIG`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` are also isolated inside a
+  private stripped home and the workspace has no Agent home files.
+- **OpenCode** runs both. It starts with a per-session configuration home Opensteer writes and with
+  project configuration and Claude Code's prompt and skills switched off.
+- **Pi** runs all personal-context tasks, and runs `stripped` tasks when its `models.json` and
+  `auth.json` contain no `"!"`-prefixed shell command values (or on an isolated profile). In
+  `stripped` mode it starts with an agent folder of Opensteer's that links only `auth.json` and
+  `models.json` (when present) and with an empty system prompt
   (`packages/harness-pi/src/own-configuration.engine.test.ts`).
-- **Codex** runs both when the person's sign-in is in a file (`auth.json`, Codex's default) or on
-  an isolated profile. Its own task runs from the person's Codex home with their rules, `notify`,
-  instructions and MCP servers. Another's task runs from an Opensteer-owned `CODEX_HOME` that holds
-  only a symbolic link to the person's `auth.json` (never a copy; Codex 0.162.0 writes `auth.json`
-  through the link on both login and OAuth token refresh) and the reach-the-model settings from
-  their `config.toml`, with `cli_auth_credentials_store = "file"` and `project_doc_max_bytes = 0`
-  (`packages/harness-codex/src/own-configuration.engine.test.ts`). When the person stores their
-  Codex sign-in in the OS keyring (keyed by `CODEX_HOME` path), has no `auth.json`, or their active
-  provider runs a credential command or uses AWS/Bedrock credentials (`auth`, `aws.*`,
-  `amazon-bedrock`, `amazon-bedrock-runtime`), `assertEngineMayRun` refuses others' tasks with code
-  `forbidden` and background text returns `unavailable`.
-- **Cursor**, **Grok**, **Muse Code**, **OpenCode** and **Antigravity** run only the person's own
-  tasks: none has a real-engine boundary test proving all three guarantees on others' tasks, so
-  `assertEngineMayRun` refuses them with code `forbidden` before any process starts.
+- **Codex** runs all personal-context tasks (including keyring sign-ins), and runs `stripped` tasks
+  when the person's sign-in is in `auth.json` or on an isolated profile. In `stripped` mode it runs
+  from an Opensteer-owned `CODEX_HOME` holding only a symlink to `auth.json` and reach-the-model
+  settings from `config.toml`, with `cli_auth_credentials_store = "file"` and
+  `project_doc_max_bytes = 0` (`packages/harness-codex/src/own-configuration.engine.test.ts`).
+- **Cursor**, **Grok** and **Muse Code** run all personal-context tasks (including connected agents,
+  `"me"` chats, and automations), and are refused only in `stripped` mode (`"anyone"` chats) where
+  they cannot start without reading the person's own settings.
 
 Every task's engine gets the person's proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
 `NO_PROXY` and their lowercase spellings) and certificate variables (`NODE_EXTRA_CA_CERTS`,

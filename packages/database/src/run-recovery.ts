@@ -23,6 +23,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
+import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
 import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
@@ -442,6 +443,37 @@ export async function completeRunReplacement(
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
   await endAttempt(tx, replaced.id, "interrupted");
+  if (mode === "steer") {
+    // If the superseded attempt flushed durable items (e.g., reasoning or partial
+    // prose) while winding down after the steered message was already placed, move
+    // the restart batch behind them so Attempt 1's trace stays above the steer.
+    const latestReplaced = await tx
+      .selectFrom("transcriptItems")
+      .select(sql<string | null>`max(position)::text`.as("maxPosition"))
+      .where("threadId", "=", run.threadId)
+      .where("runId", "=", run.id)
+      .where("attemptId", "=", replaced.id)
+      .where("visible", "=", true)
+      .executeTakeFirst();
+    if (latestReplaced?.maxPosition) {
+      const displaced = await tx
+        .selectFrom("threadInputs")
+        .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
+        .innerJoin("messages", "messages.id", "threadInputs.messageId")
+        .innerJoin("transcriptItems", "transcriptItems.id", "threadInputs.messageId")
+        .select("threadInputs.messageId")
+        .where("threadInputs.runId", "=", run.id)
+        .where("threadInputs.state", "=", "claimed")
+        .where("commands.type", "=", "run.restart")
+        .where("transcriptItems.visible", "=", true)
+        .where("transcriptItems.position", "<", latestReplaced.maxPosition)
+        .orderBy("messages.sequence", "asc")
+        .execute();
+      for (const { messageId } of displaced) {
+        await moveTranscriptMessageToTail(tx, run.threadId, messageId, run.id);
+      }
+    }
+  }
   let successorId = current.id;
   if (mode === "recovery") {
     if (current.id !== replaced.id) await endAttempt(tx, current.id, "cancelled");

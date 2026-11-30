@@ -170,6 +170,7 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     ...card,
     kind: z.literal("run"),
     runId: RunIdSchema,
+    attempt: z.int().positive().optional(),
     replyMessageId: MessageIdSchema.nullable().optional(),
     endedAt: z.iso.datetime().optional(),
     interruptedCause: RunInterruptedCauseSchema.optional(),

@@ -7254,23 +7254,23 @@ describe("harness process environment", () => {
     ).toEqual(network);
   });
 
-  it("refuses an engine not shown to run others' tasks before it starts, as forbidden", async () => {
+  it("refuses an engine that cannot run without personal context before it starts, as forbidden", async () => {
     const session = new ScriptedHarnessSession([]);
     const execute = vi.spyOn(session, "execute");
-    const failure = (await eventsOfScriptedRun(session, { personLineage: false })).find(
-      (event) => event.type === "run.failed",
-    )!;
+    const failure = (
+      await eventsOfScriptedRun(session, { personalContext: false, personLineage: false })
+    ).find((event) => event.type === "run.failed")!;
     expect(failure.data).toMatchObject({
       code: "forbidden",
       message: "This engine is not available for this task.",
       ownerMessage: expect.stringContaining(
-        "so it runs only tasks you started yourself that no connected agent or chat has written to.",
+        "so it cannot run in chats where anyone can write.",
       ),
     });
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("starts a fresh session and never resumes the old reference when personLineage narrows", async () => {
+  it("starts a fresh session and never resumes the old reference when personalContext narrows", async () => {
     let calls = 0;
     const driver = new FakeHarnessDriver("claude", () => {
       calls += 1;
@@ -7304,6 +7304,7 @@ describe("harness process environment", () => {
         correlationId: CorrelationIdSchema.parse(createId("command")),
         context: {
           ...ownCommand.context,
+          personalContext: false,
           personLineage: false,
           providerSessionId: createId("providerSession"),
           providerSessionReference: null,
@@ -7319,7 +7320,7 @@ describe("harness process environment", () => {
             message.event.type === "run.completed",
         ),
       );
-      expect(driver.contexts.map((context) => context.personLineage)).toEqual([true, false]);
+      expect(driver.contexts.map((context) => context.personalContext)).toEqual([true, false]);
       expect(driver.resumedReferences).toEqual([]);
     } finally {
       await runtime.close();
@@ -8682,6 +8683,7 @@ async function eventsOfScriptedRun(
   session: HarnessSession,
   options: {
     readonly interrupt?: true;
+    readonly personalContext?: false;
     readonly personLineage?: false;
     readonly resolveRequests?: readonly { requestId: RequestId; response: RequestResponse }[];
   } = {},
@@ -8697,8 +8699,15 @@ async function eventsOfScriptedRun(
   try {
     const built = executeCommand(environmentId, "scripted-driver");
     const execute =
-      options.personLineage === false
-        ? { ...built, context: { ...built.context, personLineage: false } }
+      options.personalContext === false || options.personLineage === false
+        ? {
+            ...built,
+            context: {
+              ...built.context,
+              ...(options.personalContext === false ? { personalContext: false } : {}),
+              ...(options.personLineage === false ? { personLineage: false } : {}),
+            },
+          }
         : built;
     await reconcile(registry, execute);
     await runtime.handleCommand(execute, sink);
@@ -9289,7 +9298,7 @@ it("strips unacknowledged run.retry events and keeps ordinals contiguous on Host
   }
 });
 
-it("advertises Antigravity without native steering so the Home routes steers through restart (X1)", async () => {
+it("advertises Antigravity with native prompt steering and native image steering", async () => {
   const registry = createHarnessRegistry(
     harnessKindRecord((kind) => `/opt/fake/${kind}`),
     { nodeExecutable: process.execPath, runtimeCacheDirectory: testPrivateStateRoot },
@@ -9300,10 +9309,10 @@ it("advertises Antigravity without native steering so the Home routes steers thr
     const antigravity = drivers.find(({ driverKind }) => driverKind === "antigravity");
     expect(antigravity).toMatchObject({
       driverKind: "antigravity",
-      steering: false,
+      steering: true,
     });
     if (antigravity && "messageAttachments" in antigravity && antigravity.messageAttachments) {
-      expect(antigravity.messageAttachments.nativeImages?.steering).toBe(false);
+      expect(antigravity.messageAttachments.nativeImages?.steering).toBe(true);
     }
   } finally {
     await runtime.close();

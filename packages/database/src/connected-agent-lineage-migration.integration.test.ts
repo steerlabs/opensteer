@@ -313,7 +313,7 @@ describe("a connected agent's work from before the update", () => {
     await sql`insert into provider_sessions
       (id, thread_id, harness_instance_id, active, state_layout, provider_session_reference,
        binding_generation, status)
-      values (${session}, ${thread}, ${home.harness}, true, 'session', 'native:old-conversation', 1, 'ready')
+      values (${session}, ${thread}, ${home.harness}, true, 'session', ${`fixture:${thread}`}, 1, 'ready')
     `.execute(database);
     await sql`update runs set provider_session_id = ${session}
       where id in (${written.runId}, ${ownLater.runId})`.execute(database);
@@ -353,20 +353,8 @@ describe("a connected agent's work from before the update", () => {
       .executeTakeFirstOrThrow();
     // The owner's own message runs as the owner: no connection, grant or mode is given to it.
     expect(run.connectionId).toBeNull();
-    // It does not resume the conversation made under the person's own configuration ...
-    expect(run.providerSessionId).not.toBe(session);
-    expect(
-      await database
-        .selectFrom("providerSessions")
-        .select(["id", "active", "personLineage"])
-        .where("threadId", "=", thread)
-        .orderBy("active")
-        .execute(),
-    ).toEqual([
-      { id: session, active: false, personLineage: true },
-      { id: run.providerSessionId, active: true, personLineage: false },
-    ]);
-    // ... and the Runner is told it is not the person's own, so the engine starts without it.
+    // Personal context stayed true, so the live conversation session is reused seamlessly.
+    expect(run.providerSessionId).toBe(session);
     expect((await runContextLineage(database, next.run.id)).personLineage).toBe(false);
     if (!next.command) throw new Error("Expected the owner's next Run to be dispatched");
     await startPersonalQueuedRunFixture(store, next.run.id);

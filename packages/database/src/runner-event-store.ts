@@ -31,6 +31,7 @@ import {
   transcriptPreview,
 } from "./transcript-store.js";
 import { completeRunReplacement, recoverLostRunTransaction } from "./run-recovery.js";
+import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { clearThreadStartHold } from "./execution-recovery.js";
 import {
   contentSaysSomething,
@@ -478,6 +479,35 @@ async function applyEventProjection(
           .execute();
       }
       if (injected) {
+        // If the running attempt committed durable items (such as flushed pre-steer
+        // reasoning/prose or a tool call) between claim and injection, move the
+        // steered message behind them so it stands where the agent took it.
+        const placed = await transaction
+          .selectFrom("transcriptItems")
+          .select("position")
+          .where("id", "=", injected.messageId)
+          .where("visible", "=", true)
+          .executeTakeFirst();
+        const trailing =
+          placed?.position != null
+            ? await transaction
+                .selectFrom("transcriptItems")
+                .select("id")
+                .where("runId", "=", event.runId)
+                .where("attemptId", "=", attempt.id)
+                .where("visible", "=", true)
+                .where("position", ">", placed.position)
+                .limit(1)
+                .executeTakeFirst()
+            : undefined;
+        if (trailing) {
+          await moveTranscriptMessageToTail(
+            transaction,
+            injected.threadId,
+            injected.messageId,
+            event.runId,
+          );
+        }
         await publishExecutionInput(transaction, injected);
       }
       break;
@@ -1085,12 +1115,15 @@ export async function commitRunnerEvent(
             event.type === "run.completed" ||
             event.type === "run.failed" ||
             event.type === "run.interrupted";
-          // A restart waiting to interrupt this binding can still lose to its final reply.
-          const replyFromLiveAttempt =
-            event.type === "assistant.message" && attempt.endedAt === null;
+          // A restart waiting to interrupt this binding can still lose to its final reply,
+          // and must keep reasoning flushed while winding down so live text hands off to
+          // durable history instead of vanishing when its streams close.
+          const flushedFromLiveAttempt =
+            (event.type === "assistant.message" || event.type === "reasoning.completed") &&
+            attempt.endedAt === null;
           if (
             authority.kind === "superseded" &&
-            ((!terminal && !replyFromLiveAttempt) ||
+            ((!terminal && !flushedFromLiveAttempt) ||
               (event.type === "run.interrupted" && !(await runWasStopped(tx, run.id))))
           ) {
             if (event.type === "run.interrupted") {

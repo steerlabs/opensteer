@@ -3713,8 +3713,7 @@ export async function ensureSelectedProviderSession(
     if (
       !options.freshRunId &&
       (options.personalContext === undefined ||
-        selected.personalContext === options.personalContext) &&
-      (options.personLineage === undefined || selected.personLineage === options.personLineage)
+        selected.personalContext === options.personalContext)
     )
       return selected.id;
     const active = await transaction

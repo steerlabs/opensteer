@@ -2549,7 +2549,18 @@ integration.sequential("thread input queue promotion", () => {
     });
     const sequences = await messageSequences(f);
     expect(sequences.map(({ id }) => id)).toEqual([f.initial.message.id, reply, a.message.id]);
-    expect((await threadItems(f)).map(({ id }) => id)).not.toContain(a.message.id);
+    const claimedItems = await threadItems(f);
+    expect(claimedItems).toContainEqual(
+      expect.objectContaining({
+        kind: "message",
+        messageId: a.message.id,
+        runId: f.initial.run!.id,
+        view: expect.objectContaining({ published: false }),
+      }),
+    );
+    expect(claimedItems.findIndex(({ id }) => id === a.message.id)).toBeGreaterThan(
+      claimedItems.findIndex(({ id }) => id === reply),
+    );
     expect(steer.command).not.toBeNull();
     await store.claimCommand(steer.command!.id, "placed-steer-dispatcher");
     await store.succeedCommand(steer.command!.id);
@@ -2558,8 +2569,83 @@ integration.sequential("thread input queue promotion", () => {
         kind: "message",
         messageId: a.message.id,
         runId: f.initial.run!.id,
+        view: expect.objectContaining({ published: true }),
       }),
     );
+  });
+  it("moves a steered message behind pre-steer trace flushed between claim and message.injected", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, messageSequences, threadItems } = storeFixture;
+    const f = await fixture("placed-steer-race");
+    const a = await queued(f, "placed-steer-race");
+    const steer = await store.steerThreadInput({
+      expectedRunId: f.initial.run!.id,
+      idempotencyKey: "steer-placed-race",
+      messageId: a.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(steer.command).not.toBeNull();
+    // Before `message.injected` arrives, the running turn flushes pre-steer reasoning and prose.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { blockId: "reasoning", text: "Pre-steer thinking" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "reasoning.completed",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const preSteerProseId = createId("message");
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { content: [{ type: "text", text: "Pre-steer note" }], messageId: preSteerProseId },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "assistant.message",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { messageId: a.message.id },
+        environmentId: f.environmentId,
+        ordinal: 3,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "message.injected",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    const sequences = await messageSequences(f);
+    expect(sequences.map(({ id }) => id)).toEqual([
+      f.initial.message.id,
+      preSteerProseId,
+      a.message.id,
+    ]);
+    const items = await threadItems(f);
+    const reasoningIdx = items.findIndex((item) => item.kind === "reasoning");
+    const proseIdx = items.findIndex((item) => item.id === preSteerProseId);
+    const steerIdx = items.findIndex((item) => item.id === a.message.id);
+    expect(reasoningIdx).toBeGreaterThanOrEqual(0);
+    expect(proseIdx).toBeGreaterThan(reasoningIdx);
+    expect(steerIdx).toBeGreaterThan(proseIdx);
+    expect(items[steerIdx]?.view).toMatchObject({ published: true });
   });
 });
 function pendingEvent<T extends PendingAgentEvent>(input: Omit<T, "emittedAt">): T {

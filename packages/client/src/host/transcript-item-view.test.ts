@@ -592,3 +592,15 @@ it("prefers full inline text on message and node-message items and keeps long li
     ]),
   ).toBe("Line one\nLine two");
 });
+
+it("carries a restarted Run card's attempt ordinal onto RunEntry", () => {
+  const card = itemCard({
+    ...base,
+    id: `run:${runId}`,
+    kind: "run",
+    runId,
+    attempt: 2,
+    view: { status: "starting" },
+  });
+  expect(card).toMatchObject({ kind: "run", runId, status: "starting", attempt: 2 });
+});

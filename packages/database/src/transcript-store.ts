@@ -145,7 +145,11 @@ export function describeTranscriptMessage(input: {
           state: input.state,
         })
       : null;
-  const visible = Boolean(drawable && (published || input.admittedSeed || delivery));
+  // A claimed non-report input has already left the waiting queue to join a Run
+  // (as a steer, restart batch, or starting batch), so keep it visible in the
+  // transcript right away instead of hiding it until `run.started` / `message.injected`.
+  const claimed = input.policy !== "report" && input.state === "claimed";
+  const visible = Boolean(drawable && (published || input.admittedSeed || claimed || delivery));
   const isTurnStart =
     visible &&
     input.kind === "input" &&

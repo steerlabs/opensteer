@@ -42,6 +42,11 @@ export function transcriptRuns(database: Kysely<DatabaseSchema>) {
       "cacheWriteTokens",
       "reasoningTokens",
       "costUsd",
+      sql<number | null>`(
+        select ordinal from run_attempts
+        where run_id = runs.id and status = 'current'
+        limit 1
+      )`.as("attempt"),
     ]);
 }
 
@@ -58,6 +63,7 @@ export function describeTranscriptRun(
   const usage = runUsageFromRow(run);
   const view = {
     status,
+    ...(run.attempt != null && run.attempt > 1 ? { attempt: run.attempt } : {}),
     ...(run.completedAt ? { endedAt: run.completedAt.toISOString() } : {}),
     ...(run.stopConfirmedAt ? { stopConfirmedAt: run.stopConfirmedAt.toISOString() } : {}),
     ...(run.interruptedCause ? { interruptedCause: run.interruptedCause } : {}),

@@ -536,9 +536,8 @@ it("runs a task a connected agent or a chat started with none of the person's co
     accessMode: "approval-required",
     // Every change allowed in the person's and project's settings, and a bypass default.
     allow: ["Bash(*)", "Bash", "Edit", "Write"],
-    // Connected agent with `everything` or a person-only chat: personalContext is true,
-    // personLineage is false — engine configuration must still be stripped.
-    personalContext: true,
+    // Non-personal anyone-chat: personalContext is false, so engine configuration is stripped.
+    personalContext: false,
     personLineage: false,
     script: (s) => [
       { input: { content: "x", file_path: join(s.project, "written.txt") }, name: "Write" },

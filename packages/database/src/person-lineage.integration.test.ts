@@ -229,24 +229,18 @@ describeStore("the person's own lineage", (it) => {
     expect(plan).toContain("thread_inputs_written_by_connection");
   });
 
-  it("rotates the provider session when personLineage narrows so a not-own Run never resumes the person's native conversation", async ({
+  it("reuses the active provider session when a connected agent with personal context writes into a task", async ({
     storeFixture: f,
   }) => {
-    const fixture = await f.createRunFixture("lineage-session-rotate");
+    const fixture = await f.createRunFixture("lineage-session-reuse");
     const agent = await connectedAgent(f, fixture.userId);
     const own = await f.enqueueHumanTrigger({
       content: [{ type: "text", text: "Person starts with own config" }],
-      idempotencyKey: "rotate-own",
+      idempotencyKey: "reuse-own",
       requestedBy: fixture.userId,
       threadId: fixture.threadId,
     });
     const started = await startPersonalQueuedRunFixture(f.store, own.run.id);
-    // Native engine (e.g. Claude Code or Pi) records its session reference under the person's config.
-    await f.database
-      .updateTable("providerSessions")
-      .set({ providerSessionReference: "native-own-session-ref" })
-      .where("id", "=", own.run.providerSessionId)
-      .execute();
     await f.store.commitRunnerEvent({
       environmentId: fixture.environmentId,
       runnerId: fixture.runnerId,
@@ -263,47 +257,22 @@ describeStore("the person's own lineage", (it) => {
     });
 
     // A connected agent with `everything` writes into the same task: personalContext stays true,
-    // but personLineage narrows true -> false. The provider session MUST rotate so the engine
-    // starts fresh and never resumes "native-own-session-ref".
+    // so the live provider session is reused instead of cold-starting a replacement.
     const sent = await f.store.enqueueThreadInput({
       content: [{ type: "text", text: "Connected agent follow-up" }],
-      idempotencyKey: "rotate-agent",
+      idempotencyKey: "reuse-agent",
       policy: "queue",
       requestedBy: fixture.userId,
       source: { connectionId: agent.id, kind: "connection" },
       threadId: fixture.threadId,
     });
     if (!sent.run || !sent.command) throw new Error("Expected connected agent Run");
-    expect(sent.run.providerSessionId).not.toBe(own.run.providerSessionId);
-    expect(
-      await f.database
-        .selectFrom("providerSessions")
-        .select(["active", "personLineage", "providerSessionReference"])
-        .where("id", "=", own.run.providerSessionId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
-      active: false,
-      personLineage: true,
-      providerSessionReference: "native-own-session-ref",
-    });
-    expect(
-      await f.database
-        .selectFrom("providerSessions")
-        .select(["active", "personLineage", "providerSessionReference"])
-        .where("id", "=", sent.run.providerSessionId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
-      active: true,
-      personLineage: false,
-      providerSessionReference: null,
-    });
+    expect(sent.run.providerSessionId).toBe(own.run.providerSessionId);
     const agentStarted = await startPersonalQueuedRunFixture(f.store, sent.run.id);
     const dispatch = await f.store.loadRunDispatchContext(sent.command.id);
     expect(dispatch.personalContext).toBe(true);
     expect(dispatch.lineage.personLineage).toBe(false);
-    expect(dispatch.run.providerSessionId).toBe(sent.run.providerSessionId);
-    // Completing the rotated session keeps the task in not-own lineage:
-    // a subsequent Run by the person stays on the rotated session and never returns to the old one.
+    expect(dispatch.run.providerSessionId).toBe(own.run.providerSessionId);
     await f.store.commitRunnerEvent({
       environmentId: fixture.environmentId,
       runnerId: fixture.runnerId,
@@ -320,14 +289,14 @@ describeStore("the person's own lineage", (it) => {
     });
     const personAfter = await f.enqueueHumanTrigger({
       content: [{ type: "text", text: "Person writes again" }],
-      idempotencyKey: "rotate-person-after",
+      idempotencyKey: "reuse-person-after",
       requestedBy: fixture.userId,
       threadId: fixture.threadId,
     });
-    expect(personAfter.run.providerSessionId).toBe(sent.run.providerSessionId);
+    expect(personAfter.run.providerSessionId).toBe(own.run.providerSessionId);
   });
 
-  it("still narrows lineage for a cancelled connected-agent input whose delivery may have started", async ({
+  it("ignores a cancelled input whose Run ended before start while still narrowing on unknown delivery", async ({
     storeFixture: f,
   }) => {
     const fixture = await f.createRunFixture("lineage-cancelled-unknown");
@@ -362,7 +331,22 @@ describeStore("the person's own lineage", (it) => {
     expect(
       (await threadContextLineage(f.database, fixture.threadId, fixture.userId)).personLineage,
     ).toBe(true);
-    // Cancelled after a Run claimed/steered it (delivery unknown): must narrow lineage.
+    // Cancelled because the Run ended before start (engine never launched): never reached the model.
+    await f.database
+      .updateTable("threadInputs")
+      .set({
+        cancelReason: "run-ended-before-start",
+        deliveredAt: null,
+        runId: sent.run?.id ?? own.run.id,
+        state: "cancelled",
+        steerCommandId: null,
+      })
+      .where("messageId", "=", sent.message.id)
+      .execute();
+    expect(
+      (await threadContextLineage(f.database, fixture.threadId, fixture.userId)).personLineage,
+    ).toBe(true);
+    // Cancelled after delivery may have started (delivery unknown): must narrow lineage.
     await f.database
       .updateTable("threadInputs")
       .set({

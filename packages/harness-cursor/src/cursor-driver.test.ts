@@ -60,9 +60,9 @@ afterEach(async () => {
 
 describe("Cursor and whose task it is", () => {
   it.each(["start", "resume"] as const)(
-    "refuses a task a connected agent or a chat started on %s",
+    "refuses a non-personal anyone-chat task on %s",
     async (mode) => {
-      const fixture = await setup({ personLineage: false });
+      const fixture = await setup({ personalContext: false, personLineage: false });
       if (mode === "resume") await seedTranscript(fixture);
       const open =
         mode === "start"
@@ -72,7 +72,7 @@ describe("Cursor and whose task it is", () => {
         code: "forbidden",
         message: "This engine is not available for this task.",
         ownerMessage:
-          "Cursor starts with your own Cursor settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+          "Cursor starts with your own Cursor settings, so it cannot run in chats where anyone can write.",
       });
       // Nothing was launched: Cursor never read the person's configuration.
       expect(await fixture.invocations()).toEqual([]);
@@ -1226,7 +1226,7 @@ describe("Cursor interruption and lifetime", () => {
 
 interface SetupOptions {
   readonly accessMode?: HarnessSessionContext["accessMode"];
-  /** The person's own task unless a test says otherwise: the only kind Cursor runs. */
+  readonly personalContext?: boolean;
   readonly personLineage?: boolean;
   readonly config?: Record<string, unknown>;
   readonly machineAccessNotice?: string;
@@ -1304,7 +1304,7 @@ async function setup(options: SetupOptions): Promise<Fixture> {
     history: [],
     historyWindow: { byteCount: 0, hasEarlier: false, itemCount: 0 },
     instructions: "Follow the workspace instructions.",
-    personalContext: true,
+    personalContext: options.personalContext ?? true,
     personLineage: options.personLineage ?? true,
     machineAccessNotice: options.machineAccessNotice ?? noComputersNotice,
     modelSelection: ModelSelectionSchema.parse(

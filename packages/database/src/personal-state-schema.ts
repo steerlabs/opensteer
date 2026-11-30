@@ -143,6 +143,7 @@ export interface TranscriptPreview {
   readonly stopConfirmedAt?: string;
   readonly retry?: RunRetry;
   readonly usage?: RunUsage;
+  readonly attempt?: number;
   readonly messageKind?: Extract<MessageKind, "input" | "assistant" | "continuation">;
   readonly messageAuthor?: MessageAuthor;
   readonly edit?: MessageEdit;

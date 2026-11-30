@@ -161,6 +161,42 @@ export async function syncTranscriptMessage(
   });
 }
 
+/**
+ * Moves a message to the current tail of both canonical message sequence and
+ * transcript position when newer items from the same attempt landed after it
+ * was claimed. Callers hold the Thread lock.
+ */
+export async function moveTranscriptMessageToTail(
+  tx: PersonalMutationTransaction,
+  threadId: ThreadId,
+  messageId: MessageId,
+  runId: RunId,
+): Promise<void> {
+  const { nextMessageSequence } = await tx
+    .selectFrom("threads")
+    .select("nextMessageSequence")
+    .where("id", "=", threadId)
+    .executeTakeFirstOrThrow();
+  const current = await tx
+    .selectFrom("messages")
+    .select("sequence")
+    .where("id", "=", messageId)
+    .executeTakeFirstOrThrow();
+  if (BigInt(current.sequence) !== BigInt(nextMessageSequence) - 1n) {
+    await tx
+      .updateTable("messages")
+      .set({ sequence: nextMessageSequence })
+      .where("id", "=", messageId)
+      .execute();
+    await tx
+      .updateTable("threads")
+      .set({ nextMessageSequence: sql`next_message_sequence + 1` })
+      .where("id", "=", threadId)
+      .execute();
+  }
+  await syncTranscriptMessage(tx, messageId, { runId, move: true });
+}
+
 export async function publishThreadCard(
   tx: PersonalMutationTransaction,
   mutation: PersonalMutation,

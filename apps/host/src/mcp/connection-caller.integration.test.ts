@@ -1529,19 +1529,8 @@ describeStore("connection grants and lineage", (it) => {
     expect((await send(agent, task, "join-owner-session")).isError).not.toBe(true);
     const [reserved] = await read();
     expect(reserved?.status).toBe("queued");
-    // A connected agent's Run never resumes a provider session created under the
-    // person's own configuration (`person_lineage = true`).
-    expect(reserved?.providerSessionId).not.toBe(session.id);
-    const rotated = await database
-      .selectFrom("providerSessions")
-      .select(["id", "personalContext", "personLineage"])
-      .where("id", "=", reserved!.providerSessionId!)
-      .executeTakeFirstOrThrow();
-    expect(rotated).toEqual({
-      id: reserved!.providerSessionId,
-      personalContext: true,
-      personLineage: false,
-    });
+    // Personal context stays true, so an everything connection reuses the task's active provider session.
+    expect(reserved?.providerSessionId).toBe(session.id);
     const command = await database
       .selectFrom("commands")
       .select("id")
@@ -2980,7 +2969,7 @@ describeStore("connection grants and lineage", (it) => {
           engine: "pi",
           context: {
             environment: { HOME: piHome },
-            personalContext: true,
+            personalContext: false,
             personLineage: false,
             providerState: { kind: "ambient" as const },
           },
@@ -2990,23 +2979,23 @@ describeStore("connection grants and lineage", (it) => {
           engine: "codex",
           context: {
             environment: { CODEX_HOME: codexHome },
-            personalContext: true,
+            personalContext: false,
             personLineage: false,
             providerState: { kind: "ambient" as const },
           },
           expectedOwnerFragment: 'cli_auth_credentials_store = "file"',
         },
         {
-          engine: "opencode",
-          context: { personalContext: true, personLineage: false },
+          engine: "cursor",
+          context: { personalContext: false, personLineage: false },
           expectedOwnerFragment:
-            "OpenCode is not yet verified to keep your settings out of tasks a connected agent or chat started",
+            "Cursor starts with your own Cursor settings, so it cannot run in chats where anyone can write.",
         },
         {
-          engine: "antigravity",
-          context: { personalContext: true, personLineage: false },
+          engine: "grok",
+          context: { personalContext: false, personLineage: false },
           expectedOwnerFragment:
-            "Antigravity is not yet verified to keep your settings out of tasks a connected agent or chat started",
+            "Grok starts with your own Grok settings, so it cannot run in chats where anyone can write.",
         },
       ] as const;
 

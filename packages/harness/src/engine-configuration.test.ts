@@ -21,22 +21,43 @@ async function makeCodexHome(files: { readonly auth?: string; readonly config?: 
   return { codexHome, root };
 }
 
-it("gives the engine's own configuration only to the person's own task with personal context", () => {
+it("gives the engine's own configuration to tasks with personal context and strips only non-personal tasks", () => {
   expect(engineConfiguration({ personalContext: true, personLineage: true })).toBe("own");
-  // A connected agent's or a chat's task, even one only the person speaks in.
-  expect(engineConfiguration({ personalContext: true, personLineage: false })).toBe("stripped");
-  // A chat others can speak in.
+  // Connected agents and "me"-only chats keep personal context and run with own configuration.
+  expect(engineConfiguration({ personalContext: true, personLineage: false })).toBe("own");
+  // Chats where anyone can write drop personal context and run stripped.
   expect(engineConfiguration({ personalContext: false, personLineage: false })).toBe("stripped");
   expect(engineConfiguration({ personalContext: false, personLineage: true })).toBe("stripped");
 });
 
-it("refuses a task that is not the person's own only on an engine not shown to start without their configuration", () => {
-  const others = { personalContext: true, personLineage: false };
+it("allows every engine when personal context is present, and refuses only engines that cannot strip in anyone-chats", () => {
+  const nonPersonal = { personalContext: false, personLineage: false };
+  const connectedPersonal = { personalContext: true, personLineage: false };
   const own = { personalContext: true, personLineage: true };
-  expect(() => assertEngineMayRun("claude", others)).not.toThrow();
+
+  // Every engine runs on own tasks and connected-agent / "me"-chat tasks (personalContext: true).
+  for (const engine of [
+    "claude",
+    "codex",
+    "pi",
+    "opencode",
+    "antigravity",
+    "cursor",
+    "grok",
+    "muse",
+  ]) {
+    expect(() => assertEngineMayRun(engine, own), `${engine} own`).not.toThrow();
+    expect(() => assertEngineMayRun(engine, connectedPersonal), `${engine} connected`).not.toThrow();
+  }
+
+  // Claude, OpenCode, Antigravity, and isolated Pi run in stripped (personalContext: false) mode.
+  expect(() => assertEngineMayRun("claude", nonPersonal)).not.toThrow();
+  expect(() => assertEngineMayRun("opencode", nonPersonal)).not.toThrow();
+  expect(() => assertEngineMayRun("antigravity", nonPersonal)).not.toThrow();
   expect(() =>
-    assertEngineMayRun("pi", { ...others, providerState: { kind: "isolated" } }),
+    assertEngineMayRun("pi", { ...nonPersonal, providerState: { kind: "isolated" } }),
   ).not.toThrow();
+
   const captureError = (fn: () => void) => {
     try {
       fn();
@@ -45,8 +66,8 @@ it("refuses a task that is not the person's own only on an engine not shown to s
     }
     throw new Error("Expected refusal");
   };
-  // Ambient Pi with neither HOME nor PI_CODING_AGENT_DIR fails closed rather than falling back to os.homedir().
-  expect(captureError(() => assertEngineMayRun("pi", others))).toMatchObject({
+  // Ambient Pi with neither HOME nor PI_CODING_AGENT_DIR fails closed in stripped mode rather than falling back to os.homedir().
+  expect(captureError(() => assertEngineMayRun("pi", nonPersonal))).toMatchObject({
     code: "forbidden",
     message: "This engine is not available for this task.",
     ownerMessage: expect.stringMatching(/HOME|PI_CODING_AGENT_DIR/u),
@@ -55,47 +76,36 @@ it("refuses a task that is not the person's own only on an engine not shown to s
     [
       "cursor",
       "Cursor",
-      "Cursor starts with your own Cursor settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+      "Cursor starts with your own Cursor settings, so it cannot run in chats where anyone can write.",
     ],
     [
       "grok",
       "Grok",
-      "Grok starts with your own Grok settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+      "Grok starts with your own Grok settings, so it cannot run in chats where anyone can write.",
     ],
     [
       "muse",
       "Muse Code",
-      "Muse Code starts with your own Muse Code settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
-    ],
-    [
-      "opencode",
-      "OpenCode",
-      "OpenCode is not yet verified to keep your settings out of tasks a connected agent or chat started, so it runs only tasks you started yourself that no connected agent or chat has written to.",
-    ],
-    [
-      "antigravity",
-      "Antigravity",
-      "Antigravity is not yet verified to keep your settings out of tasks a connected agent or chat started, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+      "Muse Code starts with your own Muse Code settings, so it cannot run in chats where anyone can write.",
     ],
   ] as const) {
-    const error = captureError(() => assertEngineMayRun(engine, others));
+    const error = captureError(() => assertEngineMayRun(engine, nonPersonal));
     expect(error, label).toMatchObject({
       code: "forbidden",
       message: "This engine is not available for this task.",
       ownerMessage: expectedOwnerMessage,
     });
-    expect(() => assertEngineMayRun(engine, own)).not.toThrow();
   }
 });
 
-it("lets Codex run others' tasks only when an Opensteer home can share a file login", async () => {
+it("lets Codex run stripped tasks only when an Opensteer home can share a file login", async () => {
   const withFileLogin = await makeCodexHome({
     auth: '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-stub"}',
   });
   expect(() =>
     assertEngineMayRun("codex", {
       environment: { CODEX_HOME: withFileLogin.codexHome },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: { kind: "ambient" },
     }),
@@ -104,7 +114,7 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
   // Isolated Codex profiles already own their home and file login.
   expect(() =>
     assertEngineMayRun("codex", {
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: { kind: "isolated" },
     }),
@@ -125,23 +135,32 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
     });
   };
 
-  // Keyring store cannot be shared into another CODEX_HOME.
+  // Keyring store cannot be shared into another CODEX_HOME in stripped mode,
+  // but works for personalContext: true (including connected agents).
   const withKeyring = await makeCodexHome({
     auth: '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-stub"}',
     config: 'cli_auth_credentials_store = "keyring"\n',
   });
+  expect(() =>
+    assertEngineMayRun("codex", {
+      environment: { CODEX_HOME: withKeyring.codexHome },
+      personalContext: true,
+      personLineage: false,
+      providerState: { kind: "ambient" },
+    }),
+  ).not.toThrow();
   expectRefusal(
     () =>
       assertEngineMayRun("codex", {
         environment: { CODEX_HOME: withKeyring.codexHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
     /cli_auth_credentials_store = "file"/u,
   );
 
-  // Missing auth.json refuses with guidance.
+  // Missing auth.json refuses with guidance in stripped mode.
   const withoutAuth = await makeCodexHome({
     config: 'cli_auth_credentials_store = "auto"\n',
   });
@@ -149,14 +168,14 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
     () =>
       assertEngineMayRun("codex", {
         environment: { CODEX_HOME: withoutAuth.codexHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
     /auth\.json/u,
   );
 
-  // Command-backed model provider auth refuses so no user command runs on an others' task.
+  // Command-backed model provider auth refuses in stripped mode so no user command runs on an anyone-chat task.
   const withCommandAuth = await makeCodexHome({
     auth: '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-stub"}',
     config: [
@@ -171,14 +190,14 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
     () =>
       assertEngineMayRun("codex", {
         environment: { CODEX_HOME: withCommandAuth.codexHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
     /command/iu,
   );
 
-  // Active AWS profile / Bedrock provider refuses so no ~/.aws credential_process or SSO helper runs.
+  // Active AWS profile / Bedrock provider refuses in stripped mode so no ~/.aws credential_process or SSO helper runs.
   const withAwsProfile = await makeCodexHome({
     auth: '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-stub"}',
     config: [
@@ -194,7 +213,7 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
     () =>
       assertEngineMayRun("codex", {
         environment: { CODEX_HOME: withAwsProfile.codexHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
@@ -202,7 +221,7 @@ it("lets Codex run others' tasks only when an Opensteer home can share a file lo
   );
 });
 
-it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell command", async () => {
+it("refuses Pi in stripped mode when models.json or auth.json contains a ! shell command", async () => {
   const expectRefusal = (fn: () => void, ownerPattern: RegExp | string) => {
     let caught: (Error & { code?: string; ownerMessage?: string }) | undefined;
     try {
@@ -236,7 +255,7 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
   expect(() =>
     assertEngineMayRun("pi", {
       environment: { HOME: clean.root },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: { kind: "ambient" },
     }),
@@ -255,18 +274,26 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
     () =>
       assertEngineMayRun("pi", {
         environment: { HOME: withModelsCommand.root },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
     expectedSentence,
   );
-  // Own tasks still run with the person's Pi configuration.
+  // Personal-context tasks (including connected agents) still run with the person's Pi configuration.
   expect(() =>
     assertEngineMayRun("pi", {
       environment: { HOME: withModelsCommand.root },
       personalContext: true,
       personLineage: true,
+      providerState: { kind: "ambient" },
+    }),
+  ).not.toThrow();
+  expect(() =>
+    assertEngineMayRun("pi", {
+      environment: { HOME: withModelsCommand.root },
+      personalContext: true,
+      personLineage: false,
       providerState: { kind: "ambient" },
     }),
   ).not.toThrow();
@@ -285,7 +312,7 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
     () =>
       assertEngineMayRun("pi", {
         environment: { PI_CODING_AGENT_DIR: withHeaderCommand.agentDir },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
@@ -301,7 +328,7 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
     () =>
       assertEngineMayRun("pi", {
         environment: { HOME: withAuthCommand.root },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
@@ -312,19 +339,19 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
   expect(() =>
     assertEngineMayRun("pi", {
       environment: { HOME: withAuthCommand.root },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: { kind: "isolated" },
     }),
   ).not.toThrow();
 
-  // Unreadable/malformed JSON fails closed.
+  // Unreadable/malformed JSON fails closed in stripped mode.
   const withBrokenJson = await makePiHome({ models: "{not-json" });
   expectRefusal(
     () =>
       assertEngineMayRun("pi", {
         environment: { HOME: withBrokenJson.root },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),
@@ -339,7 +366,7 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
   expect(() =>
     assertEngineMayRun("pi", {
       environment: { HOME: withBomClean.root },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: { kind: "ambient" },
     }),
@@ -352,7 +379,7 @@ it("refuses Pi on others' tasks when models.json or auth.json contains a ! shell
     () =>
       assertEngineMayRun("pi", {
         environment: { HOME: withBomCommand.root },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
         providerState: { kind: "ambient" },
       }),

@@ -167,7 +167,7 @@ describe("Muse Code sessions", () => {
     },
   );
 
-  it("refuses a task a connected agent or a chat started, before Muse Code starts", async () => {
+  it("refuses a non-personal anyone-chat task before Muse Code starts", async () => {
     const fixture = await setup("guidance-cancelled");
     const adapter = await fixture.driver.create({
       config: {},
@@ -176,12 +176,12 @@ describe("Muse Code sessions", () => {
     });
     try {
       await expect(
-        adapter.startSession({ ...fixture.context, personLineage: false }),
+        adapter.startSession({ ...fixture.context, personalContext: false, personLineage: false }),
       ).rejects.toMatchObject({
         code: "forbidden",
         message: "This engine is not available for this task.",
         ownerMessage:
-          "Muse Code starts with your own Muse Code settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+          "Muse Code starts with your own Muse Code settings, so it cannot run in chats where anyone can write.",
       });
     } finally {
       await adapter.close();

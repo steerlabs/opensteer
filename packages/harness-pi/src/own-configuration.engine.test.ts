@@ -177,7 +177,7 @@ async function piRun(input: {
       options: {},
       providerId: "openai",
     }),
-    personalContext: true,
+    personalContext: input.own,
     personLineage: input.own,
     platformGuide: "",
     providerState: {
@@ -416,7 +416,7 @@ it("refuses others' tasks and background text before spawning Pi when models.jso
         options: {},
         providerId: "openai",
       }),
-      personalContext: true,
+      personalContext: own,
       personLineage: own,
       platformGuide: "",
       providerState: {
@@ -601,7 +601,7 @@ it("isolates models.json as a checked copy and re-checks auth.json before each t
       options: {},
       providerId: "openai",
     }),
-    personalContext: true,
+    personalContext: false,
     personLineage: false,
     platformGuide: "",
     providerState: {

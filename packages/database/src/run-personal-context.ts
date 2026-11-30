@@ -89,6 +89,12 @@ async function queryContextLineage(
             or input.steer_command_id is not null
             or input.delivered_at is not null
           )
+          and not (
+            input.state = 'cancelled'
+            and input.cancel_reason = 'run-ended-before-start'
+            and input.steer_command_id is null
+            and input.delivered_at is null
+          )
           and input.authority_source->>'kind' = 'thread-agent'
         union
         select trigger.anchor_thread_id as id
@@ -103,6 +109,12 @@ async function queryContextLineage(
             or input.steer_command_id is not null
             or input.delivered_at is not null
           )
+          and not (
+            input.state = 'cancelled'
+            and input.cancel_reason = 'run-ended-before-start'
+            and input.steer_command_id is null
+            and input.delivered_at is null
+          )
           and input.authority_source->>'kind' = 'trigger-occurrence'
         union
         select trigger.anchor_thread_id as id
@@ -114,6 +126,12 @@ async function queryContextLineage(
             or input.run_id is not null
             or input.steer_command_id is not null
             or input.delivered_at is not null
+          )
+          and not (
+            input.state = 'cancelled'
+            and input.cancel_reason = 'run-ended-before-start'
+            and input.steer_command_id is null
+            and input.delivered_at is null
           )
           and input.authority_source->>'kind' = 'watch-observation'
         union
@@ -137,6 +155,12 @@ async function queryContextLineage(
           or written.run_id is not null
           or written.steer_command_id is not null
           or written.delivered_at is not null
+        )
+        and not (
+          written.state = 'cancelled'
+          and written.cancel_reason = 'run-ended-before-start'
+          and written.steer_command_id is null
+          and written.delivered_at is null
         )
         and written.connection_id is not null
       union

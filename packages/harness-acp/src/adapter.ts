@@ -100,14 +100,13 @@ interface ActiveTurn {
     string,
     { nodeKey: string; kind: "assistant" | "thought"; blockId: string; text: string }
   >;
-  readonly assistant: Map<string, string>;
   readonly completion: Deferred<void>;
+  readonly flushedReasoningIds: Set<string>;
   readonly heldAssistant: {
     readonly messageId?: string;
     readonly text: string;
   }[];
   readonly nodes: SubagentNodes;
-  readonly reasoning: Map<string, string>;
   readonly requestedBy: HarnessRunInput["requestedBy"];
   readonly runId: HarnessRunInput["runId"];
   readonly runSignal: AbortSignal;
@@ -124,6 +123,9 @@ interface ActiveTurn {
   heldAssistantCharacters: number;
   interruptRequested: boolean;
   nextPromptSequence: number;
+  nextReasoningSegment: number;
+  openAssistant: { sourceMessageId: string | null; text: string } | null;
+  openReasoning: { readonly blockId: string; sourceMessageId: string | null; text: string } | null;
   pendingSteers: number;
   promptSequence: number;
   promptWritten: boolean;
@@ -343,20 +345,22 @@ class AcpHarnessSession implements HarnessSession {
       settledNodes: new Set(),
       childSessions: new Map(),
       childText: new Map(),
-      assistant: new Map(),
       assistantHoldActive: this.#options.hooks.holdAssistant !== undefined,
       completion: new Deferred<void>(),
+      flushedReasoningIds: new Set(),
       heldAssistant: [],
       heldAssistantCharacters: 0,
       interruptRequested: run.signal.aborted,
       nodes: new SubagentNodes((event) => this.#publish(event)),
-      reasoning: new Map(),
       requestedBy: run.requestedBy,
       runId: run.runId,
       runSignal: run.signal,
       livePrompts: new Set(),
       prompts: new Map(),
       nextPromptSequence: 0,
+      nextReasoningSegment: 0,
+      openAssistant: null,
+      openReasoning: null,
       pendingSteers: 0,
       promptSequence: 0,
       promptWritten: false,
@@ -703,8 +707,8 @@ class AcpHarnessSession implements HarnessSession {
     }
     active.assistantHoldActive =
       this.#options.hooks.holdAssistant !== undefined &&
-      active.assistant.size === 0 &&
-      active.reasoning.size === 0 &&
+      active.openAssistant === null &&
+      active.openReasoning === null &&
       active.tools.size === 0 &&
       active.finishedTools.size === 0;
     const sequence = ++active.nextPromptSequence;
@@ -724,15 +728,15 @@ class AcpHarnessSession implements HarnessSession {
       blocks,
       this.#lifetime.signal,
     );
-    // ACP v1 `session/prompt` carries no intermediate delivery receipt tied to this
-    // request: neither silence nor unrelated `session/update` notifications nor an
-    // earlier prompt settling proves delivery. Only this RPC's own JSON-RPC result
-    // proves delivery, and only an explicit JSON-RPC non-admission error proves refusal.
+    // ACP v1 `session/prompt` stays open until the steered turn settles. Wait
+    // briefly so an immediate explicit JSON-RPC refusal rolls back cleanly; once
+    // the prompt is accepted without refusal, confirm delivery so the turn
+    // continues natively without cancel-and-restart.
     type SteerWindowOutcome =
       | { readonly kind: "resolved"; readonly result: AcpPromptResult }
       | { readonly kind: "rejected"; readonly error: unknown }
       | { readonly kind: "aborted" }
-      | { readonly kind: "timeout" };
+      | { readonly kind: "admitted" };
     const outcome = await new Promise<SteerWindowOutcome>((resolve) => {
       let done = false;
       const finish = (value: SteerWindowOutcome) => {
@@ -750,7 +754,7 @@ class AcpHarnessSession implements HarnessSession {
         }
         input.signal.addEventListener("abort", onAbort, { once: true });
       }
-      const timer = setTimeout(() => finish({ kind: "timeout" }), steerAdmissionWindowMs);
+      const timer = setTimeout(() => finish({ kind: "admitted" }), steerAdmissionWindowMs);
       void promptPromise.then(
         (result) => finish({ kind: "resolved", result }),
         (error: unknown) => finish({ kind: "rejected", error }),
@@ -775,6 +779,8 @@ class AcpHarnessSession implements HarnessSession {
           "ACP follow-up steer was interrupted after delivery began",
         );
       }
+      this.#flushAssistant(active);
+      this.#flushReasoning(active);
       entry.acknowledged = true;
       void this.#completePromptResolution(active, entry, outcome.result);
       return;
@@ -828,16 +834,30 @@ class AcpHarnessSession implements HarnessSession {
       });
     }
 
-    // Silence past the short window or post-send abort: bytes already left the wire,
-    // so delivery is unknown until this prompt's own JSON-RPC result arrives.
+    if (
+      outcome.kind === "aborted" ||
+      active.terminal ||
+      active.interruptRequested ||
+      active.runSignal.aborted ||
+      this.#closed
+    ) {
+      active.promptSequence = sequence;
+      active.stderrStart = stderrStart;
+      void this.#followPrompt(active, entry, promptPromise);
+      throw new HarnessSteerDeliveryUnknownError(
+        "ACP follow-up steer was cancelled after delivery began",
+      );
+    }
+
+    // Accepted without refusal: flush pre-steer trace above `message.injected`
+    // and let this prompt own turn completion.
+    this.#flushAssistant(active);
+    this.#flushReasoning(active);
+    entry.acknowledged = true;
     active.promptSequence = sequence;
     active.stderrStart = stderrStart;
     void this.#followPrompt(active, entry, promptPromise);
-    throw new HarnessSteerDeliveryUnknownError(
-      outcome.kind === "aborted"
-        ? "ACP follow-up steer was cancelled after delivery began"
-        : "ACP follow-up steer delivery could not be confirmed before the prompt settled",
-    );
+    return;
   }
 
   async #steerBlocks(input: HarnessSteerInput): Promise<readonly AcpPromptBlock[]> {
@@ -1149,17 +1169,57 @@ class AcpHarnessSession implements HarnessSession {
           }
           return;
         }
-        const key = update.messageId ?? "assistant";
-        active.assistant.set(key, `${active.assistant.get(key) ?? ""}${update.text}`);
-        if (update.text) this.#publish({ data: { text: update.text }, type: "assistant.delta" });
+        if (!update.text) return;
+        this.#flushReasoning(active);
+        const sourceMessageId = update.messageId || null;
+        if (
+          active.openAssistant !== null &&
+          sourceMessageId !== null &&
+          active.openAssistant.sourceMessageId !== null &&
+          active.openAssistant.sourceMessageId !== sourceMessageId
+        ) {
+          this.#flushAssistant(active);
+        }
+        if (active.openAssistant === null) {
+          active.openAssistant = { sourceMessageId, text: "" };
+        } else if (active.openAssistant.sourceMessageId === null && sourceMessageId !== null) {
+          active.openAssistant.sourceMessageId = sourceMessageId;
+        }
+        active.openAssistant.text += update.text;
+        this.#publish({ data: { text: update.text }, type: "assistant.delta" });
         return;
       }
       case "thought": {
-        const key = update.messageId ?? "reasoning";
-        active.reasoning.set(key, `${active.reasoning.get(key) ?? ""}${update.text}`);
-        if (update.text) {
-          this.#publish({ data: { blockId: key, text: update.text }, type: "reasoning.delta" });
+        if (!update.text) return;
+        this.#flushAssistant(active);
+        const sourceMessageId = update.messageId || null;
+        if (
+          active.openReasoning !== null &&
+          sourceMessageId !== null &&
+          active.openReasoning.sourceMessageId !== null &&
+          active.openReasoning.sourceMessageId !== sourceMessageId
+        ) {
+          this.#flushReasoning(active);
         }
+        if (active.openReasoning === null) {
+          const segmentIndex = active.nextReasoningSegment++;
+          const blockId =
+            sourceMessageId !== null && !active.flushedReasoningIds.has(sourceMessageId)
+              ? sourceMessageId
+              : sourceMessageId !== null
+                ? `${sourceMessageId}:${segmentIndex}`
+                : segmentIndex === 0
+                  ? "reasoning"
+                  : `reasoning:${segmentIndex}`;
+          active.openReasoning = { blockId, sourceMessageId, text: "" };
+        } else if (active.openReasoning.sourceMessageId === null && sourceMessageId !== null) {
+          active.openReasoning.sourceMessageId = sourceMessageId;
+        }
+        active.openReasoning.text += update.text;
+        this.#publish({
+          data: { blockId: active.openReasoning.blockId, text: update.text },
+          type: "reasoning.delta",
+        });
         return;
       }
       case "tool":
@@ -1240,6 +1300,10 @@ class AcpHarnessSession implements HarnessSession {
       active.tools.set(toolKey, merged);
     }
     if (!earlier) {
+      if (!nodeKey) {
+        this.#flushAssistant(active);
+        this.#flushReasoning(active);
+      }
       if (nodeKey) active.nodes.progress(nodeKey, merged.title ?? "Running tool");
       this.#publish({
         data: {
@@ -1274,6 +1338,25 @@ class AcpHarnessSession implements HarnessSession {
       );
   }
 
+  #flushAssistant(active: ActiveTurn): void {
+    const segment = active.openAssistant;
+    active.openAssistant = null;
+    if (!segment?.text) return;
+    this.#publish({
+      data: { content: [{ text: segment.text, type: "text" }], messageId: createId("message") },
+      type: "assistant.message",
+    });
+  }
+
+  #flushReasoning(active: ActiveTurn): void {
+    const segment = active.openReasoning;
+    active.openReasoning = null;
+    if (!segment?.text) return;
+    active.flushedReasoningIds.add(segment.blockId);
+    if (segment.sourceMessageId) active.flushedReasoningIds.add(segment.sourceMessageId);
+    this.#publish({ data: { blockId: segment.blockId, text: segment.text }, type: "reasoning.completed" });
+  }
+
   /**
    * Saves what the turn streamed as durable events. Every terminal path runs
    * it: clients drop live text at the terminal event, so a failed or stopped
@@ -1281,18 +1364,8 @@ class AcpHarnessSession implements HarnessSession {
    */
   #flushTurn(active: ActiveTurn): void {
     for (const key of active.nodes.liveKeys()) this.#flushChild(active, key);
-    for (const text of active.assistant.values()) {
-      if (!text) continue;
-      this.#publish({
-        data: { content: [{ text, type: "text" }], messageId: createId("message") },
-        type: "assistant.message",
-      });
-    }
-    for (const [blockId, text] of active.reasoning) {
-      if (text) this.#publish({ data: { blockId, text }, type: "reasoning.completed" });
-    }
-    active.assistant.clear();
-    active.reasoning.clear();
+    this.#flushAssistant(active);
+    this.#flushReasoning(active);
   }
 
   #flushHeldAssistant(active: ActiveTurn): void {

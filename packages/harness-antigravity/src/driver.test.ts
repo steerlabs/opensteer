@@ -65,9 +65,9 @@ const initial: readonly AcpSessionConfigOption[] = [
 ];
 
 describe("Antigravity ACP policy", () => {
-  it("uses Opensteer identity, restart steering (no native prompt steering), read-only files, resume, and explicit access-mode mappings", () => {
-    expect(antigravityHarnessCapabilities.steering).toBe(false);
-    expect(antigravityHarnessCapabilities.messageAttachments?.nativeImages?.steering).toBe(false);
+  it("uses Opensteer identity, native prompt steering on ACP v1, read-only files, resume, and explicit access-mode mappings", () => {
+    expect(antigravityHarnessCapabilities.steering).toBe(true);
+    expect(antigravityHarnessCapabilities.messageAttachments?.nativeImages?.steering).toBe(true);
     const policyV1 = antigravitySessionPolicy(1);
     expect(policyV1).toMatchObject({
       accessModeIds: {
@@ -86,8 +86,8 @@ describe("Antigravity ACP policy", () => {
         type: "config-options",
       },
       resume: { method: "resume", suppressReplay: false },
+      steering: "prompt",
     });
-    expect(policyV1.steering).toBeUndefined();
   });
 
   it("enforces access modes via permissionDisposition when the 1.5 CLI stays in default mode", async () => {
@@ -259,8 +259,8 @@ describe("Antigravity ACP policy", () => {
     }
   });
 
-  it("disables native prompt steering for both ACP protocol versions so Antigravity steers by restart (X1)", async () => {
-    expect(antigravitySessionPolicy(1).steering).toBeUndefined();
+  it("enables native prompt steering on ACP v1 and falls back to restart steering on ACP v2", async () => {
+    expect(antigravitySessionPolicy(1).steering).toBe("prompt");
     expect(antigravitySessionPolicy(2).steering).toBeUndefined();
 
     for (const protocolVersion of [1, 2] as const) {
@@ -276,7 +276,7 @@ describe("Antigravity ACP policy", () => {
         runtimeCacheDirectory: fixture.context.workspacePath,
       });
       try {
-        expect(driver.capabilities.steering).toBe(false);
+        expect(driver.capabilities.steering).toBe(true);
         await driver.prepare({
           config: {},
           environment: fixture.context.environment,
@@ -291,8 +291,10 @@ describe("Antigravity ACP policy", () => {
           sourceId: "google",
         });
         try {
-          expect(adapter.capabilities.steering).toBe(false);
-          expect(adapter.capabilities.messageAttachments?.nativeImages?.steering).toBe(false);
+          expect(adapter.capabilities.steering).toBe(protocolVersion === 1);
+          expect(adapter.capabilities.messageAttachments?.nativeImages?.steering).toBe(
+            protocolVersion === 1,
+          );
         } finally {
           await adapter.close();
         }
@@ -857,46 +859,21 @@ it("delivers two namespaced review skills and a loose review through Antigravity
   await fixture.adapter.close();
 });
 
-it("refuses a task that is not the person's own before starting Antigravity", async () => {
+it("runs connected-agent and stripped tasks on Antigravity without refusing", async () => {
   const fixture = await setupTurn("skills");
-  const prepared = vi.spyOn(antigravityRuntime, "prepareAntigravityRuntime").mockResolvedValue({
-    directory: fixture.context.workspacePath,
-    executable: process.execPath,
-    protocolVersion: 1,
-    version: "1.5.16",
-  });
-  const driver = new AntigravityHarnessDriver({
-    nodeExecutable: process.execPath,
-    runtimeCacheDirectory: fixture.context.workspacePath,
-  });
   try {
-    await driver.prepare({
-      config: {},
-      environment: fixture.context.environment,
-      providerState: fixture.context.providerState,
-      signal: AbortSignal.timeout(2_000),
-      sourceId: "google",
-      workingDirectory: fixture.context.workspacePath,
-    });
-    const adapter = await driver.create({
-      config: {},
-      instanceId: fixture.context.harnessInstanceId,
-      sourceId: "google",
-    });
-    try {
-      await expect(
-        adapter.startSession({ ...fixture.context, personLineage: false }),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          "Antigravity is not yet verified to keep your settings out of tasks a connected agent or chat started, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+    for (const overrides of [
+      { personalContext: true, personLineage: false },
+      { personalContext: false, personLineage: false },
+    ] as const) {
+      const session = await fixture.adapter.startSession({
+        ...fixture.context,
+        ...overrides,
+        threadId: createId("thread"),
       });
-    } finally {
-      await adapter.close();
+      await session.stop();
     }
   } finally {
-    prepared.mockRestore();
     await fixture.adapter.close();
   }
 });

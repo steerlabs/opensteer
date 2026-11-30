@@ -257,7 +257,7 @@ async function codexRun(input: {
       options: {},
       providerId: "openai",
     }),
-    personalContext: true,
+    personalContext: input.own,
     personLineage: input.own,
     platformGuide: "",
     providerState: input.isolated

@@ -753,9 +753,7 @@ export async function acquireExecutionBinding(
     const lineage = await runContextLineage(transaction, input.runId);
     if (
       (input.personalContext !== undefined && input.personalContext !== lineage.personalContext) ||
-      (input.personLineage !== undefined && input.personLineage !== lineage.personLineage) ||
-      ((session.personalContext !== lineage.personalContext ||
-        (session.personLineage && !lineage.personLineage)) &&
+      (session.personalContext !== lineage.personalContext &&
         session.providerSessionReference !== null)
     )
       throw new OpensteerError({

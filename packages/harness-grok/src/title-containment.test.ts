@@ -103,12 +103,13 @@ process.stdout.write("Contained title\\n");
     expect(await stat(observed.home).catch(() => undefined)).toBeUndefined();
   });
 
-  it("refuses a task a connected agent or a chat started, before Grok starts", async () => {
+  it("refuses a non-personal anyone-chat task before Grok starts", async () => {
     const root = await temporaryDirectory();
     const workspace = join(root, "workspace");
     await mkdir(workspace);
     const context = {
       ...sessionContext(root, workspace, { PATH: process.env.PATH ?? "" }),
+      personalContext: false,
       personLineage: false,
     };
     const adapter = await new GrokHarnessDriver({ executable: join(root, "no-grok") }).create({
@@ -121,7 +122,7 @@ process.stdout.write("Contained title\\n");
         code: "forbidden",
         message: "This engine is not available for this task.",
         ownerMessage:
-          "Grok starts with your own Grok settings, so it runs only tasks you started yourself that no connected agent or chat has written to.",
+          "Grok starts with your own Grok settings, so it cannot run in chats where anyone can write.",
       });
     } finally {
       await adapter.close();

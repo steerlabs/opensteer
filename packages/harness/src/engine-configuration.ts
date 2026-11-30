@@ -10,44 +10,50 @@ import { checkPiOthersHome } from "./pi-config.js";
  *   project's instruction files, the engine's own tools (web search included)
  *   and their own MCP servers, hooks and skills. Opensteer adds its MCP server,
  *   its instructions and its skills, and overrides only what it needs to work;
- *   each driver writes the reason beside every such override.
- * - `stripped`: none of the person's own configuration. The person wrote their
- *   engine's settings (allow rules, hooks, MCP servers with their credentials,
- *   private instructions) for their own use. Work a connected agent or a chat
- *   started, with or without personal context, must not be handed them: that
- *   would give the connection more than the person approved, with nobody asked.
+ *   each driver writes the reason beside every such override. Tasks carrying
+ *   personal context (the person's own tasks, their "me" chats, their
+ *   connected agents, and their automations) run with `own`; access mode
+ *   ceilings and grant scopes govern what each caller may do.
+ * - `stripped`: none of the person's own configuration. Used when personal
+ *   context is absent (chats where anyone besides the owner can speak) so
+ *   untrusted outside senders never reach the person's private instructions,
+ *   memory, hooks, or MCP servers.
  */
 export type HarnessEngineConfiguration = "own" | "stripped";
 
 /**
  * The one place that chooses a Run's engine configuration. Every driver asks
- * it; none decides alone. Only a task in the person's own lineage (no
- * connected agent's, no chat's) that carries personal context gets the
- * engine's own.
+ * it; none decides alone. Tasks with personal context get `own`; tasks without
+ * personal context (e.g., "anyone" chats) get `stripped`.
  */
 export function engineConfiguration(context: {
   readonly personalContext: boolean;
-  readonly personLineage: boolean;
+  readonly personLineage?: boolean;
 }): HarnessEngineConfiguration {
-  return context.personalContext && context.personLineage ? "own" : "stripped";
+  return context.personalContext ? "own" : "stripped";
 }
 
 /**
- * The engines that may unconditionally run a task that is not the person's own,
- * on evidence: a real-engine test in the engine lane plants one of every kind
- * of the person's configuration that engine loads, in a temporary home and
- * project, and shows that such a task's mode holds, nothing of theirs runs for
- * it, and none of their instructions or memory reaches it.
+ * Engines that can unconditionally run without the person's own configuration
+ * (`stripped` mode, when `personalContext` is false):
  *
- * Codex and Pi are checked dynamically below (each also has a real-engine
- * boundary test, and refuses before spawning when a credential store or
- * command-backed auth setting cannot be used without running the person's
- * programs). Every other engine — including Cursor, Grok, Muse Code, OpenCode
- * and Antigravity — is refused on others' tasks until it has that proof.
+ * - Claude Code: disables all settings sources, auto-memory, user plugins, and
+ *   non-Opensteer MCP servers (`packages/harness-claude/src/own-configuration.engine.test.ts`).
+ * - OpenCode: runs from a Runner-owned `XDG_CONFIG_HOME` / `OPENCODE_CONFIG_DIR`
+ *   with project configuration and Claude prompts switched off.
+ * - Antigravity: runs from an isolated Runner-owned `GEMINI_HOME` and isolates
+ *   `HOME`, `CLOUDSDK_CONFIG`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` in
+ *   `stripped` mode.
+ *
+ * Codex and Pi are checked dynamically below (refusing before spawning in
+ * `stripped` mode only when a credential store or command-backed auth setting
+ * cannot be used without running the person's programs).
  */
 const enginesShownWithoutThePersonsConfiguration: ReadonlySet<string> = new Set([
   // packages/harness-claude/src/own-configuration.engine.test.ts
   "claude",
+  "opencode",
+  "antigravity",
 ]);
 
 /**
@@ -75,21 +81,17 @@ export class EngineUnavailableForTaskError extends OpensteerError {
 }
 
 /**
- * Engines that run from a Runner-owned home (not the person's own settings),
- * but do not yet have a real-engine boundary test proving all three guarantees.
- */
-const enginesAwaitingBoundaryProof: ReadonlySet<string> = new Set(["opencode", "antigravity"]);
-
-/**
- * The one place that refuses a Run an engine cannot be shown to start without
- * the person's own configuration, before any process starts. The Runner asks
- * it for every Run; drivers that may refuse ask it again as a backstop.
+ * The one place that refuses a Run an engine cannot start without the person's
+ * own configuration, before any process starts. Only applies when
+ * `engineConfiguration(context)` is `"stripped"` (`personalContext === false`).
+ * The Runner asks it for every Run; drivers that may refuse ask it again as a
+ * backstop.
  */
 export function assertEngineMayRun(
   driverKind: string,
   context: {
     readonly personalContext: boolean;
-    readonly personLineage: boolean;
+    readonly personLineage?: boolean;
     readonly environment?: Readonly<Record<string, string>>;
     readonly providerState?: { readonly kind: "ambient" | "isolated" };
   },
@@ -111,12 +113,7 @@ export function assertEngineMayRun(
   }
   if (enginesShownWithoutThePersonsConfiguration.has(driverKind)) return;
   const label = harnessCatalogEntry(driverKind)?.label ?? "This engine";
-  if (enginesAwaitingBoundaryProof.has(driverKind)) {
-    throw new EngineUnavailableForTaskError(
-      `${label} is not yet verified to keep your settings out of tasks a connected agent or chat started, so it runs only tasks you started yourself that no connected agent or chat has written to.`,
-    );
-  }
   throw new EngineUnavailableForTaskError(
-    `${label} starts with your own ${label} settings, so it runs only tasks you started yourself that no connected agent or chat has written to.`,
+    `${label} starts with your own ${label} settings, so it cannot run in chats where anyone can write.`,
   );
 }

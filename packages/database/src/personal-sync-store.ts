@@ -419,6 +419,7 @@ export function itemView(row: Item): TranscriptItem {
     stopConfirmedAt,
     retry,
     usage,
+    attempt,
     messageKind,
     messageAuthor,
     edit,
@@ -491,6 +492,7 @@ export function itemView(row: Item): TranscriptItem {
     case "run":
       return TranscriptItemSchema.parse({
         ...base,
+        ...(attempt !== undefined ? { attempt } : {}),
         endedAt,
         replyMessageId,
         failure,

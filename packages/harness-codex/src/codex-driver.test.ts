@@ -2769,10 +2769,10 @@ describe("Codex app-server harness", () => {
       await fixture.adapter.close();
     });
 
-    it("starts a connected agent's or a chat's task with personal context with none of the person's configuration", async () => {
+    it("starts a non-personal anyone-chat task with none of the person's configuration", async () => {
       const fixture = await setup("ambient-extensions", {
         accessMode: "approval-required",
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
       });
       const session = await fixture.adapter.startSession(fixture.context);
@@ -2789,7 +2789,7 @@ describe("Codex app-server harness", () => {
       await fixture.adapter.close();
     });
 
-    it("starts others' tasks from an Opensteer-owned CODEX_HOME linking auth.json and keeping only model-reaching config", async () => {
+    it("starts stripped tasks from an Opensteer-owned CODEX_HOME linking auth.json and keeping only model-reaching config", async () => {
       const root = await mkdtemp(join(tmpdir(), "opensteer-codex-others-home-"));
       temporaryDirectories.push(root);
       const personCodexHome = join(root, "person-codex");
@@ -2816,7 +2816,7 @@ describe("Codex app-server harness", () => {
       );
       const fixture = await setup("ambient-extensions", {
         environmentOverrides: { CODEX_HOME: personCodexHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
       });
       const session = await fixture.adapter.startSession(fixture.context);
@@ -2840,7 +2840,7 @@ describe("Codex app-server harness", () => {
       await fixture.adapter.close();
     });
 
-    it("refuses others' tasks before spawning Codex when the person uses keyring auth or has no auth.json", async () => {
+    it("refuses stripped tasks before spawning Codex when the person uses keyring auth or has no auth.json", async () => {
       const root = await mkdtemp(join(tmpdir(), "opensteer-codex-keyring-"));
       temporaryDirectories.push(root);
       const keyringHome = join(root, "keyring-codex");
@@ -2848,7 +2848,7 @@ describe("Codex app-server harness", () => {
       await writeFile(join(keyringHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
       const fixture = await setup("ambient-extensions", {
         environmentOverrides: { CODEX_HOME: keyringHome },
-        personalContext: true,
+        personalContext: false,
         personLineage: false,
       });
       await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
@@ -5711,7 +5711,7 @@ describe("Codex provider retry visibility and budget", () => {
     }
   });
 
-  it("does not retire or disturb a running shared Codex app-server when an others' task is refused before start", async () => {
+  it("does not retire or disturb a running shared Codex app-server when a stripped task is refused before start", async () => {
     const keyringHome = await mkdtemp(join(tmpdir(), "opensteer-codex-shared-refuse-"));
     temporaryDirectories.push(keyringHome);
     await writeFile(join(keyringHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
@@ -5727,6 +5727,7 @@ describe("Codex provider retry visibility and budget", () => {
       await expect(async () =>
         fixture.adapter.startSession({
           ...fixture.context,
+          personalContext: false,
           personLineage: false,
           threadId: createId("thread"),
           threadStateDirectory: join(fixture.context.workspacePath, "state", "threads", "others"),

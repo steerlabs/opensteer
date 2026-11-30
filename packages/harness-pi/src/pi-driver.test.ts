@@ -2347,7 +2347,7 @@ describe("pi Thread naming", () => {
     const ambientContext: HarnessSessionContext = {
       ...fixture.context,
       environment: { ...fixture.context.environment, HOME: ambientHome },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: {
         ...fixture.context.providerState,
@@ -2404,7 +2404,7 @@ describe("pi Thread naming", () => {
     const ambientContext: HarnessSessionContext = {
       ...fixture.context,
       environment: { ...fixture.context.environment, HOME: ambientHome },
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
       providerState: {
         ...fixture.context.providerState,

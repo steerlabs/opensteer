@@ -3149,6 +3149,32 @@ describeStore("PostgreSQL store", (it) => {
     expect(steered.disposition).toBe("steering");
     expect(steered.command?.type).toBe("run.restart");
 
+    // Claimed steer input is immediately visible in the transcript (no limbo between queue and delivery).
+    const claimedItem = await database
+      .selectFrom("transcriptItems")
+      .select(["visible", "position", "view"])
+      .where("id", "=", steered.message.id)
+      .executeTakeFirstOrThrow();
+    expect(claimedItem.visible).toBe(true);
+    expect(claimedItem.position).not.toBeNull();
+    expect(claimedItem.view.published).toBe(false);
+
+    // Superseded Attempt 1 flushing reasoning while winding down commits durably instead of being absorbed.
+    await commitRunnerEvent(store.database, threadPathLinks, {
+      environmentId: base.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: { blockId: "reasoning", text: "Pre-steer thinking from Attempt 1" },
+        environmentId: base.environmentId,
+        ordinal: 1,
+        runId: initial.run.id,
+        threadId: thread.id,
+        type: "reasoning.completed",
+      }),
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+    });
+
     // First attempt is interrupted for restart, replacement attempt takes the steered message.
     await commitRunnerEvent(store.database, threadPathLinks, {
       environmentId: base.environmentId,
@@ -3156,7 +3182,7 @@ describeStore("PostgreSQL store", (it) => {
         bindingGeneration: binding.bindingGeneration,
         data: { status: "interrupted" },
         environmentId: base.environmentId,
-        ordinal: 1,
+        ordinal: 2,
         runId: initial.run.id,
         threadId: thread.id,
         type: "run.interrupted",
@@ -3164,6 +3190,20 @@ describeStore("PostgreSQL store", (it) => {
       runnerBootId: base.runnerBootId,
       runnerId: base.runnerId,
     });
+
+    // Attempt 1's flushed reasoning survived and sits above the steered message; the Run card carries attempt: 2.
+    const postRestartItems = await database
+      .selectFrom("transcriptItems")
+      .select(["id", "kind", "position", "visible", "view"])
+      .where("threadId", "=", thread.id)
+      .where("visible", "=", true)
+      .execute();
+    const reasoningItem = postRestartItems.find((item) => item.kind === "reasoning");
+    const steeredItem = postRestartItems.find((item) => item.id === steered.message.id);
+    const runItem = postRestartItems.find((item) => item.id === `run:${initial.run!.id}`);
+    expect(reasoningItem?.view.preview).toBe("Pre-steer thinking from Attempt 1");
+    expect(BigInt(steeredItem!.position!)).toBeGreaterThan(BigInt(reasoningItem!.position!));
+    expect(runItem?.view).toMatchObject({ attempt: 2, status: "queued" });
     const replacementExecute = await database
       .selectFrom("commands")
       .select("id")
@@ -3188,7 +3228,7 @@ describeStore("PostgreSQL store", (it) => {
         bindingGeneration: replacementBinding.bindingGeneration,
         data: { status: "running" },
         environmentId: base.environmentId,
-        ordinal: 2,
+        ordinal: 3,
         runId: initial.run.id,
         threadId: thread.id,
         type: "run.started",
@@ -3202,7 +3242,7 @@ describeStore("PostgreSQL store", (it) => {
         bindingGeneration: replacementBinding.bindingGeneration,
         data: { status: "completed" },
         environmentId: base.environmentId,
-        ordinal: 3,
+        ordinal: 4,
         runId: initial.run.id,
         threadId: thread.id,
         type: "run.completed",

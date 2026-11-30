@@ -32,6 +32,7 @@ import {
 import {
   Deferred,
   assertEngineMayRun,
+  engineConfiguration,
   profileHarnessProviderStoreScope,
   providerSecretFile,
   reasoningEffortLabel,
@@ -122,24 +123,33 @@ export const antigravityHarnessCapabilities: HarnessCapabilities = Object.freeze
       maxBytes: attachmentMaxBytes,
       maxPixels: attachmentImageMaxPixels,
       mediaTypes: attachmentNativeImageMediaTypes,
-      steering: false,
+      steering: true,
     },
   },
   interruption: true,
   mcpImageContent: true,
   resume: true,
-  // Native steering is off so Antigravity steers by Run restart (`runSteeringMode` ->
-  // "restart"): ACP v1 `session/prompt` carries no per-prompt delivery receipt before turn
-  // end, so a live steer could only show as unconfirmed for the whole turn. Before setting
-  // this true again, ACP must provide a receipt tied to the steer prompt, undocumented
-  // implementation-defined server errors must stay `unknown` (already enforced in
-  // harness-acp), and each steer prompt's receipt must be recorded independently of which
-  // prompt owns the Run's terminal outcome.
-  steering: false,
+  // `agy acp` 1.5+ steers a running turn natively with a follow-up `session/prompt`
+  // (matching T3 Code), keeping running work and subagents alive without restart.
+  steering: true,
   toolCalls: true,
   userInput: true,
   warmReuse: true,
 });
+
+function antigravityCapabilitiesForProtocol(protocolVersion: 1 | 2): HarnessCapabilities {
+  if (protocolVersion === 1) return antigravityHarnessCapabilities;
+  return Object.freeze({
+    ...antigravityHarnessCapabilities,
+    messageAttachments: {
+      nativeImages: {
+        ...antigravityHarnessCapabilities.messageAttachments!.nativeImages!,
+        steering: false,
+      },
+    },
+    steering: false,
+  });
+}
 
 export interface AntigravityHarnessDriverOptions {
   readonly nodeExecutable: string;
@@ -646,6 +656,7 @@ export function antigravitySessionPolicy(protocolVersion: 1 | 2): AcpSessionPoli
     },
     protocolVersion,
     resume: { method: "resume", suppressReplay: false },
+    ...(protocolVersion === 1 ? { steering: "prompt" as const } : {}),
   };
 }
 
@@ -1192,7 +1203,7 @@ function looksLikeAuthenticationFailure(error: unknown): boolean {
 }
 
 class AntigravityAdapter implements HarnessAdapter {
-  readonly capabilities = antigravityHarnessCapabilities;
+  readonly capabilities: HarnessCapabilities;
   readonly instanceId: HarnessDriverCreateContext["instanceId"];
   readonly #adapter: AcpHarnessAdapter;
   readonly #authMethod: AntigravityAuthMethod;
@@ -1207,6 +1218,7 @@ class AntigravityAdapter implements HarnessAdapter {
     options: AntigravityHarnessDriverOptions,
     runtime: PreparedAntigravityRuntime,
   ) {
+    this.capabilities = antigravityCapabilitiesForProtocol(runtime.protocolVersion);
     this.instanceId = instanceId;
     this.#authMethod = authMethod;
     this.#config = config;
@@ -1270,6 +1282,7 @@ class AntigravityAdapter implements HarnessAdapter {
       authMethod: this.#authMethod,
       baseEnvironment: context.environment,
       config: this.#config,
+      configuration: engineConfiguration(context),
       nodeExecutable: this.#options.nodeExecutable,
       providerState: context.providerState,
       runtime: this.#runtime,

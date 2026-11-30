@@ -5231,11 +5231,11 @@ describe("whose configuration Claude Code starts with", () => {
     await fixture.adapter.close();
   });
 
-  it("starts a connected agent's or a chat's task with personal context with none of the person's configuration", async () => {
+  it("starts a non-personal anyone-chat task with none of the person's configuration", async () => {
     const sdk = doneSdk();
     const fixture = await openSession(sdk, {
       accessMode: "approval-required",
-      personalContext: true,
+      personalContext: false,
       personLineage: false,
     });
     await send(fixture.session, "Hello");
@@ -5246,6 +5246,22 @@ describe("whose configuration Claude Code starts with", () => {
     expect(Array.isArray(options.tools)).toBe(true);
     expect(options.managedSettings).toMatchObject({ disableAllHooks: true });
     expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+    await fixture.adapter.close();
+  });
+
+  it("keeps the person's configuration for a connected-agent task that carries personal context", async () => {
+    const sdk = doneSdk();
+    const fixture = await openSession(sdk, {
+      accessMode: "approval-required",
+      personalContext: true,
+      personLineage: false,
+    });
+    await send(fixture.session, "Hello");
+    await fixture.session.stop();
+    const options = sdk.calls[0]!.options;
+    expect(options.settingSources).toEqual(["user", "project", "local"]);
+    expect(options.strictMcpConfig).toBe(false);
+    expect(options.hooks).toBeUndefined();
     await fixture.adapter.close();
   });
 
