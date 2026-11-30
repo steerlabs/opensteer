@@ -291,6 +291,36 @@ export const material = {
     ...(!insetLight && { borderTopColor: alpha(light, 0.4) }),
   },
   selected: { ...plate, backgroundColor: plateHover, borderColor: color.lineStrong },
+  /**
+   * A control standing on a raised surface — a sheet's chips: a step lighter than the sheet, lit
+   * from above with a soft rim, as the system's glass buttons beside it are. Filled, not
+   * outlined: on a sheet an outline reads as a drawing of a button.
+   */
+  raised: surface(
+    mix(color.surfaceElevated, light, 0.075),
+    alpha(light, 0.06),
+    alpha(light, 0.12),
+    alpha(light, 0.05),
+  ),
+  raisedPressed: {
+    backgroundColor: mix(color.surfaceElevated, light, 0.13),
+    boxShadow: [],
+    transform: [{ scale: 0.97 }],
+  },
+  /** Somewhere to type on a raised surface: a filled well with no rim, as the system's own. */
+  well: { backgroundColor: mix(color.surfaceElevated, light, 0.07) },
+  /**
+   * The one choice that is on in a row of choices — a filter chip, an agent being browsed: a
+   * light, raised key, lit from above and set down on the surface by a short shadow. Never the
+   * accent, which belongs to the choice in force.
+   */
+  chosen: {
+    ...surface(color.text, alpha(shade, 0.28), alpha(light, 0.9), alpha(light, 0.7)),
+    boxShadow: [
+      ...topLight(alpha(light, 0.9)),
+      { offsetX: 0, offsetY: 1, blurRadius: 3, color: alpha(shade, 0.5) },
+    ],
+  },
   float: {
     ...plate,
     backgroundColor: color.surfaceElevated,

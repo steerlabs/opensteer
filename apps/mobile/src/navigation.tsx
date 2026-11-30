@@ -2,6 +2,7 @@ import { isFirstStep, screenPresentations } from "./navigation-presentations.js"
 import type { ReactNode } from "react";
 import { SheetAnchor } from "./ui/sheet.js";
 import { SheetWindowTop } from "./ui/fit-sheet.js";
+import { withSheetChrome } from "./ui/sheet-chrome.js";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
 import { useAttachedHostOf } from "./screens/deployment-gate.js";
@@ -147,6 +148,10 @@ function sheet(
   height: SheetHeight = "partial",
 ): NativeStackNavigationOptions {
   return {
+    // Every sheet stands on the sheet's surface, not the stack's darker ground: a sheet whose
+    // content does not paint its own ground, or is still loading, or is shorter than its
+    // detent, shows the same one surface as its bar rather than a second tone beneath it.
+    contentStyle: { backgroundColor: color.surfaceElevated },
     headerShown: false,
     presentation: screenPresentations[name],
     sheetAllowedDetents: sheetDetents(height),
@@ -338,13 +343,14 @@ const RootStack = createNativeStackNavigator({
       screen: OpenAppScreen,
       options: sheet("OpenApp", "Open"),
     },
-    // The model picker starts compact and can expand for a long catalog. It
-    // draws its own bar as the list's header: Android's form sheet has no
-    // native header, and the list must be the sheet's direct child for iOS to
-    // size it, so one in-content bar serves both platforms. Reviewing a switch
-    // and signing in to an account are steps inside it, under the bar's Back.
+    // The model picker starts compact and can expand for a long catalog. On iOS
+    // its bar is the sheet's own navigation bar (`withSheetChrome`), so on
+    // iPhone Duo UIKit stands its Close and Back in the vertical bar beside the
+    // sheet; Android's form sheet has no navigation bar, and draws the same bar
+    // in the list. Reviewing a switch and signing in to an account are steps
+    // inside it, under the bar's Back.
     ThreadSettings: {
-      screen: ThreadSettingsScreen,
+      screen: withSheetChrome(ThreadSettingsScreen),
       options: sheet("ThreadSettings", "Model"),
     },
     // Find in conversation. It opens part-way so the conversation it searches
@@ -357,7 +363,7 @@ const RootStack = createNativeStackNavigator({
     // The same picker for a task not yet started, drawn as ThreadSettings is. A
     // choice is kept as it is made, so the bar's Close is its only way out.
     NewThread: {
-      screen: NewThreadScreen,
+      screen: withSheetChrome(NewThreadScreen),
       options: sheet("NewThread", "Choose AI"),
     },
     // What a Request asks, when it's too much for its card. It opens part-way so

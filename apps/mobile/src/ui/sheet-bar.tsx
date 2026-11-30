@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { nativeHeaderItem } from "./header-item.js";
+import { SheetChromeContext } from "./sheet-chrome-context.js";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { GlassSurface, useLiquidGlass } from "./glass.js";
 import { useContentInsets } from "./pane.js";
@@ -19,12 +21,87 @@ import { Symbol } from "./symbol.js";
  * so it is measured with them. The bar stands below the grabber; at any text size the title
  * keeps to one line and truncates, and Close keeps its full touch target.
  */
-export function SheetBar(props: {
+export function SheetBar(props: SheetBarProps): ReactNode {
+  return useContext(SheetChromeContext) === null ? (
+    <DrawnBar {...props} />
+  ) : (
+    <NativeBar {...props} />
+  );
+}
+
+interface SheetBarProps {
   readonly back?: { readonly hint: string; readonly onPress: () => void };
   readonly detail?: string | null;
   readonly onClose: () => void;
   readonly title: string;
-}): ReactNode {
+}
+
+/**
+ * The bar as the sheet's own navigation bar (`sheet-chrome.ios.tsx`): the title and Close as
+ * UIKit's bar items, and Back before the title when the sheet steps inside itself. UIKit places
+ * them — in the bar's row, or in iPhone Duo's vertical bar beside the sheet — and draws them as
+ * every system sheet's. It draws nothing in the content.
+ */
+function NativeBar(props: SheetBarProps): null {
+  const setOptions = useContext(SheetChromeContext)!;
+  // The options are set once per title, line and Back, not per render: setting them redraws the
+  // chrome, which redraws this bar. The controls read the latest callbacks when pressed.
+  const latest = useRef(props);
+  latest.current = props;
+  const hasBack = props.back !== undefined;
+  const backHint = props.back?.hint;
+  const detail = props.detail ?? null;
+  useLayoutEffect(() => {
+    setOptions({
+      headerTitle:
+        detail === null
+          ? props.title
+          : () => (
+              <View accessibilityRole="header" style={styles.nativeTitle}>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="title"
+                >
+                  {props.title}
+                </AppText>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="caption"
+                  tone="muted"
+                >
+                  {detail}
+                </AppText>
+              </View>
+            ),
+      title: props.title,
+      unstable_headerLeftItems: () =>
+        hasBack
+          ? [
+              nativeHeaderItem({
+                ...(backHint === undefined ? {} : { accessibilityHint: backHint }),
+                icon: "chevron.left",
+                label: "Back",
+                onPress: () => latest.current.back?.onPress(),
+              }),
+            ]
+          : [],
+      unstable_headerRightItems: () => [
+        nativeHeaderItem({
+          accessibilityHint: "Closes this sheet",
+          icon: "xmark",
+          label: "Close",
+          onPress: () => latest.current.onClose(),
+        }),
+      ],
+    });
+  }, [backHint, detail, hasBack, props.title, setOptions]);
+  return null;
+}
+
+/** The bar drawn in the sheet's content, where the sheet has no navigation bar of its own. */
+function DrawnBar(props: SheetBarProps): ReactNode {
   const insets = useContentInsets();
   return (
     <View
@@ -117,6 +194,7 @@ const styles = StyleSheet.create({
     width: touchTarget,
   },
   pressed: { backgroundColor: material.selected.backgroundColor },
+  nativeTitle: { alignItems: "center", maxWidth: 240 },
   round: { alignItems: "center", height: faceSize, justifyContent: "center", width: faceSize },
   title: { flex: 1, gap: space[2], minWidth: 0 },
 });
