@@ -69,3 +69,15 @@ test("a Messaging account's name is drawn whole", () => {
   const address = readFileSync(fileURLToPath(new URL("address.css", import.meta.url)), "utf8");
   expect(address).not.toMatch(/text-overflow:\s*ellipsis/u);
 });
+
+/**
+ * Line-density shelf pieces keep their title and host on one horizontal row and
+ * clip inside the piece, never stacking vertically or bleeding over the close button.
+ */
+test("a line-mode shelf piece stays on one horizontal row and clips its text", () => {
+  const css = readFileSync(fileURLToPath(new URL("composer-shelf.css", import.meta.url)), "utf8");
+  const baseText = /(?:^|\n)\.shelf-piece__text \{([^}]*)\}/u.exec(css)?.[1] ?? "";
+  const lineText = /\.shelf-piece--line \.shelf-piece__text \{([^}]*)\}/u.exec(css)?.[1] ?? "";
+  expect(baseText).toMatch(/overflow:\s*hidden/u);
+  expect(lineText).toMatch(/flex-direction:\s*row/u);
+});

@@ -6,8 +6,9 @@
 
 .composer-shelf {
   /* Resolved here, against the composer it sits in: a conversation's composer
-     rounds more than the default, and its pieces follow. */
+     rounds more than the default, and its pieces and icon wells follow. */
   --piece-radius: calc(var(--composer-radius) - 1px - var(--shelf-inset));
+  --well-radius: max(4px, calc(var(--piece-radius) - 5px));
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -68,6 +69,7 @@
 .composer-shelf__row {
   position: relative;
   display: flex;
+  align-items: center;
   gap: var(--shelf-gap);
   margin: 0;
   padding: 0;
@@ -129,47 +131,12 @@
   color: var(--text-soft);
 }
 
-/* Places only: a line the height of a control. */
-.shelf-piece--line {
-  gap: var(--space-6);
-  max-width: min(100%, 280px);
-  height: var(--shelf-line);
-  padding: 0 var(--space-2) 0 var(--space-8);
-  font-size: var(--text-md);
-  line-height: 16px;
-}
-
-.shelf-piece--line .shelf-piece__text {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-6);
-}
-
-/* The site gives way before the title does. */
-.shelf-piece--line .shelf-piece__title {
-  flex: 0 1 auto;
-}
-
-.shelf-piece--line .shelf-piece__subtitle {
-  flex: 0 100 auto;
-}
-
-/* A tile: a well, two lines and its controls. */
-.shelf-piece--card {
-  gap: var(--space-10);
-  min-width: var(--piece-min);
-  max-width: var(--piece-max);
-  height: var(--shelf-tile);
-  padding: 0 var(--space-4) 0 calc((var(--shelf-tile) - var(--shelf-well)) / 2 - 1px);
-  font-size: var(--text-md);
-  line-height: 16px;
-}
-
 .shelf-piece__text {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
 }
 
 .shelf-piece__title,
@@ -186,6 +153,48 @@
 
 .shelf-piece__subtitle {
   color: var(--muted);
+}
+
+/* Places only: a line the height of a control. */
+.shelf-piece--line {
+  gap: var(--space-6);
+  max-width: min(100%, 300px);
+  height: var(--shelf-line);
+  padding: 0 var(--space-4) 0 var(--space-8);
+  font-size: var(--text-md);
+  line-height: 16px;
+}
+
+.shelf-piece--line .shelf-piece__text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--space-6);
+}
+
+/* Long titles truncate cleanly while keeping the host or status readable. */
+.shelf-piece--line .shelf-piece__title {
+  flex: 0 1 auto;
+}
+
+.shelf-piece--line .shelf-piece__subtitle {
+  flex: 0 0 auto;
+  max-width: 116px;
+}
+
+.shelf-piece--line.shelf-piece--reading .shelf-piece__subtitle,
+.shelf-piece--line.shelf-piece--gone .shelf-piece__subtitle {
+  max-width: none;
+}
+
+/* A tile: a well, two lines and its controls. */
+.shelf-piece--card {
+  gap: var(--space-10);
+  min-width: var(--piece-min);
+  max-width: var(--piece-max);
+  height: var(--shelf-tile);
+  padding: 0 var(--space-4) 0 calc((var(--shelf-tile) - var(--shelf-well)) / 2 - 1px);
+  font-size: var(--text-md);
+  line-height: 16px;
 }
 
 .shelf-piece--card .shelf-piece__subtitle {

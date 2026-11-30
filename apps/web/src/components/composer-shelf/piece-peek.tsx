@@ -90,21 +90,26 @@ export function PiecePeek({
   readonly title: string;
   readonly url: string | null;
 }) {
-  const [place, setPlace] = useState<{ readonly bottom: number; readonly left: number } | null>(
-    null,
-  );
+  const [place, setPlace] = useState<
+    | { readonly bottom: number; readonly left: number }
+    | { readonly left: number; readonly top: number }
+    | null
+  >(null);
   useLayoutEffect(() => {
     const box = anchor.current?.getBoundingClientRect();
     if (!box) return;
     const room = document.documentElement.clientWidth || window.innerWidth;
-    setPlace({
-      bottom: window.innerHeight - box.top + edge,
-      left: Math.max(edge, Math.min(box.left, room - peekWidth - edge)),
-    });
-  }, [anchor]);
+    const left = Math.max(edge, Math.min(box.left, room - peekWidth - edge));
+    const neededAbove = thumbnail ? 228 : 84;
+    if (box.top >= neededAbove + edge || box.top >= window.innerHeight - box.bottom) {
+      setPlace({ bottom: window.innerHeight - box.top + edge, left });
+    } else {
+      setPlace({ left, top: box.bottom + edge });
+    }
+  }, [anchor, thumbnail]);
   if (place === null) return null;
   return createPortal(
-    <div aria-hidden className="piece-peek" style={{ bottom: place.bottom, left: place.left }}>
+    <div aria-hidden className="piece-peek" style={place}>
       {thumbnail ? <img alt="" className="piece-peek__shot" src={thumbnail} /> : null}
       <p className="piece-peek__title">{title}</p>
       {url ? <p className="piece-peek__address">{shownAddress(url)}</p> : null}

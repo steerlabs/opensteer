@@ -312,4 +312,31 @@ describe("the composer's shelf", () => {
     });
     expect(document.querySelector(".piece-peek")).toBeNull();
   });
+
+  it("places the page hover preview below the piece when there is no room above it", () => {
+    vi.useFakeTimers();
+    const { node } = mount({
+      chips: [{ ...linkedIn, thumbnail: "data:image/jpeg;base64,AAAA" }],
+      items: [],
+    });
+    const piece = node.querySelector<HTMLElement>('[data-shelf-piece="tab-1"]')!;
+    vi.spyOn(piece, "getBoundingClientRect").mockReturnValue({
+      bottom: 70,
+      height: 30,
+      left: 24,
+      right: 224,
+      toJSON: () => ({}),
+      top: 40,
+      width: 200,
+      x: 24,
+      y: 40,
+    });
+    act(() => {
+      piece.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      vi.advanceTimersByTime(500);
+    });
+    const peek = document.querySelector<HTMLElement>(".piece-peek")!;
+    expect(peek.style.top).toBe("78px");
+    expect(peek.style.bottom).toBe("");
+  });
 });

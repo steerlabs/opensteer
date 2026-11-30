@@ -109,6 +109,16 @@ const linkedIn: ShelfPlace = {
   title: "(15) Messaging | LinkedIn",
   url: "https://www.linkedin.com/messaging/",
 };
+const gmail: ShelfPlace = {
+  auto: true,
+  detail: null,
+  icon: { kind: "site", ref: null, url: "https://mail.google.com/mail/u/0/#inbox" },
+  key: "tab-gmail",
+  kind: "page",
+  state: "ready",
+  title: "Inbox (49,238) - timjang3@gmail.com - Gmail",
+  url: "https://mail.google.com/mail/u/0/#inbox",
+};
 const notes: ShelfPlace = {
   auto: false,
   detail: "Studio Mac",
@@ -157,7 +167,7 @@ const shelves: readonly Case[] = [
   {
     name: "places alone, as a line",
     shape: "rounded",
-    shelf: { places: [place(linkedIn), place(notes)] },
+    shelf: { places: [place(linkedIn), place(gmail), place(notes)] },
   },
   {
     name: "a place, a file and a photo, as tiles",

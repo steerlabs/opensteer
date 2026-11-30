@@ -450,7 +450,13 @@ const styles = StyleSheet.create({
   lineMark: { alignItems: "center", height: 16, justifyContent: "center", width: 16 },
   lineSite: { flexShrink: 100 },
   lineTitle: { flexShrink: 1 },
-  lineWords: { alignItems: "baseline", flexDirection: "row", flexShrink: 1, gap: space[6] },
+  lineWords: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexShrink: 1,
+    gap: space[6],
+    minWidth: 0,
+  },
   pause: {
     alignItems: "center",
     backgroundColor: "rgba(0, 0, 0, 0.5)",

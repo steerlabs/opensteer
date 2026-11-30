@@ -62,11 +62,20 @@ function letters(text: string): string {
     .replace(/[^a-z0-9]/gu, "");
 }
 
+/** Hosts whose product name differs from their registrable domain label. */
+const hostBrands: Readonly<Record<string, string>> = {
+  "aws.amazon.com": "aws",
+  "mail.google.com": "gmail",
+  "x.com": "x",
+};
+
 /** Whether the words after the last separator are the site's own name. */
 function namesSite(suffix: string, host: string): boolean {
   const said = letters(suffix);
-  if (said.length < 2) return false;
   const bare = displayHost(host);
+  const brand = hostBrands[bare];
+  if (brand !== undefined && said === brand) return true;
+  if (said.length < 2) return false;
   const label = letters(getDomainWithoutSuffix(bare) ?? bare.split(".")[0] ?? "");
   return said === letters(bare) || (label.length >= 3 && said.includes(label));
 }
