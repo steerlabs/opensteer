@@ -76,7 +76,7 @@ export function ComposerBar(props: {
   const [actionWidth, setActionWidth] = useState(0);
   const motion = reduceMotion ? {} : { layout: reshape };
   return (
-    <Animated.View {...motion} style={styles.frame}>
+    <Animated.View {...motion} style={styles.frame} testID="composer-bar">
       <GlassSurface radius={composerBarRadius} style={styles.bar} tint={color.floatTint}>
         {/* Each slot stays where it is whether filled or not, so the field after them never remounts. */}
         {open && props.shelf != null ? <View>{props.shelf}</View> : null}

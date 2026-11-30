@@ -29,6 +29,7 @@ import {
   material,
   controlFontScaleLimit,
   displayFontScaleLimit,
+  heroFontScaleLimit,
   radius,
   space,
   touchTarget,
@@ -52,9 +53,14 @@ export function AppText(props: {
   /** What the text means beyond its words, for a screen reader: a phone has no tooltip. */
   readonly accessibilityHint?: string;
   readonly accessibilityLabel?: string;
+  /**
+   * Break a title's lines evenly, never leaving one word alone on its last line: UIKit's
+   * push-out strategy and Android's balanced breaking, as the web's `text-wrap: balance`.
+   */
+  readonly balanced?: boolean;
   readonly children: ReactNode;
-  /** Which end a one-line text gives up; `head` keeps the newest words of a live caption. */
-  readonly ellipsizeMode?: "head" | "tail";
+  /** Which end a one-line text gives up; `head` keeps the newest words of a live caption, `middle` both ends of a name. */
+  readonly ellipsizeMode?: "head" | "middle" | "tail";
   /** Set only where a fixed-height control would clip the text it holds. */
   readonly maxFontSizeMultiplier?: number;
   /** Never hyphenate on Android, whatever its default: set by `AddressText` (`address-text.tsx`). */
@@ -73,6 +79,9 @@ export function AppText(props: {
       accessibilityHint={props.accessibilityHint}
       accessibilityLabel={props.accessibilityLabel}
       {...(props.noHyphens === true ? { android_hyphenationFrequency: "none" as const } : {})}
+      {...(props.balanced === true
+        ? { lineBreakStrategyIOS: "push-out" as const, textBreakStrategy: "balanced" as const }
+        : {})}
       ellipsizeMode={props.ellipsizeMode}
       maxFontSizeMultiplier={props.maxFontSizeMultiplier}
       numberOfLines={props.numberOfLines}
@@ -95,20 +104,30 @@ export function AppText(props: {
  */
 export function DisplayTitle(props: {
   readonly children: ReactNode;
-  /** The type scale's large display title (the default) or its small one. */
-  readonly size?: "large" | "small";
+  /**
+   * The type scale's large display title (the default) or its small one; or Home's question in
+   * the display face, at the size its stage asks for. The question grows only to
+   * `heroFontScaleLimit` and breaks its lines evenly, so no word stands alone on the last.
+   */
+  readonly size?: "large" | "small" | HeroSize;
   readonly style?: StyleProp<TextStyle>;
 }): ReactNode {
+  const size = props.size ?? "large";
+  const hero = size !== "large" && size !== "small";
   return (
     <AppText
-      maxFontSizeMultiplier={displayFontScaleLimit}
-      role={props.size === "small" ? "displaySmall" : "displayLarge"}
+      balanced={hero}
+      maxFontSizeMultiplier={hero ? heroFontScaleLimit : displayFontScaleLimit}
+      role={hero ? size : size === "small" ? "displaySmall" : "displayLarge"}
       style={props.style}
     >
       {props.children}
     </AppText>
   );
 }
+
+/** The sizes of Home's question: by default, on a short stage, and centred in a wide pane. */
+export type HeroSize = "hero" | "heroCompact" | "heroWide";
 
 function textTone(tone: "default" | "soft" | "muted" | "ember" | "emberDim" | "danger"): string {
   switch (tone) {

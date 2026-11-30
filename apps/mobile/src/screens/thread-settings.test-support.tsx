@@ -192,6 +192,7 @@ vi.mock("react-native-reanimated", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaFrame: () => ({ height: 844, width: 390, x: 0, y: 0 }),
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
@@ -238,6 +239,7 @@ vi.mock("../ui/composer-action.js", () => ({
   ),
 }));
 vi.mock("../ui/screen.js", () => ({
+  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: 560 }),
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
   useGutter: () => 16,

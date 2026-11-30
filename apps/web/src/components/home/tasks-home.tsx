@@ -1,12 +1,5 @@
+import { taskStarters } from "@opensteer/client/host";
 import type { ReactNode } from "react";
-
-/** What a first ask can be, to fill the draft (never to send it). */
-export const firstRunSuggestions = [
-  "Find a flight to Kyoto in mid-March under $1,200 and hold the best two options",
-  "Clean up my Downloads folder: sort by type, bin installers older than a month",
-  "Read my last 20 emails from school and list every date I need to remember",
-  "Set up a small website for my photos in a new folder",
-] as const;
 
 /**
  * Home: what should your agent do, and the composer that starts it. Tasks are
@@ -59,14 +52,16 @@ export function TasksHome({
           {composer}
           {firstRun ? (
             <div className="hero__suggestions">
-              {firstRunSuggestions.map((text) => (
+              {taskStarters.map((starter) => (
                 <button
                   className="hero__suggestion"
-                  key={text}
-                  onClick={() => onSuggestion(text)}
+                  key={starter.title}
+                  onClick={() => onSuggestion(starter.text)}
+                  title={starter.text}
                   type="button"
                 >
-                  {text}
+                  <span className="hero__suggestion-title">{starter.title}</span>
+                  <span className="hero__suggestion-detail">{starter.detail}</span>
                 </button>
               ))}
             </div>

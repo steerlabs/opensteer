@@ -561,7 +561,7 @@ describe("Expo engine/account/model journeys", () => {
           sending={false}
           staged={staged}
           text="Start this task"
-          underHeader={false}
+          avoidKeyboard={false}
         >
           {null}
         </FirstMessageComposer>

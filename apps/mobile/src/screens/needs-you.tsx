@@ -9,6 +9,7 @@ import {
   taskList,
   threadInDirectory,
   type HostClient,
+  type HostSnapshot,
   type TaskRow,
 } from "@opensteer/client/host";
 import { requestTitleText } from "@opensteer/core";
@@ -283,6 +284,17 @@ export function NeedsYouCard(props: {
       title={first.title}
     />
   );
+}
+
+/**
+ * Whether a request waits on the person, for Home to give its card the stage: by the Host's
+ * count before the page is read (the card reads it), then by the page.
+ */
+export function needsYouShown(snapshot: Pick<HostSnapshot, "needsYou" | "needsYouCount">): boolean {
+  const page = snapshot.needsYou;
+  return page == null
+    ? (snapshot.needsYouCount ?? 0) > 0
+    : page.entries.length > 0 && page.count > 0;
 }
 
 /**

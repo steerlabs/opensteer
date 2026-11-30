@@ -89,6 +89,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## Fraunces
+
+The phone app's display face, `apps/mobile/assets/fonts/Fraunces-Medium.ttf`, is a static
+weight-500 instance of [Fraunces](https://github.com/undercasetype/Fraunces), taken from the same
+Latin subset the web app loads through `@fontsource-variable/fraunces`.
+
+Copyright 2020 The Fraunces Project Authors (github.com/undercasetype/Fraunces). Licensed under
+the SIL Open Font License, Version 1.1; the full licence is in
+`apps/mobile/assets/fonts/Fraunces-OFL.txt`.
+
 ## Lucide
 
 The icon artwork in `packages/client/src/host/icon-art.ts` is taken from

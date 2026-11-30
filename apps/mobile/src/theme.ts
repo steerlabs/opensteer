@@ -116,8 +116,40 @@ export const radius = {
   full: 999,
 } as const;
 
-/** Omitting fontFamily lets iOS and Android use their own system typefaces. */
+/**
+ * The product's one display face, as the web sets its titles: Fraunces at 500, embedded at
+ * prebuild by `expo-font` (`app.config.ts`). A build without it draws the system face instead.
+ */
+const displayFace = "Fraunces";
+
+/**
+ * Omitting fontFamily lets iOS and Android use their own system typefaces. Only Home's question
+ * (`hero`) is set in the display face; it has three sizes, chosen by the stage it stands on.
+ */
 export const type = {
+  hero: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 31,
+    lineHeight: 36,
+    letterSpacing: -0.4,
+  },
+  /** A short stage: a small phone, a long Needs-you card, or a large text size. */
+  heroCompact: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 28,
+    lineHeight: 33,
+    letterSpacing: -0.3,
+  },
+  /** A column floating in a wide pane, centred, as the web's hero is. */
+  heroWide: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 34,
+    lineHeight: 40,
+    letterSpacing: -0.5,
+  },
   displayLarge: { fontWeight: "700", fontSize: 28, lineHeight: 34 },
   displaySmall: { fontWeight: "600", fontSize: 22, lineHeight: 28 },
   title: { fontWeight: "600", fontSize: 17, lineHeight: 23 },
@@ -347,6 +379,12 @@ export const controlFontScaleLimit = 1.6;
  * composer at the foot of the screen. Body text carries no cap at all.
  */
 export const displayFontScaleLimit = 2;
+
+/**
+ * How far Home's question in the display face may grow: iOS's own large titles barely grow, and
+ * the question is a title, not a sentence to read. Past this it would push the stage off a phone.
+ */
+export const heroFontScaleLimit = 1.35;
 
 /**
  * The same limit for a SwiftUI title (`dynamicTypeSize({ max })`): the Dynamic Type size whose

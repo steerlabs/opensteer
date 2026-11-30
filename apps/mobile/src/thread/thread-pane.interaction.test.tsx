@@ -545,6 +545,8 @@ vi.mock("../ui/mobile-client-context.js", () => ({
       subscribe: () => () => undefined,
     },
   }),
+  // Home's context line names the computer from its row.
+  useMobileState: () => ({ rows: [{ deploymentId, name: "Studio Mac" }] }),
   useSelectedHostClient: () => harness.activeHost,
 }));
 vi.mock("../ui/notifications-context.js", () => ({
@@ -577,7 +579,7 @@ vi.mock("../ui/pane.js", async (importOriginal) => {
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
   useGutter: () => 16,
-  useLayout: () => ({ readingWidth: 560 }),
+  useLayout: () => ({ gutter: 16, readingWidth: 560 }),
   useReadingColumn: () => ({}),
 }));
 vi.mock("../sidebar/sidebar-context.js", () => ({
@@ -5843,7 +5845,7 @@ it("offers voice on Home's composer but not on a new task's", async () => {
         sending={false}
         staged={staged}
         text=""
-        underHeader={false}
+        avoidKeyboard={false}
         usageScope={{ deploymentId: "test-deployment", userId: "test-user" }}
         {...(home ? { voice: true } : {})}
       >
@@ -5904,7 +5906,7 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -5961,7 +5963,7 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6008,7 +6010,7 @@ it("never saves a moment holding neither the words sent nor the message they bec
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => true}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6040,7 +6042,7 @@ it("resumes New task creation under the same keys when Ask is opened again after
       deploymentId={deploymentId}
       hostClient={host.client}
       onStarted={() => false}
-      underHeader={false}
+      avoidKeyboard={false}
     />
   );
   await act(async () => root.render(draw()));
@@ -6088,7 +6090,7 @@ it("says beside the held message when this phone couldn't queue it, and Retry ha
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6131,7 +6133,7 @@ it.each(["replacement login", "interrupted cleanup"] as const)(
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />
     );
     await act(async () => root.render(draw()));
@@ -6180,7 +6182,7 @@ it("doesn't start a new task offline, says so above the composer and keeps the d
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => false}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6223,7 +6225,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
         connection={null}
         deploymentId={deploymentId}
         name="Mac mini"
-        underHeader={false}
+        avoidKeyboard={false}
         userId={userId}
       />,
     ),
@@ -6246,7 +6248,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => false}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6291,7 +6293,7 @@ describe("a new task Ask started", () => {
           deploymentId={deploymentId}
           hostClient={host.client}
           onStarted={() => false}
-          underHeader={false}
+          avoidKeyboard={false}
         />,
       ),
     );

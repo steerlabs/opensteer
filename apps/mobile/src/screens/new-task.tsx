@@ -18,6 +18,7 @@ import {
   mutationIdempotencyKey,
   resolveExecutionSelection,
   sameStableHostSnapshot,
+  taskStarters,
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
@@ -60,30 +61,20 @@ import {
   firstMessageBlocker,
   firstMessageExecution,
   FirstMessageComposer,
-  FirstMessageExamples,
   FirstMessageInvitation,
   handOverFirstMessage,
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
 import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
-import { useMobileClient } from "../ui/mobile-client-context.js";
+import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs, exit } from "../ui/motion.js";
 import { Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
+import { HomeContextLine } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
 
-/** Ways to begin, each a sentence the reader can send or edit. */
-const examples = [
-  {
-    label: "Find and compare something",
-    text: "Find and compare the best options for this, then write up what you find:\n",
-  },
-  {
-    label: "Plan before changing anything",
-    text: "Draft a plan for this before making any changes:\n",
-  },
-] as const;
+const homeQuestion = "What do you want to get done?";
 
 const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null }) =>
   snapshot.user?.id ?? null;
@@ -103,8 +94,10 @@ export function NewTaskPane(props: {
    * it, whose composer then sends the first message.
    */
   readonly onStarted: (threadId: string) => boolean;
-  /** Set where a transparent navigation bar lies over the top of the pane. */
-  readonly underHeader: boolean;
+  /** Drawn as Home, a screen of its own: it keeps clear of the keyboard itself. */
+  readonly avoidKeyboard: boolean;
+  /** The room above the content: see `FirstMessageComposer`. */
+  readonly topInset?: number | undefined;
   /** Home's composer: with nothing written, its circle starts Voice. */
   readonly voice?: boolean;
   /** Whose saved view is on screen, until the Host has said who is signed in. */
@@ -128,7 +121,8 @@ function NewTask(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onStarted: (threadId: string) => boolean;
-  readonly underHeader: boolean;
+  readonly avoidKeyboard: boolean;
+  readonly topInset?: number | undefined;
   readonly userId: UserId;
   readonly voice?: boolean;
   readonly waiting?: ReactNode;
@@ -145,6 +139,7 @@ function NewTask(props: {
   const agentHome = snapshot.personalSettings?.agentHome.path ?? null;
   const text = draft?.text ?? "";
   const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
+  const computer = useMobileState().rows.find((row) => row.deploymentId === deploymentId);
   const scopeKey = clientScopeKey(scope);
   const savedStart = drafts.readTaskStart(deploymentId, userId, draftKey);
   const held = scopeKey && savedStart?.ownerScope === scopeKey ? savedStart : null;
@@ -559,12 +554,11 @@ function NewTask(props: {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  const empty =
-    text.trim() === "" && sent === null && staged.items.length === 0 && places.chosen === 0;
 
   return (
     <FirstMessageComposer
       autoFocus={props.autoFocus}
+      avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -582,6 +576,7 @@ function NewTask(props: {
       }
       onRemoveQuote={noop}
       onSend={(selection) => void send(null, selection)}
+      pinned={sent === null ? props.waiting : null}
       places={places}
       placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
@@ -595,9 +590,11 @@ function NewTask(props: {
       sending={sending}
       staged={staged}
       started={sent !== null}
+      // One thing to answer at a time: while something waits on the person, only it.
+      starters={props.waiting == null ? taskStarters : undefined}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
-      underHeader={props.underHeader}
+      topInset={props.topInset}
     >
       {sent !== null ? (
         <View style={styles.invitation}>
@@ -624,24 +621,16 @@ function NewTask(props: {
         </View>
       ) : (
         <Animated.View exiting={exit} style={styles.invitation}>
-          {props.waiting}
           <FirstMessageInvitation
-            detail={
-              agentHome === null
-                ? "Your agent works on this computer."
-                : `Your agent works on this computer, in ${agentHome}.`
+            context={
+              <HomeContextLine
+                agentHome={agentHome}
+                name={computer?.name ?? null}
+                status={phase === "ready" ? "live" : "offline"}
+              />
             }
-            title="What do you want to get done?"
+            title={homeQuestion}
           />
-          {empty ? (
-            <FirstMessageExamples
-              examples={examples}
-              onPick={(example) => {
-                changeText(example);
-                input.current?.focus();
-              }}
-            />
-          ) : null}
           {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
           {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
           {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
@@ -662,7 +651,8 @@ export function HeldNewTaskPane(props: {
   readonly userId: UserId;
   readonly connection: ClientConnection | null;
   readonly name: string | null;
-  readonly underHeader: boolean;
+  readonly avoidKeyboard: boolean;
+  readonly topInset?: number | undefined;
   readonly voice?: boolean;
   /** What waits on the person, above the invitation, as on the live composer. */
   readonly waiting?: ReactNode;
@@ -691,6 +681,7 @@ export function HeldNewTaskPane(props: {
   return (
     <FirstMessageComposer
       attach={false}
+      avoidKeyboard={props.avoidKeyboard}
       blocker={null}
       execution={heldExecution}
       held={false}
@@ -701,32 +692,24 @@ export function HeldNewTaskPane(props: {
       onRemoveQuote={noop}
       onSend={send}
       onVoiceLine={setLine}
+      pinned={props.waiting}
       placeholder="Ask Opensteer to…"
       quote={null}
       savedAttachmentKeys={[]}
       selectionLabel="Choose AI"
       sending={false}
       staged={noAttachments}
+      starters={props.waiting == null ? taskStarters : undefined}
       text={text}
-      underHeader={props.underHeader}
+      topInset={props.topInset}
       usageScope={{ deploymentId, userId }}
       voice={props.voice === true}
     >
       <View style={styles.invitation}>
-        {props.waiting}
         <FirstMessageInvitation
-          detail="Your agent works on this computer."
-          title="What do you want to get done?"
+          context={<HomeContextLine agentHome={null} name={props.name} status="held" />}
+          title={homeQuestion}
         />
-        {text.trim() === "" ? (
-          <FirstMessageExamples
-            examples={examples}
-            onPick={(example) => {
-              changeText(example);
-              input.current?.focus();
-            }}
-          />
-        ) : null}
         {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
         {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
       </View>

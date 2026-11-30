@@ -266,8 +266,9 @@ const RootStack = createNativeStackNavigator({
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
     // Home: the new-task composer, holding its one unsent draft.
-    // The root every top-level screen of a Deployment stands on.
-    Home: { screen: HomeScreen, options: { title: "New task" } },
+    // The root every top-level screen of a Deployment stands on. Its bar shows no title (its
+    // question says what it is); "Home" is what Back and a screen reader name it.
+    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
     // One Home's own page, from the sidebar's last row: its devices, what agents may reach
     // through it and its settings. A form like the pages it opens, it has their compact
     // title, the Home's name, set by the screen.

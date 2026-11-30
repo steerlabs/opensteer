@@ -34,3 +34,43 @@ export const layoutPhones: readonly LayoutPhone[] = [
 
 /** The default text size and the largest one the app is read at. */
 export const layoutTextSizes = [1, 3.571] as const;
+
+/**
+ * Panes a screen with a centred stage is also laid out in: the common phones between the smallest
+ * and iPhone Duo, iPhone Duo unfolded, and a tablet's pane beside its docked sidebar. Each is the
+ * pane the screen is drawn in, not a whole window; the header is the bar over it. They join
+ * `layoutPhones` only where a screen's layout depends on how wide or tall its pane is.
+ */
+export const layoutPanes: readonly LayoutPhone[] = [
+  ...layoutPhones,
+  {
+    name: "a 4.7-inch phone",
+    window: { height: 667, width: 375 },
+    header: 64,
+    insets: { bottom: 0, left: 0, right: 0, top: 20 },
+  },
+  {
+    name: "a 6.1-inch phone",
+    window: { height: 852, width: 393 },
+    header: 113,
+    insets: { bottom: 34, left: 0, right: 0, top: 59 },
+  },
+  {
+    name: "a 6.3-inch phone",
+    window: { height: 874, width: 402 },
+    header: 116,
+    insets: { bottom: 34, left: 0, right: 0, top: 62 },
+  },
+  {
+    name: "iPhone Duo unfolded",
+    window: { height: 1000, width: 704 },
+    header: 74,
+    insets: { bottom: 20, left: 0, right: 0, top: 24 },
+  },
+  {
+    name: "a tablet's pane beside its sidebar",
+    window: { height: 820, width: 860 },
+    header: 74,
+    insets: { bottom: 20, left: 0, right: 0, top: 24 },
+  },
+];

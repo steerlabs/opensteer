@@ -40,6 +40,30 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+/* A starter is a title and its detail, as the phone draws it: the title names the errand. */
+.tasks-home .hero__suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hero__suggestion-title {
+  color: var(--text-soft);
+  font-weight: var(--weight-strong);
+}
+
+.hero__suggestion-title,
+.hero__suggestion-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero__suggestion-detail {
+  font-size: var(--text-md);
+}
+
 @media (max-width: 680px) {
   .tasks-home .hero__suggestions {
     grid-template-columns: minmax(0, 1fr);

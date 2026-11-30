@@ -815,8 +815,8 @@ function Focused(
                 autoFocus
                 deploymentId={deploymentId}
                 hostClient={hostClient}
+                avoidKeyboard={false}
                 onStarted={onStarted}
-                underHeader={false}
               />
             ),
             floating: false,
