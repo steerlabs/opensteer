@@ -1,13 +1,16 @@
-import { settingsDestinationTarget } from "./settings-home-model.js";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useMobileState } from "../ui/mobile-client-context.js";
-import { SettingsHomeForm } from "./settings-home-form.js";
+import type { ReactNode } from "react";
 import { GeneralSettingsController } from "./settings-general-controller.js";
 import { AccountSettingsController } from "./settings-account-controller.js";
 import { DevicesSettingsController } from "./settings-devices-controller.js";
 import { AiSettingsController } from "./settings-ai-controller.js";
 import { SignInsSettingsController } from "./settings-sign-ins-controller.js";
 import { ExternalAgentsSettingsController } from "./settings-external-agents-controller.js";
+import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { NativeSettingsPage } from "./native-settings-page.js";
+import { aiSharingRow, contactSupportSection } from "./settings-home-rows.js";
+import type { SettingsPage } from "./settings-form.types.js";
+
 const pages = {
   general: GeneralSettingsController,
   account: AccountSettingsController,
@@ -16,24 +19,27 @@ const pages = {
   "sign-ins": SignInsSettingsController,
   "external-agents": ExternalAgentsSettingsController,
 };
-import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import type { SettingsPage } from "./settings-form.types.js";
-export function SettingsScreen() {
+
+/**
+ * Settings before any Home is open, pushed from the list of Homes: only what works without
+ * one. Everything that belongs to a Home is on that Home's own page.
+ */
+export function SettingsScreen(): ReactNode {
   const navigation = useNavigation();
-  const { selection } = useMobileState();
   return (
-    <SettingsHomeForm
-      onOpen={(route) => {
-        // With no Home open, the picker says which page it is choosing a Home for.
-        const target = settingsDestinationTarget(route, selection.deploymentId);
-        if (target.name === "DeploymentSwitcher")
-          navigation.navigate("DeploymentSwitcher", target.params);
-        else if (target.name === "SettingsAiSharing") navigation.navigate(target.name);
-        else if (target.params) navigation.navigate(target.name, target.params);
-      }}
+    <NativeSettingsPage
+      sections={[
+        {
+          key: "settings",
+          title: "",
+          rows: [aiSharingRow(() => navigation.navigate("SettingsAiSharing"))],
+        },
+        contactSupportSection,
+      ]}
     />
   );
 }
+
 type Props = StaticScreenProps<{ readonly deploymentId: string }>;
 function Page({ route, page }: Props & { readonly page: SettingsPage }) {
   const host = useAttachedHost(route.params.deploymentId);

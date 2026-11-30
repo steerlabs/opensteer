@@ -51,30 +51,41 @@ test("every screen's presentation is named in the presentation map", () => {
 describe("the presented flow", () => {
   it("starts at the first sheet or modal, and takes in every page pushed inside it", () => {
     expect(presentedFrom(stack("Home", "Thread"))).toBe(-1);
-    expect(presentedFrom(stack("Home", "Thread", "Settings", "SettingsDevices"))).toBe(2);
+    expect(presentedFrom(stack("Home", "Thread", "AgentAuthorization", "SettingsDevices"))).toBe(2);
+    // Settings and every page under it are pushed, never presented.
+    expect(
+      presentedFrom(stack("Home", "Deployment", "SettingsPlugins", "PluginDetail", "Chrome")),
+    ).toBe(-1);
+    expect(presentedFrom(stack("Deployments", "Settings", "SettingsAiSharing"))).toBe(-1);
     expect(presentedFrom(stack("Home", "QuietlyMoved"))).toBe(1);
     expect(presentedFrom(stack("Home", "AddDeployment", "AddServer"))).toBe(1);
   });
 
   it("leaves the screen beneath it in charge of the layout", () => {
     expect(layoutRoute(stack("Home", "Thread"))?.name).toBe("Thread");
-    expect(layoutRoute(stack("Home", "Thread", "Settings", "SettingsDevices"))?.name).toBe(
-      "Thread",
-    );
-    expect(layoutRoute(stack("Home", "Thread", "ThreadAround"))?.name).toBe("Thread");
+    expect(
+      layoutRoute(stack("Home", "Thread", "AgentAuthorization", "SettingsDevices"))?.name,
+    ).toBe("Thread");
+    expect(layoutRoute(stack("Home", "Thread", "RunningNow"))?.name).toBe("Thread");
   });
 });
 
 test("a page pushed inside a sheet needs its own way back; the sheet and a page beneath it do not", () => {
-  const settings = stack("Home", "Settings", "SettingsPlugins", "PluginDetail");
-  expect(pushedInPresentation(settings, "Home-0")).toBe(false);
-  expect(pushedInPresentation(settings, "Settings-1")).toBe(false);
-  expect(pushedInPresentation(settings, "SettingsPlugins-2")).toBe(true);
-  expect(pushedInPresentation(settings, "PluginDetail-3")).toBe(true);
-  // A sheet of its own over that page has its own control.
-  expect(
-    pushedInPresentation(stack("Settings", "PluginDetail", "PluginConnect"), "PluginConnect-2"),
-  ).toBe(false);
-  expect(pushedInPresentation(stack("Home", "SettingsDevices"), "SettingsDevices-1")).toBe(false);
-  expect(pushedInPresentation(settings, "Gone")).toBe(false);
+  const authorizing = stack(
+    "Home",
+    "AgentAuthorization",
+    "SettingsDevices",
+    "SettingsDeviceDetail",
+  );
+  expect(pushedInPresentation(authorizing, "Home-0")).toBe(false);
+  expect(pushedInPresentation(authorizing, "AgentAuthorization-1")).toBe(false);
+  expect(pushedInPresentation(authorizing, "SettingsDevices-2")).toBe(true);
+  expect(pushedInPresentation(authorizing, "SettingsDeviceDetail-3")).toBe(true);
+  expect(pushedInPresentation(authorizing, "Gone")).toBe(false);
+  // A Home's pages are pushed onto the stack, with its own Back; the flow over one has its control.
+  const home = stack("Home", "Deployment", "SettingsPlugins", "PluginDetail", "PluginConnect");
+  expect(pushedInPresentation(home, "SettingsPlugins-2")).toBe(false);
+  expect(pushedInPresentation(home, "PluginDetail-3")).toBe(false);
+  expect(pushedInPresentation(home, "PluginConnect-4")).toBe(false);
+  expect(pushedInPresentation(stack("Home", "Deployment", "Chrome"), "Chrome-2")).toBe(false);
 });

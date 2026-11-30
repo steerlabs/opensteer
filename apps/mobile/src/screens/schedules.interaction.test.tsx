@@ -10,7 +10,7 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { createId } from "@opensteer/core";
+import { createId, ThreadIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -347,6 +347,68 @@ describe("Schedules", () => {
     });
     const screen = listScreen();
     await shown(screen, "Showing the first 100 automations.", "the cap warning was missing");
+  });
+
+  it("lists one conversation's automations alone when opened from its menu", async () => {
+    const f = host();
+    const summaries = await f.summaries();
+    const seed = summaries[0]!;
+    const anchor = ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0de");
+    const thread = f.snapshot().threads[0]!;
+    // A task it started for an automation to run in, and a task it handed work to.
+    const ownTask = {
+      ...thread,
+      id: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d1"),
+      parentThreadId: anchor,
+    };
+    const worker = {
+      ...thread,
+      id: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d2"),
+      parentThreadId: anchor,
+    };
+    const assignment = Object.values(f.snapshot().assignments)[0]!;
+    f.emit({
+      assignments: {
+        ...f.snapshot().assignments,
+        [assignment.id]: {
+          ...assignment,
+          parentThreadId: anchor,
+          workerThread: { ...assignment.workerThread, id: worker.id },
+        },
+      },
+      threads: [...f.snapshot().threads, { ...thread, id: anchor }, ownTask, worker],
+    });
+    const trigger = (name: string, anchorThreadId: typeof anchor) => ({
+      ...seed,
+      anchorThreadId,
+      id: createId("trigger"),
+      name,
+    });
+    f.list.mockResolvedValue({
+      ok: true,
+      data: {
+        triggers: [
+          ...summaries,
+          trigger("Its own reminder", anchor),
+          trigger("Its own task's watch", ownTask.id),
+          trigger("The worker's own reminder", worker.id),
+        ],
+      },
+    });
+    harness.routes = [
+      { name: "Home", params: { deploymentId } },
+      { name: "Thread", params: { deploymentId, threadId: anchor } },
+      { name: "Schedules", params: { deploymentId, threadId: anchor } },
+    ];
+    const screen = mount(
+      <SchedulesScreen route={{ params: { deploymentId, threadId: anchor } }} />,
+    );
+    await shown(screen, "Its own reminder", "the list never loaded");
+    const rows = [...screen.querySelectorAll("section button")].map(
+      (row) => row.getAttribute("aria-label")!.split(". ")[0],
+    );
+    expect(rows.sort()).toEqual(["Its own reminder", "Its own task's watch"]);
+    expect(screen.textContent).not.toContain(seed.name);
   });
 
   it("opens the schedule a row names", async () => {

@@ -6,7 +6,12 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useEffect, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -19,13 +24,17 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type DoneTasksScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
-/** Done, newest Done first, from the last line of the drawer's Tasks. */
+/**
+ * Done, newest Done first, from the last line of the drawer's Tasks. A task
+ * opened here is pushed over the list, so Back returns to it.
+ */
 export function DoneTasksScreen(props: DoneTasksScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const hostClient = useAttachedHost(deploymentId);
   const openTask = useCallback(
-    (threadId: string): void => navigation.navigate("Thread", { deploymentId, threadId }),
+    (threadId: string): void =>
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
     [deploymentId, navigation],
   );
   return (

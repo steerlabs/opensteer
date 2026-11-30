@@ -282,21 +282,10 @@ export const browserProfilesSettingsRow = {
   title: "Browser profiles",
 } as const;
 
-/** Chrome is connected from a computer; the phone sees it and manages allowed sites. */
-/** The section of what agents can reach: accounts, plugins, browsers and passwords. */
+/** The section of what agents sign in with: browsers and passwords. */
 export const agentAccessSectionTitle = "For agents";
 
-export const connectedAppsSettingsRow = {
-  detail: "Gmail, GitHub and the other accounts agents use",
-  title: "Connections",
-} as const;
-
-/** Installed, then turned on or off, apart from what it may access. */
-export const pluginsSettingsRow = {
-  detail: "Skills and tools for your agents",
-  title: "Plugins",
-} as const;
-
+/** Chrome is connected from a computer; the phone sees it and manages allowed sites. */
 export const chromeSettingsRow = {
   detail: "Your Chrome and the sites agents can sign in to",
   title: "Chrome",

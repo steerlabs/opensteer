@@ -1,5 +1,6 @@
 import { heldThread, taskCanBeDone, type HostClient } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -38,8 +39,9 @@ interface ThreadMenuProps {
 
 /**
  * The menu behind a conversation's title. Every conversation has one, so a
- * title always answers a tap: what can be done with the conversation, then
- * with the task it is, then stopping it, each group apart from the next.
+ * title always answers a tap: what can be done with the task it is, then
+ * with the conversation — its automations among them while it has any —
+ * then stopping it, each group apart from the next.
  */
 export function ThreadMenu(props: ThreadMenuProps): ReactNode {
   const { task, threadId } = props;
@@ -63,7 +65,8 @@ function AssignedMenu(props: ThreadMenuProps & { readonly task: TaskHeading }): 
 function Menu(
   props: ThreadMenuProps & { readonly stop?: ReturnType<typeof useAssignmentStop> },
 ): ReactNode {
-  const { hostClient, task, title, threadId } = props;
+  const { deploymentId, hostClient, task, title, threadId } = props;
+  const navigation = useNavigation();
   const [renaming, setRenaming] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const trigger = useRef<HostInstance>(null);
@@ -80,6 +83,10 @@ function Menu(
     const thread = heldThread(snapshot, threadId);
     return thread !== null && taskCanBeDone(snapshot, thread) ? thread : null;
   });
+  // Read while the conversation is shown, as its family is.
+  const hasAutomations = useHostSelector(hostClient, (snapshot) =>
+    (snapshot.threadAutomations[threadId] ?? []).some(({ ended }) => !ended),
+  );
   const requesterThreadId = task?.requesterThreadId ?? null;
   const taskActions: readonly NativeMenuOption[] = [
     ...(doneThread === null
@@ -171,11 +178,22 @@ function Menu(
         accessibilityLabel={`${label}. Actions`}
         options={[
           taskActions,
-          conversationActions({
-            deploymentId: props.deploymentId,
-            onFind: props.onFind,
-            threadId,
-          }),
+          [
+            ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
+            ...(hasAutomations
+              ? [
+                  {
+                    icon: "clock" as const,
+                    id: "automations",
+                    label: "Automations",
+                    onPress: () =>
+                      navigation.dispatch(
+                        StackActions.push("Schedules", { deploymentId, threadId }),
+                      ),
+                  },
+                ]
+              : []),
+          ],
           stopAction,
           props.extraActions ?? [],
         ]}

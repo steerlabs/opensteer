@@ -62,8 +62,8 @@ import { ScheduleProblem, useShownSchedule } from "./schedules.js";
 
 /**
  * The `Schedule` route: one schedule, by the id the Host gave it. Anything
- * that lists a schedule — Schedules, or a thread's own Around sheet — opens
- * it by pushing this route with these params.
+ * that lists a schedule — Automations, all of them or one conversation's —
+ * opens it by pushing this route with these params.
  */
 export type ScheduleDestination = {
   readonly deploymentId: string;

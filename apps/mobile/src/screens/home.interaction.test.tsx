@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * has answered. A first launch with no connection showed the composer under
  * the pill on iOS while the web showed the gate. A saved view keeps the
  * composer: on a cold offline launch, before any Host client exists, and as
- * the saved list hands over to the live one.
+ * the saved list hands over to the live one. What waits on the reader stands
+ * above the live composer's invitation.
  */
 
 const harness = vi.hoisted(() => ({
@@ -50,8 +51,11 @@ vi.mock("./deployment-gate.js", () => ({
       : null,
 }));
 vi.mock("./new-task.js", () => ({
-  HeldNewTaskPane: () => "held composer",
-  NewTaskPane: () => "composer",
+  HeldNewTaskPane: (props: { waiting?: unknown }) => [props.waiting, "held composer"],
+  NewTaskPane: (props: { waiting?: unknown }) => [props.waiting, "composer"],
+}));
+vi.mock("./needs-you.js", () => ({
+  NeedsYouCard: (props: { deploymentId: string }) => `waiting on ${props.deploymentId}: `,
 }));
 vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: () => undefined }));
 vi.mock("./setup-ai.js", () => ({ useAiSetup: () => false }));
@@ -79,9 +83,9 @@ function home(): string {
 describe("Home", () => {
   it.each([
     { attached: true, readyRevision: 0, saved: "pending", shows: "gate" },
-    { attached: true, readyRevision: 0, saved: "saved", shows: "composer" },
-    { attached: true, readyRevision: 0, saved: "live", shows: "composer" },
-    { attached: true, readyRevision: 1, saved: "pending", shows: "composer" },
+    { attached: true, readyRevision: 0, saved: "saved", shows: "waiting on dep_1: composer" },
+    { attached: true, readyRevision: 0, saved: "live", shows: "waiting on dep_1: composer" },
+    { attached: true, readyRevision: 1, saved: "pending", shows: "waiting on dep_1: composer" },
     { attached: false, readyRevision: 0, saved: "saved", shows: "held composer" },
     { attached: false, readyRevision: 0, saved: "pending", shows: "gate" },
   ] as const)(

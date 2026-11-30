@@ -49,9 +49,10 @@ export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string 
 /**
  * Tabs: the person's one tab list, as web and desktop show it — pages, Mac
  * windows, Agent Phones and apps in the Host's one order, groups mixing any
- * of them. A row opens exactly its tab, alone; nothing here chooses a
- * conversation. The list draws no pictures: on cellular a picture per row
- * costs a stream per row.
+ * of them. A row opens exactly its tab, alone, and an agent's mark on it opens
+ * that agent's task. A row shows only a picture this phone already holds and
+ * never asks for one: on cellular a picture asked for per row costs a stream
+ * per row.
  */
 export function TabsScreen(props: TabsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -179,6 +180,11 @@ function TabsForReader(props: {
       navigation.dispatch(StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId))),
     [deploymentId, navigation],
   );
+  const openAgent = useCallback(
+    (threadId: string) =>
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
+    [deploymentId, navigation],
+  );
   const filtering = filter.agents || filter.computerId !== null;
   // Reopen is a bar action, so its answer stands at the head of the list.
   // A held list stays with its controls; above it, that it could not be refreshed.
@@ -232,6 +238,7 @@ function TabsForReader(props: {
         hostClient={hostClient}
         matches={matches}
         onOpen={open}
+        onOpenAgent={openAgent}
         shown={focused}
       />
     </Screen>

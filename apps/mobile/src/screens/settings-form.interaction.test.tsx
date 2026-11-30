@@ -7,7 +7,7 @@ import type { SettingsFormProps } from "./settings-form.types.js";
 
 /*
  * How the phone's Settings could misdirect or clutter:
- * - the current Deployment row doesn't open the switcher, or something else
+ * - the current Deployment row doesn't open the list of Homes, or something else
  *   switches deployments;
  * - a sign-in page is missing while a Deployment is open, shows with none
  *   open, or opens the wrong page; Passwords doesn't say where they're kept;
@@ -57,7 +57,7 @@ describe("Settings on a phone", () => {
     expect(document.body.textContent).not.toContain("About");
   });
 
-  it("opens the deployment switcher from the current deployment's row", async () => {
+  it("opens the list of Homes from the current deployment's row", async () => {
     const onDeploymentAction = vi.fn();
     await render({ onDeploymentAction });
     await act(async () => rowTitled("Mac mini")?.click());
@@ -65,21 +65,14 @@ describe("Settings on a phone", () => {
   });
 
   it("lists each sign-in page, says where Passwords are kept, and opens each", async () => {
-    const signIns = {
-      onBrowserProfiles: vi.fn(),
-      onChrome: vi.fn(),
-      onConnectedApps: vi.fn(),
-      onPlugins: vi.fn(),
-    };
+    const signIns = { onBrowserProfiles: vi.fn(), onChrome: vi.fn() };
     const onPasswordsAction = vi.fn();
     await render({ onPasswordsAction, signIns });
     expect(document.body.textContent).toContain("For agents");
     const rows = [...document.querySelectorAll("button")].map((button) => button.textContent);
     expect(
-      rows.slice(rows.indexOf("ConnectionsGmail, GitHub and the other accounts agents use")),
+      rows.slice(rows.indexOf("ChromeYour Chrome and the sites agents can sign in to")),
     ).toEqual([
-      "ConnectionsGmail, GitHub and the other accounts agents use",
-      "PluginsSkills and tools for your agents",
       "ChromeYour Chrome and the sites agents can sign in to",
       "Browser profilesSeparate browsers with their own sign-ins",
       "PasswordsKept on Mac mini",
@@ -91,8 +84,6 @@ describe("Settings on a phone", () => {
     expect(signIns.onBrowserProfiles).toHaveBeenCalledOnce();
     await act(async () => rowTitled("Chrome")?.click());
     expect(signIns.onChrome).toHaveBeenCalledOnce();
-    await act(async () => rowTitled("Plugins")?.click());
-    expect(signIns.onPlugins).toHaveBeenCalledOnce();
   });
 
   it("shows no sign-ins while no Deployment is open", async () => {
@@ -170,12 +161,7 @@ async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
       facts: [],
       title: "Passwords",
     },
-    signIns: {
-      onBrowserProfiles: vi.fn(),
-      onChrome: vi.fn(),
-      onConnectedApps: vi.fn(),
-      onPlugins: vi.fn(),
-    },
+    signIns: { onBrowserProfiles: vi.fn(), onChrome: vi.fn() },
     desktopUpdate: null,
     storageError: null,
     version: "1.0.0",

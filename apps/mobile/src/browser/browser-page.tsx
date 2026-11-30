@@ -89,9 +89,15 @@ import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage } from "./surface-route.js";
-import { ToolbarAsk, ToolbarLeave, useNativeBarAway } from "./place-bar.js";
+import {
+  ToolbarAsk,
+  ToolbarLeave,
+  ToolbarTabs,
+  useNativeBarAway,
+  useTabsInMore,
+} from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
-import { FloatingPlaceStatus, PlaceVoiceDock, usePlaceStatus } from "./place-foot.js";
+import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -125,10 +131,11 @@ const maxZoom = 4;
 /**
  * One browser page, used as Safari is used on a phone: the page as large as
  * its place allows, with one bar and nothing else around it: the way out, the
- * page's address, the tabs, Ask and ⋯, which holds its history. It sits under
- * the page; where the page has a regular width it sits over it instead, with
- * Back and Forward beside the address, as Safari on iPad has it. Opened from a
- * conversation, the page's foot says what that conversation is doing.
+ * page's address with the agent leading the tab under it, Ask, the tabs and
+ * ⋯. It sits under the page, with the page's history in ⋯; where the page has
+ * a regular width it sits over it instead, with Back and Forward beside the
+ * address, as Safari on iPad has it. While an agent in the tab waits on the
+ * person, a banner at the page's foot says so, with Answer.
  *
  * The page is drawn at its own shape, as wide as its place and pinned to the
  * top; a page taller than the room fits by its height. It is never resized by
@@ -156,8 +163,6 @@ export function BrowserPage(props: {
   readonly onOpenTab: (url: string) => void;
   /** Another tab of this browser, chosen from its address or its suggestions. */
   readonly onSwitchTab: (tabId: string) => void;
-  /** This browser's tabs, as a sheet. */
-  readonly onShowTabs: () => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
   readonly arrival?: -1 | 0 | 1;
   /** The device the page runs on, where that is not this one. */
@@ -496,11 +501,11 @@ export function BrowserPage(props: {
         : { height, width: stageWidth },
     );
   };
-  const status = usePlaceStatus(lifted);
-  // Where the page rests: its place, less the status row's room at its foot.
+  const banner = usePlaceBanner(hostClient, tabId, lifted);
+  // Where the page rests: its place, less the banner's room at its foot.
   const rested = useMemo(
-    () => ({ height: Math.max(0, room.height - status.height), width: room.width }),
-    [room.height, room.width, status.height],
+    () => ({ height: Math.max(0, room.height - banner.height), width: room.width }),
+    [room.height, room.width, banner.height],
   );
   const picture = pictureBox(rested, aspect);
 
@@ -594,13 +599,15 @@ export function BrowserPage(props: {
   const pageUrl = site === null ? null : (tab?.url ?? null);
   // An agent acts in this very tab now, as the Host's activity for it says.
   const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
   const loading = liveTab?.loading === true || catalogTab?.loading === true;
   // A browser that reports where its history goes says so; one that does not
   // leaves both ways open, as it did before it could say.
   const canGoBack = catalogTab?.canGoBack !== false;
   const canGoForward = catalogTab?.canGoForward !== false;
 
-  // The pages of this same browser, profile and computer, in the one list's order.
+  // The pages of this same browser, profile and computer, in the one list's order: the address
+  // swipes between them.
   const strip = useTabStrip(hostClient);
   const browser =
     listed?.kind === "page"
@@ -742,8 +749,11 @@ export function BrowserPage(props: {
         : null,
     [edge, floating.onPageScroll, floats, footHeight, headHeight, local],
   );
-  // A phone's bar has room for what it is used for most; Drag/select waits in More.
+  // A phone's bar has room for what it is used for most; Drag/select waits in More, and on the
+  // narrowest phones Tabs too.
   const dragButtonFits = regular && pair === null;
+  const barWidth = width > 0 ? width : null;
+  const tabsInMore = useTabsInMore(barWidth);
   const menu: NativeMenuSection[] = [
     [
       {
@@ -832,6 +842,7 @@ export function BrowserPage(props: {
             onPress: () => setSigningIn(true),
           },
         ],
+    tabsInMore === null ? [] : [tabsInMore],
     ...(pair?.menu ?? []),
     ...(pooledComputer === null
       ? []
@@ -860,6 +871,7 @@ export function BrowserPage(props: {
 
   const addressCapsule = (
     <AddressCapsule
+      place={place}
       acting={acting}
       arriving={arrival !== 0}
       back={
@@ -884,21 +896,13 @@ export function BrowserPage(props: {
       site={site}
     />
   );
-  const tabsButton = (
-    <ToolbarButton
-      accessibilityHint="Shows this browser’s tabs"
-      count={tabIds.length}
-      label={`Tabs, ${tabIds.length}`}
-      onPress={props.onShowTabs}
-    />
-  );
   const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
   const bar = (
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
       <ToolbarLeave />
       {addressCapsule}
-      {tabsButton}
       {pair === null ? <ToolbarAsk /> : null}
+      <ToolbarTabs width={barWidth} />
       {dragButtonFits ? (
         <ToolbarButton
           disabled={!ready}
@@ -941,9 +945,9 @@ export function BrowserPage(props: {
   const zoom = usePageZoom(picture, keyboardOpen || addressOpen);
   const offer =
     ready && tab !== undefined && !lifted && !zoom.zoomed ? fitOffer(rested, picture) : null;
-  // The page's box follows the status row's room on the UI thread, so the
+  // The page's box follows the banner's room on the UI thread, so the
   // page eases into the room it leaves rather than jumping when it comes or goes.
-  const { reserve } = status;
+  const { reserve } = banner;
   const roomHeight = room.height;
   const roomWidth = room.width;
   const box = useAnimatedStyle(() => {
@@ -1016,7 +1020,7 @@ export function BrowserPage(props: {
             label={label}
             lead={
               <>
-                <FloatingPlaceStatus />
+                <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
                 <PlaceVoiceDock />
               </>
             }
@@ -1109,12 +1113,12 @@ export function BrowserPage(props: {
                   styles.fitBand,
                   offer.place === "below"
                     ? {
-                        bottom: status.height,
+                        bottom: banner.height,
                         height: rested.height - picture.height,
                         left: 0,
                         right: 0,
                       }
-                    : { bottom: status.height, right: 0, top: 0, width: picture.left },
+                    : { bottom: banner.height, right: 0, top: 0, width: picture.left },
                 ]}
               >
                 <FitToScreenChip onPress={fit} words={offer.words} />
@@ -1179,7 +1183,7 @@ export function BrowserPage(props: {
             !signingIn &&
             !keyboardOpen ? (
               <PasswordSaveBanner
-                bottom={space[12] + status.height}
+                bottom={space[12] + banner.height}
                 onAnswer={(save) => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   editing.answerPasswordSave(save);
@@ -1188,7 +1192,7 @@ export function BrowserPage(props: {
               />
             ) : null}
             {signingIn && signInSite !== null && tab !== undefined ? (
-              <View style={[styles.card, styles.bottom, { bottom: space[12] + status.height }]}>
+              <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
                 <View style={styles.row}>
                   <View style={styles.grow}>
                     <ChromeSignInAction
@@ -1216,7 +1220,7 @@ export function BrowserPage(props: {
               <Animated.View
                 entering={appear}
                 exiting={exit}
-                style={[styles.keyboard, { bottom: space[12] + status.height }]}
+                style={[styles.keyboard, { bottom: space[12] + banner.height }]}
               >
                 <Pressable
                   accessibilityHint="Types into the page"
@@ -1234,7 +1238,7 @@ export function BrowserPage(props: {
                 </Pressable>
               </Animated.View>
             ) : null}
-            {status.row}
+            {banner.row}
           </View>
         </GestureDetector>
       )}

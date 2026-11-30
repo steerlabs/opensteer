@@ -6,8 +6,10 @@ import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
+  actingOccupants,
   personDoneTaskList,
   listedRowThreadId,
+  placeByKey,
   quietlyMoved,
   quietSeenScope,
   sameTaskListSource,
@@ -19,13 +21,7 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import {
-  usePlaceAgents,
-  useSyncingPlaceholder,
-  useTab,
-  useTabStrip,
-  useTabsSyncing,
-} from "@opensteer/client/react";
+import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
 import type { TabId } from "@opensteer/core";
 import {
   memo,
@@ -48,8 +44,7 @@ import {
   type TextInstance,
   View,
 } from "react-native";
-import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
-import { tabKindGlyph, tabTitle, tabWhat } from "../tabs/tab-entries.js";
+import { ActingDot } from "../browser/acting-dot.js";
 import { sidebarBottom, sidebarTop } from "../layout.js";
 import { statusTone } from "../screens/deployment-row.js";
 import {
@@ -67,13 +62,7 @@ import {
   sameDeploymentIdentity,
   type DeploymentIdentity,
 } from "../threads/deployment-identity.js";
-import {
-  DraftPen,
-  draftPenLabel,
-  setTaskDone,
-  taskTextInset,
-  TaskRowView,
-} from "../threads/task-row.js";
+import { setTaskDone, taskTextInset, TaskRowView } from "../threads/task-row.js";
 import {
   useHostUserId,
   useMobileClient,
@@ -85,28 +74,28 @@ import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 
-/** The root places the drawer switches between. */
-export type SidebarDestination = "Apps" | "Home" | "Schedules" | "Tabs";
+/** The places the sidebar has a row of its own for, besides its tasks. */
+export type SidebarDestination = "Deployment" | "Tabs";
 
 export interface SidebarActions {
   /** Closes the drawer and hands focus back to whatever opened it. */
   readonly close: () => void;
+  /** The Home's own page: its devices, Apps, Automations and settings. */
+  readonly onDeployment: () => void;
   /** Home: a new task's composer. */
   readonly onHome: () => void;
+  /** Everything waiting on the reader, as its own list. */
   readonly onOpenNeedsYou: (deploymentId: string) => void;
   /** The Done page: every task in Done, newest Done first. */
   readonly onOpenDone: () => void;
   /** The sheet naming the tasks just moved to Done for the reader. */
   readonly onOpenQuietlyMoved: (deploymentId: string) => void;
-  /** Shows exactly this tab, of any kind, alone. */
-  readonly onOpenTab: (tabId: TabId) => void;
-  /** The person's published apps. */
-  readonly onApps: () => void;
   /** A task, at the request named when one is. */
   readonly onOpenTask: (deploymentId: string, threadId: string, requestId?: string) => void;
-  readonly onSchedules: () => void;
   readonly onSearch: () => void;
+  /** Settings, for a Home the phone cannot name yet. */
   readonly onSettings: () => void;
+  /** Every tab this person may see. */
   readonly onTabs: () => void;
 }
 
@@ -239,12 +228,11 @@ function useDeploymentIdentity(deploymentId: string | null): DeploymentIdentity 
 }
 
 /**
- * The drawer: the tasks, then below the list, Settings and which computer
- * this is.
+ * The drawer: Tabs as one row, the connected agents, then the tasks; below the
+ * list, which Home this is, which opens its own page.
  *
  * Tasks is every open task — working, with anything waiting on the reader
- * first, then ready — until the Host moves it to Done, and Done's line;
- * Automations; then the Deployment's tabs.
+ * first, then ready — until the Host moves it to Done, and Done's line.
  *
  * Only an attached Host of the Deployment underneath is read. While the
  * selection is moving to another one, or that Host has refused this phone,
@@ -268,8 +256,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   readonly shelves: ShelfMemory;
   /** The task in front, marked as the one open. */
   readonly selectedThreadId: string | null;
-  /** The tab in front, marked as the one open and always listed. */
-  readonly selectedTabId: TabId | null;
   /** The conversation the reader is looking at, which may be drilled in under the selected task. */
   readonly viewedThreadId: string | null;
   readonly visible: boolean;
@@ -422,11 +408,27 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         {savedTasks.source === "saved" ? (
           <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
         ) : null}
-        {model === null || list === null || deploymentId === null ? null : !model.loaded ? (
+        {model !== null && !model.loaded ? (
           <View style={styles.loading}>
             <PlaceholderRows />
           </View>
+        ) : null}
+        {deploymentId === null ? null : hostClient === null || !tasksShown ? (
+          <DestinationRow
+            accessibilityHint="Opens Tabs"
+            current={destination === "Tabs"}
+            icon="rectangle.on.rectangle"
+            label="Tabs"
+            onPress={actions.onTabs}
+          />
         ) : (
+          <TabsRow
+            current={destination === "Tabs"}
+            hostClient={hostClient}
+            onPress={actions.onTabs}
+          />
+        )}
+        {model === null || list === null || deploymentId === null || !model.loaded ? null : (
           <>
             {hostClient ? <ConnectedAgentsSection host={hostClient} onOpen={openTask} /> : null}
             <TasksHead needsYou={needsYou} onNeedsYou={openNeedsYou} />
@@ -489,39 +491,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             )}
           </>
         )}
-
-        <View style={styles.nav}>
-          <DestinationRow
-            current={destination === "Schedules"}
-            icon="clock"
-            label="Automations"
-            onPress={actions.onSchedules}
-          />
-          <DestinationRow
-            current={destination === "Apps"}
-            icon="square.grid.2x2"
-            label="Apps"
-            onPress={actions.onApps}
-          />
-        </View>
-
-        <View style={styles.tabs}>
-          {hostClient === null || model === null ? (
-            <GroupHead title="Tabs" />
-          ) : (
-            <SidebarTabs
-              hostClient={hostClient}
-              onOpen={actions.onOpenTab}
-              selectedTabId={props.selectedTabId}
-            />
-          )}
-          <DestinationRow
-            current={destination === "Tabs"}
-            icon="rectangle.on.rectangle"
-            label="All tabs"
-            onPress={actions.onTabs}
-          />
-        </View>
       </ScrollView>
 
       <View
@@ -538,20 +507,25 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       >
         {identity === null || row === undefined ? (
           <DestinationRow
+            accessibilityHint="Opens Settings"
             current={false}
             icon="gearshape"
             label="Settings"
             onPress={actions.onSettings}
           />
         ) : (
-          // Which computer this is, and the way into Settings, where it is
-          // switched on a screen that shows each one's state.
+          // Which Home this is and how it is, and the way into its own page.
           <Pressable
-            accessibilityHint="Opens Settings"
-            accessibilityLabel={`Settings. ${identity.name}, ${identity.status}`}
+            accessibilityHint="Opens this Home’s page: its devices, Apps, Automations and settings"
+            accessibilityLabel={`${identity.name}, ${identity.status}`}
             accessibilityRole="button"
-            onPress={actions.onSettings}
-            style={({ pressed }) => [styles.deployment, pressed && styles.pressed]}
+            accessibilityState={{ selected: destination === "Deployment" }}
+            onPress={actions.onDeployment}
+            style={({ pressed }) => [
+              styles.deployment,
+              destination === "Deployment" && styles.current,
+              pressed && styles.pressed,
+            ]}
           >
             <DeploymentMarkView mark={identity.mark} />
             <View style={styles.statusLine}>
@@ -579,7 +553,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 </AppText>
               )}
             </View>
-            <Symbol name="gearshape" size={17} tint={color.muted} />
+            <Symbol name="chevron.right" size={13} tint={color.muted} weight="semibold" />
           </Pressable>
         )}
       </View>
@@ -589,7 +563,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
 
 /**
  * "Tasks", with the amber pill when something needs the reader: the pill
- * opens the first task that does, at its request.
+ * opens Needs you, the list of everything waiting on them.
  */
 function TasksHead(props: {
   readonly needsYou: number;
@@ -607,7 +581,7 @@ function TasksHead(props: {
       </AppText>
       {props.needsYou === 0 ? null : (
         <Pressable
-          accessibilityHint="Opens the first task that needs you"
+          accessibilityHint="Opens everything that needs you"
           accessibilityLabel={
             props.needsYou === 1 ? "1 task needs you" : `${props.needsYou} tasks need you`
           }
@@ -693,112 +667,81 @@ function DoneLine(props: {
   );
 }
 
-/**
- * The tabs listed before All tabs: enough to switch between the ones in use
- * without the task list moving out of reach. The one open is always listed.
- */
-const sidebarTabLimit = 5;
-
-/**
- * The first tabs of the one list, in the Host's one order — the order All tabs
- * shows — with the open one always listed. A row opens exactly its tab; no
- * picture is asked for.
- */
-const SidebarTabs = memo(function SidebarTabs(props: {
-  readonly hostClient: HostClient;
-  readonly onOpen: (tabId: TabId) => void;
-  readonly selectedTabId: TabId | null;
-}): ReactNode {
-  const order = useTabStrip(props.hostClient).ordered;
-  const syncing = useTabsSyncing(props.hostClient) && order.length === 0;
-  const finding = useSyncingPlaceholder(syncing, order.length);
-  const shown = order.slice(0, sidebarTabLimit);
-  const { selectedTabId } = props;
-  if (selectedTabId !== null && order.includes(selectedTabId) && !shown.includes(selectedTabId))
-    shown.push(selectedTabId);
-  return (
-    <>
-      <GroupHead {...(syncing ? {} : { count: order.length })} title="Tabs" />
-      {finding ? (
-        <AppText role="caption" style={styles.finding} tone="muted">
-          Finding tabs…
-        </AppText>
-      ) : null}
-      {shown.map((tabId) => (
-        <SidebarTabRow
-          current={tabId === selectedTabId}
-          hostClient={props.hostClient}
-          key={tabId}
-          onOpen={props.onOpen}
-          tabId={tabId}
-        />
-      ))}
-    </>
+/** Open tabs an agent is acting in right now, read as each tab's acting dot reads it. */
+function useTabsAtWork(hostClient: HostClient, tabIds: readonly TabId[]): number {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const releases = [
+        hostClient.getSnapshot().tabs.subscribe(listener),
+        ...tabIds.map((tabId) => hostClient.subscribePlaceActivity(tabId, listener)),
+      ];
+      return () => {
+        for (const release of releases) release();
+      };
+    },
+    [hostClient, tabIds],
   );
-});
+  const read = useCallback(() => {
+    const snapshot = hostClient.getSnapshot();
+    return tabIds.filter((tabId) => {
+      const place = placeByKey(snapshot, tabId);
+      return (
+        place !== undefined &&
+        actingOccupants(place.occupants, hostClient.placeActivity(tabId)).some(
+          (occupant) => occupant.acting,
+        )
+      );
+    }).length;
+  }, [hostClient, tabIds]);
+  return useSyncExternalStore(subscribe, read, read);
+}
 
-/** One tab, reading only its own row, so a title repaints only it. */
-const SidebarTabRow = memo(function SidebarTabRow(props: {
+/**
+ * Tabs, as one row: how many are open and, while any agent acts in one, how
+ * many. It opens Tabs, where each is listed.
+ */
+const TabsRow = memo(function TabsRow(props: {
   readonly current: boolean;
   readonly hostClient: HostClient;
-  readonly onOpen: (tabId: TabId) => void;
-  readonly tabId: TabId;
+  readonly onPress: () => void;
 }): ReactNode {
-  const tab = useTab(props.hostClient, props.tabId);
-  // Working while one of its agents acts in this very tab, not merely while its task runs.
-  const agents = usePlaceAgents(props.hostClient, props.tabId);
-  const acting = agents.unnamedActing || agents.agents.some((agent) => agent.acting);
-  if (tab === undefined) return null;
-  const unavailable = tab.state === "unavailable";
-  const where = tabWhat(tab);
-  const title = tabTitle(tab);
-  const label = [
-    title,
-    where,
-    acting ? agentWorkingLabel.toLowerCase() : null,
-    unavailable ? (tab.unavailableReason ?? "unavailable") : null,
-  ]
-    .filter((part) => part !== null)
-    .join(", ");
+  const order = useTabStrip(props.hostClient).ordered;
+  // Before the first list arrives, no count is a claim worth making.
+  const syncing = useTabsSyncing(props.hostClient) && order.length === 0;
+  const working = useTabsAtWork(props.hostClient, order);
+  const count = syncing ? null : order.length;
+  const detail = working === 0 ? null : `${working} with agents working`;
   return (
     <DestinationRow
-      accessibilityLabel={label}
-      accessory={acting ? <ActingDot grouped /> : null}
+      accessibilityHint="Opens Tabs"
+      accessibilityLabel={[
+        count === null ? "Tabs" : `Tabs, ${count} open`,
+        ...(detail === null ? [] : [detail]),
+      ].join(", ")}
+      count={count}
       current={props.current}
-      detail={where}
-      icon={tabKindGlyph[tab.kind]}
-      label={title}
-      muted={unavailable}
-      onPress={() => props.onOpen(tab.tabId)}
+      detail={
+        detail === null ? null : (
+          <View style={styles.detailLine}>
+            <ActingDot grouped />
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={styles.grow}
+              tone="muted"
+            >
+              {detail}
+            </AppText>
+          </View>
+        )
+      }
+      icon="rectangle.on.rectangle"
+      label="Tabs"
+      onPress={props.onPress}
     />
   );
 });
-
-function GroupHead(props: { readonly count?: number; readonly title: string }): ReactNode {
-  return (
-    <View
-      accessibilityLabel={
-        props.count === undefined ? props.title : `${props.title}, ${props.count}`
-      }
-      accessibilityRole="header"
-      style={styles.groupHead}
-    >
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        role="caption"
-        style={styles.groupTitle}
-        tone="muted"
-      >
-        {props.title}
-      </AppText>
-      {props.count === undefined ? null : (
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" style={styles.count}>
-          {String(props.count)}
-        </AppText>
-      )}
-    </View>
-  );
-}
 
 /** A glyph-only control in the sidebar's head or a section's head, at a full touch target. */
 function IconButton(props: {
@@ -834,36 +777,29 @@ function IconButton(props: {
 }
 
 /**
- * One place to go. The current one is filled, bold and announced as selected,
- * so which it is does not rest on colour alone.
+ * One place to go, with a disclosure chevron at its end. The current one is
+ * filled, bold and announced as selected, so which it is does not rest on
+ * colour alone.
  */
 function DestinationRow(props: {
-  readonly mark?: ReactNode;
+  readonly accessibilityHint: string;
   readonly accessibilityLabel?: string;
-  /** What the place has to say for itself, at the row's end. */
-  readonly accessory?: ReactNode;
+  /** How many the place holds, before the chevron. */
+  readonly count?: number | null;
   readonly current: boolean;
-  /** A second, quieter word after the label: a tab's site. */
-  readonly detail?: string;
-  readonly disabled?: boolean;
-  /** The reader has an unsent reply here. */
-  readonly drafted?: boolean;
+  /** A second line under the label. */
+  readonly detail?: ReactNode;
   readonly icon: SFSymbolName;
   readonly label: string;
-  /** Still a place to go, but one that cannot show anything now. */
-  readonly muted?: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const disabled = props.disabled === true;
-  const quiet = disabled || props.muted === true;
-  const drafted = props.drafted === true;
-  const spoken = props.accessibilityLabel ?? props.label;
+  const count = props.count ?? null;
   return (
     <Pressable
-      accessibilityLabel={drafted ? `${spoken}, ${draftPenLabel}` : spoken}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityRole="button"
-      accessibilityState={{ disabled, selected: props.current }}
-      disabled={disabled}
+      accessibilityState={{ selected: props.current }}
       onPress={props.onPress}
       style={({ pressed }) => [
         styles.destination,
@@ -872,40 +808,30 @@ function DestinationRow(props: {
       ]}
     >
       <View style={styles.destinationMark}>
-        {props.mark ?? (
-          <Symbol
-            name={props.icon}
-            size={18}
-            tint={quiet ? color.mutedDim : props.current ? color.ember : color.muted}
-            weight={props.current ? "semibold" : "regular"}
-          />
-        )}
+        <Symbol
+          name={props.icon}
+          size={18}
+          tint={props.current ? color.ember : color.muted}
+          weight={props.current ? "semibold" : "regular"}
+        />
       </View>
-      <Text
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        style={[
-          type.secondary,
-          quiet
-            ? styles.disabledLabel
-            : props.current
-              ? styles.currentLabel
-              : styles.destinationLabel,
-        ]}
-      >
-        {props.label}
-      </Text>
-      {props.detail === undefined ? null : (
-        <Text
+      <View style={styles.destinationText}>
+        <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
           numberOfLines={1}
-          style={[type.caption, styles.detail]}
+          role="secondary"
+          style={props.current ? styles.currentLabel : styles.destinationLabel}
         >
-          {props.detail}
-        </Text>
+          {props.label}
+        </AppText>
+        {props.detail}
+      </View>
+      {count === null ? null : (
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" style={styles.count}>
+          {String(count)}
+        </AppText>
       )}
-      {props.accessory}
-      {drafted ? <DraftPen /> : null}
+      <Symbol name="chevron.right" size={13} tint={color.muted} weight="semibold" />
     </Pressable>
   );
 }
@@ -926,7 +852,7 @@ const styles = StyleSheet.create({
   content: { paddingBottom: space[16], paddingHorizontal: space[8] },
   count: { color: color.mutedDim, fontVariant: ["tabular-nums"] },
   current: { ...material.selected },
-  currentLabel: { color: color.text, flex: 1, fontWeight: "600" },
+  currentLabel: { color: color.text, fontWeight: "600" },
   deployment: {
     borderColor: "transparent",
     borderWidth: 1,
@@ -938,7 +864,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[12] - 1,
   },
   deploymentName: { flexShrink: 1 },
-  finding: { paddingHorizontal: space[12], paddingVertical: space[6] },
   destination: {
     borderColor: "transparent",
     borderWidth: 1,
@@ -949,13 +874,13 @@ const styles = StyleSheet.create({
     gap: space[12],
     minHeight: touchTarget,
     paddingHorizontal: space[12] - 1,
+    paddingVertical: space[4],
   },
-  destinationLabel: { color: color.textSoft, flex: 1 },
-  // A site is the shorter of the two words: the title keeps what room there is.
-  detail: { color: color.mutedDim, flexShrink: 1, maxWidth: "40%" },
+  destinationLabel: { color: color.textSoft },
   // The places to go share the task rows' mark column, so every label lines up.
   destinationMark: { alignItems: "center", width: taskTextInset - space[12] * 2 },
-  disabledLabel: { color: color.mutedDim, flex: 1 },
+  destinationText: { flex: 1, minWidth: 0 },
+  detailLine: { alignItems: "center", flexDirection: "row", gap: space[6] },
   empty: { paddingBottom: space[6], paddingHorizontal: space[12], paddingTop: space[12] },
   footer: {
     borderColor: color.line,
@@ -997,20 +922,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     minHeight: touchTarget,
     paddingLeft: taskTextInset,
-  },
-  tabs: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderColor: color.line,
-    gap: space[2],
-    marginTop: space[4],
-    paddingTop: space[8],
-  },
-  nav: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: color.line,
-    gap: space[2],
-    marginBottom: space[4],
-    paddingBottom: space[8],
   },
   // Its own ground a step above the page. Where it is laid over the screen
   // (Android) its trailing corners are rounded, so it reads as a surface on
@@ -1067,14 +978,4 @@ const styles = StyleSheet.create({
     paddingLeft: space[12] - 1,
   },
   statusLine: { alignItems: "center", flex: 1, flexDirection: "row", gap: space[6], minWidth: 0 },
-  welcome: {
-    backgroundColor: color.surfaceRaised,
-    borderColor: color.line,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: space[6],
-    marginHorizontal: space[4],
-    marginTop: space[12],
-    padding: space[16],
-  },
 });

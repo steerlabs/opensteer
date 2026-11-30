@@ -6,32 +6,14 @@ import {
   agentAccessSectionTitle,
   browserProfilesSettingsRow,
   chromeSettingsRow,
-  connectedAppsSettingsRow,
-  pluginsSettingsRow,
 } from "./settings-model.js";
 export function SignInsSettingsForm(
-  props: Pick<SettingsFormProps, "page" | "signIns" | "passwords" | "onPasswordsAction">,
+  props: Pick<SettingsFormProps, "signIns" | "passwords" | "onPasswordsAction">,
 ): ReactNode {
   return (
     <>
       {props.signIns === null ? null : (
         <Section title={agentAccessSectionTitle}>
-          {props.page === undefined ? (
-            <>
-              <LinkRow
-                detail={connectedAppsSettingsRow.detail}
-                onPress={props.signIns.onConnectedApps}
-                symbol="powerplug"
-                title={connectedAppsSettingsRow.title}
-              />
-              <LinkRow
-                detail={pluginsSettingsRow.detail}
-                onPress={props.signIns.onPlugins}
-                symbol="puzzlepiece.extension"
-                title={pluginsSettingsRow.title}
-              />
-            </>
-          ) : null}
           <LinkRow
             detail={chromeSettingsRow.detail}
             onPress={props.signIns.onChrome}

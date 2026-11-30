@@ -103,7 +103,7 @@ export function DeploymentGate(props: {
   const away: ConnectionGateButton | null = navigation.canGoBack()
     ? { label: "Back", onPress: () => navigation.goBack() }
     : rows.length > 1
-      ? { label: "Other computers", onPress: () => navigation.navigate("DeploymentSwitcher") }
+      ? { label: "Other computers", onPress: () => navigation.navigate("Deployments") }
       : null;
   const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
   const insets = useContentInsets();

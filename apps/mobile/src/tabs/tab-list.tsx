@@ -7,13 +7,7 @@ import {
   type PlaceItem,
   type TabStripEntry,
 } from "@opensteer/client/host";
-import {
-  useHostSelector,
-  usePlace,
-  usePlaceAgents,
-  useTabLayout,
-  useTabStrip,
-} from "@opensteer/client/react";
+import { useHostSelector, usePlace, useTabLayout, useTabStrip } from "@opensteer/client/react";
 import {
   TabGroupColorSchema,
   type TabGroup,
@@ -25,6 +19,11 @@ import { memo, useCallback, useMemo, useState, type ReactElement, type ReactNode
 import { FlatList, Pressable, StyleSheet, View } from "react-native";
 import { ActingDot } from "../browser/acting-dot.js";
 import { AgentMarks } from "../browser/agent-marks.js";
+import {
+  standingWords,
+  useRankedPlaceAgents,
+  type StandingAgent,
+} from "../browser/place-agents.js";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { NeedsYouTag } from "../threads/task-row.js";
@@ -90,6 +89,8 @@ export interface TabListProps {
   readonly header?: ReactElement | null;
   readonly empty?: ReactElement | null;
   readonly onOpen: (tabId: TabId) => void;
+  /** An agent's task, from its mark on a row. */
+  readonly onOpenAgent: (threadId: string) => void;
   /** The tab this device is showing, marked as selected. */
   readonly selectedTabId?: TabId | null;
   readonly contentStyle?: object;
@@ -99,7 +100,9 @@ export interface TabListProps {
  * The one tab list: every page, Mac window, phone and app in the Host's one
  * layout, groups with any kind inside. Touch has no drag, so each row and each
  * group head has a menu: Move (then tap where it goes), group, ungroup, close.
- * No kind is set apart or left out; a tab that cannot open says why.
+ * No kind is set apart or left out; a tab that cannot open says why. Each
+ * agent in a tab is a mark on its row that opens that agent's task; the rows
+ * keep the Host's order whatever their agents are doing.
  */
 export function TabList(props: TabListProps): ReactNode {
   const { hostClient } = props;
@@ -292,6 +295,7 @@ export function TabList(props: TabListProps): ReactNode {
           onCancelName={() => setNaming(null)}
           onName={submitName}
           onOpen={moving === null ? props.onOpen : placeBefore}
+          onOpenAgent={props.onOpenAgent}
           selected={props.selectedTabId === item.tabId}
           shown={props.shown ?? true}
           showComputer={spans.showComputer}
@@ -307,6 +311,7 @@ export function TabList(props: TabListProps): ReactNode {
       naming,
       placeBefore,
       props.onOpen,
+      props.onOpenAgent,
       props.selectedTabId,
       props.shown,
       signInSet,
@@ -524,6 +529,7 @@ interface TabRowProps {
   readonly onCancelName: () => void;
   readonly onName: (name: string) => void;
   readonly onOpen: (tabId: TabId) => void;
+  readonly onOpenAgent: (threadId: string) => void;
   readonly selected: boolean;
   readonly shown: boolean;
   readonly showComputer: boolean;
@@ -542,8 +548,9 @@ const KeyedTabRow = memo(function KeyedTabRow({
 const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: PlaceItem }): ReactNode {
   const { hostClient, place } = props;
   const tab = place.tab;
-  // Who uses the tab, each marked working while the Host reports its Run acting in this very tab.
-  const agents = usePlaceAgents(hostClient, place.key);
+  // Who uses the tab, each working while the Host reports its Run acting in this very tab, and
+  // waiting while a question of theirs waits on the person.
+  const agents = useRankedPlaceAgents(hostClient, place.key);
   const picture =
     props.shown && tab.kind === "page" ? browserTabPicture(hostClient, tab.tabId) : null;
   const sharedUsers = tab.sharedByPerson
@@ -591,15 +598,7 @@ const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: Place
               ? `Opens this ${tabKindNoun[tab.kind].toLowerCase()}`
               : "Puts the tab being moved before this one"
           }
-          accessibilityLabel={[
-            title,
-            ...detail,
-            sharedUsers ??
-              (agents.agents.length > 0
-                ? agents.agents.map((agent) => agent.title).join(", ")
-                : null),
-            props.needsYou ? "needs you" : null,
-          ]
+          accessibilityLabel={[title, ...detail, sharedUsers, props.needsYou ? "needs you" : null]
             .filter((part) => part !== null)
             .join(", ")}
           accessibilityRole="button"
@@ -643,12 +642,11 @@ const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: Place
             ) : null}
           </View>
           {props.needsYou ? <NeedsYouTag /> : null}
-          {agents.agents.length > 0 ? (
-            <AgentMarks agents={agents.agents} />
-          ) : agents.unnamedActing ? (
-            <ActingDot grouped />
-          ) : null}
+          {agents.agents.length === 0 && agents.unnamedActing ? <ActingDot grouped /> : null}
         </Pressable>
+        {agents.agents.slice(0, shownMarks).map((agent) => (
+          <AgentMarkButton agent={agent} key={agent.threadId} onOpen={props.onOpenAgent} />
+        ))}
         {props.moving === null ? (
           <NativeMenu
             accessibilityLabel={`${title} actions`}
@@ -669,6 +667,28 @@ const TabRow = memo(function TabRow(props: TabRowProps & { readonly place: Place
         />
       ) : null}
     </View>
+  );
+});
+
+/** Agents' marks a row has room for; the rest are in the tab's own sheet. */
+const shownMarks = 3;
+
+/** One agent in a tab, as its mark: it opens that agent's task, and says which and how it is. */
+const AgentMarkButton = memo(function AgentMarkButton(props: {
+  readonly agent: StandingAgent;
+  readonly onOpen: (threadId: string) => void;
+}): ReactNode {
+  const { agent, onOpen } = props;
+  return (
+    <Pressable
+      accessibilityHint="Opens its task"
+      accessibilityLabel={`${agent.title}, ${standingWords(agent.standing)}`}
+      accessibilityRole="button"
+      onPress={() => onOpen(agent.threadId)}
+      style={({ pressed }) => [styles.markButton, pressed && styles.pressed]}
+    >
+      <AgentMarks agents={[agent]} />
+    </Pressable>
   );
 });
 
@@ -695,6 +715,15 @@ const styles = StyleSheet.create({
     gap: space[8],
     minHeight: touchTarget,
     paddingHorizontal: space[12],
+  },
+  // Side by side with no overlap, so each mark is its own target; the row's height is its reach.
+  markButton: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    borderRadius: radius.sm,
+    justifyContent: "center",
+    minHeight: touchTarget,
+    width: touchTarget - space[12],
   },
   menu: {
     alignItems: "center",

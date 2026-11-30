@@ -222,6 +222,7 @@ vi.mock(
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock(
   "react-native-reanimated",
   async () => (await import("../../test-support/native-chrome.js")).reanimated,
@@ -521,6 +522,7 @@ async function setup(
         onTyping={noop}
         onReopen={retry}
         reconnect={reconnect}
+        tabId={phoneTab.tabId}
       />
     );
   }
@@ -544,7 +546,13 @@ async function setup(
         ) : screen === "task" ? (
           // A task's own session, as its live place shows it.
           <ComputerDisplay
-            bar={{ title: phone ? "Phone" : "Notes", detail: null, menu: [], onTyping: noop }}
+            bar={{
+              title: phone ? "Phone" : "Notes",
+              detail: null,
+              menu: [],
+              onTyping: noop,
+              tabId: phoneTab.tabId,
+            }}
             active={active}
             interactive={phone}
             machineId="machine"
@@ -567,10 +575,17 @@ async function setup(
             appKey={phone ? null : "com.apple.notes"}
             onReopen={state.reopen}
             onTyping={noop}
+            tabId={phoneTab.tabId}
           />
         ) : (
           <ComputerDisplay
-            bar={{ title: phone ? "Phone" : "Notes", detail: null, menu: [], onTyping: noop }}
+            bar={{
+              title: phone ? "Phone" : "Notes",
+              detail: null,
+              menu: [],
+              onTyping: noop,
+              tabId: phoneTab.tabId,
+            }}
             active={active}
             interactive={interactive}
             machineId="machine"
@@ -1538,19 +1553,36 @@ it.each(["before-release", "after-release", "before-session-removal"])(
   },
 );
 
-it("moves a phone's Keyboard into More where the bar would run off the screen", async () => {
+/** The viewer's own width, as its layout reports it. */
+const viewerWidth = (value: number) =>
+  act(async () => state.viewerLayout?.({ nativeEvent: { layout: { height: 800, width: value } } }));
+const inBar = () => container.querySelector('button[aria-label="Keyboard"]');
+const inMore = () => container.querySelector('[aria-label="More"]')?.textContent ?? "";
+
+it("keeps a phone's Keyboard with its keys under its screen at any width, apart from its bar", async () => {
   const { setDisplay } = await setup(true, "android", true, true, "owner");
   await act(async () => setDisplay({ input: "available", power: "available" }));
-  const inBar = () => container.querySelector('button[aria-label="Keyboard"]');
-  const more = () => container.querySelector('[aria-label="More"]')?.textContent ?? "";
-  const width = (value: number) =>
-    act(async () =>
-      state.viewerLayout?.({ nativeEvent: { layout: { height: 800, width: value } } }),
-    );
-  await width(400);
+  const bar = () => container.querySelector('[data-testid="display-toolbar"]')!;
+  for (const width of [400, 320]) {
+    await viewerWidth(width);
+    expect(inBar()).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Home"]')).not.toBeNull();
+    // The bar is the one every tab has: the way out, the phone's name, Ask, Tabs and More.
+    expect(bar().contains(inBar())).toBe(false);
+    expect(bar().contains(container.querySelector('button[aria-label="Home"]'))).toBe(false);
+    expect(inMore()).not.toContain("Keyboard");
+  }
+  expect(bar().textContent).toContain("Your phone");
+});
+
+// Tabs, which the place's bar gives a window, waits in More before Keyboard does (`ToolbarTabs`).
+it("moves a window's Keyboard into More where its bar would leave its name no room", async () => {
+  const { setDisplay } = await setup(false, "android", true, true, "owner");
+  await act(async () => setDisplay({ input: "available", power: "available" }));
+  await viewerWidth(400);
   expect(inBar()).not.toBeNull();
-  expect(more()).not.toContain("Keyboard");
-  await width(360);
+  expect(inMore()).not.toContain("Keyboard");
+  await viewerWidth(360);
   expect(inBar()).toBeNull();
-  expect(more()).toContain("Keyboard");
+  expect(inMore()).toContain("Keyboard");
 });

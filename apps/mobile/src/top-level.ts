@@ -9,13 +9,16 @@ import { presentedFrom } from "./navigation-presentations.js";
  * Every non-presented screen can open Menu while the sidebar is a drawer.
  */
 
-/** Screens that may be top-level. Anything else on Home, such as phone setup, is a drill-in. */
+/**
+ * Screens that may be top-level: what the sidebar opens. Anything else on
+ * Home, such as phone setup, or Apps and Automations pushed from the Home's
+ * own page, is a drill-in.
+ */
 const topLevelRoutes: ReadonlySet<string> = new Set([
-  "Apps",
+  "Deployment",
   "DoneTasks",
   "Home",
   "NeedsYou",
-  "Schedules",
   "Tabs",
   "TaskSearch",
   "Thread",

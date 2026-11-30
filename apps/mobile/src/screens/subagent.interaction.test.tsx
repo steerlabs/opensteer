@@ -93,7 +93,7 @@ vi.mock("../ui/action-line.js", () => ({
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { readonly text: string }) => <p>{text}</p>,
 }));
-vi.mock("../thread/around-button.js", () => ({ barOverContentOptions: () => ({}) }));
+vi.mock("../ui/bar-over-content.js", () => ({ barOverContentOptions: () => ({}) }));
 vi.mock("../thread/answer-pill.js", () => ({
   AnswerPill: (props: {
     readonly accessibilityLabel?: string;

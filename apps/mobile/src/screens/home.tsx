@@ -7,6 +7,7 @@ import { Gated } from "../ui/connection-gate.js";
 import { useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
 import { Screen } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { NeedsYouCard } from "./needs-you.js";
 import { HeldNewTaskPane, NewTaskPane } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
@@ -17,11 +18,12 @@ export type HomeScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Home: what the reader's agent should do next, and nothing else. Today's
- * composer, with the AI that runs the task; empty, its circle starts Voice.
- * A task once started becomes the place, in front of Home. The live tasks are
- * in the sidebar; the rest are in Done. It is the root of every computer's
- * stack and stays mounted under every place.
+ * Home: what the reader's agent should do next, and what is waiting on the
+ * reader already. Today's composer, with the AI that runs the task; empty, its
+ * circle starts Voice. Above what to ask, a card names the first request
+ * waiting on them and how many more. A task once started becomes the place, in
+ * front of Home. The live tasks are in the sidebar; the rest are in Done. It
+ * is the root of every computer's stack and stays mounted under every place.
  *
  * Until the computer has answered once, or a saved view of it is on this
  * phone, a task can't start and there is nothing to show: the gate explains,
@@ -56,6 +58,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     },
     [deploymentId, navigation],
   );
+  const waiting =
+    hostClient === null ? null : <NeedsYouCard client={hostClient} deploymentId={deploymentId} />;
   return (
     <Gated
       gate={
@@ -75,6 +79,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
             savedUserId={savedUserId}
             underHeader
             voice
+            waiting={waiting}
           />
         </Screen>
       ) : held !== null ? (
@@ -87,6 +92,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
             underHeader
             userId={held}
             voice
+            waiting={waiting}
           />
         </Screen>
       ) : null}

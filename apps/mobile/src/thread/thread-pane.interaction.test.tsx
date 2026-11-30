@@ -368,17 +368,24 @@ vi.mock("react-native-reanimated", () => {
   const View = (props: {
     readonly accessibilityLabel?: string;
     readonly children?: ReactNode;
+    readonly onLayout?: (event: {
+      nativeEvent: { layout: { height: number; width: number } };
+    }) => void;
     readonly testID?: string;
     readonly style?: unknown;
-  }) => (
-    <div
-      aria-label={props.accessibilityLabel}
-      data-testid={props.testID}
-      data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
-    >
-      {props.children}
-    </div>
-  );
+  }) => {
+    if (props.testID !== undefined && props.onLayout !== undefined)
+      harness.layouts.set(props.testID, props.onLayout);
+    return (
+      <div
+        aria-label={props.accessibilityLabel}
+        data-testid={props.testID}
+        data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
+      >
+        {props.children}
+      </div>
+    );
+  };
   const transition = { duration: () => undefined };
   return {
     default: { View },
@@ -6624,6 +6631,50 @@ describe("the Run's page above the conversation", () => {
     harness.inView = true;
     await rerender();
     expect(host.client.retainBrowserWatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the conversation's other places in a strip under the bar, and starts the transcript below it", async () => {
+    const runId = createId("run");
+    const held = [{ taskId: conversationId }];
+    const initial = {
+      ...snapshotFor({
+        entries: [ran(runId)],
+        run: { id: runId, status: "running" },
+        threadId: conversationId,
+      }),
+      tabs: tabStoreFixture([
+        tabFixture({ tabId: pageTab, url: "https://example.com/", usedBy: held }),
+        tabFixture({ tabId: nextTab, usedBy: held }),
+      ]),
+    };
+    const host = fakeHost(initial);
+    const { container } = await mount(host, conversationId, { header: true });
+    await layOut();
+    const named = () =>
+      [...container.querySelectorAll('[data-testid="surface-strip"] button')].map((chip) =>
+        chip.getAttribute("aria-label"),
+      );
+    // No Run page: every place the conversation holds.
+    expect(named()).toEqual([pageTab, nextTab]);
+    const top = () => flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+    const before = top();
+    act(() =>
+      harness.layouts.get("surface-strip")?.({
+        nativeEvent: { layout: { height: 44, width: 390 } },
+      }),
+    );
+    expect(top()).toBe(before + 44);
+    // The Run's page shows the first: the strip names only the other.
+    await act(async () => host.runPlaces.accept(entered(runId, conversationId)));
+    host.paint();
+    expect(card(container)).not.toBeNull();
+    expect(named()).toEqual([nextTab]);
+    await press(container, nextTab);
+    expect(harness.dispatch).toHaveBeenLastCalledWith({
+      type: "PUSH",
+      name: "WorkspaceBrowser",
+      params: { deploymentId, threadId: conversationId, tabId: nextTab },
+    });
   });
 
   it("shows its tab in the browser page beside the conversation, in place", async () => {

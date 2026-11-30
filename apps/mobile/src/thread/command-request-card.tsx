@@ -26,18 +26,21 @@ import { refusal as homeRefusal, useScreenAction } from "../ui/client-feedback.j
 import { AppText, monoFontFamily } from "../ui/primitives.js";
 import { AnswerPill } from "./answer-pill.js";
 
-/** Where each screen that performs a command is, in this app. */
-const screenRoutes: Readonly<Record<string, string>> = {
+/** Where each screen that performs a command is, in this app: a page of the Home, pushed. */
+const commandScreenRoutes: Readonly<Record<string, string>> = {
   "account-link": "SettingsAccount",
   "add-device": "SettingsDevices",
+  "ai-engines": "SettingsAI",
   automation: "Schedules",
   "browser-profiles": "BrowserProfiles",
   chrome: "Chrome",
   "connected-agent": "SettingsExternalAgents",
   "device-access": "SettingsDevices",
   "device-apps": "SettingsDevices",
-  plugin: "Plugins",
-  "remote-access": "SettingsDevices",
+  "general-settings": "SettingsGeneral",
+  messaging: "SettingsMessaging",
+  plugin: "SettingsPlugins",
+  "remote-access": "SettingsAccount",
 };
 
 /**
@@ -141,8 +144,8 @@ export function CommandRequestCard(props: {
   const opens =
     screen?.id === "automation-secrets" && typeof triggerId === "string"
       ? { route: "Schedule", params: { deploymentId: props.deploymentId, triggerId } }
-      : screen && screenRoutes[screen.id]
-        ? { route: screenRoutes[screen.id]!, params: { deploymentId: props.deploymentId } }
+      : screen && commandScreenRoutes[screen.id]
+        ? { route: commandScreenRoutes[screen.id]!, params: { deploymentId: props.deploymentId } }
         : null;
   const approveHint = [
     !seen ? commandRequestWords.more : null,

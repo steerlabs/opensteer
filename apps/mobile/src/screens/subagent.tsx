@@ -50,7 +50,7 @@ import {
   type,
 } from "../theme.js";
 import { samePlain } from "../thread/agent-select.js";
-import { barOverContentOptions } from "../thread/around-button.js";
+import { barOverContentOptions } from "../ui/bar-over-content.js";
 import { AnswerPill } from "../thread/answer-pill.js";
 import { ComposerDockLayout, DockScrollView } from "../thread/composer-dock.js";
 import { useNodeWatch } from "../thread/node-watch.js";

@@ -33,13 +33,13 @@ import {
   type BrowserProfilesDestination,
 } from "./screens/browser-profiles.js";
 import { BrowserTabsScreen } from "./screens/browser-tabs.js";
+import { PlaceAgentsScreen } from "./browser/place-agents-sheet.js";
 import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
 import { ComputerScreen } from "./screens/computer.js";
 import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
 import { DeploymentScreen } from "./screens/deployment.js";
-import { DeploymentsScreen } from "./screens/deployments.js";
-import { deploymentsTitle } from "./screens/deployments-title.js";
+import { DeploymentsScreen, deploymentsOptions } from "./screens/deployments.js";
 import { NeedsYouScreen } from "./screens/needs-you.js";
 import { HomeScreen } from "./screens/home.js";
 import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
@@ -89,7 +89,6 @@ import { OpeningTabScreen, WorkspaceBrowserScreen } from "./screens/workspace-br
 import { SidebarShell } from "./sidebar/sidebar-shell.js";
 import { DoneTasksScreen } from "./screens/done-tasks.js";
 import { color } from "./theme.js";
-import { AroundScreen } from "./thread/around-sheet.js";
 import { QuietlyMovedScreen } from "./threads/quietly-moved-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
 import { ConnectionSheetScreen } from "./screens/connection-sheet.js";
@@ -230,32 +229,16 @@ const RootStack = createNativeStackNavigator({
   ),
   screenOptions: rootScreenOptions,
   screens: {
-    Deployments: {
-      screen: DeploymentsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          left: {
-            icon: "gearshape",
-            label: "Settings",
-            onPress: () => navigation.navigate("Settings"),
-          },
-          right: {
-            icon: "plus",
-            label: "Add",
-            onPress: () => navigation.navigate("AddDeployment"),
-          },
-        }),
-        headerLargeTitle: true,
-        title: deploymentsTitle,
-      }),
-    },
+    // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
+    Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
     // Home: the new-task composer, holding its one unsent draft.
     // The root every top-level screen of a Deployment stands on.
     Home: { screen: HomeScreen, options: { title: "New task" } },
     // One Home's own page, from the sidebar's last row: its devices, what agents may reach
     // through it and its settings. Titled with the Home's name once it loads.
     Deployment: { screen: DeploymentScreen, options: { headerLargeTitle: true, title: "" } },
-    NeedsYou: { screen: NeedsYouScreen, options: { title: "Needs you" } },
+    // Everything waiting on the person, from the sidebar's pill or Home's card.
+    NeedsYou: { screen: NeedsYouScreen, options: { headerLargeTitle: true, title: "Needs you" } },
     // Every task in Done, newest Done first, from the last line of the drawer's Tasks.
     DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
     // The tasks just moved to Done for the reader, from "+N" on that line.
@@ -268,13 +251,18 @@ const RootStack = createNativeStackNavigator({
     Tabs: { screen: TabsScreen, options: { headerLargeTitle: true, title: "Tabs" } },
     // The person's published apps, from the sidebar like Tabs.
     Apps: { screen: AppsScreen, options: { headerLargeTitle: true, title: "Apps" } },
-    // Everything set to run on its own, from the sidebar like Tabs.
+    // Everything set to run on its own, from the sidebar like Tabs, or one
+    // conversation's automations, from its menu.
     Schedules: {
       screen: SchedulesScreen,
-      options: { headerLargeTitle: true, title: "Automations" },
+      options: ({ route }) =>
+        isRecord(route.params) && typeof route.params["threadId"] === "string"
+          ? // A name a bar can hold: a large title would cut it short.
+            { headerLargeTitle: false, title: "This task's automations" }
+          : { headerLargeTitle: true, title: "Automations" },
     },
-    // One schedule, from Schedules or a thread's Around sheet. Its name is
-    // the large title, set once it loads.
+    // One schedule, from Automations. Its name is the large title, set once
+    // it loads.
     Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
     // A task just started from Home is top-level, so it fades in where New
     // task was, the composer where it was.
@@ -292,11 +280,18 @@ const RootStack = createNativeStackNavigator({
     // and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
-    // The one tab list, from the tab button in a page's bar, with that page
+    // The one tab list, from the Tabs button in a tab's bar, with that tab
     // marked. It opens at half height and grows for many.
     BrowserTabs: {
       screen: BrowserTabsScreen,
       options: sheet("BrowserTabs", "Tabs"),
+    },
+    // Who is in a tab, from Ask on its bar: each agent with its Stop, and Ask
+    // about this page. As tall as who is there; a choice closes it and the tab
+    // under it acts on that choice.
+    PlaceAgents: {
+      screen: PlaceAgentsScreen,
+      options: sheet("PlaceAgents", "In this tab", "fit"),
     },
     // The person's own Mac apps and Agent Phones to open, from Tabs. It lists
     // by computer and opens over the screen it came from.
@@ -361,13 +356,6 @@ const RootStack = createNativeStackNavigator({
       screen: ConversationActivityScreen,
       options: sheet("ConversationActivity", "Run details"),
     },
-    // Around this thread: the places, tasks and schedules around a
-    // conversation, from its bar. It names itself and opens part-way, so the
-    // conversation stays in view; a row opens over the conversation.
-    ThreadAround: {
-      screen: AroundScreen,
-      options: sheet("ThreadAround", "Around this thread"),
-    },
     // What the connection pill opens, over whatever screen it was on. It is as
     // tall as what it says; other sessions in trouble are rows in it.
     ConnectionDetails: {
@@ -387,18 +375,7 @@ const RootStack = createNativeStackNavigator({
       screen: RunningNowScreen,
       options: sheet("RunningNow", "Running now"),
     },
-    // A long list opens full height like the pages it leads to: a half-height
-    // detent would spend the first scroll on growing the sheet, and the next
-    // on dragging it back down.
-    SettingsAiSharing: {
-      screen: SettingsAiSharingScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        title: "AI sharing",
-      }),
-    },
+    SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
     SettingsGeneral: { screen: SettingsGeneralScreen, options: { title: "General" } },
     SettingsAccount: { screen: SettingsAccountScreen, options: { title: "Account" } },
     YourName: { screen: YourNameScreen, options: { title: "Your name" } },
@@ -436,67 +413,18 @@ const RootStack = createNativeStackNavigator({
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
     SettingsSignIns: { screen: SettingsSignInsScreen, options: { title: "Sign-ins" } },
-    Settings: {
-      screen: SettingsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Settings,
-        title: "Settings",
-      }),
-    },
-    // One computer, titled with its name once it loads. It is a modal like the
-    // switcher because it is reached from over other work — Settings, or a
-    // Thread using the Mac — and closing it puts that work back as it was.
-    Chrome: {
-      screen: ChromeScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Chrome,
-        title: "Chrome",
-      }),
-    },
+    // What works before any Home is open, from the list of Homes. Everything else in Settings is
+    // on a Home's own page.
+    Settings: { screen: SettingsScreen, options: { title: "Settings" } },
+    Chrome: { screen: ChromeScreen, options: { title: "Chrome" } },
     BrowserHistory: {
       screen: BrowserHistoryScreen,
       options: { title: "Browsing history" },
     },
-    BrowserProfiles: {
-      screen: BrowserProfilesScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.BrowserProfiles,
-        title: "Browser profiles",
-      }),
-    },
-    // The accounts agents use, a modal over Settings like Chrome: a sign-in it
-    // starts finishes in the system browser sheet and returns here.
-    ConnectedApps: {
-      screen: PluginsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.ConnectedApps,
-        headerShown: Platform.OS !== "ios",
-        title: "Plugins",
-      }),
-    },
-    // Plugins, a modal over Settings like Connections.
-    Plugins: {
-      screen: PluginsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Plugins,
-        title: "Plugins",
-      }),
-    },
+    BrowserProfiles: { screen: BrowserProfilesScreen, options: { title: "Browser profiles" } },
+    // One computer, titled with its name once it loads. It is a modal because it is reached from
+    // over other work — a device's page, or a Thread using the Mac — and closing it puts that
+    // work back as it was.
     Computer: {
       screen: ComputerScreen,
       options: ({ navigation }) => ({
@@ -530,21 +458,6 @@ const RootStack = createNativeStackNavigator({
     NotificationsIntro: {
       screen: NotificationsIntroScreen,
       options: sheet("NotificationsIntro", "Notifications", "fit"),
-    },
-    DeploymentSwitcher: {
-      screen: DeploymentsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          left: { icon: "xmark", label: "Close", onPress: () => navigation.goBack() },
-          right: {
-            icon: "plus",
-            label: "Add",
-            onPress: () => navigation.navigate("AddDeployment"),
-          },
-        }),
-        presentation: screenPresentations.DeploymentSwitcher,
-        title: deploymentsTitle,
-      }),
     },
   },
   groups: {
@@ -603,7 +516,6 @@ type OpensteerRootParamList = {
   readonly Chrome: ChromeDestination;
   readonly BrowserProfiles: BrowserProfilesDestination;
   readonly BrowserHistory: BrowserHistoryDestination;
-  readonly ConnectedApps: { readonly deploymentId: string };
   readonly Computer: { readonly deploymentId: string; readonly machineId: string };
   readonly ConversationActivity: {
     readonly deploymentId: string;
@@ -616,8 +528,6 @@ type OpensteerRootParamList = {
   };
   readonly FileViewer: FileViewerParams;
   readonly Deployments: undefined;
-  /** `opening`: the Settings page a person was choosing a Home for, said on the picker. */
-  readonly DeploymentSwitcher: { readonly opening?: string } | undefined;
   readonly Home: { readonly deploymentId: string };
   readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
@@ -629,7 +539,11 @@ type OpensteerRootParamList = {
   };
   readonly OpenApp: { readonly deploymentId: string };
   readonly Schedule: ScheduleDestination;
-  readonly Schedules: { readonly deploymentId: string };
+  readonly Schedules: {
+    readonly deploymentId: string;
+    /** One conversation's automations only, from its menu; absent, every one. */
+    readonly threadId?: string;
+  };
   readonly SettingsAiSharing: undefined;
   readonly SettingsGeneral: { readonly deploymentId: string };
   readonly SettingsAccount: { readonly deploymentId: string };
@@ -657,7 +571,6 @@ type OpensteerRootParamList = {
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: undefined;
-  readonly Plugins: { readonly deploymentId: string };
   readonly Tabs: { readonly deploymentId: string };
   readonly Apps: { readonly deploymentId: string };
   readonly TaskSearch: { readonly deploymentId: string };
@@ -670,12 +583,6 @@ type OpensteerRootParamList = {
      */
     readonly messageId?: string | undefined;
     readonly requestId?: string;
-    readonly threadId: string;
-  };
-  readonly ThreadAround: {
-    readonly deploymentId: string;
-    /** The page to open on, when the reader came for it. */
-    readonly section?: import("./thread/around-model.js").AroundSection;
     readonly threadId: string;
   };
   readonly RunningNow: { readonly deploymentId: string; readonly threadId: string };
@@ -714,6 +621,7 @@ type OpensteerRootParamList = {
     readonly tabId: TabId;
     readonly threadId?: string;
   };
+  readonly PlaceAgents: { readonly deploymentId: string; readonly tabId: TabId };
 };
 
 export type RootParamList = OpensteerRootParamList;

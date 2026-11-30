@@ -42,9 +42,15 @@ describe("the top-level screen", () => {
     expect(topLevelIndex(stack(home))).toBe(0);
     expect(topLevelIndex(stack(home, taskA, subagent))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "needs-you", name: "NeedsYou" }))).toBe(1);
-    expect(topLevelIndex(stack(home, { key: "apps", name: "Apps" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "tabs", name: "Tabs" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "deployment", name: "Deployment" }))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "setup", name: "SetUpPhone" }))).toBe(0);
-    expect(topLevelIndex(stack(home, { key: "sheet", name: "ThreadAround" }))).toBe(0);
+    // Apps and Automations are pushed from the Home's own page, so they keep its Back.
+    expect(topLevelIndex(stack(home, { key: "apps", name: "Apps" }))).toBe(0);
+    expect(topLevelIndex(stack(home, { key: "schedules", name: "Schedules" }))).toBe(0);
+    const homePage = { key: "deployment", name: "Deployment" };
+    expect(topLevelIndex(stack(home, homePage, { key: "apps", name: "Apps" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "sheet", name: "RunningNow" }))).toBe(0);
     expect(topLevelIndex(stack(taskA))).toBeNull();
   });
 
@@ -57,15 +63,15 @@ describe("the top-level screen", () => {
 
   it("puts the sidebar Menu only on non-presented screens inside a Home", () => {
     const deployments = { key: "deployments", name: "Deployments" };
-    const settings = { key: "settings", name: "Settings" };
+    const modal = { key: "modal", name: "AgentAuthorization" };
     expect(showsSidebarMenu(stack(deployments), "deployments")).toBe(false);
-    expect(showsSidebarMenu(stack(deployments, settings), "settings")).toBe(false);
+    expect(showsSidebarMenu(stack(deployments, modal), "modal")).toBe(false);
     expect(showsSidebarMenu(stack(home), "home")).toBe(true);
     expect(showsSidebarMenu(stack(home, taskA), "a")).toBe(true);
     expect(showsSidebarMenu(stack(home, taskA, subagent), "sub")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA, settings), "a")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA, settings), "settings")).toBe(false);
-    expect(showsSidebarMenu(stack(home, settings, subagent), "sub")).toBe(false);
+    expect(showsSidebarMenu(stack(home, taskA, modal), "a")).toBe(true);
+    expect(showsSidebarMenu(stack(home, taskA, modal), "modal")).toBe(false);
+    expect(showsSidebarMenu(stack(home, modal, subagent), "sub")).toBe(false);
   });
 });
 

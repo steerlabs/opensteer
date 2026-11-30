@@ -242,7 +242,13 @@ function Journey() {
                   >
                     <ComputerDisplay
                       active
-                      bar={{ detail: null, menu: [], onTyping: () => undefined, title: "Phone" }}
+                      bar={{
+                        detail: null,
+                        menu: [],
+                        onTyping: () => undefined,
+                        tabId: "tab_phone",
+                        title: "Phone",
+                      }}
                       hostClient={connection.client}
                       interactive
                       label="Phone"

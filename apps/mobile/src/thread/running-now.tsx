@@ -1,6 +1,12 @@
-import { agentCardLabel, type HostClient, type RunningNow } from "@opensteer/client/host";
-import { useRunningNow } from "@opensteer/client/react";
-import { memo, type ReactNode } from "react";
+import {
+  agentCardLabel,
+  SubagentCache,
+  type HostClient,
+  type HostSnapshot,
+  type RunningNow,
+} from "@opensteer/client/host";
+import { useHostSelector, useRunningNow } from "@opensteer/client/react";
+import { memo, useMemo, type ReactNode } from "react";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import Animated from "react-native-reanimated";
@@ -15,13 +21,57 @@ import { AgentGround, AgentMark } from "./agent-mark.js";
 import { AgentPhrases, Elapsed } from "./subagent-rows.js";
 import { SubagentStop, useSubagentStopLine } from "./subagent-stop.js";
 import { trace } from "./trace-styles.js";
+import { handedOutCards, sameCards, withHandedOut } from "./running-now-model.js";
+
+/**
+ * What runs for a conversation now, for its capsule and its sheet alike:
+ * Running now, with every open task it handed out (`withHandedOut`).
+ */
+export function useRunningHere(
+  hostClient: HostClient,
+  threadId: string,
+  reachable: boolean,
+  /** Whether its screen is in front; one stacked out of sight holds no subscription. */
+  observed: boolean,
+): RunningNow | null {
+  const model = useRunningNow(hostClient, threadId, reachable, observed);
+  const select = useMemo(() => {
+    const cache = new SubagentCache();
+    let held: {
+      readonly inputs: readonly unknown[];
+      readonly cards: ReturnType<typeof handedOutCards>;
+    } | null = null;
+    return (snapshot: HostSnapshot) => {
+      // Only these snapshot fields move a task's card; anything else costs a comparison.
+      const inputs = [
+        snapshot.assignments,
+        snapshot.connection,
+        snapshot.environments,
+        snapshot.network,
+        snapshot.threads,
+        snapshot.waitingRequests,
+      ];
+      if (held && inputs.every((input, index) => input === held?.inputs[index])) return held.cards;
+      const cards = handedOutCards(
+        { ...snapshot, connection: reachable ? snapshot.connection : "offline" },
+        threadId,
+        cache,
+      );
+      held = { cards, inputs };
+      return cards;
+    };
+  }, [reachable, threadId]);
+  const tasks = useHostSelector(hostClient, select, sameCards);
+  return useMemo(() => withHandedOut(model, tasks), [model, tasks]);
+}
 
 /** Below this height the keyboard leaves the conversation too little room for the capsule too. */
 const shortWindow = 560;
 
 /**
  * Running now, as a capsule leading the composer dock while anything runs:
- * how many, and whether one needs the reader. It opens the list in a sheet,
+ * how many, and whether one needs the reader, in amber with the mark of the
+ * one that does. It opens the list in a sheet,
  * and leaves when the last one settles. It stands in the dock, so the
  * transcript's clearance and the jump button make room for it.
  */
@@ -32,7 +82,7 @@ export const RunningNowCapsule = memo(function RunningNowCapsule(props: {
   readonly threadId: string;
   readonly observed: boolean;
 }): ReactNode {
-  const model = useRunningNow(props.hostClient, props.threadId, props.reachable, props.observed);
+  const model = useRunningHere(props.hostClient, props.threadId, props.reachable, props.observed);
   const keyboard = useKeyboardVisible();
   const { height } = useWindowDimensions();
   if (model === null || (keyboard && height < shortWindow)) return null;

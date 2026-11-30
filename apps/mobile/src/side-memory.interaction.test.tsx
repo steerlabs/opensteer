@@ -56,7 +56,7 @@ it("keeps Home, a task and its browser as the chain Back returns along, without 
     name: "WorkspaceBrowser",
     params: { deploymentId: "d", threadId: "task", sessionId: "s", tabId: "tab" },
   };
-  const settings = { name: "Settings", params: { deploymentId: "d" } };
+  const presented = { name: "AgentAuthorization", params: { deploymentId: "d", requestId: "r" } };
   const dispatch = async (
     action: NavigationAction | ReturnType<typeof CommonActions.reset> | null,
   ) => {
@@ -82,7 +82,7 @@ it("keeps Home, a task and its browser as the chain Back returns along, without 
           onStateChange={(next) => next && sideMemory.record(next)}
         >
           <Stack.Navigator>
-            {[home, task, page, settings].map(({ name }) => (
+            {[home, task, page, presented].map(({ name }) => (
               <Stack.Screen key={name} name={name} component={Screen} />
             ))}
           </Stack.Navigator>
@@ -96,8 +96,8 @@ it("keeps Home, a task and its browser as the chain Back returns along, without 
     await dispatch(StackActions.push(page.name, { ...page.params, pendingBrowserTab: "opening" }));
     const browser = state().routes.at(-1)!;
     // Presenting over the chain rebuilds it from what is remembered.
-    await enter(settings);
-    expect(routes()).toEqual([home, task, page, settings]);
+    await enter(presented);
+    expect(routes()).toEqual([home, task, page, presented]);
     expect(state().routes.slice(0, 2)).toEqual(tasks);
     expect(state().routes[2]?.key).toBe(browser.key);
     await dispatch(CommonActions.goBack());

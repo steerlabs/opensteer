@@ -23,7 +23,16 @@ export type TabRoute = {
   readonly editAddress?: boolean;
   /** A popup the person's input opened: when it ends they return to the page under it. */
   readonly popup?: boolean;
+  /**
+   * What the person chose in a sheet over this tab (who is in it, or its tabs), handed back as
+   * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
+   */
+  readonly chosen?: PlaceChoice | undefined;
 };
+
+/** A choice made in a sheet over a tab: ask about it, or open one agent's task. */
+export type PlaceChoice =
+  { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string };
 
 export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string): TabRoute {
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };

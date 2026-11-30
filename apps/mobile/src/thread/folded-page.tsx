@@ -26,8 +26,8 @@ const inset = space[4];
 export const foldedPageWidth = size.width + 2 * inset;
 
 /**
- * A conversation's Run page, folded into the bar beside Around: a small live
- * picture of the place. Tapping it opens the page above the conversation, or
+ * A conversation's Run page, folded into the bar: a small live picture of
+ * the place. Tapping it opens the page above the conversation, or
  * the full tab where there is no room for the page.
  */
 export const FoldedPage = memo(function FoldedPage(props: {

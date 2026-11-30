@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { HostTransportError } from "@opensteer/client/connections";
 import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
-import { taskList, type PlaceAgents, type TaskRow } from "@opensteer/client/host";
+import { taskList, type TaskRow } from "@opensteer/client/host";
+import { TabIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -70,6 +71,7 @@ vi.mock("../ui/primitives.js", () => ({
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: (props: { children?: ReactNode }) => <main>{props.children}</main>,
+  useListContentInsets: () => ({}),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => <i data-mark="task" /> }));
@@ -97,7 +99,7 @@ vi.mock("../thread/task-status.js", () => ({ taskHeading: () => null }));
 
 const { ConnectedAgentsSection } = await import("../sidebar/connected-agents-section.js");
 const { NeedsYouScreen } = await import("./needs-you.js");
-const { usePlaceStatusRow } = await import("../browser/place-status.js");
+const { PlaceAgentRow } = await import("../browser/place-agent-row.js");
 const { TaskRowView } = await import("../threads/task-row.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -205,7 +207,7 @@ describe("Needs you on the phone", () => {
     });
   });
 
-  it("quotes and bidi-isolates an RTL + digit agent name in Needs you and place-status accessibilityHint", async () => {
+  it("quotes and bidi-isolates an RTL + digit agent name in Needs you", async () => {
     const rtlAgent = "\u0639\u0645\u064A\u0644 2";
     const client = seeded({ question: true });
     for (const thread of client.getSnapshot().threads) {
@@ -357,184 +359,98 @@ it("keeps an unconfirmed Stop across observers until a Stop is confirmed", async
   expect(page.textContent).toBe("");
 });
 
-describe("a tab a connected agent uses, on the phone", () => {
-  const answered = vi.fn();
-  function Status(props: {
-    readonly client: MockHostClient;
-    readonly agents: PlaceAgents;
-    readonly tabId: string;
-  }) {
-    return (
-      usePlaceStatusRow({
-        agents: props.agents,
-        hostClient: props.client,
-        onAnswer: answered,
-        // Opened from Tabs: the place's own ranking decides whom the row speaks for.
-        fromTabs: true,
-        tabId: props.tabId,
-        threadId: null,
-      }) ?? <p>nothing</p>
-    );
-  }
-  const agentsOf = (threadId: string, title: string): PlaceAgents => ({
-    agents: [
-      { threadId, acting: true, title, mark: null, lastActiveAt: "2026-11-20T12:00:00.000Z" },
-    ],
-    unnamedActing: false,
-  });
-
-  it("says who is using it for which task, with Stop that ends that session", async () => {
-    const client = seeded();
-    const threadId = idOf(client, "Find flights to Lisbon");
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <Status
-        agents={agentsOf(threadId, "Find flights to Lisbon")}
-        client={client}
-        tabId="mock-tab-1-0"
-      />,
-    );
-    expect(page.textContent).toContain(
-      "“\u2068Claude\u2069” is using this page for “\u2068Find flights to Lisbon\u2069”",
-    );
-    await act(async () =>
-      [...page.querySelectorAll("button")]
-        .find((b) => b.textContent === "Stop “\u2068Claude\u2069”")!
-        .click(),
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop", threadId }),
-    );
-  });
-
-  it("says both of you on a tab the person shares", async () => {
-    const client = seeded();
-    const threadId = idOf(client, "Buy the phone case");
-    const page = await render(
-      <Status
-        agents={agentsOf(threadId, "Buy the phone case")}
-        client={client}
-        tabId="mock-tab-0-0"
-      />,
-    );
-    expect(page.textContent).toContain(
-      "You and “\u2068Grok\u2069” are using this page, for “\u2068Buy the phone case\u2069”",
-    );
-  });
-
-  it("offers Answer and Stop both while the agent waits on the person", async () => {
-    const client = seeded({ question: true });
-    const threadId = idOf(client, "Find flights to Lisbon");
-    answered.mockClear();
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <Status
-        agents={agentsOf(threadId, "Find flights to Lisbon")}
-        client={client}
-        tabId="mock-tab-1-0"
-      />,
-    );
-    expect(page.textContent).toContain(
-      "“\u2068Claude\u2069” is using this page for “\u2068Find flights to Lisbon\u2069”",
-    );
-    const answerBtn = [...page.querySelectorAll("button")].find((b) => b.textContent === "Answer")!;
-    expect(answerBtn.getAttribute("data-hint")).toBe(
-      "“\u2068Claude\u2069” needs you. Returns to the task, where you answer it",
-    );
-    await act(async () => answerBtn.click());
-    expect(answered).toHaveBeenCalledExactlyOnceWith(threadId);
-    // The question takes nothing from the row: its Stop still ends that same session.
-    await act(async () =>
-      [...page.querySelectorAll("button")]
-        .find((b) => b.textContent === "Stop “\u2068Claude\u2069”")!
-        .click(),
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop", threadId }),
-    );
-  });
-});
-
-describe("a place two kinds of agent hold, on the phone", () => {
-  const own = "thr_00000000-0000-4000-8000-000000000001";
-  function Status(props: { readonly client: MockHostClient; readonly agents: PlaceAgents }) {
-    return (
-      usePlaceStatusRow({
-        agents: props.agents,
-        fromTabs: true,
-        hostClient: props.client,
-        onAnswer: () => undefined,
-        tabId: "mock-tab-1-0",
-        threadId: null,
-      }) ?? <p>nothing</p>
-    );
-  }
-  const holder = (threadId: string, title: string, acting: boolean) => ({
+/*
+ * Who is in a tab, as its sheet lists them. What can go wrong: a connected agent's Stop
+ * reaches a Run it does not have, or your own agent's Stop ends a connected agent's session;
+ * a question takes Stop away; the row does not say which agent works the task.
+ */
+describe("a tab's agents, in its sheet on the phone", () => {
+  const opened = vi.fn();
+  const tabId = TabIdSchema.parse("mock-tab-1-0");
+  const holder = (
+    threadId: string,
+    title: string,
+    standing: "acting" | "holding" | "needs-you",
+    connectedAgentName?: string,
+  ) => ({
     threadId,
-    acting,
+    acting: standing === "acting",
     title,
     mark: null,
     lastActiveAt: "2026-11-20T12:00:00.000Z",
+    standing,
+    ...(connectedAgentName === undefined ? {} : { connectedAgentName }),
   });
+  const buttonNamed = (page: HTMLElement, label: string) =>
+    [...page.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === label || button.textContent === label,
+    );
 
-  it("speaks for your own agent ranked first, names it, and its Stop stops that task", async () => {
+  it("names the connected agent working the task, and its Stop ends that session", async () => {
     const client = seeded();
-    const lisbon = idOf(client, "Find flights to Lisbon");
+    const threadId = idOf(client, "Find flights to Lisbon");
     const stopRun = vi.spyOn(client, "stopRun").mockResolvedValue(undefined);
     const dispatch = vi.spyOn(client, "dispatch");
     const page = await render(
-      <Status
-        agents={{
-          agents: [
-            holder(own, "Build the new architecture", true),
-            holder(lisbon, "Find flights to Lisbon", false),
-          ],
-          unnamedActing: false,
-        }}
-        client={client}
+      <PlaceAgentRow
+        agent={holder(threadId, "Find flights to Lisbon", "acting", "Claude")}
+        hostClient={client}
+        onOpen={opened}
+        tabId={tabId}
       />,
     );
-    await vi.waitFor(() => expect(page.textContent).toContain("Build the new architecture · "));
-    // Not the connected agent's row, though it holds the place too.
-    expect(page.textContent).not.toContain("Claude is using this page");
-    await act(async () =>
-      [...page.querySelectorAll("button")].find((b) => b.textContent === "Stop this run")!.click(),
+    expect(page.textContent).toContain("Claude · Working here");
+    await act(async () => buttonNamed(page, "Stop “\u2068Claude\u2069”")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "agent.session.stop", threadId }),
     );
+    expect(stopRun).not.toHaveBeenCalled();
+    // The row itself opens the task.
+    await act(async () =>
+      buttonNamed(page, "Find flights to Lisbon, Claude · Working here")!.click(),
+    );
+    expect(opened).toHaveBeenCalledExactlyOnceWith(threadId);
+  });
+
+  it("keeps the session's Stop while the agent waits on the person", async () => {
+    const client = seeded({ question: true });
+    const threadId = idOf(client, "Find flights to Lisbon");
+    const dispatch = vi.spyOn(client, "dispatch");
+    const page = await render(
+      <PlaceAgentRow
+        agent={holder(threadId, "Find flights to Lisbon", "needs-you", "Claude")}
+        hostClient={client}
+        onOpen={opened}
+        tabId={tabId}
+      />,
+    );
+    expect(page.textContent).toContain("Claude · Needs you");
+    await act(async () => buttonNamed(page, "Stop “\u2068Claude\u2069”")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "agent.session.stop", threadId }),
+    );
+  });
+
+  it("stops your own agent's task with its own Stop, never a connected agent's session", async () => {
+    const own = "thr_00000000-0000-4000-8000-000000000001";
+    const client = seeded();
+    const stopRun = vi.spyOn(client, "stopRun").mockResolvedValue(undefined);
+    const dispatch = vi.spyOn(client, "dispatch");
+    const page = await render(
+      <PlaceAgentRow
+        agent={holder(own, "Build the new architecture", "acting")}
+        hostClient={client}
+        onOpen={opened}
+        tabId={tabId}
+      />,
+    );
+    await vi.waitFor(() => expect(buttonNamed(page, "Stop this run")).toBeDefined());
+    expect(page.textContent).not.toContain("Claude");
+    await act(async () => buttonNamed(page, "Stop this run")!.click());
     expect(stopRun).toHaveBeenCalledExactlyOnceWith(own);
     expect(dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.session.stop" }),
     );
-  });
-
-  it("speaks for the connected agent ranked first, and its Stop ends that session", async () => {
-    const client = seeded();
-    const lisbon = idOf(client, "Find flights to Lisbon");
-    const stopRun = vi.spyOn(client, "stopRun").mockResolvedValue(undefined);
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <Status
-        agents={{
-          agents: [
-            holder(lisbon, "Find flights to Lisbon", true),
-            holder(own, "Build the new architecture", false),
-          ],
-          unnamedActing: false,
-        }}
-        client={client}
-      />,
-    );
-    expect(page.textContent).toContain(
-      "“\u2068Claude\u2069” is using this page for “\u2068Find flights to Lisbon\u2069”",
-    );
-    await act(async () =>
-      [...page.querySelectorAll("button")]
-        .find((b) => b.textContent === "Stop “\u2068Claude\u2069”")!
-        .click(),
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop", threadId: lisbon }),
-    );
-    expect(stopRun).not.toHaveBeenCalled();
   });
 });
 

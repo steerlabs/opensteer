@@ -14,7 +14,8 @@ import {
   type PlaceActivity,
   type PlaceOccupant,
 } from "@opensteer/client/host";
-import { Alert } from "react-native";
+import { AccessibilityInfo, Alert } from "react-native";
+import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
 import {
@@ -462,6 +463,7 @@ vi.mock("../ui/primitives.js", () => ({
   SecondaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
   ),
+  StatusDot: ({ tone }: { tone: string }) => <i data-dot={tone} />,
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
@@ -577,15 +579,21 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   },
 }));
 vi.mock("../computers/phone-display.js", async () => {
-  const { ToolbarAsk } =
+  const { ToolbarAsk, ToolbarTabs } =
     await vi.importActual<typeof import("../browser/place-bar.js")>("../browser/place-bar.js");
   return {
     ComputerDisplay: () => null,
-    ComputerOwnerView: (props: { appKey: string | null; viewId: string; generation: number }) => (
-      <div>
+    ComputerOwnerView: (props: {
+      appKey: string | null;
+      viewId: string;
+      generation: number;
+      tabId: string;
+    }) => (
+      <div data-tab={props.tabId}>
         {props.appKey === null ? "Phone" : `Mac app ${props.appKey}`} view {props.viewId}:
         {props.generation}
         <ToolbarAsk />
+        <ToolbarTabs width={null} />
       </div>
     ),
   };
@@ -1152,6 +1160,17 @@ function headerShown(): boolean {
     .map(([value]) => value as { headerShown?: boolean })
     .findLast((value) => value.headerShown !== undefined);
   return set?.headerShown ?? true;
+}
+
+/** What a sheet over the tab hands back as it closes, as the tab's route then carries it. */
+async function choose(
+  opened: Awaited<ReturnType<typeof setup>>,
+  chosen: { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string },
+) {
+  opened.route.params = { ...opened.route.params, chosen } as TestRoute;
+  await opened.render();
+  // As the native stack does once the tab clears it.
+  opened.route.params = { ...opened.route.params, chosen: undefined } as TestRoute;
 }
 
 /** Close, from the menu of the pill over the Thread beside the page. */
@@ -1736,10 +1755,19 @@ describe("the page's bar", () => {
     return opened;
   }
 
-  it("opens the one agent's Thread, and goes back to it when it is the screen under the page", async () => {
-    const { container } = await openPage([{ acting: true, threadId: "thread-trip" }]);
-    expect(container.querySelector('[data-testid="conversation-slot"]')).toBeNull();
-    press(askMenu(), "Tokyo trip · Working here");
+  it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
+    const opened = await openPage([{ acting: true, threadId: "thread-trip" }]);
+    expect(opened.container.querySelector('[data-testid="conversation-slot"]')).toBeNull();
+    act(() => askMenu().click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "PlaceAgents",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
+    state.dispatch.mockClear();
+    // The sheet closes and hands its choice back: the agent's task opens as the bar opens it.
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    expect(state.setParams).toHaveBeenCalledWith({ chosen: undefined });
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "Thread",
       params: { deploymentId: "deployment-a", threadId: "thread-trip" },
@@ -1751,28 +1779,24 @@ describe("the page's bar", () => {
       { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
       { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
-    press(askMenu(), "Tokyo trip · Working here");
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("offers several agents as a menu, working first, then most recent", async () => {
-    await openPage([
+  it("names everyone in Ask's own words, and Ask about this page from the sheet asks in a new task", async () => {
+    const opened = await openPage([
       { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-trip" },
       { acting: true, lastActiveAt: "2026-10-13T00:01:00.000Z", threadId: "thread-agent" },
     ]);
     const ask = askMenu();
     expect(ask.getAttribute("aria-label")).toBe("2 agents, 1 working. Ask");
-    expect([...ask.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Compare hotels · Working here",
-      "Tokyo trip · Idle",
-      "New task",
-    ]);
-    press(ask, "Tokyo trip · Idle");
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      name: "Thread",
-      params: { deploymentId: "deployment-a", threadId: "thread-trip" },
-      type: "PUSH",
+    // A button, not a menu: who is here is the sheet's to list.
+    expect(ask.tagName).toBe("BUTTON");
+    await choose(opened, { kind: "ask" });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP_TO_TOP" });
+    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page).toMatchObject({
+      tabId: "page-1",
     });
   });
 
@@ -1805,10 +1829,11 @@ describe("the page's bar", () => {
     expect(container.querySelector('[data-testid="conversation-slot"]')?.textContent).toContain(
       "Thread thread-trip beside",
     );
+    // The list opens on the conversation the page was opened from, whoever is beside it.
     press(container, "Tabs, 1");
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "BrowserTabs",
-      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-trip" },
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-parent" },
       type: "PUSH",
     });
     closeBeside(container, "thread-trip");
@@ -1816,19 +1841,19 @@ describe("the page's bar", () => {
     press(container, "Tabs, 1");
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "BrowserTabs",
-      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-parent" },
       type: "PUSH",
     });
   });
 
   it("pushes an agent deeper in the stack", async () => {
-    await openPage([{ threadId: "thread-trip" }]);
+    const opened = await openPage([{ threadId: "thread-trip" }]);
     state.routes = [
       { name: "Thread", params: { threadId: "thread-trip" } },
       { name: "Thread", params: { threadId: "thread-agent" } },
       { name: "WorkspaceBrowser" },
     ];
-    press(askMenu(), "Tokyo trip · Idle");
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PUSH" }));
   });
@@ -1872,6 +1897,24 @@ describe("the page's bar", () => {
     // Whoever signs in next on this Deployment has drafts of their own.
     expect(drafts.readDraft("deployment-a", "user-b", homeDraft)).toBeNull();
   });
+
+  it.each([false, true])(
+    "gives a native surface the same Tabs button, counting its list (phone: %s)",
+    async (phone) => {
+      state.extraTabs = [nativeTab(phone)];
+      state.activate = async () => nativeViewer(phone);
+      const opened = await setup({ tabId: "tab_native", threadId: undefined });
+      state.snapshot = withAgents([occupied(sessionId, [])]);
+      await opened.render();
+      expect(opened.container.querySelector('[data-tab="tab_native"]')).not.toBeNull();
+      press(opened.container, "Tabs, 2");
+      expect(state.dispatch).toHaveBeenLastCalledWith({
+        name: "BrowserTabs",
+        params: { deploymentId: "deployment-a", tabId: "tab_native" },
+        type: "PUSH",
+      });
+    },
+  );
 
   it.each([false, true])(
     "Ask on a native surface includes no invented web page (phone: %s)",
@@ -1973,6 +2016,19 @@ describe("an app open as a tab", () => {
     expect(JSON.parse(webView()!.getAttribute("data-style")!)).toMatchObject({ flex: 1 });
     expect(document.querySelector("[data-testid='page-toolbar']")).toBeNull();
     expect(webView()?.getAttribute("data-uri")).toContain(appId);
+  });
+
+  it("carries the Tabs button in its bar, as every tab's bar does", async () => {
+    await openApp();
+    const bar = header();
+    const tabs = [...bar.querySelectorAll("button")].find((each) =>
+      each.getAttribute("aria-label")?.startsWith("Tabs, "),
+    );
+    expect(tabs).toBeDefined();
+    act(() => tabs!.click());
+    expect(state.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "BrowserTabs", type: "PUSH" }),
+    );
   });
 
   it("asks in and opens the conversation that made it, as its record says, and neither once that is gone", async () => {
@@ -2342,7 +2398,7 @@ describe("a page beside its agent's thread", () => {
     const { container, render } = await openPage();
     expect(headerShown()).toBe(false);
     // Ask stands in a phone's bar; the way out is its one chevron, the page's history is in More.
-    expect(askMenu().textContent).toContain("New task");
+    expect(askMenu().getAttribute("aria-label")).toBe("Compare hotels, working here. Ask");
     expect(menu().textContent).not.toContain("New task");
     expect(element(container, "Previous page")).toBeNull();
     press(menu(), "Back");
@@ -2469,7 +2525,8 @@ describe("a page beside its agent's thread", () => {
 
   it("keeps the automatic companion across in-place tab changes and departure, until closed", async () => {
     state.pair = { height: 1000, width: 744 };
-    const { container, render, route } = await openPage();
+    const opened = await openPage();
+    const { container, render, route } = opened;
     const mounts = state.conversationMounts;
     route.params = {
       deploymentId: "deployment-a",
@@ -2494,7 +2551,8 @@ describe("a page beside its agent's thread", () => {
     ]);
     await render();
     expect(second(container)).toBeNull();
-    press(askMenu(), "Tokyo trip · Working here");
+    // Chosen in the tab's sheet, beside the page where two fit.
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(second(container)).toContain("Thread thread-trip beside");
   });
 
@@ -2603,45 +2661,25 @@ describe("a page beside its agent's thread", () => {
 });
 
 /*
- * The status row under a page opened from a conversation. What can go wrong:
- * it speaks for whichever agent ranks first in the tab rather than the
- * conversation the page was opened from; its Stop reaches another Run; opened
- * from Tabs, it offers no Stop for the agent at work there; it shows with
- * nothing to say; it repeats a
- * conversation already on screen beside the page; Answer answers anything
- * itself rather than returning to the conversation.
+ * Who the tab speaks for. What can go wrong: it describes the conversation it was opened from
+ * though that conversation is not in the tab; it describes one agent while others hold the tab
+ * and says nothing of them; it takes a row of the page while nobody waits on the person; its
+ * announcement is repeated, missing for a screen reader, or moves with Reduce Motion on; the
+ * Tabs button counts other tabs than the list it opens shows.
  */
-describe("the status row", () => {
+describe("the tab's own agents", () => {
   const sessionId = "browser-child";
 
-  /** The page, opened from `thread-agent`, with both agents in it and these at work. */
-  async function openWatched(
-    working: readonly string[],
+  /** The page with these occupants, these Threads at work and these waiting on the person. */
+  async function openHeld(
+    occupants: readonly Occupant[],
     params: Partial<TestRoute> = { threadId: "thread-agent" },
     waiting: readonly string[] = [],
   ) {
-    state.hostClient.stopRun = vi.fn(async () => undefined);
     const opened = await setup({ sessionId, tabId: "page-1", ...params } as Partial<TestRoute>);
-    const base = withAgents([
-      occupied(sessionId, [
-        { acting: true, lastActiveAt: "2026-10-13T00:00:02.000Z", threadId: "thread-trip" },
-        { threadId: "thread-agent" },
-      ]),
-    ]);
+    const base = withAgents([occupied(sessionId, occupants)]);
     state.snapshot = {
       ...base,
-      runQueue: working.map((threadId) => ({
-        createdAt: agentAt,
-        id: `run-${threadId}`,
-        runOrdinal: 1,
-        status: "running",
-        threadId,
-      })),
-      threads: base.threads.map((thread) => ({
-        ...thread,
-        role: "work",
-        status: working.includes(thread.id) ? "running" : "idle",
-      })),
       waitingRequests: waiting.map((threadId) => ({
         assignments: [],
         request: { id: `request-${threadId}`, originatingThreadId: threadId },
@@ -2651,76 +2689,175 @@ describe("the status row", () => {
     return opened;
   }
 
-  const row = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-testid="place-status"]');
+  const line = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="place-agent-line"]');
+  const banner = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="place-banner"]');
+  const announced = () =>
+    vi.mocked(AccessibilityInfo.announceForAccessibility).mock.calls.map(([words]) => words);
 
-  it("speaks only for the conversation it was opened from, and stops that conversation's Run", async () => {
-    const { container } = await openWatched(["thread-agent", "thread-trip"]);
-    // Tokyo trip is acting and ranks first in the tab; the row is still Compare hotels'.
-    expect(row(container)?.querySelector('[aria-label="Compare hotels: Working"]')).not.toBeNull();
-    press(row(container)!, "Stop this run");
-    expect(state.hostClient.stopRun).toHaveBeenCalledExactlyOnceWith("thread-agent");
+  afterEach(() => {
+    vi.mocked(AccessibilityInfo.announceForAccessibility).mockClear();
+    motion.reduced = true;
   });
 
-  it("speaks on a page opened from Tabs for the agent at work in it, with that task's own Stop", async () => {
-    // Tabs names no conversation.
-    const fromTabs = await openWatched(["thread-agent"], { threadId: undefined });
-    // Tokyo trip ranks first but is idle; Compare hotels is the one at work here.
-    expect(row(fromTabs.container)).not.toBeNull();
-    expect(
-      row(fromTabs.container)!.querySelector('[aria-label="Compare hotels: Working"]'),
-    ).not.toBeNull();
-    press(row(fromTabs.container)!, "Stop this run");
-    expect(state.hostClient.stopRun).toHaveBeenCalledExactlyOnceWith("thread-agent");
+  it("speaks for the tab's own agent, not the conversation it was opened from", async () => {
+    // Opened from Compare hotels, which is not in the tab; Tokyo trip is.
+    const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(line(container)?.textContent).toContain("Tokyo trip");
+    expect(container.textContent).not.toContain("Compare hotels");
+    expect(element(container, "Tokyo trip, working here. Ask")).not.toBeNull();
+    // No row of the page is taken while nobody waits on the person.
+    expect(banner(container)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "acting here",
+      occupants: [{ acting: true, threadId: "thread-trip" }],
+      waiting: [],
+      dot: "green",
+      words: "Tokyo trip",
+    },
+    {
+      name: "waiting on the person, first whoever else acts",
+      occupants: [{ acting: true, threadId: "thread-agent" }, { threadId: "thread-trip" }],
+      waiting: ["thread-trip"],
+      dot: "amber",
+      words: "Tokyo trip+1",
+    },
+    {
+      name: "only holding the tab",
+      occupants: [{ threadId: "thread-trip" }],
+      waiting: [],
+      dot: "muted",
+      words: "Tokyo trip",
+    },
+    {
+      name: "with another agent holding it too",
+      occupants: [
+        { acting: true, lastActiveAt: "2026-10-13T00:01:00.000Z", threadId: "thread-trip" },
+        { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-agent" },
+      ],
+      waiting: [],
+      dot: "green",
+      words: "Tokyo trip+1",
+    },
+  ])("names the lead agent under the address while it is $name", async (held) => {
+    const { container } = await openHeld(held.occupants, { threadId: undefined }, held.waiting);
+    const said = line(container)!;
+    expect(said.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe(held.dot);
+    expect(said.textContent).toBe(held.words);
+  });
+
+  it("draws the address alone with nobody in the tab", async () => {
+    const { container } = await openHeld([], { threadId: undefined });
+    expect(line(container)).toBeNull();
+    expect(element(container, "Address, example.com")).not.toBeNull();
+    expect(announced()).toEqual([]);
+  });
+
+  it("says once in full who has come to lead the tab, and tells a screen reader", async () => {
+    motion.reduced = false;
+    const opened = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(line(opened.container)?.textContent).toBe("Tokyo trip is working here");
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+    // The same lead says nothing again.
+    await opened.render();
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+    // Another agent leading is said once more.
+    const base = withAgents([
+      occupied(sessionId, [{ threadId: "thread-trip" }, { threadId: "thread-agent" }]),
+    ]);
+    state.snapshot = {
+      ...base,
+      waitingRequests: [
+        { assignments: [], request: { id: "request-a", originatingThreadId: "thread-agent" } },
+      ],
+    } as unknown as HostSnapshot;
+    await opened.render();
+    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels needs you"]);
+    expect(line(opened.container)?.textContent).toBe("Compare hotels needs you");
+  });
+
+  it("says nothing in motion with Reduce Motion on, and still tells a screen reader", async () => {
+    const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(line(container)?.textContent).toBe("Tokyo trip");
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+  });
+
+  it("stands a banner at the foot only while an agent waits, and Answer goes to its task", async () => {
+    const quiet = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(banner(quiet.container)).toBeNull();
     for (const root of roots.splice(0)) act(() => root.unmount());
-    // Nobody at work and nothing waiting: nothing to say.
-    const quiet = await openWatched([], { threadId: undefined });
-    expect(row(quiet.container)).toBeNull();
-  });
-
-  it("says nothing while the conversation it was opened from has nothing to say", async () => {
-    // Another agent at work in the tab is not this conversation at work.
-    const idle = await openWatched(["thread-trip"]);
-    expect(row(idle.container)).toBeNull();
-  });
-
-  it("says when the conversation needs the person, and Answer returns to it to answer there", async () => {
-    const { container } = await openWatched([], { threadId: "thread-agent" }, ["thread-agent"]);
-    expect(row(container)?.textContent).toContain("Needs you");
-    expect(element(row(container)!, "Stop this run")).toBeNull();
+    const { container } = await openHeld([{ threadId: "thread-trip" }], undefined, ["thread-trip"]);
+    expect(banner(container)?.textContent).toContain("Tokyo trip needs you");
+    press(banner(container)!, "Answer");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "Thread",
+      params: { deploymentId: "deployment-a", threadId: "thread-trip" },
+      type: "PUSH",
+    });
+    // With that task under the page, Answer goes back to it.
+    state.dispatch.mockClear();
     state.routes = [
-      { name: "Home" },
-      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-agent" } },
+      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
       { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
-    press(row(container)!, "Answer");
+    press(banner(container)!, "Answer");
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("keeps Stop beside Answer while the conversation's Run waits on the person", async () => {
-    const { container } = await openWatched(["thread-agent"], { threadId: "thread-agent" }, [
-      "thread-agent",
+  /** A browser with three pages: this one, one the conversation uses, and one nobody does. */
+  async function openThree(params: Partial<TestRoute>) {
+    const opened = await setup({ sessionId, tabId: "page-1", ...params } as Partial<TestRoute>);
+    state.snapshot = withAgents([
+      session(sessionId, "ready", [
+        { ...firstPage, occupants: [{ threadId: "thread-trip" }] } as PageInput,
+        {
+          id: "page-2",
+          occupants: [{ threadId: "thread-agent" }],
+          title: "Second",
+          url: "https://example.com/2",
+        } as PageInput,
+        { id: "page-3", title: "Third", url: "https://example.com/3" },
+      ]),
     ]);
-    expect(row(container)?.textContent).toContain("Needs you");
-    expect(element(row(container)!, "Answer")).not.toBeNull();
-    press(row(container)!, "Stop this run");
-    expect(state.hostClient.stopRun).toHaveBeenCalledExactlyOnceWith("thread-agent");
+    await opened.render();
+    return opened;
+  }
+
+  it("counts the tabs its list opens on: the conversation's own, with this one", async () => {
+    const { container } = await openThree({ threadId: "thread-agent" });
+    press(container, "Tabs, 2");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-agent" },
+      type: "PUSH",
+    });
   });
 
-  it("leaves the row out while its conversation is beside the page, and only then", async () => {
-    state.pair = { height: 1000, width: 744 };
-    const working = ["thread-trip", "thread-agent"];
-    const { container } = await openWatched(working, { threadId: "thread-trip" });
-    // Tokyo trip, first in the tab, is the conversation beside the page.
-    expect(container.querySelector('[data-testid="beside-thread"]')?.textContent).toContain(
-      "thread-trip",
-    );
-    expect(row(container)).toBeNull();
-    for (const root of roots.splice(0)) act(() => root.unmount());
-    // Opened from Compare hotels, whose conversation is not the one beside the page.
-    const other = await openWatched(working);
-    expect(row(other.container)).not.toBeNull();
+  it("keeps Tabs in More on the narrowest phones, so the address keeps its room", async () => {
+    state.layout = { height: 568, width: 320 };
+    const { container } = await openThree({ threadId: undefined });
+    expect(element(container, "Tabs, 3")).toBeNull();
+    press(menu(), "Tabs");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
+  });
+
+  it("counts every tab, and offers no conversation's, when no conversation opened it", async () => {
+    const { container } = await openThree({ threadId: undefined });
+    press(container, "Tabs, 3");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
   });
 });
 

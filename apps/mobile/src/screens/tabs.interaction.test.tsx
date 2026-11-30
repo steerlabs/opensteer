@@ -16,12 +16,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - a kind is sorted into its own section, left out, or drawn outside its group;
  * - an agent is marked working because its task runs, not because the Host
  *   reports it acting in that very tab;
+ * - an agent's mark looks like a control but opens nothing, or opens the row's
+ *   tab rather than that agent's task;
  * - a row opens something other than exactly its tabId, or opens while a move
  *   is being placed;
  * - a move, group, ungroup or close sends a different layout change than the
  *   Host's organize rules expect, or a failure is swallowed;
  * - an unavailable tab hides why;
- * - the page's tab sheet replaces the page with anything but the chosen tab.
+ * - the page's tab sheet replaces the page with anything but the chosen tab, or
+ *   narrows to another conversation's tabs than the one the tab was opened from.
  */
 
 const harness = vi.hoisted(() => ({
@@ -147,7 +150,11 @@ const outside = [
   "Inventory sync",
 ];
 
-async function mount(screen: "tabs" | "sheet" = "tabs", sharedChrome = false) {
+async function mount(
+  screen: "tabs" | "sheet" = "tabs",
+  sharedChrome = false,
+  threadId: string | null = null,
+) {
   const host = new MockHostClient({
     automations: "absent",
     latencyMs: 0,
@@ -169,7 +176,15 @@ async function mount(screen: "tabs" | "sheet" = "tabs", sharedChrome = false) {
         <TabsScreen route={{ params: { deploymentId } } as never} />
       ) : (
         <BrowserTabsScreen
-          route={{ params: { deploymentId, tabId: idOf(host, "Your reading list") } } as never}
+          route={
+            {
+              params: {
+                deploymentId,
+                tabId: idOf(host, "Your reading list"),
+                ...(threadId === null ? {} : { threadId }),
+              },
+            } as never
+          }
         />
       ),
     ),
@@ -288,7 +303,8 @@ describe("one mixed list", () => {
   it("marks an agent working only while the Host reports it acting in that very tab", async () => {
     const { container, host, places } = await mount();
     // Build the new architecture is running and uses both pages; it acts in neither yet.
-    const marks = (title: string) => row(container, title).querySelector("i[data-agents]");
+    const marks = (title: string) =>
+      row(container, title).parentElement!.querySelector("i[data-agents]");
     expect(marks("Le Petit Jardin")).toMatchObject({
       dataset: { acting: "false", agents: "Build the new architecture" },
     });
@@ -319,6 +335,31 @@ describe("one mixed list", () => {
     );
     expect(marks("Confirm your reservation")).toMatchObject({ dataset: { acting: "true" } });
     expect(marks("Le Petit Jardin")).toMatchObject({ dataset: { acting: "false" } });
+  });
+
+  // Build the new architecture's question waits on the person, so its mark says so.
+  it("opens an agent's task from its mark, named by its task and state, and the row its tab", async () => {
+    const { container, host } = await mount();
+    const line = row(container, "Le Petit Jardin").parentElement!;
+    const mark = [...line.querySelectorAll("button")].find(
+      (each) => each.getAttribute("aria-label") === "Build the new architecture, Needs you",
+    );
+    expect(mark).toBeDefined();
+    // The mark is its own control beside the row's press and its menu, not inside the press.
+    expect(row(container, "Le Petit Jardin").contains(mark!)).toBe(false);
+    expect(line.querySelector('[aria-label="Le Petit Jardin actions"]')).not.toBeNull();
+    await press(mark!);
+    await press(row(container, "Le Petit Jardin"));
+    expect(pushes()).toEqual([
+      {
+        name: "Thread",
+        params: { deploymentId, threadId: "thr_00000000-0000-4000-8000-000000000001" },
+      },
+      {
+        name: "WorkspaceBrowser",
+        params: { deploymentId, tabId: idOf(host, "Le Petit Jardin") },
+      },
+    ]);
   });
 
   it("opens exactly the tab chosen, by its tabId, whatever its kind", async () => {
@@ -492,5 +533,59 @@ describe("the tab sheet over a tab", () => {
       },
     ]);
     expect(harness.goBack).toBe(1);
+  });
+
+  it("hands an agent's mark back to the tab under it, which opens that task", async () => {
+    harness.state = {
+      index: 1,
+      routes: [
+        { key: "page", name: "WorkspaceBrowser" },
+        { key: "sheet", name: "BrowserTabs" },
+      ],
+    };
+    const { container } = await mount("sheet");
+    const line = row(container, "Le Petit Jardin").parentElement!;
+    await press(
+      [...line.querySelectorAll("button")].find(
+        (each) => each.getAttribute("aria-label") === "Build the new architecture, Needs you",
+      )!,
+    );
+    expect(harness.dispatch).toEqual([
+      {
+        payload: {
+          params: {
+            chosen: { kind: "agent", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+          },
+        },
+        source: "page",
+        type: "SET_PARAMS",
+      },
+    ]);
+    expect(harness.goBack).toBe(1);
+  });
+
+  it("starts on the tabs of the conversation the tab was opened from, and its count is theirs", async () => {
+    const { container, host } = await mount(
+      "sheet",
+      false,
+      "thr_00000000-0000-4000-8000-000000000001",
+    );
+    const used = [...host.getSnapshot().tabs.rows.values()].filter(
+      (tab) =>
+        tab.title === "Your reading list" ||
+        tab.usedBy.some(({ taskId }) => taskId === "thr_00000000-0000-4000-8000-000000000001"),
+    );
+    expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
+    expect(container.textContent).toContain(`${used.length} tabs`);
+    expect(button(container, "This task's tabs")).toBeDefined();
+    await press(button(container, "This task's tabs"));
+    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+  });
+
+  it("offers no conversation's tabs when no conversation opened the tab", async () => {
+    const { container } = await mount("sheet");
+    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(container.querySelector('[aria-label="This task\'s tabs"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Every tab"]')).toBeNull();
   });
 });

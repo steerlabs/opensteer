@@ -113,6 +113,8 @@ export function NewTaskPane(props: {
   readonly voice?: boolean;
   /** Whose saved view is on screen, until the Host has said who is signed in. */
   readonly savedUserId?: UserId | null;
+  /** What waits on the person, above the invitation: Home's Needs-you card. */
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const userId = useHostSelector(props.hostClient, selectUserId) ?? props.savedUserId ?? null;
   if (userId === null) {
@@ -133,6 +135,7 @@ function NewTask(props: {
   readonly underHeader: boolean;
   readonly userId: UserId;
   readonly voice?: boolean;
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -622,6 +625,7 @@ function NewTask(props: {
         </View>
       ) : (
         <Animated.View exiting={exit} style={styles.invitation}>
+          {props.waiting}
           <FirstMessageInvitation
             detail={
               agentHome === null
@@ -661,6 +665,8 @@ export function HeldNewTaskPane(props: {
   readonly name: string | null;
   readonly underHeader: boolean;
   readonly voice?: boolean;
+  /** What waits on the person, above the invitation, as on the live composer. */
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const { drafts } = useMobileClient();
@@ -708,6 +714,7 @@ export function HeldNewTaskPane(props: {
       voice={props.voice === true}
     >
       <View style={styles.invitation}>
+        {props.waiting}
         <FirstMessageInvitation
           detail="Your agent works on this computer."
           title="What do you want to get done?"

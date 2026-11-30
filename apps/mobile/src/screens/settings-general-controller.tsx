@@ -107,7 +107,7 @@ export function GeneralSettingsController(): ReactNode {
           desktopUpdate={desktopUpdate}
           notificationError={notificationError}
           notifications={notificationModel}
-          onDeploymentAction={() => navigation.navigate("DeploymentSwitcher")}
+          onDeploymentAction={() => navigation.navigate("Deployments")}
           onNotificationAction={onNotificationAction}
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}

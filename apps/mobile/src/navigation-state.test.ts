@@ -96,7 +96,7 @@ describe("mobile root navigation", () => {
   });
 
   it("defers a selection change while modal work is open", () => {
-    for (const activeRouteName of ["Settings"])
+    for (const activeRouteName of ["AddDeployment", "AddPersonal", "AddServer", "SetupAi"])
       expect(
         selectionRootTransition({
           activeRouteName,
@@ -105,6 +105,28 @@ describe("mobile root navigation", () => {
           deploymentId: "dep_two",
         }),
       ).toBe("defer");
+  });
+
+  it("moves to the chosen Home from the list of Homes pushed over another Home's page", () => {
+    expect(
+      selectionRootTransition({
+        activeRouteName: "Deployments",
+        baseDeploymentId: "dep_one",
+        baseRouteName: "Home",
+        deploymentId: "dep_two",
+      }),
+    ).toEqual(deploymentRoot("dep_two"));
+  });
+
+  it("moves into a chosen Home from Settings, a page with no work of its own to finish", () => {
+    expect(
+      selectionRootTransition({
+        activeRouteName: "Settings",
+        baseDeploymentId: null,
+        baseRouteName: "Deployments",
+        deploymentId: "dep_one",
+      }),
+    ).toEqual(deploymentRoot("dep_one"));
   });
 
   it("replaces the root beneath a thread-bound sheet rather than deferring", () => {

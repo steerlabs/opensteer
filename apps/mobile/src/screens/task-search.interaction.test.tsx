@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * Search, as the window changes shape. What can go wrong:
  * - a result opens differently on a phone and on a wide window, so where Back
  *   leads depends on the window's size at the moment of the tap;
+ * - a result retargets a task already open behind the list instead of being
+ *   pushed over it, so Back skips the list;
  * - narrowing the window navigates by itself, pushing a task the reader
  *   never chose to open again or dropping the one they had;
  * - opening a result and coming back loses what was typed or the results.
@@ -123,16 +125,18 @@ function open(container: HTMLElement) {
 }
 
 describe("search as the window changes shape", () => {
-  it("opens a result the same way on a phone and on a wide window", () => {
+  it("pushes a result over the list the same way on a phone and on a wide window", () => {
     const phone = mount();
     open(phone.container);
     harness.window = { fontScale: 1, height: 1133, width: 744 };
     const wide = mount();
     open(wide.container);
-    expect(harness.navigate.mock.calls).toEqual([
-      ["Thread", { deploymentId: "dep-a", threadId: "thread-b" }],
-      ["Thread", { deploymentId: "dep-a", threadId: "thread-b" }],
-    ]);
+    const pushed = {
+      payload: { name: "Thread", params: { deploymentId: "dep-a", threadId: "thread-b" } },
+      type: "PUSH",
+    };
+    expect(harness.dispatch.mock.calls).toEqual([[pushed], [pushed]]);
+    expect(harness.navigate).not.toHaveBeenCalled();
     expect(wide.container.textContent).not.toContain("Task beside the list");
     expect(wide.container.textContent).not.toContain("Pick a task");
   });
@@ -142,7 +146,7 @@ describe("search as the window changes shape", () => {
     const { container, render } = mount();
     typeQuery("contract");
     open(container);
-    harness.navigate.mockReset();
+    harness.dispatch.mockReset();
     harness.window = { fontScale: 1, height: 844, width: 390 };
     render();
     harness.window = { fontScale: 1, height: 1133, width: 744 };

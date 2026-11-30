@@ -6,9 +6,11 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
+import { useTaskTabs } from "../tabs/use-tabs.js";
 import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
 import { space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
@@ -18,15 +20,17 @@ import { AppText } from "../ui/primitives.js";
 export type BrowserTabsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
   readonly tabId: TabId;
-  /** The task the tab is shown beside: the sheet can narrow to the tabs it uses. */
+  /** The conversation the tab was opened from: the sheet opens narrowed to the tabs it uses. */
   readonly threadId?: string;
 }>;
 
 /**
  * The one tab list over the tab it was opened from, that tab marked, as
  * Safari's tab button shows tabs. Choosing any tab — a page, a window, a
- * phone or an app — puts it in front in that tab's place; All tabs goes to
- * the Tabs screen.
+ * phone or an app — puts it in front in that tab's place; an agent's mark
+ * opens that agent's task as the tab's own bar does; All tabs goes to the
+ * Tabs screen. Opened from a tab a conversation opened, it starts with that
+ * conversation's tabs, and can show every tab.
  */
 export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
   const { deploymentId, tabId, threadId } = props.route.params;
@@ -58,7 +62,8 @@ function BrowserTabs(props: {
   const syncing = useTabsSyncing(hostClient);
   const [taskOnly, setTaskOnly] = useState(threadId !== null);
   const matches = useTaskTabs(hostClient, taskOnly ? threadId : null, tabId);
-  const count = useTabStrip(hostClient).ordered.length;
+  const every = useTabStrip(hostClient).ordered.length;
+  const count = matches === null ? every : matches.size;
 
   // The tab under this sheet takes the chosen one; it is the screen the sheet
   // was presented over, so it is found by where it is rather than by name.
@@ -74,6 +79,18 @@ function BrowserTabs(props: {
       navigation.goBack();
     },
     [navigation, tabId],
+  );
+  // An agent's task opens as the tab under this sheet opens it, once the sheet has closed.
+  const openAgent = useCallback(
+    (agentThreadId: string) => {
+      const state = navigation.getState();
+      const page = state?.routes[state.index - 1];
+      const chosen: PlaceChoice = { kind: "agent", threadId: agentThreadId };
+      if (page !== undefined)
+        navigation.dispatch({ ...CommonActions.setParams({ chosen }), source: page.key });
+      navigation.goBack();
+    },
+    [navigation],
   );
   const allTabs = useCallback(() => {
     navigation.goBack();
@@ -126,6 +143,7 @@ function BrowserTabs(props: {
         hostClient={hostClient}
         matches={matches}
         onOpen={choose}
+        onOpenAgent={openAgent}
         selectedTabId={tabId}
       />
     </View>
@@ -149,27 +167,3 @@ const styles = StyleSheet.create({
   scope: { justifyContent: "center", minHeight: touchTarget },
   sheet: { flex: 1 },
 });
-
-/**
- * The tabs a task uses, with the one this sheet covers; null while not
- * narrowing. A string key, so only a change in who matches redraws the list.
- */
-function useTaskTabs(
-  hostClient: HostClient,
-  threadId: string | null,
-  tabId: TabId,
-): ReadonlySet<string> | null {
-  const tabs = hostClient.getSnapshot().tabs;
-  const read = () =>
-    threadId === null
-      ? null
-      : [...tabs.rows.values()]
-          .filter(
-            (tab) => tab.tabId === tabId || tab.usedBy.some(({ taskId }) => taskId === threadId),
-          )
-          .map((tab) => tab.tabId)
-          .join("\n");
-  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
-  const key = useSyncExternalStore(subscribe, read, read);
-  return useMemo(() => (key === null ? null : new Set(key.split("\n"))), [key]);
-}

@@ -1,16 +1,13 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { HostClient } from "@opensteer/client/host";
+import { memo, useCallback, useRef, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
-  cancelAnimation,
-  Easing,
   FadeIn,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withRepeat,
   withSpring,
-  withTiming,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
@@ -18,6 +15,8 @@ import type { ComputerSymbol } from "../screens/settings-model.js";
 import { NativeMenu } from "../thread/composer-menu.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
+import { ActivityLine } from "./activity-line.js";
+import { PlaceIdentity } from "./place-agent-line.js";
 import { ToolbarCapsule } from "./toolbar.js";
 import { HostLine } from "../ui/address-text.js";
 
@@ -27,10 +26,10 @@ const switchDistance = 56;
 /**
  * The page itself, in the bar: where the page is wide, the way back through its
  * history, then its address as Safari's bar shows it, the site alone with its
- * icon. Tapping the site edits the address; dragging it sideways moves to the
- * browser's next or previous tab, as Safari's does. A line along its bottom
- * edge says what is happening in the page: the page loading, or an agent
- * acting in it.
+ * icon, and under it the agent leading the tab (`PlaceIdentity`). Tapping the
+ * site edits the address; dragging it sideways moves to the browser's next or
+ * previous tab, as Safari's does. A line along its bottom edge says what is
+ * happening in the page: the page loading, or an agent acting in it.
  *
  * A page that runs on another device ends with that device's shape, which
  * names it when tapped; the site keeps every other point.
@@ -50,6 +49,8 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly onEdit: () => void;
   /** Given while there is a tab that way to move to. */
   readonly onSwitch: ((direction: -1 | 1) => void) | null;
+  /** The tab, whose leading agent the capsule names under the address. */
+  readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly secure: boolean;
   readonly site: string | null;
 }): ReactNode {
@@ -125,32 +126,41 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               pressed && styles.pressed,
             ]}
           >
-            <Animated.View
-              {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
-              style={[styles.site, moved]}
+            <PlaceIdentity
+              hostClient={props.place.hostClient}
+              style={styles.identity}
+              tabId={props.place.tabId}
             >
-              {glyph}
-              {props.site === null ? (
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  numberOfLines={1}
-                  role="secondaryMedium"
-                  style={styles.siteText}
-                  tone="muted"
+              {(limit) => (
+                <Animated.View
+                  {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
+                  style={[styles.site, moved]}
                 >
-                  {placeholder}
-                </AppText>
-              ) : (
-                // One line, as a browser's bar: the host plain, giving up its start and keeping
-                // the end that says whose it is. The whole address is in the field it opens.
-                <HostLine
-                  host={props.site}
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  role="secondaryMedium"
-                  style={styles.siteText}
-                />
+                  {glyph}
+                  {props.site === null ? (
+                    <AppText
+                      maxFontSizeMultiplier={limit}
+                      numberOfLines={1}
+                      role="secondaryMedium"
+                      style={styles.siteText}
+                      tone="muted"
+                    >
+                      {placeholder}
+                    </AppText>
+                  ) : (
+                    // One line, as a browser's bar: the host plain, giving up its start and
+                    // keeping the end that says whose it is. The whole address is in the field
+                    // it opens.
+                    <HostLine
+                      host={props.site}
+                      maxFontSizeMultiplier={limit}
+                      role="secondaryMedium"
+                      style={styles.siteText}
+                    />
+                  )}
+                </Animated.View>
               )}
-            </Animated.View>
+            </PlaceIdentity>
           </Pressable>
           {device === null ? null : <DeviceGlyph device={device} />}
           {props.loading ? (
@@ -220,47 +230,6 @@ function PageHistoryButton(props: {
         weight="semibold"
       />
     </Pressable>
-  );
-}
-
-/**
- * A short light running along the capsule's bottom edge: blue while the page
- * loads, as Safari's does, green while an agent acts in it. Under Reduce
- * Motion it holds still across the edge, which still says the same thing.
- */
-function ActivityLine(props: { readonly tone: "acting" | "loading" }): ReactNode {
-  const reduceMotion = useReducedMotion();
-  const [track, setTrack] = useState(0);
-  const run = useSharedValue(0);
-  useEffect(() => {
-    if (reduceMotion) return;
-    run.value = 0;
-    run.value = withRepeat(
-      withTiming(1, {
-        duration: props.tone === "loading" ? 1100 : 1800,
-        easing: Easing.inOut(Easing.quad),
-      }),
-      -1,
-    );
-    return () => cancelAnimation(run);
-  }, [props.tone, reduceMotion, run]);
-  const width = track * 0.38;
-  const light = useAnimatedStyle(() => ({
-    transform: [{ translateX: -width + run.value * (track + width) }],
-  }));
-  const tint = props.tone === "loading" ? color.blue : color.green;
-  return (
-    <View
-      onLayout={(event) => setTrack(event.nativeEvent.layout.width)}
-      pointerEvents="none"
-      style={styles.track}
-    >
-      {reduceMotion ? (
-        <View style={[styles.light, { backgroundColor: tint, opacity: 0.6, width: "100%" }]} />
-      ) : (
-        <Animated.View style={[styles.light, { backgroundColor: tint, width }, light]} />
-      )}
-    </View>
   );
 }
 
@@ -424,6 +393,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget - space[12],
   },
+  identity: { alignItems: "center", alignSelf: "stretch" },
   input: {
     alignSelf: "stretch",
     color: color.text,
@@ -432,7 +402,6 @@ const styles = StyleSheet.create({
     minWidth: 0,
     paddingEnd: space[12],
   },
-  light: { borderRadius: 2, bottom: 0, position: "absolute", top: 0 },
   pressed: { opacity: 0.6 },
   searchGlyph: { paddingEnd: space[8], paddingStart: space[14] },
   site: { alignItems: "center", flexDirection: "row", gap: space[6], maxWidth: "100%" },
@@ -462,13 +431,5 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
     paddingVertical: space[4],
-  },
-  track: {
-    bottom: 3,
-    end: space[18],
-    height: 2.5,
-    overflow: "hidden",
-    position: "absolute",
-    start: space[18],
   },
 });

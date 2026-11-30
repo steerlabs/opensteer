@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { layoutPhones, layoutTextSizes } from "../../test-support/layout-phones.js";
 import {
   coveringOf,
+  inside,
   layout,
   layoutWindow,
   overlaps,
@@ -18,7 +19,8 @@ import {
  * The Tasks screen with nothing written yet, laid out by React Native's own layout engine at
  * the smallest phone and beside iPhone Duo's vertical bar, at the default and the largest text
  * size. The walk saw the composer standing over the heading at the largest size. Here the
- * heading and the composer never cover each other at rest.
+ * heading and the composer never cover each other at rest, and Home's Needs-you card, with one
+ * request or many, scrolls above a composer that stays whole on screen.
  */
 
 const geometry = vi.hoisted(() => ({
@@ -155,7 +157,17 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   }),
 }));
 
+// The list Home's card leads to is not drawn here; only the card is.
+vi.mock("./deployment-gate.js", () => ({
+  DeploymentGate: () => null,
+  useAttachedHost: () => null,
+}));
+vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, taskTextInset: 44 }));
+vi.mock("../thread/connected-agent-line.js", () => ({ ConnectedAgentLine: () => null }));
+vi.mock("../top-level.js", () => ({ openTopLevel: () => null }));
+
 const { HeldNewTaskPane } = await import("./new-task.js");
+const { NeedsYouCardView } = await import("./needs-you.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -334,4 +346,94 @@ describe("a message that couldn't start a task", () => {
           typed.text = null;
         }
       });
+});
+
+describe("Home's Needs-you card above the composer", () => {
+  const title = "Book flights and a hotel for the Lisbon offsite with the whole design team";
+  const ask = "Approve paying for the refundable fares before the prices change on Friday?";
+  for (const phone of layoutPhones)
+    for (const fontScale of layoutTextSizes)
+      for (const count of [1, 12])
+        it(`leaves the composer whole under ${count} waiting on ${phone.name} at text size ${fontScale}`, async () => {
+          geometry.header = phone.header;
+          geometry.insets = phone.insets;
+          Object.assign(layoutWindow, phone.window, { fontScale });
+          const container = document.createElement("div");
+          document.body.append(container);
+          const root = createRoot(container);
+          roots.push(root);
+          await act(async () =>
+            root.render(
+              <View style={{ height: phone.window.height, width: phone.window.width }}>
+                <HeldNewTaskPane
+                  connection={null}
+                  deploymentId="dep_mock"
+                  name="Studio Mac"
+                  underHeader
+                  userId={"usr_mock" as never}
+                  waiting={
+                    <NeedsYouCardView
+                      ask={ask}
+                      count={count}
+                      onMore={() => undefined}
+                      onOpen={() => undefined}
+                      title={title}
+                    />
+                  }
+                />
+              </View>,
+            ),
+          );
+          const frames = await layout(container, phone.window);
+          expect(frames.settled, "the layout never comes to rest").toBe(true);
+          // The task and its ask give up their ends to keep to one line each; nothing else does.
+          expect(
+            textFaults(frames, {
+              column: readingColumn(phone),
+              preview: (words) => words === title || words === ask,
+            }),
+            "a text a person reads is broken or cut",
+          ).toEqual([]);
+          const dock = container.querySelector('[data-testid="composer-dock-stack"]');
+          if (!dock) throw new Error("No composer");
+          const screen = { height: phone.window.height, width: phone.window.width, x: 0, y: 0 };
+          expect(inside(frames.frame(dock), screen), "the composer leaves the screen").toBe(true);
+          const card = container.querySelector(`[aria-label^="Needs you: "]`);
+          if (!card) throw new Error("No card");
+          expect(card.getAttribute("aria-label")).toBe(
+            count === 1
+              ? `Needs you: ${title}, ${ask}`
+              : `Needs you: ${title}, ${ask}, 1 of ${count}`,
+          );
+          const words = [
+            textElement(container, title),
+            textElement(container, ask),
+            ...(count === 1
+              ? []
+              : [
+                  textElement(container, `1 of ${count}`),
+                  textElement(container, "11 more need you"),
+                ]),
+          ];
+          for (const [index, text] of words.entries()) {
+            expect(frames.cut(text) && index > 1, `"${text.textContent}" is cut`).toBe(false);
+            expect(
+              readableAboveDock(frames, text, dock),
+              `"${text.textContent}" can't be brought out from behind the composer`,
+            ).toBe(true);
+            for (const other of words.slice(index + 1))
+              expect(
+                overlaps(frames.frame(text), frames.frame(other)),
+                `"${text.textContent}" and "${other.textContent}" overlap`,
+              ).toBe(false);
+          }
+          // The card stands first, above the invitation, and neither covers the other.
+          const heading = textElement(container, "What do you want to get done?");
+          expect(frames.frame(card).y).toBeLessThan(frames.frame(heading).y);
+          expect(overlaps(frames.frame(card), frames.frame(heading))).toBe(false);
+          // The card stands within the screen's width: a long task gives up its end, not its row.
+          expect(frames.frame(card).x + frames.frame(card).width).toBeLessThanOrEqual(
+            phone.window.width - phone.insets.right + 0.5,
+          );
+        });
 });

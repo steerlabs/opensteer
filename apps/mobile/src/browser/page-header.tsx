@@ -1,10 +1,13 @@
-import { placeAgentState, placeAgentsWords, type PlaceAgents } from "@opensteer/client/host";
+import { placeAgentsWords, type HostClient, type PlaceAgents } from "@opensteer/client/host";
 import { useNavigation } from "@react-navigation/native";
-import type { NativeStackHeaderItemMenuAction } from "@react-navigation/native-stack";
+import type {
+  NativeStackHeaderItem,
+  NativeStackHeaderItemMenuAction,
+} from "@react-navigation/native-stack";
 import { memo, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
-import { barOverContentOptions } from "../thread/around-button.js";
+import { barOverContentOptions } from "../ui/bar-over-content.js";
 import {
   NativeMenu,
   type NativeMenuOption,
@@ -18,7 +21,8 @@ import { Symbol } from "../ui/symbol.js";
 import { ActingDot } from "./acting-dot.js";
 import { AgentMarks } from "./agent-marks.js";
 import { opensteerAppGlyph } from "./agent-surface.js";
-import { ToolbarMenu } from "./toolbar.js";
+import { PlaceIdentity } from "./place-agent-line.js";
+import { ToolbarButton, ToolbarMenu } from "./toolbar.js";
 
 /** Where Ask starts work about the page. */
 export type AskTarget = "task" | "thread";
@@ -51,11 +55,13 @@ export interface AppMenu {
  * vertical bar it is also every other place's Back and Ask, with no row and no
  * title: UIKit stands the items in the vertical bar, clear of the page.
  *
- * An app's name is the title and carries the app's menu; on iOS the app runs
- * under the bar, as a conversation does. Android keeps Material's opaque bar,
- * the menu behind its overflow button. Ask is the bar's one action, a native
- * menu: New task, and the agents working here. A place a Thread made is
- * asked about in that Thread, so there Ask is one button rather than a menu.
+ * An app's name is the title, with the agent leading its tab under it, and
+ * carries the app's menu; beside it are the Tabs button and Ask. On iOS the
+ * app runs under the bar, as a conversation does. Android keeps Material's
+ * opaque bar, the menu behind its overflow button. Ask, with agents in the
+ * place, shows who is in it (`PlaceAgents`); with none it is a native menu
+ * with New task. A place a Thread made is asked about in that Thread, so there
+ * Ask is one button rather than a menu.
  *
  * The bar is set again only when what it shows changes; its handlers are
  * read when they are used, so a page that re-renders on every picture never
@@ -70,7 +76,12 @@ export function usePageHeader(props: {
   /** The page's own bar has Ask in its More, beside a Thread, so the native bar offers none. */
   readonly noAsk: boolean;
   readonly onAsk: (target: AskTarget) => void;
-  readonly onOpenAgent: (threadId: string) => void;
+  /** Who is in the place, as its own sheet. */
+  readonly onShowAgents: () => void;
+  /** The tab shown, whose leading agent an app's name carries. */
+  readonly place: { readonly hostClient: HostClient; readonly tabId: string };
+  /** An app's Tabs button: as many tabs as the list it opens shows. Null for any other place. */
+  readonly tabs: { readonly count: number; readonly onPress: () => void } | null;
   /** The place's own name. */
   readonly title: string;
   /** The screen has iOS's vertical bar. */
@@ -80,21 +91,24 @@ export function usePageHeader(props: {
   const glass = useLiquidGlass();
   const latest = useRef(props);
   latest.current = props;
-  const { agents, asksThread, noAsk, title, verticalBar } = props;
+  const { agents, asksThread, noAsk, place, title, verticalBar } = props;
   const isApp = props.app !== null;
+  const tabCount = props.tabs?.count ?? null;
   const appClosable = props.app?.closable === true;
   const appLive = props.app?.live === true;
   const appOpensThread = props.app?.onOpenThread != null;
-  // Android's app bar holds More beside Ask.
+  // An app's bar holds Tabs beside Ask, and Android's More too.
   const titleWidth = useBarTitleWidth(
-    isApp && Platform.OS === "android" ? 2 * barItemWidth : barItemWidth,
+    isApp ? (Platform.OS === "android" ? 3 : 2) * barItemWidth : barItemWidth,
   );
 
   useLayoutEffect(() => {
     const ask = (target: AskTarget) => latest.current.onAsk(target);
-    const open = (threadId: string) => latest.current.onOpenAgent(threadId);
+    const showAgents = () => latest.current.onShowAgents();
+    const showTabs = () => latest.current.tabs?.onPress();
     const choices = askChoices({ asksThread: false, onAsk: ask });
-    const here = isApp ? [] : agentChoices(agents, open);
+    // An app's Ask is about the app; a place's other agents are in its sheet.
+    const anyone = !isApp && agents.agents.length > 0;
     // Over nothing, in the vertical bar: no row, so no title and no ground over the page.
     const noRow = verticalBar && !isApp;
     const appSections = isApp
@@ -120,25 +134,62 @@ export function usePageHeader(props: {
       >
         <AgentOrb size={22} />
       </Pressable>
+    ) : anyone ? (
+      <Pressable
+        accessibilityHint={agentsHint}
+        accessibilityLabel="Ask"
+        accessibilityRole="button"
+        onPress={showAgents}
+        style={styles.ask}
+      >
+        <AgentOrb size={22} />
+      </Pressable>
     ) : (
       <NativeMenu
         accessibilityHint="Starts a new task about this page"
         accessibilityLabel="Ask"
         onPresent={noop}
         onSettle={noop}
-        options={[here, choices]}
+        options={[choices]}
         style={styles.ask}
         title="Ask about this page"
       >
         <AgentOrb size={22} />
       </NativeMenu>
     );
+    const tabsControl =
+      tabCount === null ? null : (
+        <Pressable
+          accessibilityHint={tabsHint}
+          accessibilityLabel={`Tabs, ${tabCount}`}
+          accessibilityRole="button"
+          onPress={showTabs}
+          style={styles.ask}
+        >
+          <Symbol name="square.on.square" size={20} tint={color.text} />
+        </Pressable>
+      );
+    const tabsItem: readonly NativeStackHeaderItem[] =
+      tabCount === null
+        ? []
+        : [
+            {
+              accessibilityHint: tabsHint,
+              accessibilityLabel: `Tabs, ${tabCount}`,
+              badge: { value: tabCount },
+              icon: { name: "square.on.square", type: "sfSymbol" },
+              label: "Tabs",
+              onPress: showTabs,
+              type: "button",
+            },
+          ];
     navigation.setOptions({
       ...(isApp && Platform.OS === "ios" ? barOverContentOptions(glass) : {}),
       headerTransparent: noRow || (isApp && Platform.OS === "ios"),
       headerRight: () =>
         appSections !== null && Platform.OS === "android" ? (
           <View style={styles.actions}>
+            {tabsControl}
             {askControl}
             <NativeMenu
               accessibilityHint="Shows what you can do with this app"
@@ -152,12 +203,16 @@ export function usePageHeader(props: {
             </NativeMenu>
           </View>
         ) : (
-          askControl
+          <View style={styles.actions}>
+            {tabsControl}
+            {askControl}
+          </View>
         ),
       headerTitle: () =>
         noRow ? null : appSections !== null ? (
           <AppPill
             maxWidth={titleWidth}
+            place={place}
             sections={Platform.OS === "android" ? null : appSections}
             title={title}
           />
@@ -169,6 +224,7 @@ export function usePageHeader(props: {
         noRow && noAsk
           ? []
           : [
+              ...tabsItem,
               asksThread
                 ? {
                     accessibilityHint: threadHint,
@@ -178,32 +234,35 @@ export function usePageHeader(props: {
                     onPress: () => ask("thread"),
                     type: "button",
                   }
-                : {
-                    accessibilityHint: "Starts a new task about this page",
-                    accessibilityLabel: "Ask",
-                    // Marks can't stand in a native item, so a working agent is the green glint.
-                    ...(agents.unnamedActing || agents.agents.some(({ acting }) => acting)
-                      ? {
-                          icon: { name: "sparkles" as const, type: "sfSymbol" as const },
-                          tintColor: color.green,
-                        }
-                      : { icon: { source: askOrb, tinted: false, type: "image" as const } }),
-                    label: "Ask",
-                    menu: {
-                      items: [...here, ...choices].map(
-                        ({ icon, label, onPress }): NativeStackHeaderItemMenuAction => ({
-                          ...(icon === undefined
-                            ? {}
-                            : { icon: { name: icon, type: "sfSymbol" as const } }),
-                          label,
-                          onPress,
-                          type: "action",
-                        }),
-                      ),
-                      title: "Ask about this page",
+                : anyone
+                  ? {
+                      accessibilityHint: agentsHint,
+                      accessibilityLabel: "Ask",
+                      ...askIcon(agents),
+                      label: "Ask",
+                      onPress: showAgents,
+                      type: "button",
+                    }
+                  : {
+                      accessibilityHint: "Starts a new task about this page",
+                      accessibilityLabel: "Ask",
+                      ...askIcon(agents),
+                      label: "Ask",
+                      menu: {
+                        items: choices.map(
+                          ({ icon, label, onPress }): NativeStackHeaderItemMenuAction => ({
+                            ...(icon === undefined
+                              ? {}
+                              : { icon: { name: icon, type: "sfSymbol" as const } }),
+                            label,
+                            onPress,
+                            type: "action",
+                          }),
+                        ),
+                        title: "Ask about this page",
+                      },
+                      type: "menu",
                     },
-                    type: "menu",
-                  },
             ],
     });
   }, [
@@ -216,6 +275,8 @@ export function usePageHeader(props: {
     isApp,
     navigation,
     noAsk,
+    place,
+    tabCount,
     title,
     titleWidth,
     verticalBar,
@@ -223,6 +284,18 @@ export function usePageHeader(props: {
 }
 
 const threadHint = "Opens the conversation that made this app";
+const agentsHint = "Shows who is in this tab, or starts a new task about it";
+const tabsHint = "Shows your tabs";
+
+/** Marks can't stand in a native item, so an agent working in the place is the green glint. */
+function askIcon(agents: PlaceAgents) {
+  return agents.unnamedActing || agents.agents.some(({ acting }) => acting)
+    ? {
+        icon: { name: "sparkles" as const, type: "sfSymbol" as const },
+        tintColor: color.green,
+      }
+    : { icon: { source: askOrb, tinted: false, type: "image" as const } };
+}
 
 /**
  * Ask's choices as a menu draws them: in the Thread that made the place, or
@@ -243,19 +316,6 @@ export function askChoices(props: {
     onPress: () => onAsk("task"),
   };
   return [newTask];
-}
-
-/** Who is here, as menu rows that open their Threads. */
-function agentChoices(
-  agents: PlaceAgents,
-  onOpenAgent: (threadId: string) => void,
-): readonly NativeMenuOption[] {
-  return agents.agents.map((agent) => ({
-    id: `agent:${agent.threadId}`,
-    // Android's menu has no second line, so the state is in the words.
-    label: `${agent.title} · ${placeAgentState(agent)}`,
-    onPress: () => onOpenAgent(agent.threadId),
-  }));
 }
 
 /** An app's menu: Ask first, then what the app itself offers, and Close last. */
@@ -306,15 +366,18 @@ export function appMenuSections(
 }
 
 /**
- * An app's glyph and name, one line, and its menu. Liquid Glass draws it as
- * a capsule beside the bar's own buttons, as it does a conversation's name; a
- * pill floating over the app with no bar under it is always the capsule.
- * Elsewhere it is the bar's plain title, and with no sections it is only the
- * name, as Material's bar keeps its menu behind the overflow button.
+ * An app's glyph and name, one line, with the agent leading its tab under it
+ * while there is one, and its menu. Liquid Glass draws it as a capsule beside
+ * the bar's own buttons, as it does a conversation's name; a pill floating
+ * over the app with no bar under it is always the capsule. Elsewhere it is the
+ * bar's plain title, and with no sections it is only the name, as Material's
+ * bar keeps its menu behind the overflow button.
  */
 export function AppPill(props: {
   readonly floating?: boolean;
   readonly maxWidth: number;
+  /** The app's tab, whose leading agent the pill names. */
+  readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly sections: readonly NativeMenuSection[] | null;
   readonly title: string;
 }): ReactNode {
@@ -322,14 +385,22 @@ export function AppPill(props: {
   const words = (
     <>
       <Symbol name={opensteerAppGlyph} size={15} tint={color.muted} />
-      <AppText
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        numberOfLines={1}
-        role="secondaryMedium"
-        style={styles.appName}
+      <PlaceIdentity
+        hostClient={props.place.hostClient}
+        style={styles.appLines}
+        tabId={props.place.tabId}
       >
-        {props.title}
-      </AppText>
+        {(limit) => (
+          <AppText
+            maxFontSizeMultiplier={Math.min(limit, headerFontScaleLimit)}
+            numberOfLines={1}
+            role="secondaryMedium"
+            style={styles.appName}
+          >
+            {props.title}
+          </AppText>
+        )}
+      </PlaceIdentity>
       {props.sections === null ? null : (
         <Symbol name="chevron.down" size={11} tint={color.muted} weight="bold" />
       )}
@@ -386,29 +457,33 @@ const askMarks = 2;
 /**
  * Ask, and who is here, in one round control on the place's own bar. Its face
  * is the product's orb, or the marks of whoever is here, with the green ring on
- * whoever is acting; its menu opens their Threads and starts work about the page.
+ * whoever is acting. With agents here it shows who they are (`PlaceAgents`),
+ * where each one's task opens and work about the page starts; with none it is
+ * a menu that starts work about the page.
  */
 export const PageAsk = memo(function PageAsk(props: {
   readonly agents: PlaceAgents;
   readonly onAsk: (target: AskTarget) => void;
-  readonly onOpenAgent: (threadId: string) => void;
+  readonly onShowAgents: () => void;
 }): ReactNode {
-  const { agents, onAsk, onOpenAgent } = props;
+  const { agents, onAsk, onShowAgents } = props;
   const words = placeAgentsWords(agents);
+  const label = words === null ? "Ask" : `${words.label}. Ask`;
+  if (agents.agents.length > 0)
+    return (
+      <ToolbarButton
+        accessibilityHint={agentsHint}
+        face={<AgentMarks agents={agents.agents.slice(0, askMarks)} />}
+        label={label}
+        onPress={onShowAgents}
+      />
+    );
   return (
     <ToolbarMenu
-      accessibilityHint="Opens who is here, or starts a new task about this page"
-      face={
-        agents.agents.length > 0 ? (
-          <AgentMarks agents={agents.agents.slice(0, askMarks)} />
-        ) : agents.unnamedActing ? (
-          <ActingDot grouped size={8} />
-        ) : (
-          <AgentOrb size={22} />
-        )
-      }
-      label={words === null ? "Ask" : `${words.label}. Ask`}
-      sections={[agentChoices(agents, onOpenAgent), askChoices({ asksThread: false, onAsk })]}
+      accessibilityHint="Starts a new task about this page"
+      face={agents.unnamedActing ? <ActingDot grouped size={8} /> : <AgentOrb size={22} />}
+      label={label}
+      sections={[askChoices({ asksThread: false, onAsk })]}
       title="Ask about this page"
     />
   );
@@ -417,6 +492,7 @@ export const PageAsk = memo(function PageAsk(props: {
 const styles = StyleSheet.create({
   actions: { alignItems: "center", flexDirection: "row" },
   appCapsule: { paddingHorizontal: space[12] },
+  appLines: { flexShrink: 1 },
   appName: { flexShrink: 1, fontWeight: "600" },
   appPlain: { alignItems: "center", flexDirection: "row" },
   appTrigger: {

@@ -120,6 +120,7 @@ import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
 import { RunPageSlot } from "./run-page.js";
+import { SurfaceStrip } from "./surface-strip.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { useWaitingEdit } from "./waiting-edit.js";
 import { WaitingEditBar } from "./waiting-dock.js";
@@ -414,8 +415,10 @@ function ThreadPaneForUser(
     tail.current = { ...tail.current, follows };
     setAtTail(follows);
   }, []);
-  // How far below the bar the transcript starts, under the Run's page.
+  // How far below the bar the transcript starts: under the Run's page, then
+  // under the strip of the conversation's other places.
   const [pageInset, setPageInset] = useState(0);
+  const [stripInset, setStripInset] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
@@ -1459,6 +1462,7 @@ function ThreadPaneForUser(
               paddingTop:
                 headerClearance +
                 pageInset +
+                stripInset +
                 space[8] +
                 (companion === null ? pillRowClearance : 0),
             },
@@ -1533,7 +1537,10 @@ function ThreadPaneForUser(
           // The pill and the load-earlier trigger both read scroll position, so
           // the list reports it every frame rather than every fourth one.
           scrollEventThrottle={16}
-          scrollIndicatorInsets={{ bottom: clearance, top: headerClearance + pageInset }}
+          scrollIndicatorInsets={{
+            bottom: clearance,
+            top: headerClearance + pageInset + stripInset,
+          }}
         />
       </MessageDeliveryContext>
       {snapshot.user === null ? null : (
@@ -1549,6 +1556,17 @@ function ThreadPaneForUser(
           threadId={threadId}
           top={headerClearance}
           yielding={editing.edit !== null}
+        />
+      )}
+      {snapshot.user === null ? null : (
+        <SurfaceStrip
+          beside={companion !== null}
+          hostClient={hostClient}
+          onInset={setStripInset}
+          onOpen={openSurface}
+          runId={stopTarget?.id ?? null}
+          threadId={threadId}
+          top={headerClearance + pageInset}
         />
       )}
       <OverDock>

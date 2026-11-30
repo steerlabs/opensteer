@@ -18,10 +18,11 @@ import type {
 } from "@opensteer/core";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, View } from "react-native";
-import { color, material, radius, space } from "../theme.js";
+import { color, material, radius, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
+import { opensteerAppGlyph, type SurfaceGlyph } from "../browser/agent-surface.js";
 import { AppMark } from "../computers/app-mark.js";
 import { HostLine } from "../ui/address-text.js";
 
@@ -355,16 +356,25 @@ interface Chip {
   readonly title: string;
 }
 
+/** What pressing a chip opens, as a screen reader is told before it does. */
+const opensHint = {
+  globe: "Opens this page",
+  laptopcomputer: "Opens this app",
+  smartphone: "Opens this phone",
+  [opensteerAppGlyph]: "Opens this app",
+} as const satisfies Record<SurfaceGlyph, string>;
+
 /**
- * One page or Mac app, as a chip: the site's icon, else the globe, or the
- * app's mark; its title; and its site muted after it. An ended page is still
+ * One page, Mac app, phone or Opensteer App, as a chip: the site's icon, else
+ * its kind's symbol, or the Mac app's mark; its title; its site muted after
+ * it; and the green dot while an agent acts there. An ended page is still
  * named, dimmed, and opens nothing.
  */
-function SurfaceChip(props: {
+export function SurfaceChip(props: {
   readonly acting?: boolean;
   readonly ended: boolean;
   readonly favicon: string | null;
-  readonly glyph: "globe" | "laptopcomputer" | "smartphone";
+  readonly glyph: SurfaceGlyph;
   /** Null for a chip that only names what it was. */
   readonly onPress: (() => void) | null;
   readonly secondary: string | null;
@@ -392,12 +402,15 @@ function SurfaceChip(props: {
           ? props.glyph === "globe"
             ? "This page was closed"
             : "The agent finished with this computer"
-          : undefined
+          : props.onPress === null
+            ? undefined
+            : opensHint[props.glyph]
       }
       accessibilityLabel={label}
       accessibilityRole={props.onPress === null ? "text" : "button"}
       accessibilityState={{ disabled: props.ended }}
       disabled={props.ended || props.onPress === null}
+      hitSlop={chipSlop}
       onPress={props.onPress ?? undefined}
       style={({ pressed }) => [
         styles.chip,
@@ -428,9 +441,14 @@ function SurfaceChip(props: {
       {site === null || site === props.title ? null : (
         <HostLine before="· " host={site} role="caption" style={styles.site} tone="muted" />
       )}
+      {props.acting === true && !props.ended ? <ActingDot grouped /> : null}
     </Pressable>
   );
 }
+
+/** A chip is drawn slimmer than a finger: its target reaches the touch minimum. */
+const chipHeight = 32;
+const chipSlop = { bottom: (touchTarget - chipHeight) / 2, top: (touchTarget - chipHeight) / 2 };
 
 /** The Mac apps a Run is holding now, one per app per Mac. */
 const selectBrowserUses = (snapshot: HostSnapshot) => snapshot.browserUses;
@@ -447,7 +465,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: space[6],
     maxWidth: 280,
-    minHeight: 32,
+    minHeight: chipHeight,
     paddingHorizontal: space[10] - (1 - StyleSheet.hairlineWidth),
   },
   ended: { opacity: 0.55 },

@@ -79,7 +79,7 @@ vi.mock("./cloud-computer-ids.js", () => ({
 vi.mock("../threads/task-row.js", () => ({ UnreadDot: () => null }));
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null }));
 
-const { DeploymentListRow } = await import("./deployments.js");
+const { DeploymentListRow, deploymentsOptions } = await import("./deployments.js");
 const { RowGroup } = await import("../ui/primitives.js");
 const { useListContentInsets, useReadingColumn } = await import("../ui/screen.js");
 const { space } = await import("../theme.js");
@@ -389,4 +389,38 @@ describe("a failure line above the Homes list", () => {
           "the failure runs past the screen's gutter",
         ).toBeLessThanOrEqual(phone.window.width - phone.insets.right - 16 + 0.5);
       });
+});
+
+/*
+ * The list of Homes' bar, decided by whether the list can go back. What can go wrong: pushed from
+ * a Home's own page it keeps the root's Settings beside Back, or as the root it loses Settings.
+ */
+describe("the list of Homes' bar", () => {
+  function bar(canGoBack: boolean) {
+    const navigate = vi.fn();
+    const options = deploymentsOptions({ navigation: { canGoBack: () => canGoBack, navigate } });
+    const items = (side: "unstable_headerLeftItems" | "unstable_headerRightItems") =>
+      (options[side]?.({ canGoBack }) ?? []) as readonly {
+        readonly label: string;
+        readonly onPress: () => void;
+      }[];
+    return { items, navigate, options };
+  }
+
+  it("carries Settings and Add as the stack's root, under the large title", () => {
+    const { items, navigate, options } = bar(false);
+    expect(options).toMatchObject({ headerLargeTitle: true, title: "Your Opensteers" });
+    expect(items("unstable_headerLeftItems").map(({ label }) => label)).toEqual(["Settings"]);
+    expect(items("unstable_headerRightItems").map(({ label }) => label)).toEqual(["Add"]);
+    items("unstable_headerLeftItems")[0]!.onPress();
+    items("unstable_headerRightItems")[0]!.onPress();
+    expect(navigate.mock.calls).toEqual([["Settings"], ["AddDeployment"]]);
+  });
+
+  it("leaves the native Back and Add where it was pushed, with no Settings", () => {
+    const { items, options } = bar(true);
+    expect(options.headerLeft).toBeUndefined();
+    expect(items("unstable_headerLeftItems")).toEqual([]);
+    expect(items("unstable_headerRightItems").map(({ label }) => label)).toEqual(["Add"]);
+  });
 });

@@ -18,23 +18,50 @@ import {
   type DisplaySnapshot,
   type DisplayLease,
 } from "@opensteer/client/integrations";
-import { useHostSelector, type useOwnerViewReconnect } from "@opensteer/client/react";
+import {
+  useHostSelector,
+  usePlaceActivity,
+  type useOwnerViewReconnect,
+} from "@opensteer/client/react";
 import {
   displayViewerCloseCodes,
   displayViewerWindowFrames,
   type ComputerAppIdentity,
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ActivityIndicator, AppState, PixelRatio, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
 import { MacAppIcon } from "./app-mark.js";
-import { ToolbarAsk, ToolbarLeave, useNativeBarAway } from "../browser/place-bar.js";
-import { PlaceVoiceDock, usePlaceStatus } from "../browser/place-foot.js";
-import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "../browser/toolbar.js";
-import { color, controlFontScaleLimit, radius, space } from "../theme.js";
+import { ActivityLine } from "../browser/activity-line.js";
+import { capsuleLinesFontScaleLimit, PlaceIdentity } from "../browser/place-agent-line.js";
+import {
+  ToolbarAsk,
+  ToolbarLeave,
+  ToolbarTabs,
+  useNativeBarAway,
+  useTabsInMore,
+} from "../browser/place-bar.js";
+import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
+import {
+  Toolbar,
+  ToolbarButton,
+  ToolbarCapsule,
+  ToolbarMenu,
+  toolbarRoom,
+} from "../browser/toolbar.js";
+import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
@@ -82,6 +109,8 @@ export interface ComputerBar {
   readonly menu: NativeMenuSection;
   /** The keyboard is up for the display, and its pane should make room. */
   readonly onTyping: (typing: boolean) => void;
+  /** The tab shown, whose agents the bar names and whose questions its banner says. */
+  readonly tabId: string;
   readonly title: string;
 }
 
@@ -126,12 +155,21 @@ export function ComputerDisplay({
     | undefined;
 }) {
   useNativeBarAway(bar !== undefined);
-  // The picture and its touch layer ease into the room the status row leaves;
-  // the stage keeps its size, so the picture it asks for does not change.
-  const status = usePlaceStatus(false);
-  const { reserve } = status;
-  const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
+  // The picture and its touch layer ease into the room the banner leaves; the
+  // stage keeps its size, so the picture it asks for does not change.
+  const banner = usePlaceBanner(hostClient, bar?.tabId ?? null, false);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
+  // A phone's Keyboard stands with its keys. A window's stands in its bar, before Tabs: where the
+  // bar is narrow Tabs waits in More first, and narrower still Keyboard too.
+  const keyboardInMore =
+    interactive && !phone && viewerWidth !== null && viewerWidth < windowBarWithKeyboard;
+  const keyboardInBar = interactive && !phone && !keyboardInMore;
+  // The room the bar every tab has keeps, beside a window's Keyboard.
+  const sharedWidth =
+    viewerWidth === null ? null : viewerWidth - (keyboardInBar ? touchTarget + space[8] : 0);
+  const tabsInMore = useTabsInMore(sharedWidth);
+  const { reserve } = banner;
+  const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
   const unavailable = !phone && !macWindowVideoSupported();
   const phoneDisplay = useHostSelector(hostClient, (snapshot) => {
     const machine = snapshot.machines.find(({ id }) => id === machineId);
@@ -624,13 +662,20 @@ export function ComputerDisplay({
           </View>
         ) : null}
       </Animated.View>
-      {status.row}
+      {banner.row}
     </View>
   );
   if (bar === undefined) return stage;
   const startTyping = () => controls.current?.startTyping();
-  const keyboardInMore =
-    interactive && phone && viewerWidth !== null && viewerWidth < phoneBarWithKeyboard;
+  const keyboard = (
+    <ToolbarButton
+      accessibilityHint={`Types into the ${phone ? "phone" : "app"}`}
+      disabled={!canType}
+      label="Keyboard"
+      onPress={startTyping}
+      symbol="keyboard"
+    />
+  );
   const menu: NativeMenuSection[] = [
     [
       ...(keyboardInMore
@@ -647,6 +692,7 @@ export function ComputerDisplay({
           ]
         : []),
     ],
+    tabsInMore === null ? [] : [tabsInMore],
     bar.menu,
   ];
   return (
@@ -657,70 +703,48 @@ export function ComputerDisplay({
     >
       {stage}
       <PlaceVoiceDock />
+      {interactive && phone ? (
+        // The phone's own keys, under its screen as its navigation bar is, with Keyboard.
+        <View style={styles.keysRow} testID="phone-keys">
+          {navigation.length > 0 ? (
+            <GlassSurface interactive shape="capsule" style={styles.keys}>
+              {navigation.map(({ label, to }) => (
+                <Pressable
+                  accessibilityLabel={navLabels[to] ?? label}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !navigable }}
+                  disabled={!navigable}
+                  key={to}
+                  onPress={() => go(to)}
+                  style={({ pressed }) => [styles.key, pressed && styles.pressed]}
+                >
+                  <Symbol
+                    name={navSymbols[to]}
+                    size={to === "back" ? 18 : 15}
+                    tint={navigable ? color.text : color.mutedDim}
+                    weight="semibold"
+                  />
+                </Pressable>
+              ))}
+            </GlassSurface>
+          ) : null}
+          {keyboard}
+        </View>
+      ) : null}
       <Toolbar edge="bottom" testID="display-toolbar">
         <ToolbarLeave />
-        {interactive && phone && navigation.length > 0 ? (
-          <GlassSurface interactive shape="capsule" style={styles.keys}>
-            {navigation.map(({ label, to }) => (
-              <Pressable
-                accessibilityLabel={navLabels[to] ?? label}
-                accessibilityRole="button"
-                accessibilityState={{ disabled: !navigable }}
-                disabled={!navigable}
-                key={to}
-                onPress={() => go(to)}
-                style={({ pressed }) => [styles.key, pressed && styles.pressed]}
-              >
-                <Symbol
-                  name={navSymbols[to]}
-                  size={to === "back" ? 18 : 15}
-                  tint={navigable ? color.text : color.mutedDim}
-                  weight="semibold"
-                />
-              </Pressable>
-            ))}
-          </GlassSurface>
-        ) : null}
-        {interactive && phone ? (
-          <View style={styles.nameWords} />
-        ) : (
-          <ToolbarCapsule style={styles.name}>
-            {bar.app !== undefined && machineId !== undefined ? (
-              <MacAppIcon app={bar.app} hostClient={hostClient} machineId={machineId} size={22} />
-            ) : (
-              <Symbol name={phone ? "smartphone" : "laptopcomputer"} size={15} tint={color.muted} />
-            )}
-            <View style={styles.nameWords}>
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                numberOfLines={1}
-                role="secondaryMedium"
-              >
-                {bar.title}
-              </AppText>
-              {bar.detail === null ? null : (
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  numberOfLines={1}
-                  role="caption"
-                  tone="muted"
-                >
-                  {bar.detail}
-                </AppText>
-              )}
-            </View>
-          </ToolbarCapsule>
-        )}
-        {interactive && !keyboardInMore ? (
-          <ToolbarButton
-            accessibilityHint={`Types into the ${phone ? "phone" : "app"}`}
-            disabled={!canType}
-            label="Keyboard"
-            onPress={startTyping}
-            symbol="keyboard"
-          />
-        ) : null}
+        <PlaceNameCapsule
+          app={bar.app}
+          detail={bar.detail}
+          hostClient={hostClient}
+          machineId={machineId}
+          phone={phone}
+          tabId={bar.tabId}
+          title={bar.title}
+        />
+        {keyboardInBar ? keyboard : null}
         <ToolbarAsk />
+        <ToolbarTabs width={sharedWidth} />
         {menu.some((section) => section.length > 0) ? (
           <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />
         ) : null}
@@ -729,11 +753,62 @@ export function ComputerDisplay({
   );
 }
 /**
- * What a phone's bar needs for Back, its three keys, Keyboard, Ask and More,
- * with the gaps and padding between them. Narrower, Keyboard waits in More, so
- * More itself stays on the screen.
+ * The window or phone itself in its bar: its icon, its name, and under it the
+ * agent leading the tab, or, with none, the Mac it is on. A line along its foot
+ * is green while an agent acts in it, as a page's address is.
  */
-const phoneBarWithKeyboard = 370;
+const PlaceNameCapsule = memo(function PlaceNameCapsule(props: {
+  readonly app: ComputerAppIdentity | undefined;
+  readonly detail: string | null;
+  readonly hostClient: HostClient;
+  readonly machineId: string | undefined;
+  readonly phone: boolean;
+  readonly tabId: string;
+  readonly title: string;
+}): ReactNode {
+  const { detail, hostClient, tabId } = props;
+  const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  return (
+    <ToolbarCapsule style={styles.name}>
+      {props.app !== undefined && props.machineId !== undefined ? (
+        <MacAppIcon app={props.app} hostClient={hostClient} machineId={props.machineId} size={22} />
+      ) : (
+        <Symbol name={props.phone ? "smartphone" : "laptopcomputer"} size={15} tint={color.muted} />
+      )}
+      <PlaceIdentity hostClient={hostClient} style={styles.nameWords} tabId={tabId}>
+        {(limit, lined) => (
+          <>
+            <AppText
+              maxFontSizeMultiplier={lined || detail === null ? limit : capsuleLinesFontScaleLimit}
+              numberOfLines={1}
+              role="secondaryMedium"
+            >
+              {props.title}
+            </AppText>
+            {lined || detail === null ? null : (
+              <AppText
+                maxFontSizeMultiplier={capsuleLinesFontScaleLimit}
+                numberOfLines={1}
+                role="caption"
+                tone="muted"
+              >
+                {detail}
+              </AppText>
+            )}
+          </>
+        )}
+      </PlaceIdentity>
+      {acting ? <ActivityLine tone="acting" /> : null}
+    </ToolbarCapsule>
+  );
+});
+
+/**
+ * What a window's bar needs for the way out, its name, Keyboard, Ask and More,
+ * once Tabs waits in More. Narrower, Keyboard waits there too, so the window's
+ * name keeps room to be read.
+ */
+const windowBarWithKeyboard = toolbarRoom(5);
 
 /** A view this close to its expiry when it comes into sight is renewed at once. */
 const renewSoonMs = 90_000;
@@ -786,6 +861,8 @@ export function ComputerOwnerView(props: {
   /** Opens the tab again, as the person's own Open, once this view has ended. */
   readonly onReopen: () => void;
   readonly reconnect?: ReturnType<typeof useOwnerViewReconnect> | undefined;
+  /** The tab this view is shown as. */
+  readonly tabId: string;
   readonly viewId: string;
 }) {
   const { active, generation, hostClient, viewId } = props;
@@ -826,6 +903,7 @@ export function ComputerOwnerView(props: {
         detail: phone ? null : machineName,
         menu: props.menu ?? [],
         onTyping: props.onTyping,
+        tabId: props.tabId,
         title: label,
       }}
       interactive
@@ -856,6 +934,15 @@ const styles = StyleSheet.create({
   },
   key: { alignItems: "center", height: 44, justifyContent: "center", width: 42 },
   keys: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[2] },
+  // Centred under the screen, as the phone's own navigation bar is.
+  keysRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[8],
+    justifyContent: "center",
+    paddingHorizontal: space[12],
+    paddingTop: space[8],
+  },
   name: { flex: 1, gap: space[10], minWidth: 0, paddingHorizontal: space[14] },
   nameWords: { flex: 1, minWidth: 0 },
   pressed: { opacity: 0.6 },

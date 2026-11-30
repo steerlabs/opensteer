@@ -43,6 +43,18 @@ export function useToolbarShrink(): ToolbarShrink | null {
   return useContext(ToolbarShrinkContext);
 }
 
+/** The narrowest a toolbar's capsule is drawn: room for a glyph and a few characters of a name. */
+const capsuleLeast = 2 * touchTarget;
+
+/**
+ * How wide a toolbar must be for its capsule to keep `capsuleLeast` beside this many round
+ * controls, with the gaps and padding between them. The way out counts as two (Back and the
+ * Menu). Narrower, a bar moves a control into its More, as Safari does.
+ */
+export function toolbarRoom(controls: number): number {
+  return 2 * space[12] + controls * (touchTarget + space[8]) + capsuleLeast;
+}
+
 /** The shrunk capsule's size against the full one, and how far it settles toward the edge. */
 export const shrunkCapsule = { scale: 0.78, sink: 8 } as const;
 /** How far the bar's inner edge moves as it shrinks, for what stands on it to follow. */
@@ -79,8 +91,8 @@ export function Toolbar(props: {
 }
 
 /**
- * One round glass control in a toolbar: a symbol, or a count drawn as a
- * browser's tab button draws how many tabs are open.
+ * One round glass control in a toolbar: a symbol, a count drawn as a
+ * browser's tab button draws how many tabs are open, or a face of its own.
  */
 export const ToolbarButton = memo(function ToolbarButton(props: {
   readonly accessibilityHint?: string;
@@ -88,6 +100,8 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
   readonly badge?: string;
   readonly count?: number;
   readonly disabled?: boolean;
+  /** What the control shows, where a symbol does not say enough. */
+  readonly face?: ReactNode;
   readonly label: string;
   readonly onPress: () => void;
   readonly ref?: Ref<HostInstance>;
@@ -111,6 +125,7 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
       style={({ pressed }) => [styles.slot, pressed && styles.pressed]}
     >
       <ToolbarRound selected={props.selected === true}>
+        {props.face}
         {props.count === undefined ? (
           props.symbol === undefined ? null : (
             <Symbol name={props.symbol} size={19} tint={tint} weight="medium" />

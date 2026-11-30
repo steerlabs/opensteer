@@ -38,6 +38,8 @@ export const toolbar = {
     </button>
   ),
   ToolbarCapsule: (props: Children) => <div>{props.children}</div>,
+  // As the bar measures it: padding, each control with its gap, and the capsule's least width.
+  toolbarRoom: (controls: number) => 2 * 12 + controls * (44 + 8) + 2 * 44,
   ToolbarMenu: (props: {
     readonly label: string;
     readonly sections: readonly (readonly MenuChoice[])[];
@@ -71,6 +73,9 @@ export const worklets = {
 
 const transition = { delay: () => transition, duration: () => transition };
 
+/** Whether the reader asked the system for less movement, as `useReducedMotion` answers. */
+export const motion = { reduced: true };
+
 export const reanimated = {
   default: {
     View: (props: Children & { readonly testID?: string }) => (
@@ -87,7 +92,7 @@ export const reanimated = {
   LinearTransition: transition,
   useAnimatedStyle: () => ({}),
   useEvent: () => () => undefined,
-  useReducedMotion: () => true,
+  useReducedMotion: () => motion.reduced,
   // One object for a component's life, as Reanimated's is: effects may depend on it.
   useSharedValue: <T,>(value: T) => useRef({ value }).current,
   withRepeat: <T,>(value: T) => value,

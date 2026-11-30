@@ -1,10 +1,9 @@
-import { homePickerReason } from "./settings-home-model.js";
 import { cloudComputerWebsite } from "@opensteer/client/computers";
 import { useCloudComputer } from "@opensteer/client/react";
 import { useCopy } from "../ui/copy-mark.js";
 import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
-import { useNavigation, useRoute } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
 import {
@@ -91,6 +90,8 @@ import { useSetupScanner } from "./setup-scanner.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
+import { headerActions } from "../navigation-header.js";
+import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 
 const signedInStatuses: ReadonlySet<DeploymentStatus> = new Set<DeploymentStatus>([
   "connected",
@@ -393,7 +394,39 @@ function useOtherComputersAttention(
 }
 
 /**
- * The catalog: every place this phone knows about, and what state it is in.
+ * The list of Homes' bar. As the stack's root, before any Home is open, it carries Settings and
+ * Add; pushed from a Home's own page it has the native Back and Add, and Settings is on that page.
+ */
+export function deploymentsOptions({
+  navigation,
+}: {
+  readonly navigation: {
+    readonly canGoBack: () => boolean;
+    readonly navigate: (name: "AddDeployment" | "Settings") => void;
+  };
+}): NativeStackNavigationOptions {
+  return {
+    ...headerActions({
+      ...(navigation.canGoBack()
+        ? {}
+        : {
+            left: {
+              icon: "gearshape",
+              label: "Settings",
+              onPress: () => navigation.navigate("Settings"),
+            },
+          }),
+      right: { icon: "plus", label: "Add", onPress: () => navigation.navigate("AddDeployment") },
+    }),
+    headerLargeTitle: true,
+    title: deploymentsTitle,
+  };
+}
+
+/**
+ * The catalog: every place this phone knows about, and what state it is in. It is the stack's
+ * root until a Home is chosen; pushed from a Home's own page it lists that Home first, and
+ * choosing it again goes back.
  *
  * The one memorable thing on the screen is the question on an empty list. With
  * deployments listed, the rows carry the weight and nothing competes with them:
@@ -408,14 +441,12 @@ function useOtherComputersAttention(
 export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
   const navigation = useNavigation();
-  const route = useRoute();
   const { account, directory, rows, selection } = useMobileState();
   const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
-  const switching = route.name === "DeploymentSwitcher";
-  // The Settings page that sent a person here, said in one sentence above the list.
-  const opening = (route.params as { readonly opening?: string } | undefined)?.opening;
+  // Pushed from a Home's own page rather than the stack's root: that Home is open beneath it.
+  const pushed = navigation.canGoBack();
   const listInsets = useListContentInsets(space[32]);
   const column = useReadingColumn();
   const [refreshing, setRefreshing] = useState(false);
@@ -454,14 +485,14 @@ export function DeploymentsScreen(): ReactNode {
       }
       pendingOpen.current?.cancel();
       pendingOpen.current = null;
-      if (switching && selection.deploymentId === row.deploymentId && row.signIn === null) {
+      if (pushed && selection.deploymentId === row.deploymentId && row.signIn === null) {
         navigation.goBack();
         return;
       }
       setFailure(null);
       // Move only after the durable local selection publishes. That happens
       // before route verification, so an offline Host still opens promptly;
-      // a failed device write stays on this sheet where its error can be read.
+      // a failed device write stays on this screen where its error can be read.
       const attempt = {
         active: true,
         cancel: (): void => {
@@ -497,7 +528,7 @@ export function DeploymentsScreen(): ReactNode {
           attempt.cancel();
         });
     },
-    [client, navigation, selection.deploymentId, switching],
+    [client, navigation, pushed, selection.deploymentId],
   );
 
   const openFromRow = useCallback(
@@ -638,7 +669,7 @@ export function DeploymentsScreen(): ReactNode {
   }, []);
 
   const visibleRows =
-    switching && selection.deploymentId !== null
+    pushed && selection.deploymentId !== null
       ? [
           ...rows.filter((row) => row.deploymentId === selection.deploymentId),
           ...rows.filter((row) => row.deploymentId !== selection.deploymentId),
@@ -647,13 +678,13 @@ export function DeploymentsScreen(): ReactNode {
 
   const identity = account.account.identity;
   const presentation = deploymentsPresentation(rows.length, identity !== null);
-  const welcome = presentation !== "list" && !switching;
+  const welcome = presentation !== "list" && !pushed;
 
   // The first run titles itself; a bar title above it would say it twice.
   useLayoutEffect(() => {
-    if (switching) return;
+    if (pushed) return;
     navigation.setOptions({ headerLargeTitle: !welcome, title: welcome ? "" : deploymentsTitle });
-  }, [navigation, switching, welcome]);
+  }, [navigation, pushed, welcome]);
 
   // A price is read only where the phone may show one (phoneShowsCloudComputerPrice).
   const cloud = useCloudComputer(phoneShowsCloudComputerPrice ? client.cloudComputers : null);
@@ -723,11 +754,6 @@ export function DeploymentsScreen(): ReactNode {
           ) : undefined
         }
       >
-        {switching && opening ? (
-          <AppText role="secondary" tone="muted">
-            {homePickerReason(opening)}
-          </AppText>
-        ) : null}
         {failure === null ? null : <ActionLine line={failure} onDismiss={() => setFailure(null)} />}
         {identity === null ? null : (
           <RowGroup>

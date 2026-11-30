@@ -290,7 +290,7 @@ describe("a command an agent proposed, on the phone", () => {
     expect(node.querySelector('button[aria-label="Approve"]')).toBeNull();
     expect(node.querySelector("input")).toBeNull();
     await press(node, "Open Plugins");
-    expect(navigation.navigate).toHaveBeenCalledWith("Plugins", { deploymentId: "dep_1" });
+    expect(navigation.navigate).toHaveBeenCalledWith("SettingsPlugins", { deploymentId: "dep_1" });
     await press(node, "I did it myself");
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
     expect(dispatch).toHaveBeenCalledWith({
@@ -300,6 +300,39 @@ describe("a command an agent proposed, on the phone", () => {
       idempotencyKey: expect.any(String),
       response: { kind: "form", answers: { decision: ["done-myself"] } },
     });
+  });
+
+  it.each([
+    ["account-link", "Account", "SettingsAccount"],
+    ["add-device", "Devices", "SettingsDevices"],
+    ["ai-engines", "AI engines", "SettingsAI"],
+    ["automation", "Automations", "Schedules"],
+    ["browser-profiles", "Browser profiles", "BrowserProfiles"],
+    ["chrome", "Chrome", "Chrome"],
+    ["connected-agent", "Connected agents", "SettingsExternalAgents"],
+    ["device-access", "Devices", "SettingsDevices"],
+    ["device-apps", "Devices", "SettingsDevices"],
+    ["general-settings", "General settings", "SettingsGeneral"],
+    ["messaging", "Messaging", "SettingsMessaging"],
+    ["plugin", "Plugins", "SettingsPlugins"],
+    ["remote-access", "Remote access", "SettingsAccount"],
+  ])("opens the %s screen as the Home's own page, %s, pushed", async (screen, label, route) => {
+    const host = new MockHostClient();
+    const secret = {
+      ...request,
+      command: {
+        ...part,
+        type: "plugin.oauthApp.save",
+        secretPaths: ["input.clientSecret"],
+        command: { type: "plugin.oauthApp.save", input: { clientId: "c" } },
+        editor: { screen },
+      },
+    } as unknown as RequestView;
+    const node = await mount(host, secret);
+    await press(node, `Open ${label}`);
+    expect(navigation.navigate).toHaveBeenLastCalledWith(route, { deploymentId: "dep_1" });
+    const { screenPresentations } = await import("../navigation-presentations.js");
+    expect(Object.keys(screenPresentations)).not.toContain(route);
   });
 
   it("says the Home's refusal, and declines as every Request is declined", async () => {
