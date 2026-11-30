@@ -22,8 +22,7 @@ vi.mock("@react-navigation/native", () => ({
   },
 }));
 
-const { openTopLevel, showsSidebarMenu, sidebarSwipes, topLevelIndex } =
-  await import("./top-level.js");
+const { isTopLevel, openTopLevel, sidebarSwipes, topLevelIndex } = await import("./top-level.js");
 
 type Route = { readonly key: string; readonly name: string; readonly params?: object };
 
@@ -61,17 +60,17 @@ describe("the top-level screen", () => {
     expect(sidebarSwipes(page, stack(home, page))).toBe(false);
   });
 
-  it("puts the sidebar Menu only on non-presented screens inside a Home", () => {
+  it("leads only the top-level screen with the Menu: never a drill-in, a flow or the list of Homes", () => {
     const deployments = { key: "deployments", name: "Deployments" };
     const modal = { key: "modal", name: "AgentAuthorization" };
-    expect(showsSidebarMenu(stack(deployments), "deployments")).toBe(false);
-    expect(showsSidebarMenu(stack(deployments, modal), "modal")).toBe(false);
-    expect(showsSidebarMenu(stack(home), "home")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA), "a")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA, subagent), "sub")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA, modal), "a")).toBe(true);
-    expect(showsSidebarMenu(stack(home, taskA, modal), "modal")).toBe(false);
-    expect(showsSidebarMenu(stack(home, modal, subagent), "sub")).toBe(false);
+    expect(isTopLevel(stack(deployments), "deployments")).toBe(false);
+    expect(isTopLevel(stack(deployments, modal), "modal")).toBe(false);
+    expect(isTopLevel(stack(home), "home")).toBe(true);
+    expect(isTopLevel(stack(home, taskA), "a")).toBe(true);
+    expect(isTopLevel(stack(home, taskA, subagent), "sub")).toBe(false);
+    expect(isTopLevel(stack(home, taskA, modal), "a")).toBe(true);
+    expect(isTopLevel(stack(home, taskA, modal), "modal")).toBe(false);
+    expect(isTopLevel(stack(home, modal, subagent), "sub")).toBe(false);
   });
 });
 

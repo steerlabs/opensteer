@@ -158,14 +158,12 @@ describe("the Menu in a top-level screen's bar", () => {
     expect(leadingItems().map((item) => item.label)).toEqual(["Menu"]);
   });
 
-  it("keeps Back on a drill-in and adds Menu only while the sidebar is a drawer", () => {
+  it("leaves a drill-in its native Back alone, with no Menu beside it", () => {
     harness.routeKey = "subagent";
     const render = mount(false);
-    expect(harness.options["headerBackVisible"]).toBe(true);
-    expect(leadingItems().map((item) => item.label)).toEqual(["Menu"]);
+    expect(harness.options).toEqual({});
     render(true);
-    expect(harness.options["headerBackVisible"]).toBe(true);
-    expect(leadingItems()).toEqual([]);
+    expect(harness.options).toEqual({});
   });
 
   it("leaves a presented flow's own controls in charge", () => {

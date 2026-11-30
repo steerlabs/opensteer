@@ -4,12 +4,7 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type HostInstance } from "react-native";
 import { presentedFrom } from "./navigation-presentations.js";
-import {
-  isTopLevel,
-  showsSidebarMenu,
-  topLevelScreenOptions,
-  type StackView,
-} from "./top-level.js";
+import { isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
 import {
   sidebarDockedRef,
   sidebarRef,
@@ -84,22 +79,6 @@ export function useIsTopLevel(): boolean {
   return useNavigationState((state) => isTopLevel(state, key));
 }
 
-/**
- * How many buttons lead this screen's bar: Back below the top level, and the
- * Menu inside a Home while the sidebar is a drawer, as `rootScreenOptions` and
- * `InstallMenu` put them there.
- */
-export function useBarLeadingItems(): number {
-  const { key } = useRoute();
-  const docked = useSidebarDocked();
-  return useNavigationState((state) => {
-    const index = state.routes.findIndex((route) => route.key === key);
-    const back = index > 0 && !isTopLevel(state, key);
-    const menu = !docked && showsSidebarMenu(state, key);
-    return (back ? 1 : 0) + (menu ? 1 : 0);
-  });
-}
-
 export function useIsPresented(): boolean {
   const { key } = useRoute();
   return useNavigationState((state) => {
@@ -109,7 +88,7 @@ export function useIsPresented(): boolean {
 }
 
 /**
- * The leading Menu options for a screen inside a Home. Used both from static
+ * The leading Menu options for a top-level screen. Used both from static
  * `rootScreenOptions` (so the Menu is present on the route's very first frame,
  * before any effect runs) and from `InstallMenu` (which updates the attention
  * badge and docked state live).
@@ -118,14 +97,9 @@ export function menuHeaderOptions(options: {
   readonly attention: number;
   readonly docked: boolean;
   readonly onOpen: (trigger?: HostInstance | null) => void;
-  readonly topLevel: boolean;
 }): NativeStackNavigationOptions {
   if (options.docked) {
-    return {
-      headerBackVisible: !options.topLevel,
-      headerLeft: () => null,
-      unstable_headerLeftItems: () => [],
-    };
+    return { headerLeft: () => null, unstable_headerLeftItems: () => [] };
   }
   const menu: HeaderActionSpec = {
     accessibilityHint: menuHint,
@@ -136,7 +110,6 @@ export function menuHeaderOptions(options: {
     onPress: () => options.onOpen(),
   };
   return {
-    headerBackVisible: !options.topLevel,
     headerLeft: () => <MenuHeaderButton {...menu} onOpen={options.onOpen} />,
     unstable_headerLeftItems: () => [nativeHeaderItem(menu)],
   };
@@ -145,9 +118,10 @@ export function menuHeaderOptions(options: {
 /**
  * Recomputed as the stack changes, so a top-level screen's transition and Menu
  * are in force on its first frame rather than waiting on a post-mount effect.
- * A page below the top level keeps the native Back, with the Menu beside it
- * inside a Home; a presented flow and screens outside a Home (such as Your
- * Opensteers) keep their own leading action.
+ * A bar has one leading control: the Menu on a top-level screen, which has
+ * nothing to go back to, and the native Back alone on every page opened from
+ * inside another, the sidebar one Back away. A presented flow and screens
+ * outside a Home (such as Your Opensteers) keep their own leading action.
  */
 export function rootScreenOptions({
   navigation,
@@ -156,34 +130,26 @@ export function rootScreenOptions({
   readonly navigation: { readonly getState: () => StackView };
   readonly route: { readonly key: string };
 }): NativeStackNavigationOptions {
-  const state = navigation.getState();
-  const topLevel = isTopLevel(state, route.key);
-  const options = topLevel
-    ? { ...stackScreenOptions, ...topLevelScreenOptions }
-    : stackScreenOptions;
-  return showsSidebarMenu(state, route.key)
+  return isTopLevel(navigation.getState(), route.key)
     ? {
-        ...options,
+        ...stackScreenOptions,
+        ...topLevelScreenOptions,
         ...menuHeaderOptions({
           attention: 0,
           docked: sidebarDockedRef.current,
           onOpen: (trigger) => sidebarRef.current?.open(trigger),
-          topLevel,
         }),
       }
-    : options;
+    : stackScreenOptions;
 }
 
-/** Menu stays beside Back on screens inside a Home; the Home list and presented flows keep their own controls. */
+/** Keeps a top-level screen's Menu and its count current; every other screen keeps its own leading control. */
 export function TopLevelMenu(): ReactNode {
-  const { key } = useRoute();
-  const hasMenu = useNavigationState((state) => showsSidebarMenu(state, key));
-  return hasMenu ? <InstallMenu /> : null;
+  return useIsTopLevel() ? <InstallMenu /> : null;
 }
 
 function InstallMenu(): null {
   const navigation = useNavigation();
-  const topLevel = useIsTopLevel();
   const sidebar = useSidebarControl();
   const docked = useSidebarDocked();
   const attention = useMenuAttention();
@@ -191,8 +157,8 @@ function InstallMenu(): null {
     if (sidebar === null) return;
     // Docked, the sidebar is in view with its marks on its rows: there is
     // nothing to open, and a top-level screen has no Back.
-    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open, topLevel }));
-  }, [attention, docked, navigation, sidebar, topLevel]);
+    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open }));
+  }, [attention, docked, navigation, sidebar]);
   return null;
 }
 

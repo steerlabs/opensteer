@@ -12,7 +12,6 @@ import { Platform, StyleSheet, View } from "react-native";
 import { headerFontScaleLimit, space } from "../theme.js";
 import { FoldedPage, foldedPageWidth } from "../thread/folded-page.js";
 import { useOpenPlace } from "../tabs/viewer-open.js";
-import { useBarLeadingItems } from "../navigation-header.js";
 import { sameThreadHeader, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { TaskStateIndicator } from "../thread/task-status.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
@@ -185,10 +184,9 @@ function ThreadTitle(
   const foldedRunId = page.shown === "folded" ? page.runId : null;
   const room = page.room;
   const glass = useLiquidGlass();
-  // The title takes what Back, the Menu and a folded page leave it.
+  // The title takes what a folded page leaves it.
   const maxWidth = useBarTitleWidth(
     foldedRunId === null ? 0 : foldedPageWidth + (glass ? 2 * barGlassInset : 0),
-    useBarLeadingItems(),
   );
   const { deploymentId, hostClient, threadId } = props;
   const openPlace = useOpenPlace(deploymentId, threadId);

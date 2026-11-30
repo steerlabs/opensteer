@@ -10,31 +10,28 @@ export const barGlassInset = space[8];
 
 /**
  * The widest a custom bar title can be beside the bar's own items, given
- * `trailing`, the width of everything after it, and `leading`, how many
- * buttons lead it (Back, or Back and Menu). A native bar keeps a title view at
- * the size it reports and never shrinks it, so a wider one is drawn under the
- * items or pushed off the screen.
+ * `trailing`, the width of everything after it. A native bar keeps a title
+ * view at the size it reports and never shrinks it, so a wider one is drawn
+ * under the items or pushed off the screen.
  */
-export function useBarTitleWidth(trailing: number, leading = 1): number {
-  return barTitleWidth(useBarTitleRoom(leading), trailing);
+export function useBarTitleWidth(trailing: number): number {
+  return barTitleWidth(useBarTitleRoom(), trailing);
 }
 
-/** The bar's room for a title and whatever trails it, after `leading` buttons. */
-export function useBarTitleRoom(leading = 1): number {
+/** The bar's room for a title and whatever trails it. */
+export function useBarTitleRoom(): number {
   const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
-  return barTitleRoom(width - insets.left - insets.right, leading);
+  return barTitleRoom(width - insets.left - insets.right);
 }
 
 /**
- * The room in a bar `width` wide once its edges and `leading` buttons are
- * taken, each followed by a gap, and a gap is kept before the trailing edge.
- * With no button, one's place is still kept, as beside iPhone Duo's vertical
- * bar.
+ * The room in a bar `width` wide once its edges and its one leading button
+ * (the Menu, or Back) are taken, with the gaps around the title. With no
+ * button, its place is still kept, as beside iPhone Duo's vertical bar.
  */
-export function barTitleRoom(width: number, leading: number): number {
-  const buttons = Math.max(1, leading);
-  return width - 2 * barEdge - buttons * (barItemWidth + barGap) - barGap;
+export function barTitleRoom(width: number): number {
+  return width - 2 * barEdge - barItemWidth - 2 * barGap;
 }
 
 export function barTitleWidth(room: number, trailing: number): number {

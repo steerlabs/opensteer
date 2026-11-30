@@ -5,8 +5,8 @@ import { presentedFrom } from "./navigation-presentations.js";
 
 /**
  * Home stays mounted beneath one active side's route chain. Its first screen
- * owns the sidebar edge swipe; drill-ins keep native Back and its swipe.
- * Every non-presented screen can open Menu while the sidebar is a drawer.
+ * owns the sidebar edge swipe and leads its bar with the Menu; drill-ins keep
+ * the native Back and its swipe, and nothing else leads their bar.
  */
 
 /**
@@ -66,19 +66,6 @@ export function topLevelRoute<T extends StackRoute>(state: {
 
 export function isTopLevel(state: StackView, key: string): boolean {
   return topLevelRoute(state)?.key === key;
-}
-
-/**
- * Whether this screen sits inside a Home's stack (not on the list of Homes,
- * and not inside a presented modal/sheet flow) and therefore carries the
- * sidebar Menu in its bar.
- */
-export function showsSidebarMenu(state: StackView, key: string): boolean {
-  if (state.routes[0]?.name !== "Home") return false;
-  const index = state.routes.findIndex((route) => route.key === key);
-  if (index < 0) return false;
-  const from = presentedFrom(state);
-  return from < 0 || index < from;
 }
 
 /** Whether the screen in front, sheets aside, is top-level and its edge swipe may open the sidebar. */
