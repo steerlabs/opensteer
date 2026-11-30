@@ -19,6 +19,10 @@ export interface AuthenticatedConnection {
   readonly grantRevision: number;
   readonly consentVersion: number;
   readonly expiresAt: number;
+  readonly label?: string;
+  readonly clientName?: string;
+  readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
+  readonly verifiedProviderId?: string | null;
 }
 
 /** No session cache: an MCP session ID never substitutes for a live bearer check. */
@@ -38,6 +42,18 @@ export class ConnectionAuthenticator {
     const { grant, grantRevision, consentVersion } = connection;
     if (!grant || grantRevision === undefined || consentVersion === undefined)
       throw invalidConnection();
+    const verificationStatus: "verified" | "unverified" | "withdrawn" | undefined =
+      connection.verificationWithdrawnAt
+        ? "withdrawn"
+        : connection.identity?.verified
+          ? "verified"
+          : connection.identity
+            ? "unverified"
+            : undefined;
+    const verifiedProviderId =
+      connection.identityAtConsent?.kind === "verified"
+        ? connection.identityAtConsent.directoryId
+        : null;
     return {
       connectionId: connection.id,
       userId: connection.userId,
@@ -46,6 +62,10 @@ export class ConnectionAuthenticator {
       grantRevision,
       consentVersion,
       expiresAt: Date.parse(connection.expiresAt),
+      ...(connection.label ? { label: connection.label } : {}),
+      ...(connection.clientName ? { clientName: connection.clientName } : {}),
+      ...(verificationStatus ? { verificationStatus } : {}),
+      ...(verifiedProviderId !== null ? { verifiedProviderId } : {}),
     };
   }
 }

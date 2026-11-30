@@ -171,17 +171,20 @@ export class ScopedPersonalStream {
     cacheDeploymentId?: string,
     released?: () => void,
     acceptDeferredWork?: () => boolean,
+    acceptConnectedAgentActivity?: () => boolean,
   ) {
     this.cache = cache;
     this.#resources = resources;
     this.#cacheDeploymentId = cacheDeploymentId;
     this.#released = released;
     this.#acceptDeferredWork = acceptDeferredWork ?? (() => false);
+    this.#acceptConnectedAgentActivity = acceptConnectedAgentActivity ?? (() => false);
   }
 
   /** Told after the stream lets go of an inactive scope, so what was built on it can go too. */
   readonly #released: (() => void) | undefined;
   readonly #acceptDeferredWork: () => boolean;
+  readonly #acceptConnectedAgentActivity: () => boolean;
 
   peekDetail(scope: DetailScope) {
     return this.#details.get(scopeKey(scope));
@@ -314,6 +317,9 @@ export class ScopedPersonalStream {
       generation,
       ...interests,
       ...(cursor ? { cursor } : {}),
+      ...(this.#acceptConnectedAgentActivity()
+        ? { acceptConnectedAgentActivity: true as const }
+        : {}),
       ...(subscription && subscription.scope.kind === "thread"
         ? {
             selected: {

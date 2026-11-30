@@ -5258,6 +5258,13 @@ export class MockHostClient implements HostClient {
     this.#state.mockAgentWork(options);
   }
 
+  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
+  mockConnectedAgentActivity(
+    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
+  ): void {
+    this.#state.mockConnectedAgentActivity(notices);
+  }
+
   /** For tests and journeys: the task's work takes this tab up now. */
   mockAgentTakesTab(tabId: string, threadId: string): void {
     this.#state.mockAgentTakesTab(tabId, threadId);
@@ -8242,6 +8249,18 @@ class MockHostState {
       agentLiveWork,
       ...(pooled ? { browserPools: pooled } : {}),
     });
+  }
+
+  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
+  mockConnectedAgentActivity(
+    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
+  ): void {
+    const next = { ...this.snapshot.connectedAgentActivity };
+    for (const notice of notices) {
+      if (notice.cleared || !notice.items.length) delete next[notice.connectionId];
+      else next[notice.connectionId] = notice;
+    }
+    this.update({ ...this.snapshot, connectedAgentActivity: next });
   }
 
   /** The task's work takes this tab up now, as the Home publishes it: held, acting, since now. */

@@ -29,8 +29,8 @@ const withAgentWork = (source: MockHostClient) => {
 };
 const options = { mock: mockConnectedAgents("seeded"), hostClient: withAgentWork };
 const task = (id: string) => `/tasks/${encodeURIComponent(id)}`;
-const button = (name: string | RegExp) =>
-  [...document.querySelectorAll("button")].find((entry) =>
+const button = (name: string | RegExp, parent: ParentNode = document) =>
+  [...parent.querySelectorAll("button")].find((entry) =>
     typeof name === "string"
       ? entry.textContent?.trim() === name
       : name.test(entry.textContent ?? ""),
@@ -68,15 +68,9 @@ describe("a task a connected agent works itself", () => {
           ".thread .composer-dock [contenteditable], .thread .composer-dock textarea",
         ),
       ).toBeNull();
-      const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-      vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-      await act(async () => opener.click());
       expect(
-        document.querySelector('.agents-now-panel button[aria-label="Stop Claude"]'),
+        document.querySelector('section.agents-section button[aria-label="Stop Claude"]'),
       ).not.toBeNull();
-      await act(async () =>
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })),
-      );
       const dispatch = vi.spyOn(real!, "dispatch");
       await act(async () => stop!.click());
       expect(dispatch).toHaveBeenCalledWith(
@@ -257,13 +251,10 @@ describe("a task a connected agent works itself", () => {
       [...document.querySelectorAll(".session-op__action")].map((row) => row.textContent ?? "");
     await vi.waitFor(() => expect(rows()).toContain("Use Safari on Managed’s Virtual Machine"));
     expect(rows().join("\n")).not.toContain("com.apple.Safari");
-    // Now, where the person sees what each agent is working in.
-    const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-    vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-    await act(async () => opener.click());
-    const panel = () => document.querySelector(".agents-now-panel")?.textContent ?? "";
-    await vi.waitFor(() => expect(panel()).toContain("Safari · Managed’s Virtual Machine"));
-    expect(panel()).not.toContain("com.apple.Safari");
+    // Inline Connected agents section, where the person sees what each agent is working in.
+    const inline = () => document.querySelector("section.agents-section")?.textContent ?? "";
+    await vi.waitFor(() => expect(inline()).toContain("Safari · Managed’s Virtual Machine"));
+    expect(inline()).not.toContain("com.apple.Safari");
   });
 
   it("says the agent is idle, keeping Stop, once the Home says nothing of its open session runs", async () => {
@@ -326,7 +317,7 @@ describe("a task a connected agent works itself", () => {
     expect(document.querySelector(".session-activity")?.textContent).toContain(
       "You didn’t allow it",
     );
-    expect(button(/^Stop /u)).toBeUndefined();
+    expect(button(/^Stop /u, document.querySelector(".thread")!)).toBeUndefined();
     await act(async () => goTo!(task(mockAgentWorkThreads.ended)));
     await vi.waitFor(() =>
       expect(document.querySelector(".session-bar")?.textContent).toContain(

@@ -5717,3 +5717,59 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
     host.dispose();
   }
 });
+
+test("opts into host.connected-agent-activity when Host advertises connected-agent-activity-v1, quiets on disconnect, and restores on reconnect", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const client = new HttpHostClient({
+    baseUrl: "http://mock-host.test",
+    capabilities: ["connected-agent-activity-v1"],
+    fetch: host.fetch,
+    webSocketFactory: host.connect,
+  });
+  const t3Id = "mcn_00000000-0000-4000-8000-000000000088";
+  const targetThreadId = createId("thread");
+  const at = "2026-11-30T19:00:00.000Z";
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(host.sockets.size).toBe(1));
+    const firstSocket = [...host.sockets][0]!;
+    const attach = firstSocket.sent
+      .map((raw) => JSON.parse(raw) as ScopedClientMessage)
+      .find((frame) => frame.type === "client.attach");
+    expect(attach?.acceptConnectedAgentActivity).toBe(true);
+
+    mock.mockConnectedAgentActivity([
+      {
+        connectionId: t3Id,
+        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        items: [
+          {
+            key: `task:${targetThreadId}`,
+            tool: "opensteer_task_send",
+            summary: "Steered “Ship release”",
+            liveSummary: "Steering “Ship release”",
+            inFlight: true,
+            lastActivityAt: at,
+            destination: { kind: "task", threadId: targetThreadId },
+          },
+        ],
+      },
+    ]);
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items[0]).toMatchObject({
+        inFlight: true,
+        summary: "Steered “Ship release”",
+      }),
+    );
+
+    // Dropping the socket quiets inFlight immediately so stale live dots never linger offline.
+    firstSocket.close();
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items[0]?.inFlight).toBe(false),
+    );
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});

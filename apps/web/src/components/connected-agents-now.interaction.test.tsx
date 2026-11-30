@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { ClientOperationError } from "@opensteer/client/connections";
-import { AgentOperationIdSchema, BrowserProfileIdSchema, DeviceIdSchema } from "@opensteer/core";
-import { placeList, readTaskActivity } from "@opensteer/client/host";
+import {
+  AgentOperationIdSchema,
+  DeviceIdSchema,
+  createId,
+} from "@opensteer/core";
+import { placeList } from "@opensteer/client/host";
 import {
   mockAgentWorkThreads,
   mockConnectedAgents,
@@ -29,10 +33,12 @@ const button = (label: string, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find(
     (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
   );
+const section = () => document.querySelector<HTMLElement>("section.agents-section");
 const panel = () => document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel');
-const trigger = () => document.querySelector<HTMLButtonElement>(".agents-now__trigger");
-async function openPanel() {
-  const opener = trigger()!;
+const compactTrigger = () =>
+  document.querySelector<HTMLButtonElement>(".agents-now--compact .agents-now__trigger");
+async function openCompactPanel() {
+  const opener = compactTrigger()!;
   vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
   await act(async () => opener.click());
   expect(panel()).not.toBeNull();
@@ -41,7 +47,7 @@ async function openPanel() {
 const stopCommands = (calls: readonly Parameters<typeof client.dispatch>[]) =>
   calls.map(([command]) => command).filter((command) => command.type === "agent.session.stop");
 
-it("reserves no row, panel or pill and reads no activity while idle, even with the 728 px drawer closed", async () => {
+it("reserves no section, panel or pill and reads no activity while idle, even with the 728 px drawer closed", async () => {
   const activity = vi.fn();
   await mount("/", {
     ...options(),
@@ -69,19 +75,18 @@ it("reserves no row, panel or pill and reads no activity while idle, even with t
   expect(activity).not.toHaveBeenCalled();
 });
 
-it("names one agent’s place above Tasks and stops the session shown in the panel", async () => {
+it("renders an inline Connected agents section above Tasks and stops the live hold", async () => {
   await mount("/", options("one"));
-  await vi.waitFor(() =>
-    expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping"),
-  );
-  expect(trigger()?.closest("#app-sidebar")).not.toBeNull();
-  const dialog = await openPanel();
-  expect(dialog.textContent).toContain("Studio Mac");
-  expect(dialog.textContent).toContain("Running a script on Shopping");
+  await vi.waitFor(() => expect(section()).not.toBeNull());
+  const inline = section()!;
+  expect(inline.closest("#app-sidebar")).not.toBeNull();
+  expect(inline.textContent).toContain("ChatGPT");
+  expect(inline.textContent).toContain("Running a script on Shopping");
+  expect(panel()).toBeNull();
   const threadId = mockAgentWorkThreads.shopping;
   const sessionId = client.getSnapshot().threads.find(({ id }) => id === threadId)!.agentSessionId;
   const dispatch = vi.spyOn(client, "dispatch");
-  await act(async () => button("Stop ChatGPT", dialog)!.click());
+  await act(async () => button("Stop ChatGPT", inline)!.click());
   expect(stopCommands(dispatch.mock.calls)).toEqual([
     {
       type: "agent.session.stop",
@@ -90,7 +95,7 @@ it("names one agent’s place above Tasks and stops the session shown in the pan
       idempotencyKey: expect.stringMatching(new RegExp(`^agent-session-stop:${sessionId}`)),
     },
   ]);
-  await vi.waitFor(() => expect(trigger()).toBeNull());
+  await vi.waitFor(() => expect(section()).toBeNull());
 });
 
 testUnsentSessionStops(
@@ -98,14 +103,15 @@ testUnsentSessionStops(
     await act(async () => stop.click());
   },
   {
-    "web line": async () => {
+    "web inline section": async () => {
       await mount("/", options("one"));
-      const shown = document.querySelector<HTMLElement>(".agents-now")!;
+      const shown = section()!;
       return { client, shown, stop: button("Stop ChatGPT", shown) };
     },
-    "web panel": async () => {
+    "web compact panel": async () => {
       await mount("/", options("one"));
-      const shown = await openPanel();
+      await act(async () => button("Collapse sidebar")!.click());
+      const shown = await openCompactPanel();
       return { client, shown, stop: button("Stop ChatGPT", shown) };
     },
     "web task": async () => {
@@ -116,17 +122,15 @@ testUnsentSessionStops(
   },
 );
 
-it("lists each active agent and sends Stop all once per session", async () => {
+it("lists each active agent inline and sends Stop all once per session", async () => {
   await mount("/", options("three"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("3 agents working");
-  const dialog = await openPanel();
+  const inline = section()!;
   for (const name of ["ChatGPT", "Claude", "“\u2068Grok\u2069”"]) {
-    expect(button(`Watch ${name}`, dialog)).toBeDefined();
-    expect(button(`Stop ${name}`, dialog)).toBeDefined();
+    expect(button(`Watch ${name}`, inline)).toBeDefined();
+    expect(button(`Stop ${name}`, inline)).toBeDefined();
   }
-  expect(dialog.querySelector("a")?.getAttribute("href")).toBe("/settings/external-agents");
   const dispatch = vi.spyOn(client, "dispatch");
-  await act(async () => button("Stop all", dialog)!.click());
+  await act(async () => button("Stop all", inline)!.click());
   expect(
     stopCommands(dispatch.mock.calls)
       .map(({ threadId }) => threadId)
@@ -138,12 +142,12 @@ it("lists each active agent and sends Stop all once per session", async () => {
       mockAgentWorkThreads.shopping,
     ].sort(),
   );
-  await vi.waitFor(() => expect(panel()).toBeNull());
+  await vi.waitFor(() => expect(section()).toBeNull());
 });
 
 it("keeps a server refusal and a lost Stop answer visible without retrying either", async () => {
   await mount("/", options("three"));
-  const dialog = await openPanel();
+  const inline = section()!;
   const send = client.dispatch.bind(client);
   const dispatch = vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
     if (command.type === "agent.session.stop") {
@@ -162,11 +166,11 @@ it("keeps a server refusal and a lost Stop answer visible without retrying eithe
     }
     return send(command);
   });
-  await act(async () => button("Stop all", dialog)!.click());
-  expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+  await act(async () => button("Stop all", inline)!.click());
+  expect(inline.querySelector('[role="status"]')?.textContent).toBe(
     "Couldn’t confirm Stop for “Grok”, Claude.",
   );
-  expect(dialog.querySelectorAll("li")).toHaveLength(2);
+  expect(inline.querySelectorAll("li.agents-row")).toHaveLength(2);
   expect(
     stopCommands(dispatch.mock.calls)
       .map(({ threadId }) => threadId)
@@ -192,16 +196,16 @@ it("names a connection only once when two of its sessions have unconfirmed Stops
       return source;
     },
   });
-  const dialog = await openPanel();
+  const inline = section()!;
   const send = client.dispatch.bind(client);
   vi.spyOn(client, "dispatch").mockImplementation((command) =>
     command.type === "agent.session.stop" && command.threadId !== mockAgentWorkThreads.shopping
       ? Promise.reject(new Error("Lost the Stop answer"))
       : send(command),
   );
-  await act(async () => button("Stop all", dialog)!.click());
-  expect(dialog.querySelectorAll("li")).toHaveLength(2);
-  expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+  await act(async () => button("Stop all", inline)!.click());
+  expect(inline.querySelectorAll("li.agents-row")).toHaveLength(2);
+  expect(inline.querySelector('[role="status"]')?.textContent).toBe(
     "Couldn’t confirm Stop for Claude.",
   );
 });
@@ -229,83 +233,124 @@ it("distinguishes matching rows for different connections by their catalog age",
         ...first.connection,
         id: second.connection.id,
       };
-      // Both at work with nothing named yet: two rows that read the same.
       for (const id of [mockAgentWorkThreads.working, mockAgentWorkThreads.waiting])
         source.mockAgentLiveWork(id, { acting: true, operations: [], lastTarget: undefined });
       return source;
     },
   });
-  const dialog = await openPanel();
+  const inline = section()!;
   await vi.waitFor(() => {
-    expect(button("Stop Claude — Connected 1h ago", dialog)).toBeDefined();
-    expect(button("Watch Claude — Connected 2h ago", dialog)).toBeDefined();
-    expect(dialog.textContent).toContain("Connected 1h ago");
-    expect(dialog.textContent).toContain("Connected 2h ago");
-    expect(button("Stop ChatGPT", dialog)).toBeDefined();
+    expect(button("Stop Claude — Connected 1h ago", inline)).toBeDefined();
+    expect(button("Watch Claude — Connected 2h ago", inline)).toBeDefined();
+    expect(inline.textContent).toContain("Connected 1h ago");
+    expect(inline.textContent).toContain("Connected 2h ago");
+    expect(button("Stop ChatGPT", inline)).toBeDefined();
   });
 });
 
 it("says what runs now from the Home's live record, reading no task's history", async () => {
   await mount("/", options("one"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  const inline = section()!;
   const refresh = vi.fn(async () => {
     throw new Error("Now must not read a task's activity");
   });
   Object.defineProperty(client.rpc, "threads.activity", { value: refresh, configurable: true });
-  const dialog = await openPanel();
-  expect(dialog.textContent).toContain("Running a script on Shopping");
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  expect(inline.textContent).toContain("Running a script on Shopping");
   expect(refresh).not.toHaveBeenCalled();
 });
 
-it("leaves the sidebar once the agent's work has ended, its session still open", async () => {
+it("shows witnessed MCP task steering and calm recent dwell without fake Stop buttons, and dismisses cleanly", async () => {
+  await mount("/", options());
+  expect(section()).toBeNull();
+  const taskId = createId("thread");
+  const t3Id = "mcn_00000000-0000-4000-8000-000000000088";
+  const nowIso = new Date().toISOString();
+  await act(async () => {
+    client.mockConnectedAgentActivity([
+      {
+        connectionId: t3Id,
+        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        items: [
+          {
+            key: `task:${taskId}`,
+            tool: "opensteer_task_send",
+            summary: "Steered “Send 50 NYC LinkedIn invites”",
+            liveSummary: "Steering “Send 50 NYC LinkedIn invites”",
+            inFlight: true,
+            lastActivityAt: nowIso,
+            destination: { kind: "task", threadId: taskId },
+          },
+        ],
+      },
+    ]);
+  });
+  const inline = section()!;
+  expect(inline.textContent).toContain("T3 Code");
+  expect(inline.textContent).toContain("Steering “Send 50 NYC LinkedIn invites”");
+  expect(inline.textContent).toContain("1 live");
+  // Activity rows have no fake Stop button.
+  expect(inline.querySelector(".agents-row__stop")).toBeNull();
+  expect(button("Stop all", inline)).toBeUndefined();
+  // Clicking the row opens the task directly.
+  await act(async () => inline.querySelector<HTMLButtonElement>(".agents-row--activity button")!.click());
+  expect(history.at(-1)?.path).toBe(`/tasks/${taskId}`);
+
+  // When the call settles to calm recent state, the row stays visible with past-tense copy and Dismiss.
+  await act(async () => {
+    client.mockConnectedAgentActivity([
+      {
+        connectionId: t3Id,
+        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        items: [
+          {
+            key: `task:${taskId}`,
+            tool: "opensteer_task_send",
+            summary: "Steered “Send 50 NYC LinkedIn invites”",
+            liveSummary: "Steering “Send 50 NYC LinkedIn invites”",
+            inFlight: false,
+            lastActivityAt: nowIso,
+            destination: { kind: "task", threadId: taskId },
+          },
+        ],
+      },
+    ]);
+  });
+  expect(section()?.textContent).toContain("Steered “Send 50 NYC LinkedIn invites”");
+  expect(section()?.textContent).toContain("Recent");
+  await act(async () => button("Dismiss recent connected agents", section()!)!.click());
+  expect(section()).toBeNull();
+});
+
+it("collapses and expands inline in the sidebar", async () => {
+  await mount("/", options("three"));
+  const inline = section()!;
+  expect(inline.querySelectorAll("li.agents-row")).toHaveLength(3);
+  await act(async () => inline.querySelector<HTMLButtonElement>(".agents-section__toggle")!.click());
+  expect(inline.classList.contains("is-collapsed")).toBe(true);
+  expect(inline.querySelectorAll("li.agents-row")).toHaveLength(0);
+  await act(async () =>
+    inline.querySelector<HTMLButtonElement>(".agents-section__collapsed")!.click(),
+  );
+  expect(inline.classList.contains("is-collapsed")).toBe(false);
+  expect(inline.querySelectorAll("li.agents-row")).toHaveLength(3);
+});
+
+it("leaves the sidebar once the agent's work has ended with no recent activity, its session still open", async () => {
   await mount("/", options("one"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  expect(section()).not.toBeNull();
   const threadId = mockAgentWorkThreads.shopping;
-  // The script returned and nothing else ran in the window after it: quiet, not working.
   await act(async () => client.mockAgentLiveWork(threadId, { acting: false, operations: [] }));
-  expect(trigger()).toBeNull();
+  expect(section()).toBeNull();
   expect(document.querySelector(".agents-now")).toBeNull();
-  // Its session is still open and the task still says so; the next call is at work at once.
   expect(client.getSnapshot().threads.find(({ id }) => id === threadId)?.externalWork?.status).toBe(
     "active",
   );
   await act(async () => client.mockAgentLiveWork(threadId, { acting: true }));
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
-});
-
-it("names one place and its device when two sessions use the same profile on that device", async () => {
-  await mount("/", options("same-place"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
-  const { tabs, browserProfiles } = client.getSnapshot();
-  const tab = tabs.get("mock-tab-1-0")!;
-  const profile = browserProfiles.find(({ name }) => name === "Shopping")!;
-  const [operation] = await readTaskActivity(client, mockAgentWorkThreads.working);
-  const { id, name } = operation!.target.device!;
-  await act(async () => {
-    tabs.replaceRows(
-      [...tabs.rows.values()].map((row) =>
-        row === tab
-          ? {
-              ...tab,
-              profile: { profileId: BrowserProfileIdSchema.parse(profile.id), name: profile.name },
-              computer: { computerId: id, name },
-            }
-          : row,
-      ),
-      tabs.complete,
-    );
-    client.mockAgentWorksIn(mockAgentWorkThreads.shopping, tab.tabId);
-  });
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
-  const dialog = await openPanel();
-  expect(dialog.querySelector(".agents-now-panel__header")?.textContent).toContain(name);
-  expect(dialog.querySelectorAll(".agents-now-panel__row")).toHaveLength(2);
+  expect(section()).not.toBeNull();
 });
 
 it("follows a device place in Now before Watch or another activity read", async () => {
   await mount("/", options("one"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
   const threadId = mockAgentWorkThreads.shopping;
   const refresh = vi.fn(async () => {
     throw new Error("Activity is still from the browser call");
@@ -328,7 +373,6 @@ it("follows a device place in Now before Watch or another activity read", async 
       name: "Safari",
       device: { id: DeviceIdSchema.parse(machine.id), name: machine.name },
     };
-    // Its browser script returned; what runs now is its app work, which went to Safari.
     client.mockAgentLiveWork(threadId, {
       operations: [
         {
@@ -341,15 +385,14 @@ it("follows a device place in Now before Watch or another activity read", async 
     });
     client.mockAgentWorksIn(threadId, null, machine.id, safari);
   });
-  expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Safari");
+  expect(section()?.textContent).toContain("Safari");
   expect(refresh).not.toHaveBeenCalled();
 });
 
 it("removes a deleted profile from Now while keeping the running session and its Stop", async () => {
   await mount("/", options("one"));
-  const dialog = await openPanel();
   const shopping = client.getSnapshot().browserProfiles.find(({ name }) => name === "Shopping")!;
-  expect(button("Watch ChatGPT", dialog)).toBeDefined();
+  expect(button("Watch ChatGPT", section()!)).toBeDefined();
   await act(async () => {
     await client.dispatch({
       type: "browser.profile.delete",
@@ -357,16 +400,15 @@ it("removes a deleted profile from Now while keeping the running session and its
       idempotencyKey: "delete-now-profile",
     });
   });
-  await vi.waitFor(() => expect(trigger()?.getAttribute("aria-label")).toBe("ChatGPT is working"));
-  expect(panel()?.textContent).not.toContain("Shopping");
-  expect(button("Watch ChatGPT")).toBeUndefined();
-  const stop = button("Stop ChatGPT", panel()!);
+  await vi.waitFor(() => expect(button("Watch ChatGPT", section()!)).toBeUndefined());
+  expect(section()?.textContent).not.toContain("Shopping");
+  const stop = button("Stop ChatGPT", section()!);
   expect(stop).toBeDefined();
   await act(async () => stop!.click());
-  await vi.waitFor(() => expect(trigger()).toBeNull());
+  await vi.waitFor(() => expect(section()).toBeNull());
 });
 
-it("quotes and isolates a self-declared product name on the row, its actions and Stop warning", async () => {
+it("quotes and isolates a self-declared product name on the group, its actions and Stop warning", async () => {
   await mount("/", {
     ...options("long-one"),
     hostClient: (source) => {
@@ -379,30 +421,24 @@ it("quotes and isolates a self-declared product name on the row, its actions and
     },
   });
   const name = "“\u2068Opensteer\u2069”";
-  expect(trigger()?.getAttribute("aria-label")).toContain(name);
-  expect(button(`Stop ${name}`)).toBeDefined();
-  const dialog = await openPanel();
-  expect(dialog.querySelector("strong")?.textContent).toBe("“Opensteer”");
-  expect(dialog.querySelector("strong bdi")?.textContent).toBe("Opensteer");
-  expect(button(`Watch ${name}`, dialog)).toBeDefined();
+  const inline = section()!;
+  expect(inline.querySelector(".agents-group__name")?.textContent).toBe("“Opensteer”");
+  expect(inline.querySelector(".agents-group__name bdi")?.textContent).toBe("Opensteer");
+  expect(button(`Watch ${name}`, inline)).toBeDefined();
   const send = client.dispatch.bind(client);
   vi.spyOn(client, "dispatch").mockImplementation((command) =>
     command.type === "agent.session.stop"
       ? Promise.reject(new Error("Lost the Stop answer"))
       : send(command),
   );
-  await act(async () => button(`Stop ${name}`, dialog)!.click());
-  const warning = dialog.querySelector('[role="status"]');
+  await act(async () => button(`Stop ${name}`, inline)!.click());
+  const warning = inline.querySelector('[role="status"]');
   expect(warning?.textContent).toBe("Couldn’t confirm Stop for “Opensteer”.");
   expect(warning?.querySelector("bdi")?.textContent).toBe("Opensteer");
-  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  const inline = document.querySelector(".agents-now__inline-error");
-  expect(inline?.querySelector("bdi")?.textContent).toBe("Opensteer");
 });
 
-it("keeps Claude’s unconfirmed Stop while another session’s Stop is confirmed", async () => {
+it("keeps Claude’s unconfirmed Stop across sidebar collapse while another session’s Stop is confirmed", async () => {
   await mount("/", options("three"));
-  let dialog = await openPanel();
   const send = client.dispatch.bind(client);
   const dispatch = vi
     .spyOn(client, "dispatch")
@@ -411,17 +447,19 @@ it("keeps Claude’s unconfirmed Stop while another session’s Stop is confirme
         ? Promise.reject(new Error("Lost the Stop answer"))
         : send(command),
     );
-  const warning = () => dialog.querySelector('[role="status"]')?.textContent;
-  await act(async () => button("Stop Claude", dialog)!.click());
-  expect(warning()).toBe("Couldn’t confirm Stop for Claude.");
-  await act(async () => button("Stop ChatGPT", dialog)!.click());
-  expect(warning()).toBe("Couldn’t confirm Stop for Claude.");
+  const inlineWarning = () => section()?.querySelector('[role="status"]')?.textContent;
+  await act(async () => button("Stop Claude", section()!)!.click());
+  expect(inlineWarning()).toBe("Couldn’t confirm Stop for Claude.");
+  await act(async () => button("Stop ChatGPT", section()!)!.click());
+  expect(inlineWarning()).toBe("Couldn’t confirm Stop for Claude.");
   await act(async () => button("Collapse sidebar")!.click());
-  dialog = await openPanel();
-  expect(warning()).toBe("Couldn’t confirm Stop for Claude.");
+  const dialog = await openCompactPanel();
+  expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+    "Couldn’t confirm Stop for Claude.",
+  );
   dispatch.mockRestore();
   await act(async () => button("Stop Claude", dialog)!.click());
-  expect(warning()).toBeUndefined();
+  expect(dialog.querySelector('[role="status"]')).toBeNull();
 });
 
 it("quotes and isolates a self-declared name on Review", async () => {
@@ -439,20 +477,18 @@ it("quotes and isolates a self-declared name on Review", async () => {
       return source;
     },
   });
-  const dialog = await openPanel();
-  expect(button("Review “\u2068Opensteer\u2069”", dialog)).toBeDefined();
+  expect(button("Review “\u2068Opensteer\u2069”", section()!)).toBeDefined();
 });
 
 it("dispatches only one Stop while two presses overlap", async () => {
   await mount("/", options("one"));
-  const dialog = await openPanel();
   const send = client.dispatch.bind(client);
   const released = Promise.withResolvers<void>();
   const dispatch = vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
     if (command.type === "agent.session.stop") await released.promise;
     return send(command);
   });
-  const stop = button("Stop ChatGPT", dialog)!;
+  const stop = button("Stop ChatGPT", section()!)!;
   await act(async () => {
     stop.click();
     stop.click();
@@ -464,8 +500,7 @@ it("dispatches only one Stop while two presses overlap", async () => {
 
 it("opens the existing task activity when the person watches an agent", async () => {
   await mount("/", options("three"));
-  const dialog = await openPanel();
-  await act(async () => button("Watch ChatGPT", dialog)!.click());
+  await act(async () => button("Watch ChatGPT", section()!)!.click());
   expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
   await vi.waitFor(() =>
     expect(document.querySelector(".session-activity")?.textContent).toContain(
@@ -476,12 +511,10 @@ it("opens the existing task activity when the person watches an agent", async ()
 
 it("shows Review for the waiting agent and opens that Request", async () => {
   await mount("/", options("needs-you"));
-  expect(trigger()?.getAttribute("aria-label")).toBe("Claude needs you · 2 working");
-  const dialog = await openPanel();
-  expect(button("Watch Claude", dialog)).toBeUndefined();
-  expect(dialog.textContent).toContain("Run a script in Travel?");
-  await act(async () => button("Review Claude", dialog)!.click());
-  expect(panel()).toBeNull();
+  const inline = section()!;
+  expect(button("Watch Claude", inline)).toBeUndefined();
+  expect(inline.textContent).toContain("Run a script in Travel?");
+  await act(async () => button("Review Claude", inline)!.click());
   await vi.waitFor(() =>
     expect(document.querySelector(".operation-request")?.textContent).toContain(
       "Run a script in Travel?",
@@ -489,13 +522,14 @@ it("shows Review for the waiting agent and opens that Request", async () => {
   );
 });
 
-it("returns focus from the panel to the trigger on Escape", async () => {
+it("returns focus from the compact panel to the trigger on Escape", async () => {
   await mount("/", options("three"));
-  const dialog = await openPanel();
+  await act(async () => button("Collapse sidebar")!.click());
+  const dialog = await openCompactPanel();
   expect(dialog.contains(document.activeElement)).toBe(true);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
   expect(panel()).toBeNull();
-  expect(document.activeElement).toBe(trigger());
+  expect(document.activeElement).toBe(compactTrigger());
 });
 
 it("puts a single compact control in the header while the sidebar is closed", async () => {
@@ -505,7 +539,7 @@ it("puts a single compact control in the header while the sidebar is closed", as
   await act(async () => button("Collapse sidebar")!.click());
   expect(compact()?.parentElement?.closest("header")).not.toBeNull();
   expect(document.querySelectorAll(".agents-now")).toHaveLength(1);
-  await openPanel();
+  await openCompactPanel();
   await act(async () =>
     document.querySelector<HTMLButtonElement>("button.sidebar__restore")!.click(),
   );
@@ -518,7 +552,7 @@ it("puts a single compact control in the header while the sidebar is closed", as
   )!;
   await act(async () => drawerButton.click());
   await vi.waitFor(() => expect(compact()).toBeNull());
-  expect(trigger()?.closest("#app-sidebar")).not.toBeNull();
+  expect(section()?.closest("#app-sidebar")).not.toBeNull();
 });
 
 it("mounts the active-agent pill only in the selected app tab’s header", async () => {

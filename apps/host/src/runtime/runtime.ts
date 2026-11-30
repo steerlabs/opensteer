@@ -193,6 +193,7 @@ import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
+import { ConnectedAgentActivityTracker } from "../mcp/connected-agent-activity.js";
 import { ProductToolHandlers } from "../mcp/handlers/product.js";
 import { TriggerToolHandlers } from "../mcp/handlers/triggers.js";
 import { agentToolHandlers } from "../mcp/handlers/index.js";
@@ -3630,7 +3631,11 @@ export async function createHostRuntime(
       requests: () => commandRequestsForTools,
       secretDigestKey: commandSecretDigestKey,
     });
+    const connectedAgentActivity = new ConnectedAgentActivityTracker((ownerUserId, notice) =>
+      realtime.sendToUsers([ownerUserId], { type: "host.connected-agent-activity", ...notice }),
+    );
     const agentTools = (bridgeToolService = new OpensteerMcpService({
+      connectedAgentActivity,
       connectionPasswords: () => {
         const hosting = initializedPersonal?.options.hostingComputerId;
         return (
@@ -3890,6 +3895,7 @@ export async function createHostRuntime(
         connections,
         connectionEffects: { stopLineage: driveConnectionCleanups },
         agentOperations: agentSessions,
+        connectedAgentActivity,
         passkeys: config.passkeys === true,
         ...(notificationPreviews ? { notificationPreviews } : {}),
         attachments,
@@ -4266,7 +4272,10 @@ export async function createHostRuntime(
         computerApps.close();
         deviceDrivers.close();
         tabs?.dispose();
-        await step("agent tools", () => agentTools.close());
+        await step("agent tools", () => {
+          connectedAgentActivity.clear();
+          return agentTools.close();
+        });
         await step("administration catalogs", () => administrationCatalogs?.close());
         await step("device services", async () => {
           await devices.close();

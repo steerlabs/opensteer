@@ -835,6 +835,7 @@ export class HttpHostClient {
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
+      () => this.#capabilities?.includes("connected-agent-activity-v1") === true,
     );
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
     this.iphoneSetup = options.iphoneSetup
@@ -3235,24 +3236,80 @@ export class HttpHostClient {
    */
   #quietLiveWork(): void {
     const current = this.#snapshot.agentLiveWork;
-    if (!current) return;
-    const quiet: Record<string, AgentLiveWork> = {};
+    const activity = this.#snapshot.connectedAgentActivity;
+    let nextLive = current;
+    let nextActivity = activity;
     let changed = false;
-    for (const [threadId, work] of Object.entries(current)) {
-      if (work.acting === false && !work.operations?.length && !work.connections) {
-        quiet[threadId] = work;
-        continue;
+    if (current) {
+      const quiet: Record<string, AgentLiveWork> = {};
+      for (const [threadId, work] of Object.entries(current)) {
+        if (work.acting === false && !work.operations?.length && !work.connections) {
+          quiet[threadId] = work;
+          continue;
+        }
+        changed = true;
+        quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
       }
-      changed = true;
-      quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
+      if (changed) nextLive = quiet;
     }
-    if (changed) this.#update({ ...this.#snapshot, agentLiveWork: quiet });
+    if (activity) {
+      let activityChanged = false;
+      const calm: Record<string, import("@opensteer/core").ConnectedAgentActivity> = {};
+      for (const [connectionId, entry] of Object.entries(activity)) {
+        if (!entry.items.some((item) => item.inFlight)) {
+          calm[connectionId] = entry;
+          continue;
+        }
+        activityChanged = true;
+        calm[connectionId] = {
+          ...entry,
+          items: entry.items.map((item) => (item.inFlight ? { ...item, inFlight: false } : item)),
+        };
+      }
+      if (activityChanged) {
+        changed = true;
+        nextActivity = calm;
+      }
+    }
+    if (changed) {
+      this.#update({
+        ...this.#snapshot,
+        ...(nextLive !== undefined ? { agentLiveWork: nextLive } : {}),
+        ...(nextActivity !== undefined ? { connectedAgentActivity: nextActivity } : {}),
+      });
+    }
   }
 
   #dropLiveWork(): void {
-    if (this.#snapshot.agentLiveWork === undefined) return;
-    const { agentLiveWork: _dropped, ...snapshot } = this.#snapshot;
+    if (
+      this.#snapshot.agentLiveWork === undefined &&
+      this.#snapshot.connectedAgentActivity === undefined
+    )
+      return;
+    const {
+      agentLiveWork: _dropped,
+      connectedAgentActivity: _droppedActivity,
+      ...snapshot
+    } = this.#snapshot;
     this.#update(snapshot);
+  }
+
+  #applyConnectedAgentActivity(
+    notice: import("@opensteer/core").ConnectedAgentActivity,
+  ): void {
+    const current = this.#snapshot.connectedAgentActivity ?? {};
+    const held = current[notice.connectionId];
+    if (notice.cleared || !notice.items.length) {
+      if (!held) return;
+      const { [notice.connectionId]: _gone, ...rest } = current;
+      this.#update({ ...this.#snapshot, connectedAgentActivity: rest });
+      return;
+    }
+    if (held && canonicalJson(held) === canonicalJson(notice)) return;
+    this.#update({
+      ...this.#snapshot,
+      connectedAgentActivity: { ...current, [notice.connectionId]: notice },
+    });
   }
 
   /**
@@ -5213,6 +5270,11 @@ export class HttpHostClient {
       case "host.agent-working-in": {
         const { type: _type, ...notice } = message;
         this.#applyLiveWork(notice);
+        break;
+      }
+      case "host.connected-agent-activity": {
+        const { type: _type, ...notice } = message;
+        this.#applyConnectedAgentActivity(notice);
         break;
       }
       case "host.computer-view.changed":

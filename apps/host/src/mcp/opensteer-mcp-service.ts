@@ -72,6 +72,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { RequestHold } from "./request-hold.js";
+import type { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 import type { SavedLoginService } from "../browser/saved-logins.js";
 import type { PluginExecutions } from "../plugins/plugin-executions.js";
 import { mcpToolCallId } from "./call-id.js";
@@ -121,6 +122,9 @@ function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
 }
 
 const maximumSessions = 256;
+/** Concurrent in-flight HTTP requests allowed per connected agent (idle sessions hold zero memory). */
+const maximumConnectionInFlight = 32;
+const maximumToolCacheEntries = 64;
 const sessionIdleLifetimeMs = 30 * 60 * 1_000;
 /**
  * How long work a session's call runs, which the change that ended the session's authority (a
@@ -260,6 +264,22 @@ export class OpensteerMcpService {
   /** The call each open response answers (`McpCall`). */
   readonly #calls = new WeakMap<ServerResponse, McpCall>();
   readonly #reservations = new Map<string, number>();
+  readonly #connectionToolCache = new Map<
+    string,
+    {
+      readonly instructions: string;
+      readonly advertisedTools: readonly Tool[];
+      readonly registrations: readonly {
+        readonly name: string;
+        readonly registration: {
+          readonly annotations: ReturnType<typeof agentToolAnnotations>;
+          readonly description: string;
+          readonly title: string;
+          readonly inputSchema: z.ZodObject;
+        };
+      }[];
+    }
+  >();
   readonly #detachObserve: (() => void) | undefined;
   readonly options: {
     readonly callers: Pick<AgentCallerResolver, "authenticate">;
@@ -276,6 +296,10 @@ export class OpensteerMcpService {
     readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
+    readonly connectedAgentActivity?: Pick<
+      ConnectedAgentActivityTracker,
+      "begin" | "end" | "clearConnection"
+    >;
     /** A failure the caller was told only that something went wrong. */
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
@@ -294,6 +318,10 @@ export class OpensteerMcpService {
     readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
+    readonly connectedAgentActivity?: Pick<
+      ConnectedAgentActivityTracker,
+      "begin" | "end" | "clearConnection"
+    >;
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
     this.options = options;
@@ -366,6 +394,9 @@ export class OpensteerMcpService {
     const sessionId = singleHeader(request.headers["mcp-session-id"]);
     let session: McpSession;
     let createdSession = false;
+    // Connected-agent MCP is stateless: idle sessions never hold memory or timers, and only
+    // in-flight HTTP calls occupy active capacity so multi-thread clients never hit session caps.
+    const ephemeralConnectionInit = !sessionId && authorization.kind === "connection";
 
     if (sessionId) {
       let existing = this.#sessions.get(sessionId);
@@ -400,7 +431,12 @@ export class OpensteerMcpService {
         return;
       }
       try {
-        session = await this.#createSession({ ...authorization, origin, token });
+        session = await this.#createSession({
+          ...authorization,
+          origin,
+          token,
+          ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
+        });
         createdSession = true;
         // An update or revoke that committed while this session registered must not leave it
         // advertising authority that already changed.
@@ -432,6 +468,10 @@ export class OpensteerMcpService {
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
       }
     } finally {
+      if (ephemeralConnectionInit) {
+        this.#activeSessions.delete(session);
+        await session.server.close().catch(() => undefined);
+      }
       if (createdSession) this.#release(authorization.key);
     }
   }
@@ -514,6 +554,7 @@ export class OpensteerMcpService {
       readonly token: string;
       readonly origin: URL;
       readonly sessionId?: string;
+      readonly ephemeral?: boolean;
     },
   ): Promise<McpSession> {
     let session!: McpSession;
@@ -528,19 +569,27 @@ export class OpensteerMcpService {
             enableDnsRebindingProtection: true,
             enableJsonResponse,
           }
-        : {
-            allowedHosts: [input.origin.host],
-            allowedOrigins: [input.origin.origin],
-            enableDnsRebindingProtection: true,
-            enableJsonResponse,
-            onsessionclosed: (closedId) => {
-              this.#sessions.delete(closedId);
+        : input.ephemeral
+          ? {
+              allowedHosts: [input.origin.host],
+              allowedOrigins: [input.origin.origin],
+              enableDnsRebindingProtection: true,
+              enableJsonResponse,
+              sessionIdGenerator: randomUUID,
+            }
+          : {
+              allowedHosts: [input.origin.host],
+              allowedOrigins: [input.origin.origin],
+              enableDnsRebindingProtection: true,
+              enableJsonResponse,
+              onsessionclosed: (closedId) => {
+                this.#sessions.delete(closedId);
+              },
+              onsessioninitialized: (initializedId) => {
+                this.#sessions.set(initializedId, session);
+              },
+              sessionIdGenerator: randomUUID,
             },
-            onsessioninitialized: (initializedId) => {
-              this.#sessions.set(initializedId, session);
-            },
-            sessionIdGenerator: randomUUID,
-          },
     );
     const server = await this.createServer(input, input.sessionId, longRequestHold);
     try {
@@ -592,58 +641,26 @@ export class OpensteerMcpService {
     detachedSessionId?: string,
     longRequestHold = false,
   ): Promise<McpServer> {
-    const offered = await this.#toolsFor(caller);
-    const server = new McpServer(
-      { name: "opensteer", version: "1.0.0" },
-      {
-        maxToolInputElements: 10_000,
-        ...(caller.kind === "connection"
-          ? { instructions: connectionInstructionsFor(caller.grant, offered) }
-          : {}),
+    const bindTool = (
+      server: McpServer,
+      toolName: string,
+      registration: {
+        readonly annotations: ReturnType<typeof agentToolAnnotations>;
+        readonly description: string;
+        readonly title: string;
+        readonly inputSchema: z.ZodObject;
       },
-    );
-    const advertisedTools: Tool[] = [];
-    for (const tool of offered) {
-      const annotations = agentToolAnnotations(tool);
-      const registration = {
-        annotations,
-        description:
-          caller.kind === "connection"
-            ? connectionToolDescription(tool, caller.grant)
-            : tool.description,
-        title: tool.title,
-        // callTool validates every call against the tool's own schema, so a
-        // refusal names its field; the SDK only hands the arguments through.
-        inputSchema: z.looseObject({}),
-      };
-      advertisedTools.push(
-        caller.kind === "connection"
-          ? {
-              name: tool.name,
-              description: registration.description,
-              ...(annotations.readOnlyHint ? { annotations: { readOnlyHint: true } } : {}),
-              inputSchema: advertisedToolInputSchema({
-                input: tool.input,
-                advertisedInputSchema: connectionToolSchema(tool, caller.grant),
-              }) as Tool["inputSchema"],
-            }
-          : {
-              name: tool.name,
-              ...registration,
-              inputSchema: advertisedToolInputSchema(tool) as Tool["inputSchema"],
-              execution: { taskSupport: "forbidden" },
-            },
-      );
-      server.registerTool(tool.name, registration, async (args, extra) => {
+    ) => {
+      server.registerTool(toolName, registration, async (args, extra) => {
         const disconnected = extra.authInfo?.extra?.disconnected;
         const call = extra.authInfo?.extra?.call as McpCall | undefined;
         const operationKey = mcpToolCallId(
           caller.key,
           detachedSessionId ?? extra.sessionId,
           extra.requestId,
-          tool.name,
+          toolName,
         );
-        const result = await this.callToolResult(extra.authInfo?.token ?? "", tool.name, args, {
+        const result = await this.callToolResult(extra.authInfo?.token ?? "", toolName, args, {
           operationKey,
           ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
           signal:
@@ -660,6 +677,89 @@ export class OpensteerMcpService {
         // result that completed in the meantime stays true in its operation's record.
         return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
       });
+    };
+
+    if (caller.kind === "connection") {
+      const passwords = this.options.connectionPasswords;
+      const passwordsOff = typeof passwords === "function" ? !passwords() : passwords === false;
+      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}`;
+      let compiled = this.#connectionToolCache.get(cacheKey);
+      if (!compiled) {
+        const offered = await this.#toolsFor(caller);
+        const advertisedTools: Tool[] = [];
+        const registrations: {
+          readonly name: string;
+          readonly registration: {
+            readonly annotations: ReturnType<typeof agentToolAnnotations>;
+            readonly description: string;
+            readonly title: string;
+            readonly inputSchema: z.ZodObject;
+          };
+        }[] = [];
+        for (const tool of offered) {
+          const annotations = agentToolAnnotations(tool);
+          const registration = {
+            annotations,
+            description: connectionToolDescription(tool, caller.grant),
+            title: tool.title,
+            inputSchema: z.looseObject({}),
+          };
+          advertisedTools.push({
+            name: tool.name,
+            description: registration.description,
+            ...(annotations.readOnlyHint ? { annotations: { readOnlyHint: true } } : {}),
+            inputSchema: advertisedToolInputSchema({
+              input: tool.input,
+              advertisedInputSchema: connectionToolSchema(tool, caller.grant),
+            }) as Tool["inputSchema"],
+          });
+          registrations.push({ name: tool.name, registration });
+        }
+        compiled = {
+          instructions: connectionInstructionsFor(caller.grant, offered),
+          advertisedTools,
+          registrations,
+        };
+        if (this.#connectionToolCache.size >= maximumToolCacheEntries) {
+          const oldest = this.#connectionToolCache.keys().next().value;
+          if (oldest !== undefined) this.#connectionToolCache.delete(oldest);
+        }
+        this.#connectionToolCache.set(cacheKey, compiled);
+      }
+      const server = new McpServer(
+        { name: "opensteer", version: "1.0.0" },
+        { maxToolInputElements: 10_000, instructions: compiled.instructions },
+      );
+      for (const entry of compiled.registrations) bindTool(server, entry.name, entry.registration);
+      if (!compiled.advertisedTools.length) server.server.registerCapabilities({ tools: {} });
+      const tools = [...compiled.advertisedTools];
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+      return server;
+    }
+
+    const offered = await this.#toolsFor(caller);
+    const server = new McpServer(
+      { name: "opensteer", version: "1.0.0" },
+      { maxToolInputElements: 10_000 },
+    );
+    const advertisedTools: Tool[] = [];
+    for (const tool of offered) {
+      const annotations = agentToolAnnotations(tool);
+      const registration = {
+        annotations,
+        description: tool.description,
+        title: tool.title,
+        // callTool validates every call against the tool's own schema, so a
+        // refusal names its field; the SDK only hands the arguments through.
+        inputSchema: z.looseObject({}),
+      };
+      advertisedTools.push({
+        name: tool.name,
+        ...registration,
+        inputSchema: advertisedToolInputSchema(tool) as Tool["inputSchema"],
+        execution: { taskSupport: "forbidden" },
+      });
+      bindTool(server, tool.name, registration);
     }
     // A grant may imply no tools at all; the list is still served, empty.
     if (!advertisedTools.length) server.server.registerCapabilities({ tools: {} });
@@ -1007,6 +1107,7 @@ export class OpensteerMcpService {
         }
       }
     }
+    let checkedTargets: readonly Thread[] = [];
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") {
@@ -1020,6 +1121,7 @@ export class OpensteerMcpService {
         "delivery" in input &&
         input.delivery === "queue";
       const targets = await this.#targets(caller, tool, input, access !== "read" || queue);
+      checkedTargets = targets;
       toolAccess[queue ? "read" : access](caller, targets);
       if (
         caller.kind !== "connection" &&
@@ -1086,7 +1188,17 @@ export class OpensteerMcpService {
     };
     const perform = async () => {
       await check();
-      return invoke();
+      const activity =
+        caller.kind === "connection"
+          ? this.options.connectedAgentActivity?.begin(caller, tool.name, input, checkedTargets)
+          : undefined;
+      let outcome: Record<string, unknown> | string | undefined;
+      try {
+        outcome = await invoke();
+        return outcome;
+      } finally {
+        if (activity) this.options.connectedAgentActivity?.end(activity, outcome);
+      }
     };
     return resume && database
       ? withAgentOperationReceipt(database, resume, resume.taskId, perform)
@@ -1252,7 +1364,8 @@ export class OpensteerMcpService {
       (this.#reservations.get(caller.key) ?? 0);
     if (
       count >= maximumSessions ||
-      (caller.kind === "connection" && (own >= 8 || count >= maximumSessions - 32))
+      (caller.kind === "connection" &&
+        (own >= maximumConnectionInFlight || count >= maximumSessions - 32))
     )
       return false;
     this.#reservations.set(caller.key, (this.#reservations.get(caller.key) ?? 0) + 1);
@@ -1281,6 +1394,8 @@ export class OpensteerMcpService {
   }
   /** Closes every session held by a connection or by work in its lineage. */
   async closeLineage(connectionId: string, minimumGrantRevision?: number): Promise<void> {
+    if (minimumGrantRevision === undefined)
+      this.options.connectedAgentActivity?.clearConnection(connectionId);
     await Promise.allSettled(
       [...this.#activeSessions]
         .filter(({ authority }) => {

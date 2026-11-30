@@ -47,6 +47,10 @@ export interface ConnectionCaller extends AgentCallerBase {
   readonly grantRevision: number;
   /** When the credential stops working, in epoch milliseconds. */
   readonly expiresAt?: number;
+  readonly label?: string;
+  readonly clientName?: string;
+  readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
+  readonly verifiedProviderId?: string | null;
   /**
    * Set only by the Home for a messaging bridge: the conversation a message came from and who
    * wrote it. Never taken from a tool's input.
@@ -65,6 +69,10 @@ export interface ConnectionAuthenticator {
     readonly grantRevision: number;
     readonly consentVersion: number;
     readonly expiresAt?: number;
+    readonly label?: string;
+    readonly clientName?: string;
+    readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
+    readonly verifiedProviderId?: string | null;
   }>;
 }
 
@@ -151,6 +159,14 @@ export class AgentCallerResolver {
         grant: connection.grant,
         grantRevision: connection.grantRevision,
         ...(connection.expiresAt !== undefined ? { expiresAt: connection.expiresAt } : {}),
+        ...(connection.label !== undefined ? { label: connection.label } : {}),
+        ...(connection.clientName !== undefined ? { clientName: connection.clientName } : {}),
+        ...(connection.verificationStatus !== undefined
+          ? { verificationStatus: connection.verificationStatus }
+          : {}),
+        ...(connection.verifiedProviderId !== undefined
+          ? { verifiedProviderId: connection.verifiedProviderId }
+          : {}),
         agentConnection: {
           agentConnectionId: connection.connectionId,
           grant: connection.grant,

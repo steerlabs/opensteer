@@ -40,7 +40,7 @@ const updateVariable = "OPENSTEER_UPDATE_PERSONAL_WIRE";
  * so a reader from before them never receives one. Every other new frame type
  * would reach an app that cannot read it.
  */
-const optInFrames = new Set<string>([]);
+const optInFrames = new Set<string>(["host.connected-agent-activity"]);
 
 const retiredHostFrames = new Set([
   "host.events",
