@@ -31,7 +31,6 @@ import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
 import {
-  ToolbarAsk,
   ToolbarLeave,
   ToolbarTabs,
   useNativeBarAway,
@@ -711,15 +710,14 @@ export function ComputerDisplay({
         <ToolbarLeave />
         <PlaceNameCapsule
           app={bar.app}
-          detail={bar.detail}
           hostClient={hostClient}
           machineId={machineId}
           phone={phone}
           tabId={bar.tabId}
           title={bar.title}
+          wide={viewerWidth !== null && viewerWidth >= 600}
         />
         {keyboardInBar ? keyboard : null}
-        <ToolbarAsk />
         <ToolbarTabs width={sharedWidth} />
         {menu.some((section) => section.length > 0) ? (
           <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />

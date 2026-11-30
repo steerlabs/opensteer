@@ -90,13 +90,7 @@ import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage } from "./surface-route.js";
-import {
-  ToolbarAsk,
-  ToolbarLeave,
-  ToolbarTabs,
-  useNativeBarAway,
-  useTabsInMore,
-} from "./place-bar.js";
+import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
@@ -302,7 +296,6 @@ export function BrowserPage(props: {
   }, []);
   useEffect(() => clearTapReopen, [clearTapReopen]);
   const [pageFocused, setPageFocused] = useState(true);
-  const [dragSelect, setDragSelect] = useState(false);
   const [inputEpoch, setInputEpoch] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   useEffect(() => () => onTyping(false), [onTyping]);
@@ -652,7 +645,6 @@ export function BrowserPage(props: {
     Math.abs(picture.height - rested.height) <= 2;
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
-    setDragSelect(false);
     editing.dismissMenu();
   }, [ready, navigationKey, editing]);
   const pageMenu =
@@ -760,9 +752,7 @@ export function BrowserPage(props: {
         : null,
     [edge, floating.onPageScroll, floats, footHeight, headHeight, local],
   );
-  // A phone's bar has room for what it is used for most; Drag/select waits in More, and on the
-  // narrowest phones Tabs too.
-  const dragButtonFits = regular && pair === null;
+  // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
   const barWidth = width > 0 ? width : null;
   const tabsInMore = useTabsInMore(barWidth);
   const device = props.device ?? null;
@@ -819,16 +809,6 @@ export function BrowserPage(props: {
               id: "fit",
               label: "Fit to screen",
               onPress: fit,
-            } satisfies NativeMenuOption,
-          ]),
-      ...(dragButtonFits
-        ? []
-        : [
-            {
-              disabled: !ready,
-              id: "drag-select",
-              label: dragSelect ? "Done selecting" : "Drag/select",
-              onPress: () => setDragSelect((value) => !value),
             } satisfies NativeMenuOption,
           ]),
     ],
@@ -910,11 +890,13 @@ export function BrowserPage(props: {
             }
           : null
       }
+      hideAgentPill={pair !== null}
       loading={loading}
       onEdit={() => setAddressOpen(true)}
       onSwitch={canSwitch ? switchBy : null}
       secure={tab?.url.startsWith("https://") === true}
       site={site}
+      wide={regular}
     />
   );
   const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
@@ -922,17 +904,7 @@ export function BrowserPage(props: {
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
       <ToolbarLeave />
       {addressCapsule}
-      {pair === null ? <ToolbarAsk /> : null}
       <ToolbarTabs width={barWidth} />
-      {dragButtonFits ? (
-        <ToolbarButton
-          disabled={!ready}
-          label={dragSelect ? "Done selecting" : "Drag/select"}
-          selected={dragSelect}
-          symbol="cursorarrow"
-          onPress={() => setDragSelect((value) => !value)}
-        />
-      ) : null}
       {more}
     </Toolbar>
   );
@@ -1067,11 +1039,6 @@ export function BrowserPage(props: {
         />
       ) : null}
       {top ? (addressOpen ? editor : bar) : null}
-      {dragSelect ? (
-        <AppText role="caption" tone="muted">
-          Drag/select · Drag once to select or move content
-        </AppText>
-      ) : null}
       {props.nativeContent ?? (
         <GestureDetector gesture={zoom.gesture}>
           <View onLayout={onStage} style={styles.stage}>
@@ -1092,8 +1059,6 @@ export function BrowserPage(props: {
                   interactive
                   inputEnabled={interactive && !addressOpen && pageMenu === null}
                   inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
-                  dragSelect={dragSelect}
-                  onDragEnd={() => setDragSelect(false)}
                   label={label}
                   onPageSize={onPageSize}
                   onPresentedGeometry={setDrawnGeometry}

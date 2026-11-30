@@ -10,11 +10,18 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  headerFontScaleLimit,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
-import { PlaceIdentity } from "./place-agent-line.js";
+import { PlaceAgentPill } from "./place-agent-pill.js";
 import { ToolbarCapsule } from "./toolbar.js";
 import { HostLine } from "../ui/address-text.js";
 
@@ -23,12 +30,13 @@ const switchDistance = 56;
 
 /**
  * The page itself, in the bar: where the page is wide, the way back through its
- * history, then its address as Safari's bar shows it, the site alone with its
- * icon, and under it the agent leading the tab (`PlaceIdentity`). Tapping the
- * site edits the address; dragging it sideways moves to the browser's next or
- * previous tab, as Safari's does. A line along its bottom edge says what is
- * happening in the page: the page loading, or an agent acting in it. The
- * device a page runs on, where that is not this phone, is in the page's More.
+ * history, then its address on one clean line (site + favicon), and on the
+ * trailing edge the inline Ask / Agent pill (`PlaceAgentPill`). Tapping the
+ * site edits the address; tapping the pill opens "In this tab" or starts a new
+ * task; dragging the capsule sideways moves to the next or previous tab, as
+ * Safari's does. A line along its bottom edge says what is happening in the
+ * page: the page loading, or an agent acting in it. The device a page runs on,
+ * where that is not this phone, is in the page's More.
  */
 export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly acting: boolean;
@@ -39,14 +47,18 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly favicon: string | null;
   /** Given where Forward has room beside Back; otherwise it is in the page's menu. */
   readonly forward: { readonly enabled: boolean; readonly onPress: () => void } | null;
+  /** Hides the trailing Ask / Agent pill when a conversation is already open beside this page. */
+  readonly hideAgentPill?: boolean;
   readonly loading: boolean;
   readonly onEdit: () => void;
   /** Given while there is a tab that way to move to. */
   readonly onSwitch: ((direction: -1 | 1) => void) | null;
-  /** The tab, whose leading agent the capsule names under the address. */
+  /** The tab, whose Ask / Agent pill sits at the capsule's trailing edge. */
   readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly secure: boolean;
   readonly site: string | null;
+  /** Wide bars show the lead task's title inside the agent pill; compact phones stay concise. */
+  readonly wide?: boolean;
 }): ReactNode {
   const latest = useRef(props.onSwitch);
   latest.current = props.onSwitch;
@@ -92,7 +104,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               enabled={props.back.enabled}
               label="Previous page"
               onPress={props.back.onPress}
-              symbol="chevron.left"
+              symbol="arrow.left"
             />
           )}
           {props.forward === null ? null : (
@@ -100,7 +112,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               enabled={props.forward.enabled}
               label="Next page"
               onPress={props.forward.onPress}
-              symbol="chevron.right"
+              symbol="arrow.right"
             />
           )}
           <Pressable
@@ -118,44 +130,41 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               pressed && styles.pressed,
             ]}
           >
-            <PlaceIdentity
-              hostClient={props.place.hostClient}
-              style={styles.identity}
-              tabId={props.place.tabId}
+            <Animated.View
+              {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
+              style={[styles.site, moved]}
             >
-              {(limit) => (
-                <Animated.View
-                  {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
-                  style={[styles.site, moved]}
+              {glyph}
+              {props.site === null ? (
+                <AppText
+                  maxFontSizeMultiplier={headerFontScaleLimit}
+                  numberOfLines={1}
+                  role="secondaryMedium"
+                  style={styles.siteText}
+                  tone="muted"
                 >
-                  {glyph}
-                  {props.site === null ? (
-                    <AppText
-                      maxFontSizeMultiplier={limit}
-                      numberOfLines={1}
-                      role="secondaryMedium"
-                      style={styles.siteText}
-                      tone="muted"
-                    >
-                      {placeholder}
-                    </AppText>
-                  ) : (
-                    // One line, as a browser's bar: the host plain, giving up its start and
-                    // keeping the end that says whose it is, never a second line under the
-                    // agent's in the capsule's one height. The whole address is in the field it
-                    // opens.
-                    <HostLine
-                      host={props.site}
-                      maxFontSizeMultiplier={limit}
-                      oneLine
-                      role="secondaryMedium"
-                      style={styles.siteText}
-                    />
-                  )}
-                </Animated.View>
+                  {placeholder}
+                </AppText>
+              ) : (
+                // One line, as a browser's bar: the host plain, giving up its start and
+                // keeping the end that says whose it is. The whole address is in the field
+                // it opens.
+                <HostLine
+                  host={props.site}
+                  maxFontSizeMultiplier={headerFontScaleLimit}
+                  oneLine
+                  role="secondaryMedium"
+                  style={styles.siteText}
+                />
               )}
-            </PlaceIdentity>
+            </Animated.View>
           </Pressable>
+          <PlaceAgentPill
+            hidden={props.hideAgentPill}
+            hostClient={props.place.hostClient}
+            tabId={props.place.tabId}
+            wide={props.wide}
+          />
           {props.loading ? (
             <ActivityLine tone="loading" />
           ) : props.acting ? (
@@ -173,7 +182,7 @@ function PageHistoryButton(props: {
   readonly enabled: boolean;
   readonly label: string;
   readonly onPress: () => void;
-  readonly symbol: "chevron.left" | "chevron.right";
+  readonly symbol: "arrow.left" | "arrow.right";
 }): ReactNode {
   return (
     <Pressable
@@ -322,14 +331,15 @@ export function AddressEditor(props: {
 
 const styles = StyleSheet.create({
   address: {
-    alignItems: "center",
+    alignItems: "flex-start",
     alignSelf: "stretch",
     flex: 1,
     justifyContent: "center",
     minWidth: 0,
-    paddingEnd: space[8],
+    paddingEnd: space[6],
+    paddingStart: space[4],
   },
-  addressLeading: { paddingStart: space[14] },
+  addressLeading: { paddingStart: space[12] },
   cancel: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[4] },
   editRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
   editor: {
@@ -346,7 +356,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget - space[12],
   },
-  identity: { alignItems: "center", alignSelf: "stretch" },
   input: {
     alignSelf: "stretch",
     color: color.text,

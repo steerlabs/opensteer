@@ -86,7 +86,10 @@ vi.mock("./place-agents.js", async (load) => ({
   useNeedsYouAgent: () => state.waiting,
   useRankedPlaceAgents: () => state.ranked,
 }));
-vi.mock("./place-bar.js", () => ({ usePlaceAnswer: () => () => undefined }));
+vi.mock("./place-bar.js", () => ({
+  usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
+  usePlaceAnswer: () => () => undefined,
+}));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 
@@ -156,29 +159,30 @@ async function draw(node: ReactNode, phone: (typeof layoutPhones)[number]) {
 }
 
 /**
- * The page's bar as a phone draws it: Back and Menu, the address, Ask, Tabs and More, with Tabs
- * in More where the bar has no room for it (`ToolbarTabs`).
+ * The page's bar as a phone or wide screen draws it: Back, the address capsule
+ * (with its inline Ask / Agent pill), Tabs (when it fits beside the capsule),
+ * and More.
  */
-function PageBar(props: { readonly width: number }): ReactNode {
+function PageBar(props: { readonly wide?: boolean; readonly width: number }): ReactNode {
   const noop = () => undefined;
+  const wide = props.wide === true;
   return (
-    <Toolbar edge="bottom" testID="bar">
+    <Toolbar edge={wide ? "top" : "bottom"} testID="bar">
       <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
-      <ToolbarButton label="Menu" onPress={noop} symbol="line.3.horizontal" />
       <AddressCapsule
         acting
-        back={null}
+        back={wide ? { enabled: true, onPress: noop } : null}
         favicon={null}
-        forward={null}
+        forward={wide ? { enabled: false, onPress: noop } : null}
         loading={false}
         onEdit={noop}
         onSwitch={null}
         place={place}
         secure
         site="x.ai"
+        wide={wide}
       />
-      <ToolbarButton label="Ask" onPress={noop} />
-      {props.width < toolbarRoom(5) ? null : (
+      {props.width < toolbarRoom(3) ? null : (
         <ToolbarButton count={3} label="Tabs, 3" onPress={noop} />
       )}
       <ToolbarButton label="More" onPress={noop} symbol="ellipsis" />
@@ -186,65 +190,95 @@ function PageBar(props: { readonly width: number }): ReactNode {
   );
 }
 
-describe("the address capsule and the agent leading the tab", () => {
-  for (const phone of layoutPhones)
+const barPhones = [
+  ...layoutPhones,
+  {
+    name: "an ordinary iPhone",
+    window: { height: 852, width: 393 },
+    header: 98,
+    insets: { bottom: 34, left: 0, right: 0, top: 59 },
+  },
+  {
+    name: "a wide screen",
+    window: { height: 834, width: 760 },
+    header: 72,
+    insets: { bottom: 20, left: 0, right: 0, top: 24 },
+  },
+] as const;
+
+describe("the address capsule and its inline Ask / Agent pill", () => {
+  for (const phone of barPhones)
     for (const fontScale of layoutTextSizes)
-      it(`keeps the bar's height and its neighbours clear on ${phone.name} at text size ${fontScale}`, async () => {
+      it(`keeps the bar's height, site, and pill clear on ${phone.name} at text size ${fontScale}`, async () => {
         layoutWindow.fontScale = fontScale;
-        state.reduced = true;
         const width = phone.window.width - phone.insets.left - phone.insets.right;
-        const alone = await draw(<PageBar width={width} />, phone);
-        const barAlone = alone.frames.frame(alone.container.querySelector('[data-testid="bar"]')!);
+        const wide = width >= 600;
+
+        // Idle tab: warm Ask pill inside the capsule.
+        state.ranked = { agents: [], unnamedActing: false };
+        const idle = await draw(<PageBar wide={wide} width={width} />, phone);
+        const barIdle = idle.frames.frame(idle.container.querySelector('[data-testid="bar"]')!);
+        const askPill = idle.container.querySelector('[data-testid="place-ask-pill"]')!;
+        const idleSite = idle.container.querySelector('[aria-label="x.ai"]')!;
+        expect(overlaps(idle.frames.frame(idleSite), idle.frames.frame(askPill))).toBe(false);
+        expect(idle.frames.cut(textElement(idle.container, "Ask"))).toBe(false);
         for (const root of roots.splice(0)) act(() => root.unmount());
         document.body.replaceChildren();
 
+        // Active tab: Agent pill inside the capsule (task title + "+1" on wide, "2 agents" on compact).
         state.ranked = leading;
-        const { container, frames } = await draw(<PageBar width={width} />, phone);
+        const { container, frames } = await draw(<PageBar wide={wide} width={width} />, phone);
         const bar = frames.frame(container.querySelector('[data-testid="bar"]')!);
-        // The line comes and goes inside the capsule: the bar is exactly as tall either way.
-        expect(bar.height).toBe(barAlone.height);
+        // Switching between Ask and Agent never changes the bar's height.
+        expect(bar.height).toBe(barIdle.height);
         const address = container.querySelector('[aria-label="Address, x.ai"]')!;
-        const capsule = frames.frame(address);
-        const line = container.querySelector('[data-testid="place-agent-line"]')!;
-        expect(inside(frames.frame(line), capsule), "the agent's line leaves its capsule").toBe(
-          true,
-        );
-        // The host's own line, as it is drawn: not the copies it measures itself with.
+        const pill = container.querySelector('[data-testid="place-agent-pill"]')!;
         const site = container.querySelector('[aria-label="x.ai"]')!;
-        expect(inside(frames.frame(site), capsule), "the address leaves its capsule").toBe(true);
-        expect(overlaps(frames.frame(site), frames.frame(line)), "the lines overlap").toBe(false);
-        // The others holding the tab are never cut away with the task's name.
-        const others = textElement(container, "+1");
-        expect(frames.cut(others)).toBe(false);
-        expect(inside(frames.frame(others), capsule)).toBe(true);
-        for (const control of container.querySelectorAll('[role="button"]')) {
-          if (control === address) continue;
-          const label = control.getAttribute("aria-label");
-          expect(overlaps(frames.frame(control), capsule), `${label} covers the capsule`).toBe(
-            false,
-          );
+        expect(overlaps(frames.frame(site), frames.frame(pill)), "site and pill overlap").toBe(
+          false,
+        );
+        expect(
+          overlaps(frames.frame(address), frames.frame(pill)),
+          "address and pill overlap",
+        ).toBe(false);
+        if (wide) {
+          // On wide bars, the "+1" count stays whole beside the truncated task title.
+          const others = textElement(container, "+1");
+          expect(frames.cut(others)).toBe(false);
+          expect(inside(frames.frame(others), frames.frame(pill))).toBe(true);
+        } else {
+          // On compact phones, the concise count fits whole inside the pill.
+          const label = textElement(container, "2 agents");
+          expect(frames.cut(label)).toBe(false);
+          expect(inside(frames.frame(label), frames.frame(pill))).toBe(true);
         }
-        // Only the task's name gives up its end to fit, on its one line.
+        // Only the truncated task title on wide bars may elide; everything else stays whole.
         expect(
           textFaults(frames, { column: readingColumn(phone) }).filter(
             (fault) => !fault.includes(task),
           ),
         ).toEqual([]);
-      });
+        for (const root of roots.splice(0)) act(() => root.unmount());
+        document.body.replaceChildren();
 
-  for (const phone of layoutPhones)
-    it(`says who came to lead the tab in the same room on ${phone.name}`, async () => {
-      layoutWindow.fontScale = layoutTextSizes.at(-1)!;
-      state.reduced = false;
-      state.ranked = leading;
-      const width = phone.window.width - phone.insets.left - phone.insets.right;
-      const { container, frames } = await draw(<PageBar width={width} />, phone);
-      const capsule = frames.frame(container.querySelector('[aria-label="Address, x.ai"]')!);
-      const said = textElement(container, `${task} is working here`);
-      expect(inside(frames.frame(said), capsule), "the sentence leaves its capsule").toBe(true);
-      // A long sentence gives up its end rather than growing the capsule.
-      expect(capsule.height).toBe(44);
-    });
+        // Waiting tab: "Needs you" pill stays whole and clear of the site at every size.
+        state.ranked = {
+          agents: [{ ...leading.agents[0]!, standing: "needs-you" }],
+          unnamedActing: false,
+        };
+        const waiting = await draw(<PageBar wide={wide} width={width} />, phone);
+        const waitingBar = waiting.frames.frame(
+          waiting.container.querySelector('[data-testid="bar"]')!,
+        );
+        expect(waitingBar.height).toBe(barIdle.height);
+        const needsPill = waiting.container.querySelector('[data-testid="place-agent-pill"]')!;
+        const waitingSite = waiting.container.querySelector('[aria-label="x.ai"]')!;
+        expect(overlaps(waiting.frames.frame(waitingSite), waiting.frames.frame(needsPill))).toBe(
+          false,
+        );
+        expect(waiting.frames.cut(textElement(waiting.container, "Needs you"))).toBe(false);
+        expect(textFaults(waiting.frames, { column: readingColumn(phone) })).toEqual([]);
+      });
 });
 
 /** The foot of a place: its banner, which the place makes room for. */

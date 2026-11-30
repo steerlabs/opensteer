@@ -13,21 +13,27 @@ import { useSidebarControl, useSidebarDocked } from "../sidebar/sidebar-context.
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { ToolbarButton, toolbarRoom } from "./toolbar.js";
 
+/** What the inline Ask / Agent pill inside a place's capsule does. */
+export interface PlaceBarAction {
+  readonly onAsk: () => void;
+  readonly onShowAgents: () => void;
+}
+
 interface PlaceBar {
-  /** Ask and who is here, as the screen around the place built it. */
-  readonly ask: ReactNode;
+  /** Ask and who is here, rendered inside the place's capsule. */
+  readonly action: PlaceBarAction | null;
   /** Goes to an agent's task, where the person answers what it asks: the banner's Answer. */
   readonly onAnswer: ((threadId: string) => void) | null;
   /** Opens the tab's Tabs list, from More where the bar has no room for its button. */
   readonly onShowTabs: (() => void) | null;
   /** The Tabs button, with as many tabs as the list it opens shows. */
   readonly tabs: ReactNode;
-  /** The system's vertical bar holds the native Back and Ask, so the place's bar leaves them out. */
+  /** The system's vertical bar holds the native Back, so the place's bar leaves it out. */
   readonly verticalBar: boolean;
 }
 
 const PlaceBarContext = createContext<PlaceBar>({
-  ask: null,
+  action: null,
   onAnswer: null,
   onShowTabs: null,
   tabs: null,
@@ -35,10 +41,10 @@ const PlaceBarContext = createContext<PlaceBar>({
 });
 
 export function PlaceBarProvider(props: PlaceBar & { readonly children: ReactNode }): ReactNode {
-  const { ask, children, onAnswer, onShowTabs, tabs, verticalBar } = props;
+  const { action, children, onAnswer, onShowTabs, tabs, verticalBar } = props;
   const value = useMemo(
-    () => ({ ask, onAnswer, onShowTabs, tabs, verticalBar }),
-    [ask, onAnswer, onShowTabs, tabs, verticalBar],
+    () => ({ action, onAnswer, onShowTabs, tabs, verticalBar }),
+    [action, onAnswer, onShowTabs, tabs, verticalBar],
   );
   return <PlaceBarContext.Provider value={value}>{children}</PlaceBarContext.Provider>;
 }
@@ -48,7 +54,7 @@ export function PlaceBarProvider(props: PlaceBar & { readonly children: ReactNod
  * run under a bar, so the bar's row would cost the page its height, and the
  * place's own bar already names it. Only what draws its own bar asks, so a
  * state without one (ended, or still finding its tab) keeps the native Back.
- * The vertical bar stays: it holds Back and Ask beside the page, over nothing.
+ * The vertical bar stays: it holds Back beside the page, over nothing.
  */
 export function useNativeBarAway(away = true): void {
   const navigation = useNavigation();
@@ -111,17 +117,16 @@ function ToolbarMenu({
   );
 }
 
-/** Where a place's bar shows Ask. A bar outside a place shows nothing. */
-export function ToolbarAsk(): ReactNode {
-  const { ask, verticalBar } = useContext(PlaceBarContext);
-  return verticalBar ? null : ask;
+/** The Ask / Agents actions for a place's capsule pill, or null outside a place. */
+export function usePlaceAction(): PlaceBarAction | null {
+  return useContext(PlaceBarContext).action;
 }
 
 /**
- * A bar with the way out, its capsule, Ask, Tabs and More: narrower than this, Tabs waits in
- * More so the capsule keeps room to be read.
+ * A bar with the way out, its capsule (with the inline Ask/Agent pill), Tabs and More:
+ * narrower than this, Tabs waits in More so the capsule keeps room for both the place and its pill.
  */
-export const barWithTabs = toolbarRoom(4);
+export const barWithTabs = toolbarRoom(3);
 
 /**
  * Where a place's bar shows its Tabs button, while the bar is `width` wide (null before it is

@@ -91,8 +91,6 @@ export interface BrowserStreamProps {
   readonly interactive?: boolean;
   readonly inputEnabled?: boolean;
   readonly inputEpoch?: string;
-  readonly dragSelect?: boolean;
-  readonly onDragEnd?: () => void;
   readonly tabId: string;
   readonly documentId?: string | undefined;
   /** What the picture shows, in the page's own words: its title and site. */
@@ -185,8 +183,6 @@ function BrowserStreamView({
   interactive = false,
   inputEnabled = true,
   inputEpoch,
-  dragSelect = false,
-  onDragEnd,
   preserveLastFrame = false,
   sharedWatch = false,
   held = false,
@@ -527,8 +523,6 @@ function BrowserStreamView({
     onTap,
     onPointerDown,
     zoom,
-    dragSelect,
-    onDragEnd,
   });
   input.current = {
     active,
@@ -542,8 +536,6 @@ function BrowserStreamView({
     onTap,
     onPointerDown,
     zoom,
-    dragSelect,
-    onDragEnd,
   };
   const [pointerCursor, setPointerCursor] = useState<"auto" | "pointer">("auto");
   const cursorSequence = useRef(0);
@@ -593,7 +585,6 @@ function BrowserStreamView({
       contact: setContact,
       onTap: () => input.current.onTap?.(),
       onScroll: () => input.current.onScroll?.(),
-      onDragEnd: () => input.current.onDragEnd?.(),
     });
   }, [hostClient, session.id, resetCursor]);
   const trackContacts = useCallback(
@@ -617,7 +608,6 @@ function BrowserStreamView({
     feed.admissionId,
     feedState,
     inputEpoch,
-    dragSelect,
     session.id,
     tabId,
     touchGesture,
@@ -725,7 +715,7 @@ function BrowserStreamView({
           point,
           x,
           y,
-          drag: current.dragSelect,
+          drag: false,
           scale:
             (source.header.capture?.height ?? source.header.viewportHeight) /
             (rect?.height ?? 1) /
@@ -840,9 +830,7 @@ function BrowserStreamView({
       }}
       accessibilityHint={
         interactive
-          ? dragSelect
-            ? "Drag to select or move content. Two fingers zoom."
-            : "Tap to click. Drag to scroll. Hold for page actions. Two fingers zoom."
+          ? "Tap to click. Drag to scroll. Hold for page actions. Two fingers zoom."
           : undefined
       }
       onLayout={(event) => {

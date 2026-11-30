@@ -55,11 +55,11 @@ export function ActivityLine(props: { readonly tone: "acting" | "loading" }): Re
 const styles = StyleSheet.create({
   light: { borderRadius: 2, bottom: 0, position: "absolute", top: 0 },
   track: {
-    bottom: 3,
-    end: space[18],
-    height: 2.5,
+    bottom: 1.5,
+    end: space[20],
+    height: 2,
     overflow: "hidden",
     position: "absolute",
-    start: space[18],
+    start: space[20],
   },
 });

@@ -1649,64 +1649,6 @@ describe("mobile finger gestures", () => {
       reason === "rejection" ? 1 : 0,
     );
   });
-  it("sends a one-shot Drag/select gesture and cancels a held pointer for two fingers", async () => {
-    const { render, send } = await ready();
-    const onDragEnd = vi.fn();
-    render("synchronized", true, { dragSelect: true, onDragEnd });
-    grant();
-    move(-40);
-    act(() => {
-      vi.advanceTimersByTime(600);
-    });
-    release();
-    expect(send.mock.calls.map(([, command]) => command)).toMatchObject([
-      { type: "input.pointer", action: "down", button: "left" },
-      { type: "input.pointer", action: "move", button: "none", y: 0.36666666666666664 },
-      { type: "input.pointer", action: "up", button: "left" },
-    ]);
-    expect(onDragEnd).toHaveBeenCalledOnce();
-    send.mockClear();
-    grant();
-    void act(() =>
-      native.gestures?.onPanResponderStart?.(
-        { nativeEvent: { touches: [{}, {}] } } as unknown as GestureResponderEvent,
-        touch(0, 0).gesture,
-      ),
-    );
-    move(-20);
-    release();
-    expect(send.mock.calls.map(([, command]) => command.type)).toEqual([
-      "input.pointer",
-      "input.cancel",
-    ]);
-  });
-});
-
-// Drag coordinates follow local zoom, while wheel distance still follows screen movement.
-it("maps precision dragging through the Expo picture's local zoom and clamps an off-picture release", async () => {
-  const { decode, emit, render, send, zoom } = setup();
-  render("synchronized", true, { dragSelect: true });
-  emit();
-  await decode();
-  zoom.value = 2;
-  act(() => {
-    native.gestures?.onPanResponderGrant?.(touch(200, 300).event, touch(200, 300).gesture);
-    native.gestures?.onPanResponderMove?.(
-      touch(200, 260, 0, -40).event,
-      touch(200, 260, 0, -40).gesture,
-    );
-    native.gestures?.onPanResponderMove?.(
-      touch(200, -1000, 0, -1300).event,
-      touch(200, -1000, 0, -1300).gesture,
-    );
-    native.gestures?.onPanResponderRelease?.(touch(200, -1000).event, touch(200, -1000).gesture);
-  });
-  expect(send.mock.calls.map(([, command]) => command)).toMatchObject([
-    { action: "down", x: 0.5, y: 0.5 },
-    { action: "move", y: 13 / 30 },
-    { action: "move", y: 0 },
-    { action: "up", y: 0 },
-  ]);
 });
 
 it("discards queued iPad hover when the stage moves without resizing", async () => {

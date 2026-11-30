@@ -125,18 +125,19 @@ interface StripProps {
   /** The conversation's own Run, whose place the Run page pictures. */
   readonly runId: string | null;
   readonly threadId: string;
-  /** Where it stands: under the bar, or under the Run's page while that is open. */
+  /** Where it stands: directly under the bar. */
   readonly top: number;
 }
 
 /**
- * The places this conversation holds, as one row of chips under the bar, or
- * under the Run's page while that is open: every place but the one the Run
- * page, folded or not, already pictures. Working places come first, each
- * with the green dot while an agent of this conversation acts there, and a
- * chip opens exactly that tab, from this conversation. It scrolls sideways
- * when the row overflows and is not drawn when there is nothing to list. The
- * transcript is told how far down it reaches, so it scrolls clear of it.
+ * The places this conversation holds, as one row of chips under the bar:
+ * hidden while the Run's live page panel is open above the conversation (so
+ * two overlays never stack and squeeze the transcript), and shown once the
+ * page folds into the bar or the run ends — excluding the tab the folded
+ * thumbnail already pictures. Working places come first, each with the green
+ * dot while an agent of this conversation acts there, and a chip opens exactly
+ * that tab, from this conversation. It scrolls sideways when the row overflows
+ * and is not drawn when there is nothing to list.
  *
  * Beside a page, the page in front is the subject and the Run's own place is
  * named by the row over the conversation, so neither is listed again.
@@ -150,17 +151,27 @@ export const SurfaceStrip = memo(function SurfaceStrip(props: StripProps): React
 });
 
 function PaneStrip(props: StripProps): ReactNode {
-  const { hostClient, threadId } = props;
-  // Only the Run the page shows, folded or open: a picture arriving or the page resizing is not this row's.
+  const { hostClient, onInset, threadId } = props;
+  // Only whether the Run page is open above the pane, or folded (and for which Run):
+  // a picture arriving or the page resizing never redraws this row.
   const subscribe = useCallback(
     (listener: () => void) => subscribeRunPageView(hostClient, threadId, listener),
     [hostClient, threadId],
   );
   const read = useCallback(() => {
     const view = runPageView(hostClient, threadId);
-    return view.shown === "none" ? null : view.runId;
+    if (view.shown === "page" || view.shown === "row") return "open";
+    if (view.shown === "folded" && view.runId !== null) return `folded:${view.runId}`;
+    return "none";
   }, [hostClient, threadId]);
-  const pictured = useRunPlaceTab(hostClient, useSyncExternalStore(subscribe, read, read));
+  const state = useSyncExternalStore(subscribe, read, read);
+  const open = state === "open";
+  const foldedRunId = state.startsWith("folded:") ? state.slice("folded:".length) : null;
+  const pictured = useRunPlaceTab(hostClient, foldedRunId);
+  useEffect(() => {
+    if (open) onInset(0);
+  }, [onInset, open]);
+  if (open) return null;
   return <Strip {...props} hidden={pictured} inFront={null} />;
 }
 

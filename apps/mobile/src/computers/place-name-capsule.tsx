@@ -2,72 +2,69 @@ import type { HostClient } from "@opensteer/client/host";
 import { usePlaceActivity } from "@opensteer/client/react";
 import type { ComputerAppIdentity } from "@opensteer/protocol";
 import { memo, type ReactNode } from "react";
-import { StyleSheet } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { ActivityLine } from "../browser/activity-line.js";
-import { capsuleLinesFontScaleLimit, PlaceIdentity } from "../browser/place-agent-line.js";
+import { PlaceAgentPill } from "../browser/place-agent-pill.js";
 import { ToolbarCapsule, toolbarRoom } from "../browser/toolbar.js";
-import { color, space, touchTarget } from "../theme.js";
+import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { MacAppIcon } from "./app-mark.js";
 
 /**
- * The window or phone itself in its bar: its icon, its name, and under it the
- * agent leading the tab, or, with none, the Mac it is on. A line along its foot
- * is green while an agent acts in it, as a page's address is.
+ * The window or phone itself in its bar: its icon, its name on one clean line,
+ * and on the trailing edge the inline Ask / Agent pill (`PlaceAgentPill`). A
+ * line along its foot is green while an agent acts in it, as a page's address is.
  */
 export const PlaceNameCapsule = memo(function PlaceNameCapsule(props: {
   readonly app: ComputerAppIdentity | undefined;
-  readonly detail: string | null;
   readonly hostClient: HostClient;
   readonly machineId: string | undefined;
   readonly phone: boolean;
   readonly tabId: string;
   readonly title: string;
+  readonly wide?: boolean;
 }): ReactNode {
-  const { detail, hostClient, tabId } = props;
+  const { hostClient, tabId } = props;
   const acting = usePlaceActivity(hostClient, tabId).length > 0;
   return (
     <ToolbarCapsule style={styles.name}>
-      {props.app !== undefined && props.machineId !== undefined ? (
-        <MacAppIcon app={props.app} hostClient={hostClient} machineId={props.machineId} size={22} />
-      ) : (
-        <Symbol name={props.phone ? "smartphone" : "laptopcomputer"} size={15} tint={color.muted} />
-      )}
-      <PlaceIdentity hostClient={hostClient} style={styles.nameWords} tabId={tabId}>
-        {(limit, lined) => (
-          <>
-            <AppText
-              maxFontSizeMultiplier={lined || detail === null ? limit : capsuleLinesFontScaleLimit}
-              numberOfLines={1}
-              role="secondaryMedium"
-            >
-              {props.title}
-            </AppText>
-            {lined || detail === null ? null : (
-              <AppText
-                maxFontSizeMultiplier={capsuleLinesFontScaleLimit}
-                numberOfLines={1}
-                role="caption"
-                tone="muted"
-              >
-                {detail}
-              </AppText>
-            )}
-          </>
+      <View style={styles.leading}>
+        {props.app !== undefined && props.machineId !== undefined ? (
+          <MacAppIcon
+            app={props.app}
+            hostClient={hostClient}
+            machineId={props.machineId}
+            size={20}
+          />
+        ) : (
+          <Symbol
+            name={props.phone ? "smartphone" : "laptopcomputer"}
+            size={15}
+            tint={color.muted}
+          />
         )}
-      </PlaceIdentity>
+        <AppText
+          maxFontSizeMultiplier={headerFontScaleLimit}
+          numberOfLines={1}
+          role="secondaryMedium"
+          style={styles.title}
+        >
+          {props.title}
+        </AppText>
+      </View>
+      <PlaceAgentPill hostClient={hostClient} tabId={tabId} wide={props.wide} />
       {acting ? <ActivityLine tone="acting" /> : null}
     </ToolbarCapsule>
   );
 });
 
 /**
- * What a window's bar needs for the way out, its name, Keyboard, Ask and More,
- * once Tabs waits in More. Narrower, Keyboard waits there too, so the window's
- * name keeps room to be read.
+ * What a window's bar needs for the way out, its name (with the inline Ask/Agent
+ * pill), Keyboard and More, once Tabs waits in More. Narrower, Keyboard waits
+ * there too, so the window's name keeps room to be read.
  */
-const windowBarWithKeyboard = toolbarRoom(4);
+const windowBarWithKeyboard = toolbarRoom(3);
 
 /**
  * Where a window's or phone's Keyboard stands in a viewer `width` wide (null before it is
@@ -96,6 +93,15 @@ export function displayBarRoom(input: {
 }
 
 const styles = StyleSheet.create({
-  name: { flex: 1, gap: space[10], minWidth: 0, paddingHorizontal: space[14] },
-  nameWords: { flex: 1, minWidth: 0 },
+  leading: {
+    alignItems: "center",
+    flex: 1,
+    flexDirection: "row",
+    gap: space[8],
+    minWidth: 0,
+    paddingEnd: space[8],
+    paddingStart: space[14],
+  },
+  name: { flex: 1, minWidth: 0 },
+  title: { flexShrink: 1 },
 });

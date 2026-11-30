@@ -83,7 +83,6 @@ import {
   AppPill,
   appMenuSections,
   askChoices,
-  PageAsk,
   usePageHeader,
   type AppMenu,
   type AskTarget,
@@ -673,9 +672,9 @@ function Focused(
   const pairedChrome = paired && companionShown && viewer.kind === "page";
   const place = useMemo(() => ({ hostClient, tabId: tab.tabId }), [hostClient, tab.tabId]);
   const hereId = useHereDeviceId(deploymentId);
-  const ask = useMemo(
-    () => <PageAsk agents={agents} onAsk={onAsk} onShowAgents={onShowAgents} />,
-    [agents, onAsk, onShowAgents],
+  const placeAction = useMemo(
+    () => ({ onAsk: () => onAsk("task"), onShowAgents }),
+    [onAsk, onShowAgents],
   );
   const tabsButton = useMemo(
     () => (
@@ -868,7 +867,7 @@ function Focused(
     );
   return (
     <PlaceBarProvider
-      ask={ask}
+      action={placeAction}
       onAnswer={openThread}
       onShowTabs={onShowTabs}
       tabs={tabsButton}

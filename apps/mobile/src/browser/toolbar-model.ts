@@ -6,10 +6,10 @@ import { space, touchTarget } from "../theme.js";
  */
 
 /**
- * The narrowest a toolbar's capsule is drawn: room for a glyph and a site's own name
- * ("stripe.com"), or a task's first few words under it.
+ * The narrowest a toolbar's capsule is drawn: room for a glyph, the place's own
+ * name ("stripe.com"), and its inline Ask or Agent pill beside it.
  */
-const capsuleLeast = 3 * touchTarget;
+const capsuleLeast = 4 * touchTarget;
 
 /**
  * How wide a toolbar must be for its capsule to keep `capsuleLeast` beside this many round

@@ -6669,10 +6669,14 @@ describe("the Run's page above the conversation", () => {
       }),
     );
     expect(top()).toBe(before + 44);
-    // The Run's page shows the first: the strip names only the other.
+    // While the Run's page is open above the pane, the strip hides so nothing stacks under it.
     await act(async () => host.runPlaces.accept(entered(runId, conversationId)));
     host.paint();
     expect(card(container)).not.toBeNull();
+    expect(named()).toEqual([]);
+    // Folding the Run's page into the bar brings the strip back with the other place.
+    await press(container, "Fold page");
+    expect(card(container)).toBeNull();
     expect(named()).toEqual([nextTab]);
     await press(container, nextTab);
     expect(harness.dispatch).toHaveBeenLastCalledWith({

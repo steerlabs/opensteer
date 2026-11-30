@@ -27,6 +27,8 @@ export type SFSymbolName =
   | "arrow.clockwise"
   | "arrow.down"
   | "arrow.down.circle"
+  | "arrow.left"
+  | "arrow.right"
   | "arrow.triangle.branch"
   | "arrow.turn.down.right"
   | "arrow.up"
@@ -53,7 +55,6 @@ export type SFSymbolName =
   | "clock"
   | "cloud"
   | "cpu"
-  | "cursorarrow"
   | "desktopcomputer"
   | "doc"
   | "doc.text"
@@ -251,6 +252,8 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.clockwise": "↻",
   "arrow.down": "↓",
   "arrow.down.circle": "⇩",
+  "arrow.left": "←",
+  "arrow.right": "→",
   "arrow.triangle.branch": "⑂",
   "arrow.turn.down.right": "↳",
   "arrow.up": "↑",
@@ -277,7 +280,6 @@ const glyph: Record<SFSymbolName, string> = {
   clock: "◷",
   cloud: "☁",
   cpu: "▣",
-  cursorarrow: "↖",
   desktopcomputer: "▭",
   doc: "▯",
   "doc.text": "▤",

@@ -1582,7 +1582,7 @@ it("moves a window's Keyboard into More where its bar would leave its name no ro
   await viewerWidth(400);
   expect(inBar()).not.toBeNull();
   expect(inMore()).not.toContain("Keyboard");
-  await viewerWidth(360);
+  await viewerWidth(320);
   expect(inBar()).toBeNull();
   expect(inMore()).toContain("Keyboard");
 });

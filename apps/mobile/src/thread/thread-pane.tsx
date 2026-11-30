@@ -1567,7 +1567,7 @@ function ThreadPaneForUser(
           onOpen={openSurface}
           runId={stopTarget?.id ?? null}
           threadId={threadId}
-          top={headerClearance + pageInset}
+          top={companion === null ? headerClearance : headerClearance + pageInset}
         />
       )}
       <OverDock>

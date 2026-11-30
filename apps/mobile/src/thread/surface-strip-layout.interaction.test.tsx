@@ -122,7 +122,7 @@ function Pane(props: {
         onOpen={() => undefined}
         runId="run_live"
         threadId={threadId}
-        top={props.header + props.page}
+        top={props.header}
       />
     </View>
   );
@@ -131,8 +131,8 @@ function Pane(props: {
 async function laidOut(phone: LayoutPhone, fontScale: number, shown: "none" | "folded" | "page") {
   Object.assign(layoutWindow, phone.window, { fontScale });
   const { client, titles: all } = await host();
-  // The Run's place is pictured, open or folded, and so not listed.
-  const titles = shown === "none" ? all : all.slice(1);
+  // The Run's place is pictured when folded, and so not listed; when open, the strip hides.
+  const titles = shown === "none" ? all : shown === "folded" ? all.slice(1) : [];
   if (shown !== "none")
     changeRunPageView(client, threadId, (view) => ({ ...view, runId: "run_live", shown }));
   const container = document.createElement("div");
@@ -145,7 +145,7 @@ async function laidOut(phone: LayoutPhone, fontScale: number, shown: "none" | "f
     ),
   );
   const frames = await layout(container, phone.window);
-  const strip = container.querySelector('[data-testid="surface-strip"]')!;
+  const strip = container.querySelector('[data-testid="surface-strip"]');
   return { container, frames, strip, titles };
 }
 
@@ -157,23 +157,32 @@ const cases = layoutPhones.flatMap((phone) =>
 
 describe("the strip of a conversation's places, laid out", () => {
   it.each(cases)(
-    "stands under what is above it on $phone.name at text size $fontScale with the Run page $shown",
+    "stands cleanly under the bar (or hides under an open page) on $phone.name at text size $fontScale with the Run page $shown",
     async ({ fontScale, phone, shown }) => {
       const { container, frames, strip, titles } = await laidOut(phone, fontScale, shown);
       expect(frames.settled).toBe(true);
-      const box = frames.frame(strip);
-      // Just under the bar, or under the open page, across the window.
-      expect(box.y).toBeCloseTo(phone.header + (shown === "page" ? openPage : 0), 1);
+      if (shown === "page") {
+        // Hidden while the top-half preview is open so nothing stacks under the grabber.
+        expect(strip).toBeNull();
+        const page = container.querySelector('[data-testid="page"]')!;
+        const words = textElement(container, "The first words of the conversation");
+        expect(frames.frame(words).y).toBeGreaterThanOrEqual(
+          frames.frame(page).y + frames.frame(page).height - 0.5,
+        );
+        return;
+      }
+      expect(strip).not.toBeNull();
+      const box = frames.frame(strip!);
+      // Directly under the bar, across the window.
+      expect(box.y).toBeCloseTo(phone.header, 1);
       expect(box.x).toBeCloseTo(0, 1);
       expect(box.width).toBeCloseTo(phone.window.width, 1);
-      for (const above of ["bar", "page"]) {
-        const view = container.querySelector(`[data-testid="${above}"]`);
-        if (view !== null) expect(overlaps(frames.frame(view), box)).toBe(false);
-      }
+      const bar = container.querySelector('[data-testid="bar"]')!;
+      expect(overlaps(frames.frame(bar), box)).toBe(false);
       // A finger's height, however large the words.
       expect(box.height).toBeGreaterThanOrEqual(44);
       // One row: every chip on the same line, none cut from the top or bottom.
-      const chips = [...strip.querySelectorAll("[aria-label]")].filter((element) =>
+      const chips = [...strip!.querySelectorAll("[aria-label]")].filter((element) =>
         titles.some((title) => element.getAttribute("aria-label")?.startsWith(title)),
       );
       expect(chips).toHaveLength(titles.length);

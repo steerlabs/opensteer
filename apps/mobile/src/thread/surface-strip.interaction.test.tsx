@@ -258,25 +258,42 @@ describe("the strip of a conversation's places", () => {
     expect(w.own.retainBrowserWatch).not.toHaveBeenCalled();
   });
 
-  it.each(["page", "row", "folded"] as const)(
-    "leaves out the place the Run page pictures while it is shown as a %s",
+  it.each(["page", "row"] as const)(
+    "stays hidden and clears its inset while the Run page is open above the pane as a %s",
     async (shown) => {
       const w = await world();
       const places = conversationPlaces(w.snapshot(), threadId);
-      const pictured = places[0]!;
-      w.runIn("run_live", pictured.key);
-      const container = render(<Opened client={w.client} onInset={() => undefined} />);
+      const onInset = vi.fn();
+      w.runIn("run_live", places[0]!.key);
+      const container = render(<Opened client={w.client} onInset={onInset} />);
+      expect(chips(container)).toEqual(places.map(({ title }) => title));
       w.page(shown, "run_live");
+      expect(container.querySelector('[data-testid="surface-strip"]')).toBeNull();
+      expect(onInset).toHaveBeenLastCalledWith(0);
+      // Once folded into the header or ended, the strip returns cleanly.
+      w.page("folded", "run_live");
       expect(chips(container)).toEqual(places.slice(1).map(({ title }) => title));
-      // The Run moves on to another tab: that one is pictured, and the first is listed again.
-      w.runIn("run_live", places[1]!.key);
-      expect(chips(container)).toEqual(
-        places.filter((_, index) => index !== 1).map(({ title }) => title),
-      );
       w.page("none", null);
       expect(chips(container)).toEqual(places.map(({ title }) => title));
     },
   );
+
+  it("leaves out the place the folded Run page already pictures in the header", async () => {
+    const w = await world();
+    const places = conversationPlaces(w.snapshot(), threadId);
+    const pictured = places[0]!;
+    w.runIn("run_live", pictured.key);
+    const container = render(<Opened client={w.client} onInset={() => undefined} />);
+    w.page("folded", "run_live");
+    expect(chips(container)).toEqual(places.slice(1).map(({ title }) => title));
+    // The Run moves on to another tab: that one is pictured, and the first is listed again.
+    w.runIn("run_live", places[1]!.key);
+    expect(chips(container)).toEqual(
+      places.filter((_, index) => index !== 1).map(({ title }) => title),
+    );
+    w.page("none", null);
+    expect(chips(container)).toEqual(places.map(({ title }) => title));
+  });
 
   it("beside a page, leaves out the page in front and the place the Run is in", async () => {
     const w = await world();

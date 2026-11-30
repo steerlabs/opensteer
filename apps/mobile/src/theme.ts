@@ -68,6 +68,7 @@ export const color = {
   blue: "#84b5e0",
 
   greenWash: "rgba(113, 198, 165, 0.09)",
+  greenLine: "rgba(113, 198, 165, 0.30)",
   redWash: "rgba(231, 126, 118, 0.09)",
   redLine: "rgba(231, 126, 118, 0.34)",
   amberWash: "rgba(223, 179, 107, 0.07)",

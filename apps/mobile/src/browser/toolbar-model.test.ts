@@ -10,20 +10,20 @@ function capsule(width: number, controls: number): number {
 }
 
 describe("a toolbar's room", () => {
-  it("keeps the way out, Ask, Tabs and More beside a readable capsule on an ordinary phone", () => {
-    expect(402).toBeGreaterThanOrEqual(toolbarRoom(4));
-    expect(capsule(402, 4)).toBe(170);
+  it("keeps the way out, Tabs and More beside a readable capsule with its inline pill on an ordinary phone", () => {
+    expect(375).toBeGreaterThanOrEqual(toolbarRoom(3));
+    expect(capsule(393, 3)).toBe(213);
   });
 
-  it("moves a control into More on the narrowest phone, and the capsule is still readable", () => {
-    expect(320).toBeLessThan(toolbarRoom(4));
-    expect(320).toBeGreaterThanOrEqual(toolbarRoom(3));
-    expect(capsule(320, 3)).toBeGreaterThanOrEqual(3 * touchTarget);
+  it("moves Tabs into More on the narrowest phone, and the capsule keeps room for the site and its pill", () => {
+    expect(320).toBeLessThan(toolbarRoom(3));
+    expect(320).toBeGreaterThanOrEqual(toolbarRoom(2));
+    expect(capsule(320, 2)).toBeGreaterThanOrEqual(4 * touchTarget);
   });
 
-  it("never asks for a capsule narrower than a site's own name", () => {
+  it("never asks for a capsule narrower than a site and its inline pill", () => {
     for (const controls of [2, 3, 4, 5])
-      expect(capsule(toolbarRoom(controls), controls)).toBe(3 * touchTarget);
+      expect(capsule(toolbarRoom(controls), controls)).toBe(4 * touchTarget);
   });
 });
 
