@@ -363,6 +363,8 @@ export const externalAgentGuides = [
     reach: "internet",
     summary: "Use Opensteer from Claude on the web, desktop, or mobile.",
     step: "Free plans allow one custom connector; on Team or Enterprise plans, an Owner must first add it in Organization settings → Connectors. In Claude, open Customize → Connectors, click + Add, then Add custom connector. Enter this address, click Continue, choose Register automatically if asked for OAuth client, and click Add.",
+    afterSetup:
+      "Free plans allow one custom connector; on Team or Enterprise plans, an Owner must first add it in Organization settings → Connectors. In Claude, click Add, and choose Register automatically if asked for OAuth client.",
   },
   {
     id: "grok",
@@ -395,6 +397,7 @@ export const externalAgentGuides = [
     reach: "any",
     summary: "Use Opensteer from Claude Code in your terminal.",
     step: "In your terminal, run claude mcp add --transport http opensteer <address> --scope user, then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
+    afterSetup: "Then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
   },
   {
     id: "codex",
@@ -403,6 +406,8 @@ export const externalAgentGuides = [
     reach: "any",
     summary: "Use Opensteer from Codex CLI, the ChatGPT desktop app, or the IDE extension.",
     step: "In your terminal, run codex mcp add opensteer --url <address>, then run codex mcp login opensteer. Or in the ChatGPT desktop app, open Settings → MCP servers → Add server, choose Streamable HTTP, save, select Restart, and select Authenticate.",
+    afterSetup:
+      "Then run codex mcp login opensteer to sign in. In the ChatGPT desktop app, add it under Settings → MCP servers instead.",
   },
   {
     id: "cursor",
@@ -411,6 +416,8 @@ export const externalAgentGuides = [
     reach: "any",
     summary: "Use Opensteer from Cursor.",
     step: "Add an entry under mcpServers with this address as url (and no Authorization header) in ~/.cursor/mcp.json, save, then open Customize → MCPs and sign in when prompted.",
+    afterSetup:
+      "Cursor asks to install Opensteer. Install it, then open Customize → MCPs and sign in when prompted.",
   },
   {
     id: "vscode",
@@ -459,6 +466,8 @@ export const externalAgentGuides = [
   readonly reach: "internet" | "any";
   readonly summary: string;
   readonly step: string;
+  /** What is left to do in the agent after its `externalAgentSetup` link or command. */
+  readonly afterSetup?: string;
 }[];
 export type ExternalAgentGuide = (typeof externalAgentGuides)[number];
 
@@ -520,6 +529,22 @@ export function guideAddress(
     };
   const setup = externalAgentSetup(guide.id, reach.url);
   return { kind: "address", url: reach.url, ...(setup ? { setup } : {}) };
+}
+
+/** What is left to do in the agent: after its link or command, or its whole written step. */
+export function guideStep(
+  guide: ExternalAgentGuide,
+  setup: ExternalAgentSetup | null | undefined,
+): string {
+  return setup && "afterSetup" in guide ? guide.afterSetup : guide.step;
+}
+
+/**
+ * Whether pressing a guide's first action tells the Home its sign-in is expected: every guide
+ * names one agent in the directory, except "Another agent".
+ */
+export function guideExpectsSignIn(guide: Pick<ExternalAgentGuide, "id">): boolean {
+  return guide.id !== "other";
 }
 
 export const externalAgentsLead =

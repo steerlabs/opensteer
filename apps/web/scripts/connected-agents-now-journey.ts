@@ -146,7 +146,9 @@ try {
   await save(page, "idle-dark");
 
   await open("long-one");
-  await section(page).getByText(/Grok research assistant/).waitFor();
+  await section(page)
+    .getByText(/Grok research assistant/)
+    .waitFor();
   await checkSectionFits(page);
   const resize = page.getByRole("separator", { name: "Resize navigation sidebar" });
   await resize.press("Home");

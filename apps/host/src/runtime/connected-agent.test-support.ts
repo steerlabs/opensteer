@@ -49,6 +49,8 @@ export async function connectAgent(
   );
   return {
     id: record.id,
+    /** Its bearer, for a test that speaks MCP over HTTP itself. */
+    token,
     /** One tool call as the agent reads it. */
     call: async (name: string, args: Record<string, unknown>) =>
       (await client.callTool(

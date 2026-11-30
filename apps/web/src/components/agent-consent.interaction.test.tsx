@@ -89,19 +89,33 @@ function consentHost(
   return client;
 }
 
-async function mount(client: MockHostClient, id: string | null = requestId) {
-  const openExternalUrl = vi.fn(async () => ({ opened: true as const }));
+/**
+ * As app.tsx renders it: the consent page stands before the app's router, with none around it.
+ * This browser did not start the sign-in, so the person types its code (`code`, unless null).
+ */
+async function mount(
+  client: MockHostClient,
+  id: string | null = requestId,
+  code: string | null = "123456",
+) {
+  const finish = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  // As app.tsx renders it: the consent page stands before the app's router, with none around it.
   await act(async () =>
-    root!.render(
-      <McpAuthorization client={client} desktopBridge={{ openExternalUrl }} requestId={id} />,
-    ),
+    root!.render(<McpAuthorization client={client} finish={finish} requestId={id} />),
   );
   await vi.waitFor(() => expect(container.textContent).not.toContain("Loading connection request"));
-  return { container, openExternalUrl };
+  const field = container.querySelector<HTMLInputElement>("#agent-consent-code");
+  if (field && code !== null) await typeInto(field, code);
+  return { container, finish };
+}
+
+async function typeInto(field: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 function buttonNamed(container: HTMLElement, text: string) {
@@ -139,7 +153,10 @@ describe("agent consent with grants", () => {
     // Grok's name is only the one it gave itself: no verified mark, and it says so.
     expect(container.querySelector(".agent-who--verified")).toBeNull();
     expect(container.textContent).toContain("It calls itself: “Grok”");
-    expect(container.textContent).toContain("Only allow this if you started it yourself.");
+    // Nobody chose to connect it from Opensteer: the warning says so, in place of the Home's own.
+    expect(container.querySelector(".agent-consent__warning")?.textContent).toBe(
+      "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
+    );
     expect(container.textContent).not.toContain("Returns to");
     const checked = [
       ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked'),
@@ -310,7 +327,7 @@ describe("agent consent with grants", () => {
         } as never;
       throw new Error(`unexpected ${command.type}`);
     });
-    const { container, openExternalUrl } = await mount(host);
+    const { container, finish } = await mount(host);
     await act(async () => buttonNamed(container, "Choose Apps and phone screens").click());
     await vi.waitFor(() => expect(container.textContent).toContain("Notes"));
     // The consent says what an app or a phone screen gives the agent, the clipboard included.
@@ -344,6 +361,7 @@ describe("agent consent with grants", () => {
         kind: "approve",
         label: "Grok",
         accessMode: "auto",
+        confirmationCode: "123456",
         grant: {
           scope: "selected",
           tasks: false,
@@ -360,7 +378,9 @@ describe("agent consent with grants", () => {
         },
       },
     });
-    expect(openExternalUrl).toHaveBeenCalledOnce();
+    // Approved on another device: the page where it started finishes it, never this one.
+    expect(finish).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Done. “Grok” finishes connecting where it started.");
   });
 
   it("reuses the created profile when an approval is retried", async () => {
@@ -502,7 +522,7 @@ describe("agent consent with grants", () => {
         });
       return { type: "connection.authorize", completionPath: "/oauth/done" } as never;
     });
-    const { container, openExternalUrl } = await mount(host);
+    const { container, finish } = await mount(host);
     expect(container.querySelector("h1")?.textContent).toBe("Claude");
     // A shared tab is one tab, with what the person already allowed its site in Chrome.
     expect(container.textContent).toContain("read that tab’s own cookies.");
@@ -560,6 +580,7 @@ describe("agent consent with grants", () => {
       label: "Mine",
       accessMode: "auto",
       verificationSnapshot: "b".repeat(64),
+      confirmationCode: "123456",
       grant: {
         scope: "selected",
         tasks: true,
@@ -574,7 +595,7 @@ describe("agent consent with grants", () => {
     expect(
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),
     ).toHaveLength(1);
-    expect(openExternalUrl).toHaveBeenCalledOnce();
+    expect(finish).not.toHaveBeenCalled();
   });
 
   it("offers every choice, none of them ruled out", async () => {
@@ -631,6 +652,20 @@ describe("agent consent with grants", () => {
 describe("agent consent launch page", () => {
   it("offers the request to the phone as a code on a computer, and approves nothing", async () => {
     const deploymentId = createId("deployment");
+    // The page started this sign-in: it reads its code at once, then waits for an answer.
+    const status = async (url: URL, init?: RequestInit) =>
+      url.searchParams.get("wait") === "1"
+        ? new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          )
+        : new Response(
+            JSON.stringify({
+              status: "waiting",
+              code: "482913",
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+          );
+    vi.stubGlobal("fetch", vi.fn(status));
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Chrome/140 Safari/537.36",
     );

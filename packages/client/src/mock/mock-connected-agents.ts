@@ -12,6 +12,7 @@ import type { ChromeTabGrantCatalog } from "../host/connected-agent-options.js";
 import type {
   AgentConnection,
   AgentConnectionConsent,
+  AgentConnectionSignInStatus,
   AgentConnectionIdentityPresentation,
 } from "@opensteer/protocol";
 import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channel-core";
@@ -584,4 +585,38 @@ export function mockConnectedAgents(
     };
   }
   return { connections, chromeTabs, connectionConsent: consent };
+}
+
+/**
+ * The page that started a sign-in, reading `/oauth/mcp/status` from the preview as from a Home:
+ * its code while it waits, where to finish once answered; a held read (`wait=1`) returns when the
+ * person answers on any device, or the read is aborted.
+ */
+export function mockSignInStatusFetch(client: {
+  signInStatus(requestId: string): AgentConnectionSignInStatus;
+  subscribeConnectionsChanged(listener: () => void): () => void;
+}): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const requestId = url.searchParams.get("request") ?? "";
+    if (url.searchParams.get("wait") === "1" && client.signInStatus(requestId).status === "waiting")
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const done = () => {
+          stop();
+          signal?.removeEventListener("abort", aborted);
+          resolve();
+        };
+        const aborted = () => {
+          stop();
+          reject(signal?.reason);
+        };
+        const stop = client.subscribeConnectionsChanged(done);
+        signal?.addEventListener("abort", aborted, { once: true });
+      });
+    return new Response(JSON.stringify(client.signInStatus(requestId)), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
 }

@@ -11,6 +11,7 @@ import { fillMaxWidth, padding, selectable } from "@expo/ui/jetpack-compose/modi
 import type { ReactNode } from "react";
 import { color } from "../theme.js";
 import {
+  agentAuthorizationCode,
   agentAuthorizationLabelLimit,
   type AgentAuthorizationFormProps,
 } from "./agent-authorization-form.types.js";
@@ -50,6 +51,12 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         {props.onRetry === null ? null : <ActionRow label="Try again" onPress={props.onRetry} />}
       </Section>
     );
+  if (props.kind === "done")
+    return (
+      <Section>
+        <LinkRow title={props.approved ? `✓ ${props.title}` : props.title} />
+      </Section>
+    );
   const busy = props.busy !== null;
   return (
     <>
@@ -83,13 +90,30 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         <NoteRow key={line} text={line} />
       ))}
       {props.destination === null ? null : <NoteRow text={props.destination} />}
-      {props.who.warning === null ? null : (
+      {props.expected !== null ? (
+        <Text
+          color={color.green}
+          modifiers={[padding(16, 0, 16, 8)]}
+          style={{ typography: "bodySmall" }}
+        >
+          {`✓ ${props.expected}`}
+        </Text>
+      ) : props.who.warning === null ? null : (
         <Text
           color={color.text}
           modifiers={[padding(16, 0, 16, 8)]}
           style={{ typography: "bodySmall" }}
         >
           {props.who.warning}
+        </Text>
+      )}
+      {props.sameAgent === null ? null : (
+        <Text
+          color={color.amber}
+          modifiers={[padding(16, 0, 16, 8)]}
+          style={{ typography: "bodySmall" }}
+        >
+          {props.sameAgent}
         </Text>
       )}
       {props.sections === null ? (
@@ -135,6 +159,18 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
           disabled={busy}
         />
       </Section>
+      <Section footer={agentAuthorizationCode.warning} title={agentAuthorizationCode.label}>
+        <NoteRow text={props.code.prompt} />
+        <InputRow
+          digits
+          disabled={busy}
+          label={agentAuthorizationCode.placeholder}
+          maxLength={7}
+          onChange={props.code.onChange}
+          value={props.code.value}
+        />
+        <ErrorText detail={props.code.error} />
+      </Section>
       {props.notice === null ? null : (
         <Text
           color={color.amber}
@@ -146,7 +182,7 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       )}
       <ErrorText detail={props.error} />
       <PrimaryButton
-        disabled={busy || !props.label.trim()}
+        disabled={busy || !props.label.trim() || props.code.value.length !== 6}
         label={
           props.busy === "allow" ? agentWords("consent.allowing") : agentWords("consent.allow")
         }

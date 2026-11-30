@@ -21,6 +21,9 @@ import {
   type PluginOptions,
 } from "../host/connected-agent-options.js";
 import { agentWords } from "../host/connected-agents-copy.js";
+import { agentSignInsRead } from "../host/agent-sign-in.js";
+import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
+import { useClientRead } from "./use-client-read.js";
 const empty: ConnectedAgentsSnapshot = {
   connections: null,
   error: null,
@@ -104,6 +107,18 @@ export function useAgentPluginOptions(
   wanted: boolean,
 ): AgentOptionsRead<PluginOptions> {
   return useLazyRead(client, wanted, readAgentPluginOptions);
+}
+
+/**
+ * Sign-ins waiting for the person's answer, oldest first, read again whenever the Home says
+ * connections changed. `null` until read, and while it can't be.
+ */
+export function useAgentSignIns(
+  client: HostClient | null,
+): readonly AgentConnectionPendingSignIn[] | null {
+  const resource = useMemo(() => (client ? agentSignInsRead(client) : null), [client]);
+  const state = useClientRead(resource);
+  return state.status === "ready" ? state.data : null;
 }
 
 export function useChromeTabGrantCatalog(client: HostClient | null, wanted: boolean) {

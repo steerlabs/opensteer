@@ -102,11 +102,14 @@ function consentHost(
     readonly macOnline?: boolean;
     readonly consent?: Partial<AgentConnectionConsent>;
     readonly grants?: boolean;
+    /** The code its starting page shows; without one the preview takes any. */
+    readonly code?: string;
   } = {},
 ) {
   const client = new MockHostClient({
     latencyMs: 0,
     grantsAvailable: options.grants ?? true,
+    ...(options.code ? { connectionConsentCode: options.code } : {}),
     connectionConsent: {
       requestId,
       clientName: "Grok",
@@ -163,6 +166,11 @@ async function open(client: MockHostClient, id = requestId) {
     ),
   );
   await vi.waitFor(() => expect(state.form?.kind).not.toBe("loading"));
+}
+/** Types the code the page that started the sign-in shows, then presses Allow. */
+async function allow(code = "482913") {
+  await act(async () => ready().code.onChange(code));
+  await act(async () => ready().onAllow());
 }
 function ready(): Ready {
   if (state.form?.kind !== "ready") throw new Error(`form is ${state.form?.kind}`);
@@ -226,7 +234,7 @@ describe("agent consent on the phone", () => {
       ).toBe(false);
       if (choice.kind !== "toggle") throw new Error("Expected a Chrome toggle");
       await act(async () => choice.onChange(true));
-      await act(async () => ready().onAllow());
+      await allow();
       expect(dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
           decision: expect.objectContaining({
@@ -281,7 +289,9 @@ describe("agent consent on the phone", () => {
       heading: "It calls itself: “Grok”",
       origins: [],
       verified: false,
-      warning: "Only allow this if you started it yourself.",
+      // Nobody chose to connect it from Opensteer: said in place of the Home's own warning.
+      warning:
+        "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
     });
     expect(form.destination).toBe("Access goes to grok.com. Anyone who runs that service gets it.");
     expect(form.sections?.map(({ key }) => key)).toEqual(["scope", "resources", "tasks", "mode"]);
@@ -322,7 +332,7 @@ describe("agent consent on the phone", () => {
     expect(ready().finePrint).toBe(
       "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
     );
-    await act(async () => ready().onAllow());
+    await allow();
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
     expect(dispatch.mock.calls[0]![0]).toMatchObject({
       decision: { kind: "approve", label: "Grok", accessMode: "approval-required" },
@@ -424,9 +434,9 @@ describe("agent consent on the phone", () => {
     });
     await open(client);
     await press(row("mode", "auto"));
-    await act(async () => ready().onAllow());
+    await allow();
     expect(ready().error).toBe("The connection couldn’t be approved. Try again.");
-    await act(async () => ready().onAllow());
+    await allow();
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual([
       "browser.profile.create",
       "connection.authorize",
@@ -440,6 +450,7 @@ describe("agent consent on the phone", () => {
         kind: "approve",
         label: "Grok",
         accessMode: "auto",
+        confirmationCode: "482913",
         grant: {
           scope: "selected",
           tasks: false,
@@ -447,10 +458,14 @@ describe("agent consent on the phone", () => {
         },
       },
     });
-    expect(state.openURL).toHaveBeenCalledWith(
-      `https://home.example/oauth/mcp/complete?request=${requestId}`,
-    );
-    expect(state.goBack).toHaveBeenCalledOnce();
+    // The page that started it finishes it: this phone opens nothing, and says so.
+    expect(state.openURL).not.toHaveBeenCalled();
+    expect(state.form).toMatchObject({
+      kind: "done",
+      approved: true,
+      title: "Done. “Grok” finishes connecting where it started.",
+    });
+    expect(state.goBack).not.toHaveBeenCalled();
   });
 
   it("gives everything without creating a profile, and says what settings also need", async () => {
@@ -460,7 +475,7 @@ describe("agent consent on the phone", () => {
     await press(row("scope", "everything"));
     expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]);
     expect(section("scope").footer?.text).toBe("Changing your settings also needs Full access.");
-    await act(async () => ready().onAllow());
+    await allow();
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
     expect(dispatch.mock.calls[0]![0]).toMatchObject({
       decision: { grant: { scope: "everything" } },
@@ -586,7 +601,7 @@ describe("agent consent on the phone", () => {
     await press(row("mode", "auto"));
     expect(ready().notice).toBeNull();
 
-    await act(async () => ready().onAllow());
+    await allow();
     // The agent as the Home now presents it, with one line beside Allow; not "Already answered".
     expect(ready()).toMatchObject({
       title: "An agent wants to connect",
@@ -602,7 +617,7 @@ describe("agent consent on the phone", () => {
     expect(() => row("resources", homeMac)).toThrow();
     expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: true });
 
-    await act(async () => ready().onAllow());
+    await allow();
     const authorizations = dispatch.mock.calls
       .map(([command]) => command)
       .filter((command) => command.type === "connection.authorize");
@@ -633,7 +648,7 @@ describe("agent consent on the phone", () => {
     expect(
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),
     ).toHaveLength(1);
-    expect(state.openURL).toHaveBeenCalledOnce();
+    expect(state.openURL).not.toHaveBeenCalled();
   });
 
   it("offers every choice, none of them ruled out", async () => {
@@ -654,7 +669,7 @@ describe("agent consent on the phone", () => {
       throw new HostClientRequestError({ code: "conflict", message: "answered", status: 409 });
     });
     await open(client);
-    await act(async () => ready().onAllow());
+    await allow();
     expect(state.form).toMatchObject({ kind: "failed", title: "Already answered", onRetry: null });
   });
 
@@ -706,7 +721,7 @@ describe("agent consent on the phone", () => {
       );
     await act(async () => render("a".repeat(43)));
     await vi.waitFor(() => expect(state.form?.kind).toBe("ready"));
-    await act(async () => ready().onAllow());
+    await allow();
     expect(finish).toBeTypeOf("function");
     await act(async () => render("b".repeat(43)));
     await vi.waitFor(() => expect(ready().label).toBe("Second agent"));
@@ -715,5 +730,136 @@ describe("agent consent on the phone", () => {
     );
     expect(state.openURL).not.toHaveBeenCalled();
     expect(state.goBack).not.toHaveBeenCalled();
+  });
+
+  it("asks for the code on the number pad, and goes to the agent's page once it has signed in", async () => {
+    const client = consentHost({ code: "482913" });
+    await open(client);
+    // Everything needs no new profile made first: the code is all this is about.
+    await press(row("scope", "everything"));
+    expect(ready().code).toMatchObject({
+      value: "",
+      prompt: "Enter the code shown where you started connecting “Grok”.",
+      error: null,
+    });
+    // Allow needs all six digits; a paste in two groups keeps its digits.
+    await act(async () => ready().onAllow());
+    expect(ready().busy).toBeNull();
+    await act(async () => ready().code.onChange("482 913"));
+    expect(ready().code.value).toBe("482913");
+    await act(async () => ready().onAllow());
+    expect(state.form).toMatchObject({
+      kind: "done",
+      title: "Done. “Grok” finishes connecting where it started.",
+    });
+    expect(state.openURL).not.toHaveBeenCalled();
+    const listed = await client.rpc["connections.list"]({});
+    const connection = (listed.ok ? listed.data.connections : []).find(
+      ({ clientName }) => clientName === "Grok",
+    )!;
+    await vi.waitFor(() =>
+      expect(state.navigate).toHaveBeenCalledWith("ConnectedAgent", {
+        deploymentId: "deployment-a",
+        connectionId: connection.id,
+      }),
+    );
+    expect(state.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("says a wrong code doesn't match, and that too many ended the sign-in", async () => {
+    const client = consentHost({ code: "482913" });
+    await open(client);
+    // Everything needs no new profile made first: the code is all this is about.
+    await press(row("scope", "everything"));
+    await allow("111111");
+    expect(ready().code.error).toBe(
+      "That code doesn’t match. Check the page where you started and try again.",
+    );
+    await act(async () => ready().code.onChange("11111"));
+    expect(ready().code.error).toBeNull();
+    for (let attempt = 0; attempt < 4; attempt += 1) await allow(`00000${attempt}`);
+    expect(state.form).toMatchObject({
+      kind: "failed",
+      title: "This request expired",
+      detail: "Too many wrong codes. Start connecting again from the agent.",
+      onRetry: null,
+    });
+  });
+
+  it("says a sign-in that expired while open expired", async () => {
+    const client = consentHost({ code: "482913" });
+    const real = client.dispatch.bind(client);
+    vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
+      if (command.type !== "connection.authorize") return real(command);
+      throw new HostClientRequestError({
+        code: "not_found",
+        reason: "consent-expired",
+        message: "expired",
+        status: 404,
+      });
+    });
+    await open(client);
+    // Everything needs no new profile made first: the code is all this is about.
+    await press(row("scope", "everything"));
+    await allow();
+    expect(state.form).toMatchObject({
+      kind: "failed",
+      title: "This request expired",
+      detail: "Start connecting again from the agent.",
+    });
+  });
+
+  it("denies without a code, and says it", async () => {
+    const client = consentHost({ code: "482913" });
+    const dispatch = vi.spyOn(client, "dispatch");
+    await open(client);
+    await act(async () => ready().onDeny());
+    expect(dispatch.mock.calls.at(-1)![0]).toMatchObject({ decision: { kind: "deny" } });
+    expect(JSON.stringify(dispatch.mock.calls.at(-1)![0])).not.toContain("confirmationCode");
+    expect(state.form).toMatchObject({
+      kind: "done",
+      approved: false,
+      title: "Denied. “Grok” isn’t connected.",
+    });
+    expect(state.openURL).not.toHaveBeenCalled();
+  });
+
+  it("says when the person just started connecting it, and warns when two say they are it", async () => {
+    const claude = mockConnectedAgents("seeded").connections.find(
+      ({ label }) => label === "Claude",
+    )!;
+    const verified = (id: string): AgentConnectionConsent => ({
+      requestId: id,
+      clientName: "Claude",
+      redirectUri: "https://claude.ai/api/mcp/auth_callback",
+      resource: "https://home.example/internal/v1/mcp",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      identity: claude.identity!,
+      identityAtConsent: claude.identityAtConsent!,
+    });
+    const client = new MockHostClient({ latencyMs: 0 });
+    await client.dispatch({
+      type: "connection.intent.create",
+      agent: "claude",
+      idempotencyKey: "intent",
+    });
+    client.arriveSignIn({ consent: verified(requestId), code: "482913" });
+    await open(client);
+    await vi.waitFor(() =>
+      expect(ready().expected).toBe("You started connecting Claude a moment ago."),
+    );
+    expect(ready().sameAgent).toBeNull();
+    await act(async () =>
+      client.arriveSignIn({ consent: verified("h".repeat(43)), code: "137904" }),
+    );
+    await vi.waitFor(() =>
+      expect(ready().sameAgent).toBe(
+        "2 sign-ins for Claude are waiting. Enter the code shown where you started.",
+      ),
+    );
+    expect(ready().expected).toBeNull();
+    expect(ready().who.warning).toBe(
+      "You didn’t start connecting Claude from Opensteer. Only allow it if you started it yourself.",
+    );
   });
 });

@@ -1,24 +1,37 @@
 import {
   agentSentence,
   agentText,
+  agentWords,
+  guideStep,
   phoneSentence,
   type ExternalAgentGuide,
+  type ExternalAgentSetup,
   type guideAddress,
+  type SentencePart,
 } from "@opensteer/client/host";
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
-import { AppText, monoFontFamily, SecondaryButton } from "../ui/primitives.js";
+import {
+  AppText,
+  CodeBlock,
+  monoFontFamily,
+  PrimaryButton,
+  SecondaryButton,
+} from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
 import { CopyableAddressText } from "../ui/copyable-address-text.js";
 
 /**
- * How to add one agent: three plain steps. The only thing that changes while
- * it is open is the end — the new connection, once the person has approved it.
- * Its bar's Close is its one way out, before that end and after it.
+ * How to add one agent: three plain steps, the first its link or command where Opensteer has
+ * one (else the address). Pressing that first action tells the Home this agent's sign-in is
+ * expected (`onExpect`), and the sheet says it is waiting; the sign-in then opens straight into
+ * its consent (the page does that). What else changes while it is open: a sign-in that arrived
+ * without being expected, to review, and the new connection once approved on another device.
+ * Its bar's Close is its one way out.
  */
 export function ExternalAgentSetupSheet(props: {
   readonly guide: ExternalAgentGuide | null;
@@ -26,10 +39,17 @@ export function ExternalAgentSetupSheet(props: {
   readonly address: ReturnType<typeof guideAddress> | null;
   /** The connection this sheet was waiting for, once it exists. */
   readonly connected: { readonly label: string } | null;
+  /** Its first action was pressed: the sheet waits for the agent to ask. */
+  readonly waiting: boolean;
+  /** A sign-in that arrived while it was open without being expected, to review. */
+  readonly arrived: { readonly name: SentencePart; readonly onReview: () => void } | null;
+  /** Runs inside the first action's press, before the link opens or anything is copied. */
+  readonly onExpect: () => void;
   readonly onClose: () => void;
   readonly onRemoteAccess: () => void;
 }): ReactNode {
   const guide = props.guide;
+  const setup = props.address?.kind === "address" ? (props.address.setup ?? null) : null;
   return (
     <Sheet open={guide !== null} onClose={props.onClose} title={guide ? `Add ${guide.name}` : ""}>
       {guide === null ? null : (
@@ -42,11 +62,41 @@ export function ExternalAgentSetupSheet(props: {
           </View>
           {props.connected === null ? (
             <>
-              <Step number={1} title="Copy this address">
-                <AddressStep address={props.address} onRemoteAccess={props.onRemoteAccess} />
-              </Step>
-              <Step number={2} title={guide.step} />
+              {setup === null ? (
+                <Step number={1} title={agentWords("agents.add.copyAddress")}>
+                  <AddressStep
+                    address={props.address}
+                    onCopy={props.onExpect}
+                    onRemoteAccess={props.onRemoteAccess}
+                  />
+                </Step>
+              ) : (
+                <SetupStep guide={guide} onExpect={props.onExpect} setup={setup} />
+              )}
+              <Step number={2} title={guideStep(guide, setup)} />
               <Step number={3} title={agentText("agents.add.step3", { name: guide.name })} />
+              {props.arrived !== null ? (
+                <View accessibilityLiveRegion="polite" style={styles.status}>
+                  <AppText role="secondary" style={styles.statusText}>
+                    {phoneSentence(
+                      agentSentence("agents.add.arrived", { agent: props.arrived.name }),
+                      { quoteNames: true },
+                    )}
+                  </AppText>
+                  <SecondaryButton
+                    compact
+                    label={agentWords("agents.add.review")}
+                    onPress={props.arrived.onReview}
+                  />
+                </View>
+              ) : props.waiting ? (
+                <View accessibilityLiveRegion="polite" style={styles.status}>
+                  <ActivityIndicator color={color.muted} size="small" />
+                  <AppText role="secondary" style={styles.statusText} tone="muted">
+                    {agentWords("agents.add.waiting", { product: guide.name })}
+                  </AppText>
+                </View>
+              ) : null}
             </>
           ) : (
             <View accessibilityLiveRegion="polite" style={styles.done}>
@@ -86,8 +136,56 @@ function Step(props: {
   );
 }
 
+/** The first step where Opensteer has the agent's own link or command. */
+function SetupStep(props: {
+  readonly guide: ExternalAgentGuide;
+  readonly setup: ExternalAgentSetup;
+  readonly onExpect: () => void;
+}): ReactNode {
+  const { guide, setup } = props;
+  if (setup.kind === "link")
+    return (
+      <Step number={1} title={agentWords("agents.add.openLink", { product: guide.name })}>
+        <View style={styles.action}>
+          <PrimaryButton
+            compact
+            label={agentWords("agents.add.open", { product: guide.name })}
+            onPress={() => {
+              props.onExpect();
+              void Linking.openURL(setup.value).catch(() => undefined);
+            }}
+          />
+        </View>
+      </Step>
+    );
+  if (setup.kind === "command")
+    return (
+      <Step number={1} title={agentWords("agents.add.runCommand")}>
+        <CodeBlock
+          label={agentWords("agents.add.command")}
+          onCopy={props.onExpect}
+          text={setup.value}
+        />
+      </Step>
+    );
+  // An app's own link is copied, never opened from here: it belongs to the computer's app.
+  return (
+    <Step number={1} title={agentWords("agents.add.installLink", { product: guide.name })}>
+      <CodeBlock
+        label={agentWords("agents.add.installLinkLabel")}
+        onCopy={props.onExpect}
+        text={setup.value}
+      />
+      <AppText role="caption" tone="muted">
+        {agentWords("agents.add.installLinkHint", { product: guide.name })}
+      </AppText>
+    </Step>
+  );
+}
+
 function AddressStep(props: {
   readonly address: ReturnType<typeof guideAddress> | null;
+  readonly onCopy: () => void;
   readonly onRemoteAccess: () => void;
 }): ReactNode {
   const { copied, copy } = useCopy();
@@ -120,7 +218,10 @@ function AddressStep(props: {
         accessibilityLabel={copied ? "Copied" : "Copy address"}
         accessibilityRole="button"
         hitSlop={space[8]}
-        onPress={() => copy(address.url)}
+        onPress={() => {
+          props.onCopy();
+          void copy(address.url);
+        }}
         style={({ pressed }) => [styles.copy, pressed && styles.copyPressed]}
       >
         <AppText role="secondaryMedium" tone="ember">
@@ -132,6 +233,7 @@ function AddressStep(props: {
 }
 
 const styles = StyleSheet.create({
+  action: { alignItems: "flex-start" },
   address: {
     alignItems: "center",
     backgroundColor: color.surfaceCode,
@@ -158,6 +260,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: 28,
   },
+  status: { alignItems: "center", flexDirection: "row", gap: space[10], paddingLeft: space[2] },
+  statusText: { flex: 1 },
   step: { flexDirection: "row", gap: space[14] },
   stepBody: { flex: 1, gap: space[10], paddingTop: space[2] },
   url: { color: color.text, fontFamily: monoFontFamily },

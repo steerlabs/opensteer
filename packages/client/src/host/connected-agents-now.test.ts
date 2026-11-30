@@ -10,10 +10,13 @@ import { mockAgentWork, mockAgentWorkThreads } from "../mock/mock-agent-work.js"
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import type { ThreadSummary, WaitingRequestView } from "./client.js";
 import {
+  connectedAgentGroupDistinctions,
   connectedAgentNowRow,
   connectedAgentsNow,
   connectedAgentsSidebar,
   distinctAgentPlaces,
+  matchingConnectedAgentGroups,
+  phoneActivityRows,
 } from "./connected-agents-now.js";
 import { plainSentence } from "./sentence-parts.js";
 
@@ -337,7 +340,11 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
         // Duplicate activity on chatgpt's active direct-work thread is suppressed while hold is live.
         [chatgpt.externalWork!.connection.id]: {
           connectionId: chatgpt.externalWork!.connection.id,
-          agent: { id: chatgpt.externalWork!.connection.id, label: "ChatGPT", clientName: "ChatGPT" },
+          agent: {
+            id: chatgpt.externalWork!.connection.id,
+            label: "ChatGPT",
+            clientName: "ChatGPT",
+          },
           items: [
             {
               key: `direct:${chatgptThreadId}`,
@@ -491,5 +498,147 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
       live: false,
       timeLabel: "2m",
     });
+  });
+});
+
+describe("witnessed activity says only what the Home saw", () => {
+  const t3 = "mcn_00000000-0000-4000-8000-000000000099";
+  const other = "mcn_00000000-0000-4000-8000-000000000098";
+  const item = (
+    key: string,
+    summary: string,
+    inFlight: boolean,
+    destination: ConnectedAgentActivity["items"][number]["destination"] = {
+      kind: "agent",
+      connectionId: t3,
+    },
+  ) => ({
+    key,
+    tool: "opensteer_state",
+    summary,
+    liveSummary: summary.replace(/^Read/u, "Reading"),
+    inFlight,
+    lastActivityAt: "2026-11-20T11:59:00.000Z",
+    destination,
+  });
+  const notice = (
+    connectionId: string,
+    items: ConnectedAgentActivity["items"],
+    label = "T3 Code",
+  ): ConnectedAgentActivity => ({
+    connectionId,
+    agent: { id: connectionId, label, clientName: label },
+    items,
+  });
+
+  it("calls a returned read past, never live, and never counts it as a place", () => {
+    const sidebar = connectedAgentsSidebar({
+      work: view([]),
+      now,
+      activity: {
+        [t3]: notice(t3, [
+          item("home:inspect", "Read settings", false),
+          item("home:tabs", "Updated browser tabs", false),
+        ]),
+      },
+    });
+    expect(sidebar.liveCount).toBe(0);
+    expect(sidebar.onlyRecent).toBe(true);
+    expect(sidebar.groups[0]?.rows.map((row) => row.kind === "activity" && row.live)).toEqual([
+      false,
+      false,
+    ]);
+    expect(sidebar.headline).not.toMatch(/Active in|active/u);
+    expect(sidebar.headline).toBe("“T3 Code” · Read settings");
+  });
+
+  it("counts only calls in flight as places, and only agents with one as active", () => {
+    const sidebar = connectedAgentsSidebar({
+      work: view([]),
+      now,
+      activity: {
+        [t3]: notice(t3, [
+          item("home:inspect", "Read settings", true),
+          item("home:tabs", "Updated browser tabs", false),
+          item("home:apps", "Read devices", false),
+        ]),
+        [other]: notice(other, [item("home:inspect", "Read settings", false)], "Claude Code"),
+      },
+    });
+    expect(sidebar.liveCount).toBe(1);
+    expect(sidebar.headline).toBe("“T3 Code” · Reading settings");
+    expect(sidebar.groups[0]?.rows[0]).toMatchObject({ live: true, timeLabel: "now" });
+    expect(sidebar.groups[1]?.rows[0]).toMatchObject({ live: false, text: "Read settings" });
+
+    const two = connectedAgentsSidebar({
+      work: view([]),
+      now,
+      activity: {
+        [t3]: notice(t3, [
+          item("home:inspect", "Read settings", true),
+          item("home:tabs", "Updated browser tabs", true),
+        ]),
+      },
+    });
+    expect(two.headline).toBe("“T3 Code” · Active in 2 places");
+
+    const many = connectedAgentsSidebar({
+      work: view([]),
+      now,
+      activity: {
+        [t3]: notice(t3, [item("home:inspect", "Read settings", true)]),
+        [other]: notice(other, [item("home:inspect", "Read settings", false)], "Claude Code"),
+        ["mcn_00000000-0000-4000-8000-000000000097"]: notice(
+          "mcn_00000000-0000-4000-8000-000000000097",
+          [item("home:inspect", "Read settings", true)],
+          "Cursor",
+        ),
+      },
+    });
+    expect(many.headline).toBe("2 agents active");
+  });
+
+  it("tells apart two connections of the same agent by when each connected", () => {
+    const groups = [
+      { connectionId: t3, agent: { name: "Claude Code" } },
+      { connectionId: other, agent: { name: "Claude Code" } },
+      { connectionId: "mcn_c", agent: { name: "Cursor" } },
+    ] as never;
+    const matching = matchingConnectedAgentGroups(groups);
+    expect([...matching.keys()].sort()).toEqual([t3, other].sort());
+    const labels = connectedAgentGroupDistinctions(
+      matching,
+      [
+        { id: t3, createdAt: "2026-11-20T11:00:00.000Z" },
+        { id: other, createdAt: "2026-11-20T10:00:00.000Z" },
+      ],
+      now,
+    );
+    expect(labels.get(t3)).toBe("Connected 1h ago");
+    expect(labels.get(other)).toBe("Connected 2h ago");
+    expect(labels.has("mcn_c")).toBe(false);
+  });
+
+  it("lists on a phone each task once, and opens only a task", () => {
+    const quietTask = ThreadIdSchema.parse(grok.id);
+    const elsewhere = ThreadIdSchema.parse(chatgpt.id);
+    const sidebar = connectedAgentsSidebar({
+      work: view([]),
+      now,
+      activity: {
+        [t3]: notice(t3, [
+          item(`task:${quietTask}`, "Read “Grok”", false, { kind: "task", threadId: quietTask }),
+          item(`task:${elsewhere}`, "Read “Shopping”", false, {
+            kind: "task",
+            threadId: elsewhere,
+          }),
+          item("home:inspect", "Read settings", false),
+        ]),
+      },
+    });
+    // The phone lists the quiet session of `quietTask` itself; its activity is not listed again.
+    const rows = phoneActivityRows(sidebar, [{ threadId: quietTask }]);
+    expect(rows.map(({ row }) => row.text)).toEqual(["Read “Shopping”", "Read settings"]);
+    expect(rows.map(({ opens }) => opens)).toEqual([elsewhere, null]);
   });
 });

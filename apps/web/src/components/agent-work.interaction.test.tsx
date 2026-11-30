@@ -317,7 +317,19 @@ describe("a task a connected agent works itself", () => {
     expect(document.querySelector(".session-activity")?.textContent).toContain(
       "You didn’t allow it",
     );
+    // No Stop anywhere on the page stops this session: the task offers none, and every Stop
+    // the sidebar offers is another live session's.
     expect(button(/^Stop /u, document.querySelector(".thread")!)).toBeUndefined();
+    const stops = [...document.querySelectorAll("button")].filter((entry) =>
+      /^Stop\b/u.test(entry.getAttribute("aria-label") ?? entry.textContent?.trim() ?? ""),
+    );
+    const sent = vi.spyOn(client, "dispatch");
+    for (const stop of stops) await act(async () => stop.click());
+    const stopped = sent.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command.type === "agent.session.stop");
+    expect(stopped.map((command) => command.threadId)).not.toContain(mockAgentWorkThreads.stopped);
+    sent.mockRestore();
     await act(async () => goTo!(task(mockAgentWorkThreads.ended)));
     await vi.waitFor(() =>
       expect(document.querySelector(".session-bar")?.textContent).toContain(

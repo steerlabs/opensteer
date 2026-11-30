@@ -382,6 +382,7 @@
     "apps/host/src/mcp/ai-accounts.ts",
     "apps/host/src/mcp/call-id.ts",
     "apps/host/src/mcp/computer-ids.ts",
+    "apps/host/src/mcp/connected-agent-activity.ts",
     "apps/host/src/mcp/connections/agent-directory.ts",
     "apps/host/src/mcp/connections/connection-authenticator.ts",
     "apps/host/src/mcp/connections/connection-oauth.ts",

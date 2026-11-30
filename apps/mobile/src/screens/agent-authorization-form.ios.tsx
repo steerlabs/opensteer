@@ -23,10 +23,14 @@ import {
   lineLimit,
   shapes,
   dynamicTypeSize,
+  keyboardType,
+  monospacedDigit,
+  textContentType,
 } from "@expo/ui/swift-ui/modifiers";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { color, displayDynamicTypeLimit } from "../theme.js";
 import {
+  agentAuthorizationCode,
   agentAuthorizationLabelLimit,
   type AgentAuthorizationFormProps,
 } from "./agent-authorization-form.types.js";
@@ -62,6 +66,22 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       <Section>
         <Lines detail={props.detail} title={props.title} />
         {props.onRetry === null ? null : <Button label="Try again" onPress={props.onRetry} />}
+      </Section>
+    );
+  if (props.kind === "done")
+    return (
+      <Section>
+        <HStack alignment="firstTextBaseline" spacing={10}>
+          <Image
+            color={props.approved ? color.green : color.muted}
+            size={17}
+            systemName={props.approved ? "checkmark.circle.fill" : "xmark.circle.fill"}
+          />
+          <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(color.text)]}>
+            {props.title}
+          </Text>
+          <Spacer />
+        </HStack>
       </Section>
     );
   const busy = props.busy !== null;
@@ -114,9 +134,26 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
               {props.destination}
             </Text>
           )}
-          {props.who.warning === null ? null : (
+          {props.expected !== null ? (
+            <HStack alignment="firstTextBaseline" spacing={6}>
+              <Image color={color.green} size={13} systemName="checkmark.circle.fill" />
+              <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
+                {props.expected}
+              </Text>
+            </HStack>
+          ) : props.who.warning === null ? null : (
             <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
               {props.who.warning}
+            </Text>
+          )}
+          {props.sameAgent === null ? null : (
+            <Text
+              modifiers={[
+                font({ textStyle: "footnote", weight: "semibold" }),
+                foregroundStyle(color.amber),
+              ]}
+            >
+              {props.sameAgent}
             </Text>
           )}
         </VStack>
@@ -140,6 +177,14 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       <Section footer={<Footer text={props.finePrint} />} title={agentWords("consent.name.title")}>
         <Name busy={busy} label={props.label} onLabel={props.onLabel} />
       </Section>
+      <Section
+        footer={<Footer text={agentAuthorizationCode.warning} />}
+        title={agentAuthorizationCode.label}
+      >
+        <Text modifiers={[font({ textStyle: "footnote" }), secondary]}>{props.code.prompt}</Text>
+        <Code busy={busy} code={props.code} />
+        <ErrorText detail={props.code.error} />
+      </Section>
       <Section>
         {props.notice === null ? null : (
           <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(color.amber)]}>
@@ -147,7 +192,10 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
           </Text>
         )}
         <ErrorText detail={props.error} />
-        <Button modifiers={[disabled(busy || !props.label.trim())]} onPress={props.onAllow}>
+        <Button
+          modifiers={[disabled(busy || !props.label.trim() || props.code.value.length !== 6)]}
+          onPress={props.onAllow}
+        >
           <HStack modifiers={[contentShape(shapes.rectangle())]}>
             <Text modifiers={[font({ weight: "semibold" })]}>
               {props.busy === "allow"
@@ -214,6 +262,34 @@ function Name(props: {
       placeholder={agentWords("consent.name.placeholder")}
       text={text}
       onTextChange={props.onLabel}
+    />
+  );
+}
+
+/** The code typed or pasted: digits only, on the number pad, offered from Messages' code bar. */
+function Code(props: {
+  readonly busy: boolean;
+  readonly code: Extract<AgentAuthorizationFormProps, { kind: "ready" }>["code"];
+}): ReactNode {
+  const text = useNativeState(props.code.value);
+  // A paste such as "482 913" is kept as its digits, and the field shows what was kept.
+  useEffect(() => {
+    if (text.value !== props.code.value) text.set(props.code.value);
+  }, [text, props.code.value]);
+  return (
+    <TextField
+      modifiers={[
+        keyboardType("numeric"),
+        textContentType("oneTimeCode"),
+        autocorrectionDisabled(),
+        monospacedDigit(),
+        font({ textStyle: "title3", weight: "semibold" }),
+        accessibilityLabel(agentAuthorizationCode.label),
+        disabled(props.busy),
+      ]}
+      placeholder={agentAuthorizationCode.placeholder}
+      text={text}
+      onTextChange={props.code.onChange}
     />
   );
 }

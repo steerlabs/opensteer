@@ -153,8 +153,6 @@ export class RealtimeHub {
     for (const { sink, sync, userId } of this.#connections) {
       if (!sync.attached || (viewers && !viewers.has(userId))) continue;
       if (sync.notificationsOnly && message.type !== "host.notification") continue;
-      if (message.type === "host.connected-agent-activity" && !sync.acceptConnectedAgentActivity)
-        continue;
       void sink.send(message).catch(() => sink.close(1011, "Personal notice delivery failed"));
     }
   }

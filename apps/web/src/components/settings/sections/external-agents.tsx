@@ -1,30 +1,44 @@
 import { useActiveConnectedAgentSessions } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
-import { Link, Route, Routes, useParams } from "react-router";
+import { Link, Route, Routes, useNavigate, useParams } from "react-router";
 import {
   agentSentence,
+  agentSignInRow,
   agentText,
   agentWords,
   arrivedConnection,
+  arrivedExpectedSignIn,
+  arrivedSignIn,
   chatScreenHost,
   connectedAgentNamePart,
   connectedAgentsView,
+  expectAgentConnection,
   externalAgentAddresses,
   externalAgentGuides,
+  externalAgentSetup,
   externalAgentsReach,
   guideAddress,
+  guideExpectsSignIn,
+  guideStep,
+  type AgentSignInRow,
   type ConnectedAgentRow,
   type ConnectedAgentNow,
   type ExternalAgentGuide,
   type ExternalAgentsReach,
   type HostClient,
 } from "@opensteer/client/host";
-import { useConnectedAgents, usePersonalRemoteAccess } from "@opensteer/client/react";
-import type { AgentConnection } from "@opensteer/protocol";
+import {
+  useAgentSignIns,
+  useConnectedAgents,
+  usePersonalRemoteAccess,
+} from "@opensteer/client/react";
+import type { AgentConnection, AgentConnectionPendingSignIn } from "@opensteer/protocol";
 import { ReadGate } from "../../read-gate.js";
 import { useShell } from "../../app-shell.js";
 import { CopyBlock } from "../../copy-block.js";
 import { Dialog } from "../../dialog.js";
+import { ExternalLink } from "../../external-link.js";
+import { AgentConsent } from "../../mcp-authorization.js";
 import { Icon } from "../../icon.js";
 import { ProviderLogo } from "../../provider-brand.js";
 import {
@@ -52,8 +66,29 @@ export function ExternalAgentsSection({
   return (
     <Routes>
       <Route index element={<ConnectedAgentsList client={client} view={view} />} />
+      <Route path="waiting/:requestId" element={<WaitingSignInRoute client={client} />} />
       <Route path=":connectionId" element={<ConnectedAgentRoute client={client} />} />
     </Routes>
+  );
+}
+
+/** A waiting sign-in's consent, opened from the list or the setup it was expected by. */
+function WaitingSignInRoute({ client }: { readonly client: HostClient }) {
+  const { requestId } = useParams();
+  const navigate = useNavigate();
+  return (
+    <>
+      <Link className="settings-link connected-agent__back" to="..">
+        <Icon name="chevron-left" />
+        {agentWords("agent.back")}
+      </Link>
+      <AgentConsent
+        client={client}
+        key={requestId}
+        onConnected={(connectionId) => void navigate(`../${connectionId}`, { replace: true })}
+        requestId={requestId ?? null}
+      />
+    </>
   );
 }
 
@@ -70,7 +105,22 @@ function ConnectedAgentsList({
   readonly view: SettingsView;
 }) {
   const shell = useShell();
+  const navigate = useNavigate();
   const agents = useConnectedAgents(client);
+  const signIns = useAgentSignIns(client);
+  // A sign-in the person just chose to connect opens straight into its consent, here or from the
+  // setup dialog; one already waiting when the page opened stays a row.
+  const seenSignIns = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (signIns === null) return;
+    const arrived = arrivedExpectedSignIn(signIns, seenSignIns.current);
+    seenSignIns.current = new Set([
+      ...(seenSignIns.current ?? []),
+      ...signIns.map(({ requestId }) => requestId),
+    ]);
+    if (arrived) void navigate(`waiting/${arrived.requestId}`);
+  }, [navigate, signIns]);
+  const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn));
   const chatHost = chatScreenHost(client);
   const { view: active } = useActiveConnectedAgentSessions(chatHost);
   const work = new Map<string, ConnectedAgentNow["state"]>();
@@ -113,9 +163,14 @@ function ConnectedAgentsList({
         message={agentWords("agent.readFailed")}
         onRetry={() => void agents.refresh?.()}
       >
+        {waiting.length > 0 ? <WaitingRows rows={waiting} /> : null}
         {list.connected.length > 0 ? (
           <AgentRows
-            heading={list.disconnected.length > 0 ? agentWords("agents.section.connected") : null}
+            heading={
+              list.disconnected.length > 0 || waiting.length > 0
+                ? agentWords("agents.section.connected")
+                : null
+            }
             id="connected-agents-active"
             rows={list.connected}
             work={work}
@@ -181,10 +236,13 @@ function ConnectedAgentsList({
       />
       {guide && available(guide) ? (
         <ExternalAgentSetup
+          client={client}
           connections={agents.connections}
           guide={guide}
           onClose={() => setGuide(null)}
+          onReview={(requestId) => void navigate(`waiting/${requestId}`)}
           reach={reach}
+          signIns={signIns}
           thisComputer={guide.reach === "any" ? thisComputer : null}
         />
       ) : null}
@@ -252,29 +310,86 @@ function AgentRows({
   );
 }
 
+/** Sign-ins waiting for the person's answer: each opens its consent. */
+function WaitingRows({ rows }: { readonly rows: readonly AgentSignInRow[] }) {
+  return (
+    <section aria-labelledby="connected-agents-waiting" className="settings-group">
+      <h2 className="settings-group__title" id="connected-agents-waiting">
+        {agentWords("agents.section.waiting")}
+      </h2>
+      <ul className="card connected-agents__list">
+        {rows.map((row) => (
+          <li key={row.requestId}>
+            <Link className="card__row connected-agents__row" to={`waiting/${row.requestId}`}>
+              <AgentMark identity={row.identity} />
+              <span className="card__row-body">
+                <span className="card__row-title">
+                  <span>
+                    <SentenceText parts={row.nameParts} quoteNames />
+                  </span>
+                </span>
+                <span className="card__row-detail">
+                  <SentenceText parts={row.lineParts} />
+                </span>
+              </span>
+              <Icon className="connected-agents__chevron" name="chevron-right" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /**
- * The address to add, the one step inside the agent, and the approval after
- * it. The only live state is the end: a connection approved while this is
- * open, which `host.connections-changed` already delivers to every device.
+ * How to add one agent: its link or command where Opensteer has one (else the address), the
+ * step inside the agent, and the approval after it. Its first action tells the Home this agent's
+ * sign-in is expected; the sign-in then opens straight into its consent (the list does that).
+ * What changes while it is open: a sign-in that arrived without being expected, to review, and a
+ * connection approved on another device, which `host.connections-changed` delivers everywhere.
  */
 function ExternalAgentSetup({
+  client,
   connections,
   guide,
   onClose,
+  onReview,
   reach,
+  signIns,
   thisComputer,
 }: {
+  readonly client: HostClient;
   readonly connections: readonly AgentConnection[] | null;
   readonly guide: ExternalAgentGuide;
   readonly onClose: () => void;
+  readonly onReview: (requestId: string) => void;
   readonly reach: ExternalAgentsReach;
+  readonly signIns: readonly AgentConnectionPendingSignIn[] | null;
   readonly thisComputer: string | null;
 }) {
   const baseline = useRef<ReadonlySet<string> | null>(null);
   if (baseline.current === null && connections)
     baseline.current = new Set(connections.map(({ id }) => id));
   const connected = arrivedConnection(connections, baseline.current);
+  const waitingBefore = useRef<ReadonlySet<string> | null>(null);
+  if (waitingBefore.current === null && signIns)
+    waitingBefore.current = new Set(signIns.map(({ requestId }) => requestId));
+  const arrived = arrivedSignIn(signIns, waitingBefore.current);
+  const [asked, setAsked] = useState(false);
   const address = reach.kind === "ready" ? guideAddress(guide, reach) : null;
+  // Without Remote access an app on this computer still adds it at the loopback address.
+  const setup =
+    address?.kind === "address"
+      ? (address.setup ?? null)
+      : address === null && thisComputer
+        ? externalAgentSetup(guide.id, thisComputer)
+        : null;
+  // Runs inside the press, before the link opens or the value is copied.
+  const expect = () => {
+    setAsked(true);
+    if (guideExpectsSignIn(guide))
+      void expectAgentConnection(client, guide.id).catch(() => undefined);
+  };
   return (
     <Dialog
       title={`Add ${guide.name}`}
@@ -295,32 +410,72 @@ function ExternalAgentSetup({
         <>
           <ol className="add-computer__steps">
             <li>
-              Copy this address.
-              {address ? (
-                <CopyBlock
-                  className="external-agent-setup__address"
-                  label={
-                    !thisComputer
-                      ? "Address"
-                      : reach.kind === "ready" && reach.reach === "private-network"
-                        ? "On your private network"
-                        : "From anywhere"
-                  }
-                  value={address.url}
-                />
-              ) : null}
-              {thisComputer ? (
-                <CopyBlock
-                  className="external-agent-setup__address"
-                  label="From an app on this computer"
-                  value={thisComputer}
-                />
-              ) : null}
+              {setup?.kind === "link" ? (
+                <>
+                  {agentWords("agents.add.openLink", { product: guide.name })}
+                  <div className="external-agent-setup__action">
+                    <ExternalLink className="btn btn--primary" href={setup.value} onOpen={expect}>
+                      {agentWords("agents.add.open", { product: guide.name })}
+                      <Icon name="external-link" />
+                    </ExternalLink>
+                  </div>
+                </>
+              ) : setup?.kind === "command" ? (
+                <>
+                  {agentWords("agents.add.runCommand")}
+                  <CopyBlock
+                    className="external-agent-setup__address external-agent-setup__command"
+                    label={agentWords("agents.add.command")}
+                    onCopy={expect}
+                    value={setup.value}
+                  />
+                </>
+              ) : setup?.kind === "app-link" ? (
+                <>
+                  {agentWords("agents.add.installLink", { product: guide.name })}
+                  {/* Copied, never opened from here: the desktop app opens only web pages. */}
+                  <CopyBlock
+                    className="external-agent-setup__address"
+                    label={agentWords("agents.add.installLinkLabel")}
+                    onCopy={expect}
+                    value={setup.value}
+                  />
+                  <p className="settings-footnote external-agent-setup__hint">
+                    {agentWords("agents.add.installLinkHint", { product: guide.name })}
+                  </p>
+                </>
+              ) : (
+                <>
+                  {agentWords("agents.add.copyAddress")}
+                  {address ? (
+                    <CopyBlock
+                      className="external-agent-setup__address"
+                      label={
+                        !thisComputer
+                          ? "Address"
+                          : reach.kind === "ready" && reach.reach === "private-network"
+                            ? "On your private network"
+                            : "From anywhere"
+                      }
+                      onCopy={expect}
+                      value={address.url}
+                    />
+                  ) : null}
+                  {thisComputer ? (
+                    <CopyBlock
+                      className="external-agent-setup__address"
+                      label="From an app on this computer"
+                      onCopy={expect}
+                      value={thisComputer}
+                    />
+                  ) : null}
+                </>
+              )}
             </li>
-            <li>{guide.step}</li>
+            <li>{guideStep(guide, setup)}</li>
             <li>{agentText("agents.add.step3", { name: guide.name })}</li>
           </ol>
-          <p className="external-agent-setup__status" role="status">
+          <div className="external-agent-setup__status" role="status">
             {connected ? (
               <>
                 <Icon name="check-circle" />{" "}
@@ -330,10 +485,31 @@ function ExternalAgentSetup({
                   })}
                 />
               </>
-            ) : (
-              `Waiting for ${guide.name} to connect.`
-            )}
-          </p>
+            ) : arrived ? (
+              <>
+                <span>
+                  <SentenceText
+                    parts={agentSentence("agents.add.arrived", {
+                      agent: agentSignInRow(arrived).nameParts[0]!,
+                    })}
+                    quoteNames
+                  />
+                </span>
+                <button
+                  className="btn btn--small btn--primary"
+                  onClick={() => onReview(arrived.requestId)}
+                  type="button"
+                >
+                  {agentWords("agents.add.review")}
+                </button>
+              </>
+            ) : asked ? (
+              <>
+                <span aria-hidden className="spinner spinner--tiny" />
+                {agentWords("agents.add.waiting", { product: guide.name })}
+              </>
+            ) : null}
+          </div>
         </>
       )}
     </Dialog>

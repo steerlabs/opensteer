@@ -1,11 +1,13 @@
 import {
   connectedAgentNamePart,
   connectedAgentNowRow,
+  phoneActivityRows,
   phoneSentence,
   sessionActionParts,
   type HostClient,
 } from "@opensteer/client/host";
 import {
+  useConnectedAgentGroupDistinctions,
   useConnectedAgentRowDistinctions,
   useConnectedAgentsSidebar,
 } from "@opensteer/client/react";
@@ -24,11 +26,10 @@ export function ConnectedAgentsSection({
   // What each agent does now is the Home's live record; no session's history is read for it.
   const { work, sidebar } = useConnectedAgentsSidebar(host);
   const distinctions = useConnectedAgentRowDistinctions(host, work.agents);
-  const activityRows = sidebar.groups.flatMap((group) =>
-    group.rows
-      .filter((row) => row.kind === "activity")
-      .map((row) => ({ group, row })),
-  );
+  // A task an open session already stands for (quiet ones included) is listed once, as that
+  // session.
+  const activityRows = phoneActivityRows(sidebar, work.agents);
+  const groupDistinctions = useConnectedAgentGroupDistinctions(host, sidebar.groups);
   if (!work.agents.length && !activityRows.length) return null;
   return (
     <View style={{ marginBottom: space[12] }}>
@@ -59,20 +60,21 @@ export function ConnectedAgentsSection({
           />
         );
       })}
-      {activityRows.map(({ group, row }) => {
-        const targetThreadId = row.destination.kind === "task" ? row.destination.threadId : "";
+      {activityRows.map(({ group, row, opens }) => {
+        const distinction = groupDistinctions.get(group.connectionId);
         return (
           <ConnectedAgentLine
             key={`${group.connectionId}:${row.key}`}
             host={host}
             agent={group.agent}
-            threadId={targetThreadId}
+            threadId={opens ?? ""}
             sessionId={null}
-            onOpen={() => {
-              if (targetThreadId) onOpen(targetThreadId);
-            }}
+            onOpen={opens ? () => onOpen(opens) : undefined}
             title={phoneSentence([connectedAgentNamePart(group.agent)], { quoteNames: true })}
-            detail={row.live ? `${row.text} · Live` : `${row.text} · ${row.timeLabel}`}
+            detail={[row.text, row.live ? "Live" : row.timeLabel, distinction]
+              .filter(Boolean)
+              .join(" · ")}
+            distinction={distinction}
           />
         );
       })}

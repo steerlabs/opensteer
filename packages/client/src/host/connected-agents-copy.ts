@@ -41,6 +41,21 @@ export const connectedAgentsCopy = {
   "agents.add.connected": "{agent} is connected.",
   "agents.add.step3":
     "Approve the request in Opensteer when {name} asks. You’ll choose what it can use.",
+  "agents.add.copyAddress": "Copy this address.",
+  "agents.add.openLink": "Open {product} with Opensteer filled in.",
+  "agents.add.open": "Open {product}",
+  "agents.add.runCommand": "Run this in your terminal.",
+  "agents.add.command": "Command",
+  "agents.add.installLink": "Open this link to add Opensteer to {product}.",
+  "agents.add.installLinkLabel": "Install link",
+  "agents.add.installLinkHint":
+    "Paste it into your browser’s address bar, then let it open {product}.",
+  "agents.add.waiting": "Waiting for {product} to ask…",
+  "agents.add.arrived": "{agent} is asking to connect.",
+  "agents.add.review": "Review",
+  "agents.section.waiting": "Waiting to connect",
+  "agents.waiting.asked": "asked {time} ago",
+  "agents.waiting.askedNow": "asked just now",
   "remoteAccess.turnOnFirst.title": "Turn on Remote access first",
   "remoteAccess.turnOnFirst.detail": "Cloud agents reach Opensteer through it.",
   "remoteAccess.turnOnFirst.action": "Turn on",
@@ -135,6 +150,11 @@ export const connectedAgentsCopy = {
     "You didn’t start connecting {agent} from Opensteer. Only allow it if you started it yourself.",
   "consent.sameAgentWaiting":
     "{count} sign-ins for {agent} are waiting. Enter the code shown where you started.",
+  "consent.deniedElsewhere": "Denied. {agent} isn’t connected.",
+  "consent.launch.finishing": "Answered in Opensteer. Returning to the agent…",
+  "consent.launch.ended.title": "This sign-in ended",
+  "consent.launch.ended.detail":
+    "It expired, or too many wrong codes were entered. Start connecting again from the agent.",
   "agents.row.tokenReuse": "Disconnected: its sign-in was used from two places",
   "consent.allowed.title": "Connected agent added",
   "consent.allowed.detail": "Go back to the agent to continue.",
@@ -309,7 +329,7 @@ export const connectedAgentsCopy = {
   "agent.about.origin": "Address it uses",
   "agent.about.originUnknown": "Not proven",
   "agent.about.connected": "Added",
-  "agent.about.expires": "Expires",
+  "agent.about.expires": "Ends if unused",
   "agent.legacy":
     "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything Opensteer can.",
   "agent.notFound": "This agent isn’t connected anymore.",

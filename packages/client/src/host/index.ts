@@ -93,6 +93,7 @@ export * from "./browser-cursor.js";
 export * from "./connected-agents.js";
 export * from "./agent-setup.js";
 export * from "./agent-sign-in.js";
+export * from "./agent-sign-in-view.js";
 export * from "./chat-screen-host.js";
 export * from "./connected-agents-copy.js";
 export * from "./connected-agent-view.js";

@@ -480,8 +480,15 @@ export function App({
           requestId={
             mcpAuthorizationRequestId ?? new URLSearchParams(window.location.search).get("request")
           }
-          desktopBridge={desktopBridge}
           onClose={onMcpAuthorizationClosed}
+          // Approved here for a sign-in another browser started: once the agent finishes
+          // signing in there, its page in Settings is where this app goes next.
+          onConnected={(connectionId) => {
+            const path = `/settings/external-agents/${encodeURIComponent(connectionId)}`;
+            if (!onMcpAuthorizationClosed) return window.location.assign(path);
+            window.history.replaceState(null, "", path);
+            onMcpAuthorizationClosed();
+          }}
         />
       </Suspense>
     );

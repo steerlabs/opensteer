@@ -1,0 +1,195 @@
+// @vitest-environment happy-dom
+import { act, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import type { AgentAuthorizationFormProps } from "./agent-authorization-form.types.js";
+
+vi.mock("@expo/ui/swift-ui", () => {
+  const view =
+    (name: string) =>
+    ({
+      children,
+      label,
+      modifiers,
+      onPress,
+      title,
+    }: {
+      children?: ReactNode;
+      label?: string;
+      modifiers?: readonly { name: string; args: unknown[] }[];
+      onPress?: () => void;
+      title?: string;
+    }) => (
+      <div
+        data-disabled={modifiers?.some(({ name, args }) => name === "disabled" && args[0] === true)}
+        data-native={name}
+        data-title={title}
+      >
+        {onPress ? <button onClick={onPress}>{label}</button> : label}
+        {children}
+      </div>
+    );
+  return {
+    ...Object.fromEntries(
+      [
+        "Button",
+        "HStack",
+        "Image",
+        "ProgressView",
+        "RNHostView",
+        "Section",
+        "Spacer",
+        "Text",
+        "VStack",
+      ].map((name) => [name, view(name)]),
+    ),
+    TextField: ({
+      modifiers,
+      placeholder,
+      onTextChange,
+    }: {
+      modifiers: readonly { name: string; args: unknown[] }[];
+      placeholder: string;
+      onTextChange: (text: string) => void;
+    }) => (
+      <input
+        data-modifiers={JSON.stringify(modifiers)}
+        onChange={(event) => onTextChange(event.currentTarget.value)}
+        placeholder={placeholder}
+      />
+    ),
+    useNativeState: <T,>(initial: T) => {
+      const [value, set] = useState(initial);
+      return { value, set };
+    },
+  };
+});
+const modifiers = vi.hoisted(() => [
+  "accessibilityAddTraits",
+  "accessibilityLabel",
+  "autocorrectionDisabled",
+  "contentShape",
+  "disabled",
+  "dynamicTypeSize",
+  "font",
+  "foregroundStyle",
+  "frame",
+  "keyboardType",
+  "lineLimit",
+  "monospacedDigit",
+  "textContentType",
+]);
+vi.mock("@expo/ui/swift-ui/modifiers", () => ({
+  ...Object.fromEntries(modifiers.map((name) => [name, (...args: unknown[]) => ({ name, args })])),
+  shapes: new Proxy({}, { get: () => () => ({}) }),
+}));
+vi.mock("../theme.js", () => ({
+  color: new Proxy({}, { get: () => "#000000" }),
+  displayDynamicTypeLimit: "xxLarge",
+}));
+vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
+vi.mock("./native-settings-page.ios.js", () => ({ NativeSettingsSections: () => null }));
+vi.mock("./settings-page-layout.js", () => ({
+  SettingsPageLayout: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("./settings-form-primitives.ios.js", () => ({
+  ErrorText: ({ detail }: { detail: string | null }) =>
+    detail === null ? null : <p role="alert">{detail}</p>,
+  Footer: ({ text }: { text: string }) => <small>{text}</small>,
+  Lines: ({ title, detail }: { title: string; detail: string | null }) => (
+    <p>
+      {title} {detail}
+    </p>
+  ),
+}));
+
+const { AgentAuthorizationForm } = await import("./agent-authorization-form.ios.js");
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function ready(
+  code: string,
+  error: string | null = null,
+): Extract<AgentAuthorizationFormProps, { kind: "ready" }> {
+  return {
+    kind: "ready",
+    title: "Claude",
+    mark: { providerId: "anthropic", initial: "C" },
+    destination: null,
+    who: { heading: "Verified", origins: [], verified: true, warning: "Only allow this." },
+    expected: "You started connecting Claude a moment ago.",
+    sameAgent: null,
+    code: {
+      value: code,
+      prompt: "Enter the code shown where you started connecting Claude.",
+      error,
+      onChange: vi.fn(),
+    },
+    sections: null,
+    modes: [],
+    mode: "approval-required",
+    onMode: vi.fn(),
+    label: "Claude",
+    onLabel: vi.fn(),
+    finePrint: "Fine print.",
+    busy: null,
+    error: null,
+    notice: null,
+    onAllow: vi.fn(),
+    onDeny: vi.fn(),
+  };
+}
+
+it("asks for the code on the number pad, offered from Messages, and allows only six digits", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  try {
+    const props = ready("48291");
+    await act(async () => root.render(<AgentAuthorizationForm {...props} />));
+    const field = element.querySelector<HTMLInputElement>('input[placeholder="6-digit code"]')!;
+    const applied = JSON.parse(field.dataset.modifiers!) as { name: string; args: unknown[] }[];
+    expect(applied).toEqual(
+      expect.arrayContaining([
+        { name: "keyboardType", args: ["numeric"] },
+        { name: "textContentType", args: ["oneTimeCode"] },
+      ]),
+    );
+    expect(element.textContent).toContain(
+      "Enter the code shown where you started connecting Claude.",
+    );
+    expect(element.textContent).toContain("You started connecting Claude a moment ago.");
+    // The Home's warning gives way to the line that says the person started it.
+    expect(element.textContent).not.toContain("Only allow this.");
+    const allow = () =>
+      [...element.querySelectorAll('[data-native="Button"]')].find((button) =>
+        button.textContent?.includes("Allow"),
+      )!;
+    expect(allow().getAttribute("data-disabled")).toBe("true");
+    await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
+    expect(allow().getAttribute("data-disabled")).toBe("false");
+    await act(async () =>
+      root.render(<AgentAuthorizationForm {...ready("482913", "That code doesn’t match.")} />),
+    );
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe("That code doesn’t match.");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("says plainly where the sign-in finishes once answered", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <AgentAuthorizationForm
+          approved
+          kind="done"
+          title="Done. Claude finishes connecting where it started."
+        />,
+      ),
+    );
+    expect(element.textContent).toBe("Done. Claude finishes connecting where it started.");
+  } finally {
+    act(() => root.unmount());
+  }
+});

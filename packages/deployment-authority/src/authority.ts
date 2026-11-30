@@ -188,8 +188,6 @@ export const HostCapabilitySchema = z.enum([
   "browser-profile-manage-v1",
   /** Clients can hold a voice call with its own agent through `voice.*`. */
   "voice-run-v1",
-  /** Host streams witnessed MCP activity across all connected-agent tools on opt-in attach. */
-  "connected-agent-activity-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

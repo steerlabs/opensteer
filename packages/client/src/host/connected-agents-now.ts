@@ -369,6 +369,25 @@ const connectedClock = new Intl.DateTimeFormat(undefined, {
   second: "2-digit",
 });
 
+/** "Connected 2h ago", with the clock time when another of `group` connected the same while ago. */
+function connectedSince(
+  connectionId: string,
+  group: ReadonlySet<string>,
+  created: ReadonlyMap<string, string>,
+  now: Date,
+): string | null {
+  const joined = created.get(connectionId);
+  if (!joined) return null;
+  const age = formatRelativeTime(joined, now);
+  if (!age) return null;
+  const sameAge = [...group].some((id) => {
+    const other = created.get(id);
+    return id !== connectionId && other && formatRelativeTime(other, now) === age;
+  });
+  const when = age === "now" ? "just now" : /^\d/u.test(age) ? `${age} ago` : age;
+  return `Connected ${when}${sameAge ? ` · ${connectedClock.format(new Date(joined))}` : ""}`;
+}
+
 export function connectedAgentRowDistinctions(
   agents: readonly ConnectedAgentNow[],
   matching: ReadonlyMap<string, ReadonlySet<string>>,
@@ -379,21 +398,68 @@ export function connectedAgentRowDistinctions(
   const labels = new Map<string, string>();
   for (const { sessionId, connectionId } of agents) {
     const group = matching.get(sessionId);
-    const joined = created.get(connectionId);
-    if (!group || !joined) continue;
-    const age = formatRelativeTime(joined, now);
-    if (!age) continue;
-    const sameAge = [...group].some((id) => {
-      const other = created.get(id);
-      return id !== connectionId && other && formatRelativeTime(other, now) === age;
-    });
-    const when = age === "now" ? "just now" : /^\d/u.test(age) ? `${age} ago` : age;
-    labels.set(
-      sessionId,
-      `Connected ${when}${sameAge ? ` · ${connectedClock.format(new Date(joined))}` : ""}`,
-    );
+    const label = group ? connectedSince(connectionId, group, created, now) : null;
+    if (label) labels.set(sessionId, label);
   }
   return labels;
+}
+
+/** Sidebar groups of different connections that read as the same agent, by connection id. */
+export function matchingConnectedAgentGroups(
+  groups: readonly Pick<ConnectedAgentSidebarGroup, "connectionId" | "agent">[],
+) {
+  const byName = new Map<string, Set<string>>();
+  for (const { connectionId, agent } of groups) {
+    const key = JSON.stringify([connectedAgentNamePart(agent)]);
+    const same = byName.get(key);
+    if (same) same.add(connectionId);
+    else byName.set(key, new Set([connectionId]));
+  }
+  const matching = new Map<string, ReadonlySet<string>>();
+  for (const same of byName.values())
+    if (same.size > 1) for (const id of same) matching.set(id, same);
+  return matching;
+}
+
+/** For each group whose agent reads the same as another's: when its connection was made. */
+export function connectedAgentGroupDistinctions(
+  matching: ReadonlyMap<string, ReadonlySet<string>>,
+  connections: readonly { readonly id: string; readonly createdAt: string }[] | null,
+  now = new Date(),
+) {
+  const created = new Map(connections?.map(({ id, createdAt }) => [id, createdAt]));
+  const labels = new Map<string, string>();
+  for (const [connectionId, group] of matching) {
+    const label = connectedSince(connectionId, group, created, now);
+    if (label) labels.set(connectionId, label);
+  }
+  return labels;
+}
+
+/**
+ * The activity rows a phone lists under the sessions it lists itself (quiet ones included): a row
+ * about a task one of those sessions already stands for is not listed twice. `opens` names the
+ * task a tap opens; an activity about the agent alone opens nothing on the phone.
+ */
+export function phoneActivityRows(
+  sidebar: Pick<ConnectedAgentsSidebarModel, "groups">,
+  sessions: readonly Pick<ConnectedAgentNow, "threadId">[],
+) {
+  const listed = new Set(sessions.map(({ threadId }) => threadId));
+  return sidebar.groups.flatMap((group) =>
+    group.rows.flatMap((row) =>
+      row.kind === "activity" &&
+      !(row.destination.kind === "task" && listed.has(row.destination.threadId))
+        ? [
+            {
+              group,
+              row,
+              opens: row.destination.kind === "task" ? row.destination.threadId : null,
+            },
+          ]
+        : [],
+    ),
+  );
 }
 
 export type ConnectedAgentSidebarRow =
@@ -475,7 +541,9 @@ function activityAgentToSessionAgent(agent: ConnectedAgentActivityAgent): Sessio
       : {}),
     withdrawnAt: agent.verificationStatus === "withdrawn" ? "withdrawn" : null,
   });
-  const providerId = verified ? (directoryLogoFor(agent.verifiedProviderId) ?? who.providerId) : null;
+  const providerId = verified
+    ? (directoryLogoFor(agent.verifiedProviderId) ?? who.providerId)
+    : null;
   return {
     name,
     initial: Array.from(name)[0]?.toUpperCase() ?? "A",
@@ -553,7 +621,9 @@ export function connectedAgentsSidebar(input: {
       const place = entry.places[0];
       const text =
         entry.action ??
-        (place ? plainSentence(workSentence("now.in", { place: named(place.name) })) : workWords("now.row.working"));
+        (place
+          ? plainSentence(workSentence("now.in", { place: named(place.name) }))
+          : workWords("now.row.working"));
       const actionParts = entry.actionParts.length
         ? entry.actionParts
         : place
@@ -649,8 +719,8 @@ export function connectedAgentsSidebar(input: {
   }
 
   groups.sort((a, b) => {
-    if ((a.needsYouCount > 0) !== (b.needsYouCount > 0)) return a.needsYouCount > 0 ? -1 : 1;
-    if ((a.liveCount > 0) !== (b.liveCount > 0)) return a.liveCount > 0 ? -1 : 1;
+    if (a.needsYouCount > 0 !== b.needsYouCount > 0) return a.needsYouCount > 0 ? -1 : 1;
+    if (a.liveCount > 0 !== b.liveCount > 0) return a.liveCount > 0 ? -1 : 1;
     return (b.latestActivityAt ?? "").localeCompare(a.latestActivityAt ?? "");
   });
 
@@ -660,21 +730,24 @@ export function connectedAgentsSidebar(input: {
   const hasStoppable = stoppableSessions.length > 0;
   const onlyRecent = groups.length > 0 && needsYouCount === 0 && liveCount === 0;
 
+  // Only what runs now, or waits on the person, is called active; a call that returned is past.
   let headlineParts: readonly SentencePart[] = input.work.headlineParts;
   if (!headlineParts.length && groups.length > 0) {
-    if (groups.length === 1) {
-      const only = groups[0]!;
-      const firstRow = only.rows[0]!;
+    const active = groups.filter((group) => group.needsYouCount + group.liveCount > 0);
+    if (active.length > 1) headlineParts = [`${active.length} agents active`];
+    else if (active.length === 1) {
+      const only = active[0]!;
+      const now = only.needsYouCount + only.liveCount;
+      const first = only.rows.find((row) => row.kind !== "activity" || row.live)!;
       headlineParts = [
         connectedAgentNamePart(only.agent),
         " · ",
-        only.rows.length > 1 ? `Active in ${only.rows.length} places` : firstRow.text,
+        now > 1 ? `Active in ${now} places` : first.text,
       ];
-    } else {
-      headlineParts = [
-        liveCount > 0 ? `${groups.length} agents active` : `${groups.length} recent agents`,
-      ];
-    }
+    } else if (groups.length === 1) {
+      const only = groups[0]!;
+      headlineParts = [connectedAgentNamePart(only.agent), " · ", only.rows[0]!.text];
+    } else headlineParts = [`${groups.length} recent agents`];
   }
 
   return {

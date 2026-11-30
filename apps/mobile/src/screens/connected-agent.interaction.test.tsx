@@ -420,7 +420,7 @@ describe("one connected agent on the phone", () => {
       ["Address it uses", "https://trips.example"],
       // The day it was added, never read as where it stands now.
       ["Added", expect.any(String)],
-      ["Expires", expect.any(String)],
+      ["Ends if unused", expect.any(String)],
     ]);
     expect(readAsDrawn(row("end", "disconnect"))).toMatchObject({
       label: "Disconnect “Trip planner”",

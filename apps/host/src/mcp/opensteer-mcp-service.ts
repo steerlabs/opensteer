@@ -123,8 +123,15 @@ function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
 }
 
 const maximumSessions = 256;
+/** Slots only the person's own Runs and programs may take: connected agents stop short of them. */
+const reservedForRuns = 32;
 /** Concurrent in-flight HTTP requests allowed per connected agent (idle sessions hold zero memory). */
 const maximumConnectionInFlight = 32;
+/**
+ * The last shared connection slots go only to a connection holding fewer than this many: a few
+ * connections each holding their whole bound cannot leave every other connected agent at 503.
+ */
+const lastSharedSlotsShare = 4;
 const maximumToolCacheEntries = 64;
 const sessionIdleLifetimeMs = 30 * 60 * 1_000;
 /**
@@ -254,6 +261,8 @@ interface McpSession {
   readonly server: McpServer;
   readonly transport: StreamableHTTPServerTransport;
   readonly streams: boolean;
+  /** The session id a one-request session serves, which this Host does not hold. */
+  readonly detachedId: string | null;
   lastSeenAt: number;
 }
 export class OpensteerMcpService {
@@ -418,6 +427,17 @@ export class OpensteerMcpService {
         existing.kind !== authorization.kind ||
         existing.origin !== origin.origin
       ) {
+        // Calls still running under this session id were listed for an authority that has moved
+        // (a widened grant, a raised mode): its next request is where they learn it, as a held
+        // session's would.
+        const authority = sessionAuthority(authorization);
+        for (const active of this.#activeSessions)
+          if (
+            active.detachedId === sessionId &&
+            active.key === authorization.key &&
+            active.authority !== authority
+          )
+            await this.#closeSession(active, "changed");
         await this.#serveDetached(request, response, body, ended, {
           ...authorization,
           origin,
@@ -438,24 +458,27 @@ export class OpensteerMcpService {
         return;
       }
       try {
-        session = await this.#createSession({
-          ...authorization,
-          origin,
-          token,
-          ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
-        });
+        try {
+          session = await this.#createSession({
+            ...authorization,
+            origin,
+            token,
+            ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
+          });
+        } finally {
+          // From here the session itself holds the slot: one initialization counts once.
+          this.#release(authorization.key);
+        }
         createdSession = true;
         // An update or revoke that committed while this session registered must not leave it
         // advertising authority that already changed.
         const current = await this.options.callers.authenticate(token).catch(() => null);
         if (!current || sessionAuthority(current) !== session.authority) {
-          this.#release(authorization.key);
           await this.#closeSession(session, current ? "changed" : undefined);
           sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
           return;
         }
       } catch (error) {
-        this.#release(authorization.key);
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
         return;
       }
@@ -479,7 +502,6 @@ export class OpensteerMcpService {
         this.#activeSessions.delete(session);
         await session.server.close().catch(() => undefined);
       }
-      if (createdSession) this.#release(authorization.key);
     }
   }
 
@@ -620,6 +642,7 @@ export class OpensteerMcpService {
       lastSeenAt: Date.now(),
       server,
       streams: longRequestHold,
+      detachedId: input.sessionId ?? null,
       transport,
     };
     this.#activeSessions.add(session);
@@ -1204,12 +1227,15 @@ export class OpensteerMcpService {
         caller.kind === "connection"
           ? this.options.connectedAgentActivity?.begin(caller, tool.name, input, checkedTargets)
           : undefined;
-      let outcome: Record<string, unknown> | string | undefined;
       try {
-        outcome = await invoke();
+        const outcome = await invoke();
+        if (activity)
+          this.options.connectedAgentActivity?.end(activity, { kind: "returned", result: outcome });
         return outcome;
-      } finally {
-        if (activity) this.options.connectedAgentActivity?.end(activity, outcome);
+      } catch (error) {
+        // Failed or refused: what it set out to do is never told as done.
+        if (activity) this.options.connectedAgentActivity?.end(activity, { kind: "threw" });
+        throw error;
       }
     };
     return resume && database
@@ -1368,16 +1394,25 @@ export class OpensteerMcpService {
       }),
     );
   }
+  /**
+   * One slot for a request about to hold a session, taken synchronously, so the bound is atomic.
+   * Connected agents share every slot but the Runs' reserve, each up to its own bound, and the
+   * last `maximumConnectionInFlight` of the shared ones only while holding fewer than
+   * `lastSharedSlotsShare`.
+   */
   #reserve(caller: AgentCaller): boolean {
     const reserved = [...this.#reservations.values()].reduce((sum, count) => sum + count, 0);
     const count = this.#activeSessions.size + reserved;
     const own =
       [...this.#activeSessions].filter((s) => s.key === caller.key).length +
       (this.#reservations.get(caller.key) ?? 0);
+    const shared = maximumSessions - reservedForRuns;
     if (
       count >= maximumSessions ||
       (caller.kind === "connection" &&
-        (own >= maximumConnectionInFlight || count >= maximumSessions - 32))
+        (own >= maximumConnectionInFlight ||
+          count >= shared ||
+          (count >= shared - maximumConnectionInFlight && own >= lastSharedSlotsShare)))
     )
       return false;
     this.#reservations.set(caller.key, (this.#reservations.get(caller.key) ?? 0) + 1);

@@ -68,8 +68,6 @@ interface SocketState {
   selected?: string;
   /** The socket has attached: it is told what each connected agent does now. */
   attached?: boolean;
-  /** The client opted in to witnessed MCP gateway activity frames. */
-  acceptConnectedAgentActivity?: boolean;
 }
 type LiveWorkByTask = Readonly<Record<string, AgentLiveWork>>;
 type ConnectedActivityByConnection = Readonly<
@@ -143,8 +141,7 @@ export class MockPersonalHost {
         const before = this.#connectedActivity;
         this.#connectedActivity = activity;
         for (const [socket, state] of this.#states)
-          if (state.attached && state.acceptConnectedAgentActivity)
-            tellConnectedActivity(socket, before, activity);
+          if (state.attached) tellConnectedActivity(socket, before, activity);
       }
       const revision = String(client.getSnapshot().revision);
       if (BigInt(revision) <= BigInt(this.#through)) return;
@@ -288,10 +285,8 @@ export class MockPersonalHost {
           });
         // As the Home: each session's state again on this socket as it attaches.
         state.attached = true;
-        state.acceptConnectedAgentActivity = frame.acceptConnectedAgentActivity === true;
         tellLiveWork(socket, {}, this.#liveWork);
-        if (state.acceptConnectedAgentActivity)
-          tellConnectedActivity(socket, {}, this.#connectedActivity);
+        tellConnectedActivity(socket, {}, this.#connectedActivity);
         break;
       }
       case "client.subscribe":

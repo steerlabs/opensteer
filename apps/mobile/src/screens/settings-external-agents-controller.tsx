@@ -1,19 +1,28 @@
 import {
   agentHomeName,
+  agentSignInRow,
   agentWords,
   arrivedConnection,
+  arrivedExpectedSignIn,
+  arrivedSignIn,
   connectedAgentsView,
+  expectAgentConnection,
   externalAgentGuides,
   externalAgentsReach,
   guideAddress,
+  guideExpectsSignIn,
   phoneSentence,
   connectedAgentNamePart,
   type ConnectedAgentRow,
   type ExternalAgentGuide,
 } from "@opensteer/client/host";
-import { useConnectedAgents, usePersonalRemoteAccess } from "@opensteer/client/react";
+import {
+  useAgentSignIns,
+  useConnectedAgents,
+  usePersonalRemoteAccess,
+} from "@opensteer/client/react";
 import { useNavigation } from "@react-navigation/native";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
 import { ExternalAgentSetupSheet } from "./external-agent-setup-sheet.js";
@@ -23,9 +32,10 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 import { useSettingsHost } from "./use-settings-host.js";
 
 /**
- * Connected agents: who is connected and what each can use, those whose Disconnect
- * outcome still shows, and how to add one. The list is the shared view model web
- * draws, read only while this page is open.
+ * Connected agents: sign-ins waiting for an answer, who is connected and what each can use,
+ * those whose Disconnect outcome still shows, and how to add one. The list is the shared view
+ * model web draws, read only while this page is open. A sign-in the person just chose to
+ * connect opens straight into its consent, from the page or its setup sheet.
  */
 export function ExternalAgentsSettingsController(): ReactNode {
   const navigation = useNavigation();
@@ -39,6 +49,28 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const reach = externalAgentsReach({ identity: snapshot?.identityConfig ?? null, remote });
   const [guide, setGuide] = useState<ExternalAgentGuide | null>(null);
   const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
+  const signIns = useAgentSignIns(host);
+  // The sign-ins waiting when the setup sheet opened: one not among them arrived while it was.
+  const [waitingBefore, setWaitingBefore] = useState<ReadonlySet<string> | null>(null);
+  const [asked, setAsked] = useState(false);
+  const openSignIn = (requestId: string) => {
+    setGuide(null);
+    if (deploymentId) navigation.navigate("AgentAuthorization", { deploymentId, requestId });
+  };
+  const seenSignIns = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (signIns === null) return;
+    const expected = arrivedExpectedSignIn(signIns, seenSignIns.current);
+    seenSignIns.current = new Set([
+      ...(seenSignIns.current ?? []),
+      ...signIns.map(({ requestId }) => requestId),
+    ]);
+    if (expected === null) return;
+    setGuide(null);
+    if (deploymentId)
+      navigation.navigate("AgentAuthorization", { deploymentId, requestId: expected.requestId });
+  }, [deploymentId, navigation, signIns]);
+  const arrivedUnasked = guide === null ? null : arrivedSignIn(signIns, waitingBefore);
   const connections = agents.connections;
   const arrived = guide === null ? null : arrivedConnection(connections, baseline);
   const names = { profiles: host?.getSnapshot().browserProfiles ?? [] };
@@ -78,6 +110,28 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const sections: NativeSettingsSection[] = [
     { key: "lead", title: "", rows: [], footer: { text: agentWords("agents.lead") } },
   ];
+  if (signIns !== null && signIns.length > 0)
+    sections.push({
+      key: "waiting",
+      title: agentWords("agents.section.waiting"),
+      rows: signIns.map((signIn): NativeSettingsRow => {
+        const row = agentSignInRow(signIn);
+        return {
+          key: row.requestId,
+          kind: "button",
+          label: phoneSentence(row.nameParts, { quoteNames: true }),
+          detail: phoneSentence(row.lineParts),
+          opens: true,
+          lead: (
+            <ExternalAgentMark
+              initial={row.identity.initial}
+              providerId={row.identity.providerId}
+            />
+          ),
+          onPress: () => openSignIn(row.requestId),
+        };
+      }),
+    });
   if (connections === null)
     sections.push({
       key: "connected",
@@ -158,6 +212,8 @@ export function ExternalAgentsSettingsController(): ReactNode {
         // Setup starts from the loaded list, so a later arrival is the new agent.
         if (connections === null || reach.kind !== "ready") return;
         setBaseline(new Set(connections.map((connection) => connection.id)));
+        setWaitingBefore(new Set((signIns ?? []).map(({ requestId }) => requestId)));
+        setAsked(false);
         setGuide(entry);
       },
     })),
@@ -178,12 +234,26 @@ export function ExternalAgentsSettingsController(): ReactNode {
       />
       <ExternalAgentSetupSheet
         address={guide !== null && reach.kind === "ready" ? guideAddress(guide, reach) : null}
+        arrived={
+          arrivedUnasked === null
+            ? null
+            : {
+                name: agentSignInRow(arrivedUnasked).nameParts[0]!,
+                onReview: () => openSignIn(arrivedUnasked.requestId),
+              }
+        }
         connected={arrived}
         guide={guide}
         onClose={() => {
           setGuide(null);
           setBaseline(null);
         }}
+        onExpect={() => {
+          setAsked(true);
+          if (host && guide && guideExpectsSignIn(guide))
+            void expectAgentConnection(host, guide.id).catch(() => undefined);
+        }}
+        waiting={asked}
         onRemoteAccess={openRemoteAccess}
       />
     </>

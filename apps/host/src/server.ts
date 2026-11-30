@@ -3185,17 +3185,15 @@ export async function createHostServer(
         refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
         probeMachines: () => dependencies.runners.probeFullDiskAccess(),
         // What each of the owner's connected agents is doing now, as this socket attaches.
-        attachedNotices: (userId, attachOptions) => [
+        attachedNotices: (userId) => [
           ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
             type: "host.agent-working-in" as const,
             ...notice,
           })),
-          ...(attachOptions?.acceptConnectedAgentActivity
-            ? (dependencies.connectedAgentActivity?.current(userId) ?? []).map((notice) => ({
-                type: "host.connected-agent-activity" as const,
-                ...notice,
-              }))
-            : []),
+          ...(dependencies.connectedAgentActivity?.current(userId) ?? []).map((notice) => ({
+            type: "host.connected-agent-activity" as const,
+            ...notice,
+          })),
         ],
         reauthenticate: async () =>
           (
@@ -3340,7 +3338,6 @@ export function advertisedCapabilities(
     "automatic-models-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",
-    "connected-agent-activity-v1",
     "thread-titles-v1",
     "message-origin-v1",
     "task-marks-v1",

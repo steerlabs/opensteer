@@ -620,7 +620,12 @@ export const monoFontFamily = Platform.select({ android: "monospace", default: "
  * quiet caption text on the block's own top line; it says "Copied" for a
  * moment because the clipboard gives no other sign.
  */
-export function CodeBlock(props: { readonly label?: string; readonly text: string }): ReactNode {
+export function CodeBlock(props: {
+  readonly label?: string;
+  readonly text: string;
+  /** Runs inside the press, before the text is copied. */
+  readonly onCopy?: () => void;
+}): ReactNode {
   const { copied, copy } = useCopy();
   return (
     <View style={styles.codeBlock}>
@@ -632,7 +637,10 @@ export function CodeBlock(props: { readonly label?: string; readonly text: strin
           accessibilityLabel={copied ? "Copied" : "Copy this block"}
           accessibilityRole="button"
           hitSlop={space[12]}
-          onPress={() => copy(props.text)}
+          onPress={() => {
+            props.onCopy?.();
+            void copy(props.text);
+          }}
           style={styles.codeCopy}
         >
           <AppText role="caption" tone={copied ? "ember" : "muted"}>

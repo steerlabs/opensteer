@@ -34,29 +34,39 @@ export function ConnectedAgentLine({
   readonly needsYou?: boolean;
   readonly distinction?: string | undefined;
   readonly openLabel?: string | undefined;
-  readonly onOpen: () => void;
+  /** What a tap opens; without it the line is not a button and does not look like one. */
+  readonly onOpen?: (() => void) | undefined;
 }): ReactNode {
   const stop = useAgentSessionStop(host, threadId, sessionId);
   const stopLabel = phoneSentence(sessionActionParts("work.stop", agent, distinction));
+  const content = (
+    <>
+      <ExternalAgentMark initial={agent.initial} providerId={agent.providerId} size={20} />
+      <View style={styles.words}>
+        <AppText role="secondaryMedium">{title}</AppText>
+        {detail ? (
+          <AppText role="caption" style={needsYou ? styles.attention : undefined} tone="muted">
+            {detail}
+          </AppText>
+        ) : null}
+      </View>
+    </>
+  );
   return (
     <View style={styles.group}>
       <View style={styles.row}>
-        <Pressable
-          accessibilityLabel={openLabel}
-          accessibilityRole="button"
-          onPress={onOpen}
-          style={styles.open}
-        >
-          <ExternalAgentMark initial={agent.initial} providerId={agent.providerId} size={20} />
-          <View style={styles.words}>
-            <AppText role="secondaryMedium">{title}</AppText>
-            {detail ? (
-              <AppText role="caption" style={needsYou ? styles.attention : undefined} tone="muted">
-                {detail}
-              </AppText>
-            ) : null}
-          </View>
-        </Pressable>
+        {onOpen ? (
+          <Pressable
+            accessibilityLabel={openLabel}
+            accessibilityRole="button"
+            onPress={onOpen}
+            style={styles.open}
+          >
+            {content}
+          </Pressable>
+        ) : (
+          <View style={styles.open}>{content}</View>
+        )}
         {sessionId === null ? null : (
           <Pressable
             accessibilityLabel={stopLabel}

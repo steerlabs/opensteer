@@ -51,6 +51,8 @@ export const chatScreenHooks = {
     "Reads which shared Chrome tabs a grant may name (browser.sources.get); sends nothing.",
   useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",
   useAgentPluginOptions: "Reads which plugins a grant may name; sends nothing.",
+  useAgentSignIns:
+    "Reads the sign-ins waiting for an answer (connections.authorizations.list), again when connections change; sends nothing.",
   usePersonalRemoteAccess:
     "Remote access to this Home, shown on the Connected agents list: its own page and its own tests, no chat or account.",
   useScreenAction:

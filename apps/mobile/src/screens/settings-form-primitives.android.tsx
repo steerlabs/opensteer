@@ -793,6 +793,8 @@ function Step({ step }: { readonly step: NativeSettingsStep }): ReactNode {
 /** A Material outlined text field that keeps the caller's value as the source of truth. */
 export function InputRow(props: {
   readonly disabled?: boolean | undefined;
+  /** The digits keyboard, for a value that is only a number such as a sign-in's code. */
+  readonly digits?: boolean | undefined;
   readonly label: string;
   readonly maxLength?: number | undefined;
   readonly multiline?: boolean | undefined;
@@ -818,6 +820,7 @@ export function InputRow(props: {
           autoCorrectEnabled: false,
           capitalization: "none",
           ...(props.secure === true ? { keyboardType: "password" as const } : {}),
+          ...(props.digits === true ? { keyboardType: "number" as const } : {}),
         }}
         modifiers={[fillMaxWidth()]}
       >

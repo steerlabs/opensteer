@@ -376,7 +376,7 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("host.agent-working-in"),
   }),
   // Witnessed MCP activity across all connected-agent tools (tasks, commands, discovery, direct
-  // work). Opt-in via `client.attach.acceptConnectedAgentActivity` so older apps never see it.
+  // work), for the Home's owner only: each notice is the connection's whole recent activity.
   z.object({
     ...clientMessageBase,
     ...ConnectedAgentActivitySchema.shape,

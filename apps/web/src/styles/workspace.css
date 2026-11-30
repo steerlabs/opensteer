@@ -4537,6 +4537,13 @@ html[data-tab-sorting] * {
   white-space: nowrap;
 }
 
+.agents-group__distinction {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-2xs, 10px);
+  white-space: nowrap;
+}
+
 .agents-group__link > .icon {
   flex: none;
   width: 11px;
@@ -4568,7 +4575,9 @@ html[data-tab-sorting] * {
   min-width: 0;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .agents-row--needs-you {
@@ -4628,6 +4637,11 @@ html[data-tab-sorting] * {
   width: 6px;
   height: 6px;
   border-radius: var(--radius-full);
+  /* Calls in quick succession read as one stretch: only the dot eases, never the words. */
+  transition:
+    background-color 600ms ease,
+    box-shadow 600ms ease,
+    border-color 600ms ease;
 }
 
 .agents-row__dot--warn {
@@ -4842,7 +4856,8 @@ html[data-tab-sorting] * {
   height: 12px;
 }
 
-.agents-now :is(.agents-now__trigger, .agents-section__toggle, .agents-row__main, .agents-row__stop),
+.agents-now
+  :is(.agents-now__trigger, .agents-section__toggle, .agents-row__main, .agents-row__stop),
 .agents-now-panel .btn {
   -webkit-app-region: no-drag;
 }

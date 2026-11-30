@@ -5718,55 +5718,72 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
   }
 });
 
-test("opts into host.connected-agent-activity when Host advertises connected-agent-activity-v1, quiets on disconnect, and restores on reconnect", async () => {
+test("receives host.connected-agent-activity with no opt-in, drops calls in flight when the socket goes, and restores them on reconnect", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const host = new MockPersonalHost(mock);
   const client = new HttpHostClient({
     baseUrl: "http://mock-host.test",
-    capabilities: ["connected-agent-activity-v1"],
     fetch: host.fetch,
     webSocketFactory: host.connect,
+    reconnectBaseDelayMs: 5,
+    reconnectMaxDelayMs: 10,
   });
   const t3Id = "mcn_00000000-0000-4000-8000-000000000088";
   const targetThreadId = createId("thread");
+  const readThreadId = createId("thread");
   const at = "2026-11-30T19:00:00.000Z";
+  const running = {
+    key: `task:${targetThreadId}`,
+    tool: "opensteer_task_send",
+    summary: "Steering “Ship release”",
+    liveSummary: "Steering “Ship release”",
+    inFlight: true,
+    lastActivityAt: at,
+    destination: { kind: "task" as const, threadId: targetThreadId },
+  };
+  const returned = {
+    key: `task:${readThreadId}`,
+    tool: "opensteer_task_read",
+    summary: "Read “Notes”",
+    inFlight: false,
+    lastActivityAt: at,
+    destination: { kind: "task" as const, threadId: readThreadId },
+  };
   try {
     await client.load();
     await vi.waitFor(() => expect(host.sockets.size).toBe(1));
     const firstSocket = [...host.sockets][0]!;
-    const attach = firstSocket.sent
-      .map((raw) => JSON.parse(raw) as ScopedClientMessage)
-      .find((frame) => frame.type === "client.attach");
-    expect(attach?.acceptConnectedAgentActivity).toBe(true);
 
     mock.mockConnectedAgentActivity([
       {
         connectionId: t3Id,
         agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
-        items: [
-          {
-            key: `task:${targetThreadId}`,
-            tool: "opensteer_task_send",
-            summary: "Steered “Ship release”",
-            liveSummary: "Steering “Ship release”",
-            inFlight: true,
-            lastActivityAt: at,
-            destination: { kind: "task", threadId: targetThreadId },
-          },
-        ],
+        items: [running, returned],
       },
     ]);
     await vi.waitFor(() =>
-      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items[0]).toMatchObject({
-        inFlight: true,
-        summary: "Steered “Ship release”",
-      }),
+      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([
+        running,
+        returned,
+      ]),
     );
 
-    // Dropping the socket quiets inFlight immediately so stale live dots never linger offline.
+    // The socket goes: the call in flight may have ended any way, so it is not shown at all;
+    // what had returned stays, as it was.
     firstSocket.close();
     await vi.waitFor(() =>
-      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items[0]?.inFlight).toBe(false),
+      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([returned]),
+    );
+
+    // A new socket attaches and the Home tells it again what each connected agent is doing.
+    await vi.waitFor(() =>
+      expect([...host.sockets].some((socket) => socket !== firstSocket)).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([
+        running,
+        returned,
+      ]),
     );
   } finally {
     client.dispose();

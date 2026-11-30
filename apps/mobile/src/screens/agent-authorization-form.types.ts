@@ -1,4 +1,11 @@
 import { agentWords, type AccessModeOption } from "@opensteer/client/host";
+
+/** How the code field reads, on both platforms. */
+export const agentAuthorizationCode = {
+  label: agentWords("consent.code.label"),
+  placeholder: agentWords("consent.code.placeholder"),
+  warning: agentWords("consent.code.warning"),
+} as const;
 import type { ThreadAccessMode } from "@opensteer/core";
 import type { NativeSettingsSection } from "./native-settings-page.types.js";
 
@@ -16,6 +23,15 @@ export type AgentAuthorizationFormProps =
       readonly onRetry: (() => void) | null;
     }
   | {
+      /**
+       * Answered here for a sign-in another browser started: that page finishes it by itself,
+       * and this one says so.
+       */
+      readonly kind: "done";
+      readonly approved: boolean;
+      readonly title: string;
+    }
+  | {
       readonly kind: "ready";
       readonly title: string;
       /** Its provider's mark when the Home proved its origin, its initial otherwise; null on an older Home. */
@@ -31,6 +47,23 @@ export type AgentAuthorizationFormProps =
         readonly origins: readonly string[];
         readonly verified: boolean;
         readonly warning: string | null;
+      };
+      /**
+       * Said in place of the warning when the person just chose to connect this agent in
+       * Opensteer ("You started connecting … a moment ago."); null otherwise.
+       */
+      readonly expected: string | null;
+      /** More than one sign-in says it is this agent: go by the code. */
+      readonly sameAgent: string | null;
+      /**
+       * The six digits shown where the sign-in started, typed here: this app never started one,
+       * so it always asks. `error` says a code didn't match.
+       */
+      readonly code: {
+        readonly value: string;
+        readonly prompt: string;
+        readonly error: string | null;
+        readonly onChange: (value: string) => void;
       };
       /**
        * What it can use and its safety mode, as Settings rows. Null on an older Home,

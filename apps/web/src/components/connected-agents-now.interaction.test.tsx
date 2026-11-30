@@ -2,10 +2,11 @@
 import { ClientOperationError } from "@opensteer/client/connections";
 import {
   AgentOperationIdSchema,
+  BrowserProfileIdSchema,
   DeviceIdSchema,
   createId,
 } from "@opensteer/core";
-import { placeList } from "@opensteer/client/host";
+import { placeList, readTaskActivity } from "@opensteer/client/host";
 import {
   mockAgentWorkThreads,
   mockConnectedAgents,
@@ -34,6 +35,11 @@ const button = (label: string, parent: ParentNode = document) =>
     (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
   );
 const section = () => document.querySelector<HTMLElement>("section.agents-section");
+/** The section's accessible headline: what the person is told before any row. */
+const headline = () => {
+  const id = section()?.getAttribute("aria-describedby");
+  return id ? document.getElementById(id)?.textContent : undefined;
+};
 const panel = () => document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel');
 const compactTrigger = () =>
   document.querySelector<HTMLButtonElement>(".agents-now--compact .agents-now__trigger");
@@ -77,7 +83,7 @@ it("reserves no section, panel or pill and reads no activity while idle, even wi
 
 it("renders an inline Connected agents section above Tasks and stops the live hold", async () => {
   await mount("/", options("one"));
-  await vi.waitFor(() => expect(section()).not.toBeNull());
+  await vi.waitFor(() => expect(headline()).toBe("ChatGPT is working in Shopping"));
   const inline = section()!;
   expect(inline.closest("#app-sidebar")).not.toBeNull();
   expect(inline.textContent).toContain("ChatGPT");
@@ -124,6 +130,7 @@ testUnsentSessionStops(
 
 it("lists each active agent inline and sends Stop all once per session", async () => {
   await mount("/", options("three"));
+  expect(headline()).toBe("3 agents working");
   const inline = section()!;
   for (const name of ["ChatGPT", "Claude", "“\u2068Grok\u2069”"]) {
     expect(button(`Watch ${name}`, inline)).toBeDefined();
@@ -250,12 +257,14 @@ it("distinguishes matching rows for different connections by their catalog age",
 
 it("says what runs now from the Home's live record, reading no task's history", async () => {
   await mount("/", options("one"));
+  expect(headline()).toBe("ChatGPT is working in Shopping");
   const inline = section()!;
   const refresh = vi.fn(async () => {
     throw new Error("Now must not read a task's activity");
   });
   Object.defineProperty(client.rpc, "threads.activity", { value: refresh, configurable: true });
   expect(inline.textContent).toContain("Running a script on Shopping");
+  expect(headline()).toBe("ChatGPT is working in Shopping");
   expect(refresh).not.toHaveBeenCalled();
 });
 
@@ -288,11 +297,14 @@ it("shows witnessed MCP task steering and calm recent dwell without fake Stop bu
   expect(inline.textContent).toContain("T3 Code");
   expect(inline.textContent).toContain("Steering “Send 50 NYC LinkedIn invites”");
   expect(inline.textContent).toContain("1 live");
+  expect(headline()).toContain("Steering “Send 50 NYC LinkedIn invites”");
   // Activity rows have no fake Stop button.
   expect(inline.querySelector(".agents-row__stop")).toBeNull();
   expect(button("Stop all", inline)).toBeUndefined();
   // Clicking the row opens the task directly.
-  await act(async () => inline.querySelector<HTMLButtonElement>(".agents-row--activity button")!.click());
+  await act(async () =>
+    inline.querySelector<HTMLButtonElement>(".agents-row--activity button")!.click(),
+  );
   expect(history.at(-1)?.path).toBe(`/tasks/${taskId}`);
 
   // When the call settles to calm recent state, the row stays visible with past-tense copy and Dismiss.
@@ -317,15 +329,69 @@ it("shows witnessed MCP task steering and calm recent dwell without fake Stop bu
   });
   expect(section()?.textContent).toContain("Steered “Send 50 NYC LinkedIn invites”");
   expect(section()?.textContent).toContain("Recent");
+  // Returned: past tense at once, and nothing about it is live or active any more.
+  expect(section()?.textContent).not.toContain("Steering");
+  expect(section()?.textContent).not.toContain("live");
+  expect(section()?.querySelector(".agents-row__dot--live")).toBeNull();
+  expect(headline()).toContain("Steered “Send 50 NYC LinkedIn invites”");
+  expect(headline()).not.toMatch(/active/u);
   await act(async () => button("Dismiss recent connected agents", section()!)!.click());
   expect(section()).toBeNull();
+});
+
+it("tells apart two connections of the same agent by when each connected", async () => {
+  const seeded = mockConnectedAgents("seeded");
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000 - 120_000).toISOString();
+  const [first, second] = seeded.connections;
+  await mount("/", {
+    mock: {
+      ...seeded,
+      connections: seeded.connections.map((row) =>
+        row.id === first!.id
+          ? { ...row, createdAt: ago(1) }
+          : row.id === second!.id
+            ? { ...row, createdAt: ago(2) }
+            : row,
+      ),
+    },
+    hostClient: (source) => source,
+  });
+  const at = new Date().toISOString();
+  await act(async () =>
+    client.mockConnectedAgentActivity(
+      [first!, second!].map(({ id }) => ({
+        connectionId: id,
+        agent: { id, label: "Claude Code", clientName: "Claude Code" },
+        items: [
+          {
+            key: "home:inspect",
+            tool: "opensteer_state",
+            summary: "Read settings",
+            inFlight: false,
+            lastActivityAt: at,
+            destination: { kind: "agent" as const, connectionId: id },
+          },
+        ],
+      })),
+    ),
+  );
+  await vi.waitFor(() => {
+    const heads = [...section()!.querySelectorAll(".agents-group__head")].map(
+      (head) => head.textContent ?? "",
+    );
+    expect(heads).toHaveLength(2);
+    expect(heads.some((text) => text.includes("Connected 1h ago"))).toBe(true);
+    expect(heads.some((text) => text.includes("Connected 2h ago"))).toBe(true);
+  });
 });
 
 it("collapses and expands inline in the sidebar", async () => {
   await mount("/", options("three"));
   const inline = section()!;
   expect(inline.querySelectorAll("li.agents-row")).toHaveLength(3);
-  await act(async () => inline.querySelector<HTMLButtonElement>(".agents-section__toggle")!.click());
+  await act(async () =>
+    inline.querySelector<HTMLButtonElement>(".agents-section__toggle")!.click(),
+  );
   expect(inline.classList.contains("is-collapsed")).toBe(true);
   expect(inline.querySelectorAll("li.agents-row")).toHaveLength(0);
   await act(async () =>
@@ -337,7 +403,7 @@ it("collapses and expands inline in the sidebar", async () => {
 
 it("leaves the sidebar once the agent's work has ended with no recent activity, its session still open", async () => {
   await mount("/", options("one"));
-  expect(section()).not.toBeNull();
+  expect(headline()).toBe("ChatGPT is working in Shopping");
   const threadId = mockAgentWorkThreads.shopping;
   await act(async () => client.mockAgentLiveWork(threadId, { acting: false, operations: [] }));
   expect(section()).toBeNull();
@@ -346,11 +412,45 @@ it("leaves the sidebar once the agent's work has ended with no recent activity, 
     "active",
   );
   await act(async () => client.mockAgentLiveWork(threadId, { acting: true }));
-  expect(section()).not.toBeNull();
+  expect(headline()).toBe("ChatGPT is working in Shopping");
+});
+
+it("names one place and its device when two sessions use the same profile on that device", async () => {
+  await mount("/", options("same-place"));
+  expect(headline()).toBe("ChatGPT is working in Shopping");
+  const { tabs, browserProfiles } = client.getSnapshot();
+  const tab = tabs.get("mock-tab-1-0")!;
+  const profile = browserProfiles.find(({ name }) => name === "Shopping")!;
+  const [operation] = await readTaskActivity(client, mockAgentWorkThreads.working);
+  const { id, name } = operation!.target.device!;
+  await act(async () => {
+    tabs.replaceRows(
+      [...tabs.rows.values()].map((row) =>
+        row === tab
+          ? {
+              ...tab,
+              profile: { profileId: BrowserProfileIdSchema.parse(profile.id), name: profile.name },
+              computer: { computerId: id, name },
+            }
+          : row,
+      ),
+      tabs.complete,
+    );
+    client.mockAgentWorksIn(mockAgentWorkThreads.shopping, tab.tabId);
+  });
+  expect(headline()).toBe("ChatGPT is working in Shopping");
+  // Both sessions are listed, each once; the place and its device are named once in the panel.
+  expect(section()!.querySelectorAll("li.agents-row")).toHaveLength(2);
+  await act(async () => button("Collapse sidebar")!.click());
+  expect(compactTrigger()?.getAttribute("aria-label")).toBe("ChatGPT is working in Shopping");
+  const dialog = await openCompactPanel();
+  expect(dialog.querySelector(".agents-now-panel__header")?.textContent).toContain(name);
+  expect(dialog.querySelectorAll("li.agents-row")).toHaveLength(2);
 });
 
 it("follows a device place in Now before Watch or another activity read", async () => {
   await mount("/", options("one"));
+  expect(headline()).toBe("ChatGPT is working in Shopping");
   const threadId = mockAgentWorkThreads.shopping;
   const refresh = vi.fn(async () => {
     throw new Error("Activity is still from the browser call");
@@ -386,6 +486,7 @@ it("follows a device place in Now before Watch or another activity read", async 
     client.mockAgentWorksIn(threadId, null, machine.id, safari);
   });
   expect(section()?.textContent).toContain("Safari");
+  expect(headline()).toBe("ChatGPT is working in Safari");
   expect(refresh).not.toHaveBeenCalled();
 });
 
@@ -400,7 +501,8 @@ it("removes a deleted profile from Now while keeping the running session and its
       idempotencyKey: "delete-now-profile",
     });
   });
-  await vi.waitFor(() => expect(button("Watch ChatGPT", section()!)).toBeUndefined());
+  await vi.waitFor(() => expect(headline()).toBe("ChatGPT is working"));
+  expect(button("Watch ChatGPT", section()!)).toBeUndefined();
   expect(section()?.textContent).not.toContain("Shopping");
   const stop = button("Stop ChatGPT", section()!);
   expect(stop).toBeDefined();
@@ -421,6 +523,7 @@ it("quotes and isolates a self-declared product name on the group, its actions a
     },
   });
   const name = "“\u2068Opensteer\u2069”";
+  expect(headline()).toContain(name);
   const inline = section()!;
   expect(inline.querySelector(".agents-group__name")?.textContent).toBe("“Opensteer”");
   expect(inline.querySelector(".agents-group__name bdi")?.textContent).toBe("Opensteer");
@@ -511,6 +614,7 @@ it("opens the existing task activity when the person watches an agent", async ()
 
 it("shows Review for the waiting agent and opens that Request", async () => {
   await mount("/", options("needs-you"));
+  expect(headline()).toBe("Claude needs you · 2 working");
   const inline = section()!;
   expect(button("Watch Claude", inline)).toBeUndefined();
   expect(inline.textContent).toContain("Run a script in Travel?");

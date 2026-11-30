@@ -3,10 +3,22 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
-import { externalAgentGuides, HostClientRequestError } from "@opensteer/client/host";
+import {
+  claudeCodeAddCommand,
+  claudeConnectorLink,
+  codexAddCommand,
+  cursorInstallLink,
+  externalAgentGuides,
+  HostClientRequestError,
+} from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
+import type { ExternalAgentSetupSheet } from "./external-agent-setup-sheet.js";
+import type { AgentConnectionConsent } from "@opensteer/protocol";
+import type { ComponentProps } from "react";
+
+type ExternalAgentSetupSheetProps = ComponentProps<typeof ExternalAgentSetupSheet>;
 
 const state = vi.hoisted(() => ({
   host: null as unknown,
@@ -17,6 +29,7 @@ const state = vi.hoisted(() => ({
   },
   navigate: vi.fn(),
   exposure: "networked" as "networked" | "loopback",
+  sheet: null as ExternalAgentSetupSheetProps | null,
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -47,7 +60,12 @@ vi.mock("./native-settings-page.js", () => ({
   },
 }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
-vi.mock("./external-agent-setup-sheet.js", () => ({ ExternalAgentSetupSheet: () => null }));
+vi.mock("./external-agent-setup-sheet.js", () => ({
+  ExternalAgentSetupSheet: (props: ExternalAgentSetupSheetProps) => {
+    state.sheet = props;
+    return null;
+  },
+}));
 
 const { ExternalAgentsSettingsController } =
   await import("./settings-external-agents-controller.js");
@@ -60,6 +78,7 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.page = null;
+  state.sheet = null;
   state.exposure = "networked";
   state.remote = { status: null, error: "The computer did not answer." };
   vi.clearAllMocks();
@@ -242,4 +261,110 @@ describe("Connected agents on the phone", () => {
     );
     expect(section("notice")).toBeUndefined();
   });
+
+  it("lists sign-ins waiting to connect, live, each opening its consent", async () => {
+    const client = new MockHostClient({ latencyMs: 0, connectionConsent: grok });
+    await open(client);
+    await vi.waitFor(() => expect(section("waiting")).toBeDefined());
+    expect(section("waiting")?.title).toBe("Waiting to connect");
+    expect(state.page?.sections.map(({ key }) => key).slice(0, 2)).toEqual(["lead", "waiting"]);
+    expect(lines("waiting")).toEqual([["“Grok”", "https://grok.com · asked just now"]]);
+    await act(async () => client.arriveSignIn({ consent: claude("c"), code: "137904" }));
+    expect(lines("waiting")).toEqual([
+      ["“Grok”", "https://grok.com · asked just now"],
+      ["Claude", "https://claude.ai · asked just now"],
+    ]);
+    // Not expected: listed, never opened by itself.
+    expect(state.navigate).not.toHaveBeenCalled();
+    const row = section("waiting")!.rows[0] as Extract<NativeSettingsRow, { kind: "button" }>;
+    expect(row).toMatchObject({ opens: true });
+    await act(async () => row.onPress());
+    expect(state.navigate).toHaveBeenCalledWith("AgentAuthorization", {
+      deploymentId: "deployment-a",
+      requestId: grok.requestId,
+    });
+  });
+
+  it.each([
+    ["claude", { kind: "link", value: claudeConnectorLink(address) }],
+    ["claude-code", { kind: "command", value: claudeCodeAddCommand(address) }],
+    ["codex", { kind: "command", value: codexAddCommand(address) }],
+    ["cursor", { kind: "app-link", value: cursorInstallLink(address) }],
+  ] as const)(
+    "gives %s its setup, tells the Home when its first action is pressed, and opens its sign-in",
+    async (id, setup) => {
+      const client = new MockHostClient({ latencyMs: 0 });
+      const dispatch = vi.spyOn(client, "dispatch");
+      await open(client);
+      await vi.waitFor(() => expect(addRow(id).disabled).toBe(false));
+      await act(async () => addRow(id).onPress());
+      expect(state.sheet?.guide?.id).toBe(id);
+      expect(state.sheet?.address).toMatchObject({ kind: "address", url: address, setup });
+      expect(state.sheet?.waiting).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+      await act(async () => state.sheet!.onExpect());
+      expect(dispatch.mock.calls.map(([command]) => command)).toEqual([
+        expect.objectContaining({ type: "connection.intent.create", agent: id }),
+      ]);
+      expect(state.sheet?.waiting).toBe(true);
+      if (id !== "claude") return;
+      // Its sign-in arrives as the one the person just chose: straight into its consent.
+      await act(async () => client.arriveSignIn({ consent: claude("c"), code: "137904" }));
+      await vi.waitFor(() =>
+        expect(state.navigate).toHaveBeenCalledWith("AgentAuthorization", {
+          deploymentId: "deployment-a",
+          requestId: "c".repeat(43),
+        }),
+      );
+      expect(state.sheet?.guide).toBeNull();
+    },
+  );
+
+  it("keeps today's steps for an agent without a link or command, and offers an unexpected sign-in to review", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    const dispatch = vi.spyOn(client, "dispatch");
+    await open(client);
+    await vi.waitFor(() => expect(addRow("other").disabled).toBe(false));
+    await act(async () => addRow("other").onPress());
+    expect(state.sheet?.address).toEqual({ kind: "address", url: address });
+    await act(async () => state.sheet!.onExpect());
+    // "Another agent" names nobody the Home could expect.
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(state.sheet?.waiting).toBe(true);
+    await act(async () => client.arriveSignIn({ consent: grok, code: "137904" }));
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.sheet?.arrived?.name).toEqual({ name: "Grok" });
+    await act(async () => state.sheet!.arrived!.onReview());
+    expect(state.navigate).toHaveBeenCalledWith("AgentAuthorization", {
+      deploymentId: "deployment-a",
+      requestId: grok.requestId,
+    });
+    expect(state.sheet?.guide).toBeNull();
+  });
 });
+
+const address = "https://home.example/internal/v1/mcp";
+const grok: AgentConnectionConsent = {
+  requestId: "g".repeat(43),
+  clientName: "Grok",
+  redirectUri: "https://grok.com/oauth/callback",
+  resource: address,
+  expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+};
+function claude(letter: string): AgentConnectionConsent {
+  const seeded = mockConnectedAgents("seeded").connections.find(({ label }) => label === "Claude")!;
+  return {
+    requestId: letter.repeat(43),
+    clientName: "Claude",
+    redirectUri: "https://claude.ai/api/mcp/auth_callback",
+    resource: address,
+    expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    identity: seeded.identity!,
+    identityAtConsent: seeded.identityAtConsent!,
+  };
+}
+function addRow(id: string) {
+  const found = section("add")?.rows.find((candidate) => candidate.key === id);
+  if (found?.kind !== "button") throw new Error(`No guide ${id}`);
+  return found;
+}

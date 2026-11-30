@@ -1248,6 +1248,62 @@ button.card__row > .card__row-body {
   border-radius: var(--radius-sm);
 }
 
+/* A sign-in's code: shown large where it started, typed on any other device. */
+.agent-consent__code {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-6);
+  padding: var(--space-16) var(--space-18);
+}
+.agent-consent__code .settings-footnote {
+  margin: 0;
+}
+.agent-consent__code-value {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--display-2xl);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+}
+.agent-consent__code-input.text-input {
+  width: 14ch;
+  font-family: var(--font-mono);
+  font-size: var(--display-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+}
+.agent-consent__code-input::placeholder {
+  font-family: var(--font-sans);
+  font-size: var(--control-font);
+  letter-spacing: normal;
+}
+.agent-consent__code-field .notice {
+  margin: 0;
+}
+.agent-consent__status,
+.agent-consent__expected {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+.agent-consent__expected {
+  align-items: flex-start;
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-consent__expected svg,
+.agent-consent__status svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--green);
+}
+
 /* What an agent can use: each list opens in place under its row. */
 .agent-grant__list {
   gap: var(--space-12);
@@ -1426,8 +1482,15 @@ a.connected-agents__row:focus-visible {
 }
 
 /* External agent setup: the address under its step, and the one live line under the steps. */
-.external-agent-setup__address {
+.external-agent-setup__address,
+.external-agent-setup__action {
   margin-top: var(--space-8);
+}
+.external-agent-setup__action .btn {
+  gap: var(--space-6);
+}
+.external-agent-setup__hint {
+  margin: var(--space-6) 0 0;
 }
 .external-agent-setup__status {
   display: flex;

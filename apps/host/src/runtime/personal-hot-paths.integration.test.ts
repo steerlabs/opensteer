@@ -40,6 +40,7 @@ import {
   setComputerApp,
 } from "./computer-apps.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import { connectAgent } from "./connected-agent.test-support.js";
 import {
   acceptCallerRun,
   acknowledgeCommands,
@@ -113,6 +114,87 @@ it.skipIf(Boolean(reportPath))(
       trace.mockRestore();
       await host?.close();
       await database.drop();
+    }
+  },
+);
+
+it.skipIf(Boolean(reportPath))(
+  "keeps a person's own Run's MCP call to the same statements while connected agents' activity is witnessed",
+  async () => {
+    const database = await cloneTestDatabase("host");
+    let tracing: string[] | undefined;
+    const trace = traceQueries((statement) => tracing?.push(statement));
+    const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
+    try {
+      const host = await startPrivateMachineHost(database.url, { logger: false });
+      close.unshift(() => host.close());
+      const runner = await connectCallerMachine(host, {
+        name: "Run hot path",
+        token: host.hostingRunnerEnrollmentToken,
+      });
+      close.unshift(() => runner.close());
+      const run = await dispatchCallerRun(host, runner, { key: "hot-run", title: "Hot Run" });
+      const post = (body: unknown, sessionId?: string) =>
+        host.runtime.app.inject({
+          method: "POST",
+          url: hostInternalRoutePaths.mcp,
+          headers: {
+            host: new URL(host.origin).host,
+            authorization: `Bearer ${run.toolsToken}`,
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            "mcp-protocol-version": "2025-11-25",
+            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          },
+          payload: JSON.stringify(body),
+        });
+      const opened = await post({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "hot-run", version: "1" },
+        },
+      });
+      expect(opened.statusCode, opened.body).toBe(200);
+      const sessionId = opened.headers["mcp-session-id"];
+      if (typeof sessionId !== "string") throw new Error("No MCP session");
+      const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
+      expect((await post(initialized, sessionId)).statusCode).toBe(202);
+      let id = 1;
+      const read = async () => {
+        const statements: string[] = [];
+        tracing = statements;
+        const answer = await post(
+          {
+            jsonrpc: "2.0",
+            id: id++,
+            method: "tools/call",
+            params: { name: "opensteer_task_read", arguments: { taskId: run.threadId } },
+          },
+          sessionId,
+        );
+        tracing = undefined;
+        expect(answer.statusCode, answer.body).toBe(200);
+        expect(answer.body).not.toContain('"isError":true');
+        return statements;
+      };
+      await read();
+      const quiet = await read();
+
+      // A connected agent works, and its witnessed activity flows to the owner: none of it is
+      // the Run's, and none of it adds a statement to the Run's call.
+      const agent = await connectAgent(host, { scope: "everything" }, "full-access");
+      close.unshift(() => agent.close());
+      for (let index = 0; index < 5; index++)
+        expect((await agent.call("opensteer_state", { area: "settings" })).isError).not.toBe(true);
+      const busy = await read();
+      expect(busy).toEqual(quiet);
+    } finally {
+      trace.mockRestore();
+      for (const step of close) await step();
     }
   },
 );

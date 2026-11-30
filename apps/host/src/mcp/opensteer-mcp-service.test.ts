@@ -20,6 +20,7 @@ import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { operationArgumentDigest } from "../agent-sessions/agent-session-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
+import { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -190,7 +191,10 @@ function fixture() {
     service: new OpensteerMcpService(configuredOptions),
   };
 }
-async function httpFixture(database?: unknown) {
+async function httpFixture(
+  database?: unknown,
+  overrides: Partial<ConstructorParameters<typeof OpensteerMcpService>[0]> = {},
+) {
   const f = fixture();
   await f.service.close();
   let service: OpensteerMcpService;
@@ -207,7 +211,7 @@ async function httpFixture(database?: unknown) {
         response,
         body,
         token,
-        token === "connection" ? service.options.publicUrl.origin : undefined,
+        token.startsWith("connection") ? service.options.publicUrl.origin : undefined,
       );
     })().catch((error: unknown) =>
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
@@ -228,6 +232,7 @@ async function httpFixture(database?: unknown) {
   service = new OpensteerMcpService({
     ...f.options,
     ...(database ? { store: { ...f.options.store, database: database as never } } : {}),
+    ...overrides,
     publicUrl: url,
   });
   return { ...f, service, url };
@@ -1778,6 +1783,361 @@ describe("Opensteer MCP spine", () => {
           "www-authenticate",
           `Bearer resource_metadata="${route}/.well-known/oauth-protected-resource/internal/v1/mcp"`,
         );
+    }
+  });
+});
+
+describe("stateless connected-agent calls", () => {
+  type Fixture = Awaited<ReturnType<typeof httpFixture>>;
+  const post = (f: Fixture, token: string, sessionId: string | null, body: unknown) =>
+    fetch(f.url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        ...(sessionId ? { "mcp-session-id": sessionId, "mcp-protocol-version": "2025-11-25" } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const initialize = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "capacity", version: "1" },
+    },
+  };
+  const wait = (f: Fixture, id = 1) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
+  });
+  /** Every opensteer_task_wait call held until released, counted as it reaches its handler. */
+  const holdWaits = (f: Fixture) => {
+    const finish = new Set<() => void>();
+    let holding = true;
+    f.handlers.opensteer_task_wait = async () =>
+      new Promise((resolve) => {
+        const answer = () => resolve({ status: "timed_out", messages: [] });
+        if (holding) finish.add(answer);
+        else answer();
+      });
+    return {
+      finish,
+      /** Answers every held call, and from now on answers each at once. */
+      release: () => {
+        holding = false;
+        for (const resolve of finish) resolve();
+      },
+    };
+  };
+  /** Another connected agent of the same owner, under its own connection and token. */
+  const addConnection = (f: Fixture, name: string, changes: Partial<AgentCaller> = {}) => {
+    const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    const connectionId = `mcn_${name}`;
+    f.callers.set(`connection-${name}`, {
+      ...base,
+      key: `connection:${connectionId}`,
+      connectionId,
+      agentConnection: { ...base.agentConnection!, agentConnectionId: connectionId },
+      ...changes,
+    } as AgentCaller);
+    return `connection-${name}`;
+  };
+
+  it("bounds each connection's in-flight calls, a forgotten session's call and an initialization included, and keeps the Runs' reserve", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const pending = Array.from({ length: 32 }, () => post(f, "connection", "a", wait(f)));
+    try {
+      await vi.waitFor(() => expect(held.finish.size).toBe(32), { timeout: 2000 });
+      // A call on a session id this Host never held is a detached call, counted the same.
+      expect((await post(f, "connection", "forgotten", wait(f))).status).toBe(503);
+      expect((await post(f, "connection", null, initialize)).status).toBe(503);
+      const run = await connect(f.url, "run");
+      await run.close();
+      held.release();
+      for (const response of await Promise.all(pending)) expect(response.status).toBe(200);
+      expect((await post(f, "connection", "forgotten", wait(f))).status).toBe(200);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("counts an initialization once while it registers", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const authenticate = f.options.callers.authenticate;
+    const original = authenticate.getMockImplementation()!;
+    const registering = Promise.withResolvers<void>();
+    let armed = 0;
+    authenticate.mockImplementation(async (token: string) => {
+      // The initialization's second read, after its session registered, waits here.
+      if (armed > 0 && --armed === 0) await registering.promise;
+      return original(token);
+    });
+    const pending = Array.from({ length: 30 }, () => post(f, "connection", "a", wait(f)));
+    try {
+      await vi.waitFor(() => expect(held.finish.size).toBe(30), { timeout: 2000 });
+      armed = 2;
+      const before = authenticate.mock.calls.length;
+      const initializing = post(f, "connection", null, initialize);
+      await vi.waitFor(() => expect(authenticate.mock.calls.length).toBe(before + 2));
+      // 30 calls and one initialization hold 31 of the connection's 32: one more call fits.
+      const last = post(f, "connection", "a", wait(f));
+      await vi.waitFor(() => expect(held.finish.size).toBe(31), { timeout: 2000 });
+      expect((await post(f, "connection", "a", wait(f))).status).toBe(503);
+      registering.resolve();
+      expect((await initializing).status).toBe(200);
+      held.release();
+      expect((await last).status).toBe(200);
+      await Promise.all(pending);
+    } finally {
+      registering.resolve();
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("keeps the last shared slots for connections holding few, so others are not left at 503", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const busy = Array.from({ length: 6 }, (_, index) => addConnection(f, `busy${index}`));
+    const pending: Promise<Response>[] = [];
+    try {
+      // One connection's calls at a time, each batch held before the next is sent.
+      for (const [index, token] of busy.entries()) {
+        for (let call = 0; call < 32; call++) pending.push(post(f, token, "a", wait(f)));
+        await vi.waitFor(() => expect(held.finish.size).toBe(32 * (index + 1)), {
+          timeout: 5000,
+        });
+      }
+      // A seventh busy connection takes a few of the last shared slots, never all of them.
+      const seventh = addConnection(f, "seventh");
+      const seventhCalls = Array.from({ length: 4 }, () => post(f, seventh, "a", wait(f)));
+      await vi.waitFor(() => expect(held.finish.size).toBe(196), { timeout: 2000 });
+      expect((await post(f, seventh, "a", wait(f))).status).toBe(503);
+      // Another connected agent arriving now is still served.
+      const late = addConnection(f, "late");
+      const lateCall = post(f, late, "a", wait(f));
+      await vi.waitFor(() => expect(held.finish.size).toBe(197), { timeout: 2000 });
+      const run = await connect(f.url, "run");
+      await run.close();
+      held.release();
+      expect((await lateCall).status).toBe(200);
+      await Promise.all([...pending, ...seventhCalls]);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("tells activity a failed call tried, never that it did, and a refused call nothing at all", async () => {
+    const f = fixture();
+    const notices: import("@opensteer/core").ConnectedAgentActivity[] = [];
+    const tracker = new ConnectedAgentActivityTracker((_owner, notice) => notices.push(notice), {
+      coalesceMs: 0,
+    });
+    const service = new OpensteerMcpService({ ...f.options, connectedAgentActivity: tracker });
+    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    const owner = caller.userId;
+    const summary = () =>
+      tracker.current(owner)[0]?.items.find(({ key }) => key === `task:${f.thread.id}`);
+    try {
+      f.handlers.opensteer_task_wait = async () => {
+        throw new OpensteerError({ code: "conflict", message: "Not now" });
+      };
+      const failed = await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: f.thread.id },
+        { operationKey: "failed" },
+      );
+      expect(failed).toMatchObject({ isError: true });
+      expect(summary()).toMatchObject({ inFlight: false, summary: "Tried to check a task" });
+
+      f.handlers.opensteer_task_wait = async () =>
+        ({ status: "running", items: [], hasMore: false }) as never;
+      await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: f.thread.id },
+        { operationKey: "done" },
+      );
+      expect(summary()).toMatchObject({ inFlight: false, summary: "Checked a task" });
+
+      // Refused before it ran (a task outside what the store gives this owner): never begun.
+      tracker.clear();
+      const outside = createId("thread");
+      await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: outside },
+        { operationKey: "outside" },
+      );
+      expect(tracker.current(owner)).toEqual([]);
+    } finally {
+      tracker.clear();
+      await service.close();
+      await f.service.close();
+    }
+  });
+
+  it("answers a call in flight once the next request on its session finds the authority moved", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    try {
+      const moved = post(f, "connection", "s1", wait(f)).then(
+        async (response) => (await response.json()) as { result?: { isError?: boolean } },
+      );
+      let otherDone = false;
+      const other = post(f, "connection", "s2", wait(f)).then((response) => {
+        otherDone = true;
+        return response;
+      });
+      await vi.waitFor(() => expect(held.finish.size).toBe(2));
+      // Widened: a new revision of the same connection. Nothing is stopped by it.
+      f.callers.set("connection", {
+        ...caller,
+        grantRevision: 2,
+        agentConnection: { ...caller.agentConnection!, grantRevision: 2 },
+      });
+      const listed = await post(f, "connection", "s1", {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+      });
+      expect(listed.status).toBe(200);
+      const answered = await moved;
+      expect(answered.result?.isError).toBe(true);
+      expect(JSON.stringify(answered.result)).toContain("The person changed this agent's access.");
+      // A call on another session id learns it on that session's own next request.
+      expect(otherDone).toBe(false);
+      held.release();
+      expect((await other).status).toBe(200);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("gives a retried call after an unstored initialization the same operation, and holds no session", async () => {
+    const f = await httpFixture();
+    const keys: string[] = [];
+    f.handlers.opensteer_task_wait = async (call) => {
+      keys.push(call.operationKey);
+      return { status: "running", items: [], hasMore: false } as never;
+    };
+    try {
+      const initialized = await post(f, "connection", null, initialize);
+      expect(initialized.status).toBe(200);
+      const sessionId = initialized.headers.get("mcp-session-id")!;
+      expect(sessionId).toBeTruthy();
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect((await post(f, "connection", sessionId, wait(f, 7))).status).toBe(200);
+      // The same mcp-session-id and request id: one operation, which the Home replays by its key.
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).toBe(keys[0]);
+      // Another request id on the same session is another operation.
+      await post(f, "connection", sessionId, wait(f, 8));
+      expect(keys[2]).not.toBe(keys[0]);
+    } finally {
+      await f.service.close();
+    }
+  });
+
+  it("lists tools again when the grant, the mode, the consent or the passwords switch changes, and never shares a list between connections", async () => {
+    let passwords = true;
+    // Read once per server to key its list, and once more only when the list is built anew.
+    const switchRead = vi.fn(() => passwords);
+    const f = await httpFixture(undefined, { connectionPasswords: switchRead });
+    const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    let reads = 0;
+    const names = async (token = "connection") => {
+      switchRead.mockClear();
+      const client = await connect(f.url, token);
+      try {
+        return (await client.listTools()).tools.map(({ name }) => name).sort();
+      } finally {
+        await client.close();
+        reads = switchRead.mock.calls.length;
+      }
+    };
+    let reused = 0;
+    let built = false;
+    const listed = async (token?: string) => {
+      const result = await names(token);
+      built = reads === reused + 1;
+      return result;
+    };
+    const set = (changes: Partial<typeof base>) =>
+      f.callers.set("connection", {
+        ...base,
+        ...changes,
+        agentConnection: { ...base.agentConnection!, ...changes.agentConnection },
+      });
+    try {
+      const everything = await names();
+      const first = reads;
+      expect(everything).toContain("saved_login_request");
+      expect(everything).toContain("browser_use");
+      // The same authority again: every server of it reuses the list, one read each.
+      expect(await names()).toEqual(everything);
+      reused = reads;
+      expect(first).toBe(reused + 1);
+
+      passwords = false;
+      expect(await listed()).not.toContain("saved_login_request");
+      expect(built).toBe(true);
+      passwords = true;
+
+      set({ agentConnection: { ...base.agentConnection!, consentVersion: 1 } });
+      expect(await listed()).not.toContain("browser_use");
+      expect(built).toBe(true);
+
+      const grant = { scope: "selected", tasks: true, resources: [] } as const;
+      set({
+        grant,
+        grantRevision: 2,
+        agentConnection: { ...base.agentConnection!, grant, grantRevision: 2 },
+      });
+      const selected = await listed();
+      expect(built).toBe(true);
+      expect(selected).not.toContain("browser_use");
+
+      // A connection's list does not depend on its mode, but a list is only reused for the mode
+      // it was built for.
+      set({
+        accessMode: "full-access",
+        agentConnection: { ...base.agentConnection!, accessMode: "full-access" },
+      });
+      expect(await listed()).toEqual(everything);
+      expect(built).toBe(true);
+
+      // Another connection with the same grant, revision, mode and consent: its own list.
+      set({});
+      const twin = addConnection(f, "twin");
+      expect(await listed(twin)).toEqual(everything);
+      expect(built).toBe(true);
+      const narrow = { scope: "selected", tasks: true, resources: [] } as const;
+      const other = addConnection(f, "other", {
+        grant: narrow,
+        agentConnection: {
+          ...base.agentConnection!,
+          agentConnectionId: "mcn_other",
+          grant: narrow,
+        },
+      } as Partial<AgentCaller>);
+      expect(await listed(other)).toEqual(selected);
+      expect(await listed()).toEqual(everything);
+    } finally {
+      await f.service.close();
     }
   });
 });

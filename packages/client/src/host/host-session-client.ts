@@ -835,7 +835,6 @@ export class HttpHostClient {
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
-      () => this.#capabilities?.includes("connected-agent-activity-v1") === true,
     );
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
     this.iphoneSetup = options.iphoneSetup
@@ -3253,6 +3252,8 @@ export class HttpHostClient {
       if (changed) nextLive = quiet;
     }
     if (activity) {
+      // A call in flight when the socket went may have ended any way, which no one told this
+      // client: it is not shown, neither as running nor as done. What had returned stays.
       let activityChanged = false;
       const calm: Record<string, import("@opensteer/core").ConnectedAgentActivity> = {};
       for (const [connectionId, entry] of Object.entries(activity)) {
@@ -3261,10 +3262,8 @@ export class HttpHostClient {
           continue;
         }
         activityChanged = true;
-        calm[connectionId] = {
-          ...entry,
-          items: entry.items.map((item) => (item.inFlight ? { ...item, inFlight: false } : item)),
-        };
+        const settled = entry.items.filter((item) => !item.inFlight);
+        if (settled.length) calm[connectionId] = { ...entry, items: settled };
       }
       if (activityChanged) {
         changed = true;
@@ -3294,9 +3293,7 @@ export class HttpHostClient {
     this.#update(snapshot);
   }
 
-  #applyConnectedAgentActivity(
-    notice: import("@opensteer/core").ConnectedAgentActivity,
-  ): void {
+  #applyConnectedAgentActivity(notice: import("@opensteer/core").ConnectedAgentActivity): void {
     const current = this.#snapshot.connectedAgentActivity ?? {};
     const held = current[notice.connectionId];
     if (notice.cleared || !notice.items.length) {

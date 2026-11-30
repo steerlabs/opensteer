@@ -334,6 +334,9 @@ function rowLine(
     return { line: agentWords("agents.row.uncertain"), tone: "attention" };
   if (phase === "stopping") return { line: agentWords("agents.row.stopping"), tone: "neutral" };
   if (phase === "expired") return { line: agentWords("agents.row.expired"), tone: "neutral" };
+  // The Home ended it itself: someone else held a copy of its sign-in.
+  if (connection.revokedCause === "token-reuse")
+    return { line: agentWords("agents.row.tokenReuse"), tone: "attention" };
   return { line: agentWords("agents.row.stopped"), tone: "neutral" };
 }
 

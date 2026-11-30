@@ -169,6 +169,35 @@ a task's `status` is the task's own state and stays truthful while any Request o
 authority stays hidden (absent from lists, counts, text, and asker). Pinned by
 `packages/agent-tools/src/results.test.ts` and `apps/host/src/mcp/lineage-visibility.integration.test.ts`.
 
+### How a connected agent's calls are served
+
+A connected agent's MCP is stateless (`apps/host/src/mcp/opensteer-mcp-service.ts`). Its
+`initialize` is answered and nothing of it is kept: an idle connection holds no session, memory or
+timer. Every later request is served on a one-request session under the `mcp-session-id` it
+names, which lives exactly as long as that HTTP call. There is no server-to-client stream (a GET is
+405). A retried call keeps its operation: the key is the connection, the session id, the request
+id and the tool (`mcpToolCallId`), never a stored session, so the same request after a lost answer
+replays and does not run twice.
+
+- **Its tool list** is built per authority and cached by the connection, its grant revision, its
+  mode, its consent version and the passwords switch, so a change to any of them builds a new list
+  and two connections never share one. The list is presentation only: every call is still checked
+  against the grant as it stands (`assertToolOffered`, the targets, the tool's own authorization).
+- **Its standing** is read by its connection, never by the bearer a call arrived with, which may
+  expire or rotate while the call runs. A call in flight ends when its connection's authority
+  ends or changes: a Disconnect, an expiry or a narrowing at once (`closeLineage`, and every Home
+  frame that may move standing re-reads it); a widening or a raised mode, which stops nothing, when
+  the next request names the same `mcp-session-id`, as a held session would learn it. Frames that
+  only say what an agent is doing (`host.agent-working-in`, `host.connected-agent-activity`)
+  re-check nothing.
+- **Capacity.** 256 calls in flight at most; 32 of them only the person's own Runs and programs
+  may take. A connection holds at most 32 in flight (a call on a session id the Home never stored,
+  and an initialization while it registers, count once each), and takes one of the last 32 shared
+  slots only while it holds fewer than four, so a few busy connections cannot leave every other
+  connected agent at 503.
+
+### Delegation never widens authority
+
 ### Delegation never widens authority
 
 Everything that can run later carries the connection it came from: tasks
@@ -271,9 +300,45 @@ it is never called working. A notice without `acting` is an older Home's place n
 work moved, and reads as at work, as it did there. On that rule the Now row (`connectedAgentsNow`)
 says working, needs you, or quiet ("Last in Helium · Last active 3:42 PM"); a task's page says the
 agent is working or idle, with Stop while its session is open; and its row in Tasks is working or
-`idle`, which keeps its place among tasks under way. The sidebar's Now row shows only working and
-needs you; a quiet session keeps its Stop on its task and its agent's page. The Mac's window chip
-uses the same window (`OverlayModel.holdAfterWork`).
+`idle`, which keeps its place among tasks under way. A quiet session keeps its Stop on its task and
+its agent's page. The Mac's window chip uses the same window (`OverlayModel.holdAfterWork`).
+
+**What a connected agent did through its other tools** (tasks, `opensteer_command`, `discover`,
+`opensteer_state`, plugins, and direct work before its task is known) is witnessed at the MCP
+gateway by `ConnectedAgentActivityTracker` (`apps/host/src/mcp/connected-agent-activity.ts`), in
+this process's memory only. It says only what the gateway saw:
+
+- An item is in flight exactly while one of its calls runs. Each call holds its own share, so
+  calls that share an item (two `opensteer_task_create` without a task, two `browser_use`) end
+  independently, and a call refined by its result (the task it made or worked in) moves only its
+  own share.
+- The moment a call returns its words are past tense, for what it came to: done ("Started …"),
+  asked the person ("Asked to …", a pending Request), or not done ("Tried to …": it threw, was
+  refused, declined, failed or its outcome is unknown). There is no window in which a returned
+  call is still called running.
+- A task is named by the title the Home stored for it, never by a title the agent proposed.
+- A settled item stays for `agentRecentActivityWindowMs` (5 minutes); at most 12 per connection,
+  the oldest settled first. Disconnect and expiry clear the connection at once, and a call
+  admitted just before the Disconnect committed is not shown afterwards.
+
+It goes to the Home's owner alone, as the `host.connected-agent-activity` frame (each notice the
+connection's whole recent activity, at most one per connection every 250 ms, so a burst of calls
+sends a bounded few), and again as each of their sockets attaches; never to a notifications-only
+socket, and never to an agent. Frames carry tool names, short summaries and where to go, never
+arguments, results or page content. A client whose socket goes drops the calls it was told were
+in flight (it does not know how they ended) and keeps what had returned until the next socket is
+told again.
+
+**The sidebar's Connected agents section** (`connectedAgentsSidebar`,
+`packages/client/src/host/connected-agents-now.ts`; web `connected-agents-now.tsx`, phone
+`apps/mobile/src/sidebar/connected-agents-section.tsx`) groups by connection: rows that need the
+person (Review, Stop), sessions at work (Watch, Stop), then witnessed activity (opens its task,
+or on the web the agent's page; no Stop, since none of it is a session to stop). Only what runs now
+or waits on the person is called live or active, and only those rows count as places in the
+headline; a returned call is "Recent". Two connections of one agent are told apart by when each
+connected. The phone lists every open session itself, quiet ones included, and an activity row
+about a task one of them already stands for is not listed again; a row with nothing to open is
+not a button.
 
 ### The guarantees
 

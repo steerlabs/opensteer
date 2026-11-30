@@ -6532,7 +6532,15 @@ class MockHostState {
           this.#signIns.delete(command.requestId);
           if (this.pendingConnectionConsent?.requestId === command.requestId)
             this.pendingConnectionConsent = null;
-          throw mockNotFound("Too many wrong codes. Start connecting again from the agent.");
+          // As the Home: the sign-in is gone, every app's list and its starting page hear it,
+          // and the approval is refused as an expired one.
+          for (const listener of this.connectionsListeners) listener();
+          throw new HostClientRequestError({
+            code: "not_found",
+            reason: agentConnectionConsentRefusals.expired,
+            message: "Too many wrong codes. Start connecting again from the agent.",
+            status: 404,
+          });
         }
         throw new HostClientRequestError({
           code: "conflict",

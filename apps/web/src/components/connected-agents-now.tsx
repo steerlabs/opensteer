@@ -13,6 +13,7 @@ import {
   workWords,
 } from "@opensteer/client/host";
 import {
+  useConnectedAgentGroupDistinctions,
   useConnectedAgentRowDistinctions,
   useConnectedAgentsSidebar,
   useHostSelector,
@@ -212,6 +213,7 @@ function InlineAgentsSection({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const headingId = useId();
+  const headlineId = useId();
   const homeName = useHostSelector(hostClient, selectHomeName);
   const devices = new Set(
     sidebar.stoppableSessions.flatMap(({ places }) =>
@@ -224,121 +226,134 @@ function InlineAgentsSection({
     sidebar.stoppableSessions,
     deviceName,
   );
+  const groupDistinctions = useConnectedAgentGroupDistinctions(hostClient, sidebar.groups);
   const { stopping, warning } = useStopSummary(sidebar.stoppableSessions, stops);
   const headline = isolatedPlainSentence(sidebar.headlineParts);
-  const tone =
-    sidebar.needsYouCount > 0 ? "needs-you" : sidebar.liveCount > 0 ? "live" : "recent";
+  const tone = sidebar.needsYouCount > 0 ? "needs-you" : sidebar.liveCount > 0 ? "live" : "recent";
 
   return (
-    <section
-      aria-labelledby={headingId}
-      className={`agents-now agents-section${collapsed ? " is-collapsed" : ""}`}
-      data-tone={tone}
-    >
-      <div className="agents-section__head">
-        <button
-          aria-expanded={!collapsed}
-          className="agents-section__toggle"
-          id={headingId}
-          onClick={() => setCollapsed((value) => !value)}
-          type="button"
-        >
-          <Icon name="chevron-down" />
-          <span>Connected agents</span>
-        </button>
-        <div className="agents-section__meta">
-          {sidebar.needsYouCount > 0 ? (
-            <span className="agents-section__pill agents-section__pill--warn">
-              {sidebar.needsYouCount} needs you
-            </span>
-          ) : sidebar.liveCount > 0 ? (
-            <span className="agents-section__pill agents-section__pill--live">
-              {sidebar.liveCount} live
-            </span>
-          ) : (
-            <span className="agents-section__pill agents-section__pill--recent">Recent</span>
-          )}
-          {sidebar.onlyRecent ? (
-            <button
-              aria-label="Dismiss recent connected agents"
-              className="icon-btn icon-btn--small agents-section__dismiss"
-              onClick={dismissRecent}
-              title="Dismiss"
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      {collapsed ? (
-        <button
-          aria-label={headline || "Expand connected agents"}
-          className="agents-section__collapsed"
-          data-needs-you={sidebar.needsYouCount > 0 || undefined}
-          data-live={sidebar.liveCount > 0 || undefined}
-          onClick={() => setCollapsed(false)}
-          type="button"
-        >
-          <span aria-hidden className="agents-now__marks">
-            {sidebar.groups.slice(0, 3).map(({ connectionId, agent }) => (
-              <AgentMark identity={agent} key={connectionId} />
-            ))}
-            {sidebar.groups.length > 3 ? <span>+{sidebar.groups.length - 3}</span> : null}
-            {sidebar.liveCount > 0 && sidebar.needsYouCount === 0 ? (
-              <span className="status-dot status-dot--running" />
-            ) : null}
-          </span>
-          <span className="agents-section__collapsed-text">
-            <SentenceText parts={sidebar.headlineParts} />
-          </span>
-        </button>
-      ) : (
-        <>
-          <div className="agents-section__groups">
-            {sidebar.groups.map((group) => (
-              <AgentSidebarGroup
-                distinctions={distinctions}
-                group={group}
-                key={group.connectionId}
-                onNavigate={onNavigate}
-                stop={stop}
-                stopping={stopping}
-              />
-            ))}
-          </div>
-          {sidebar.stoppableSessions.length > 1 ? (
-            <div className="agents-section__foot">
+    <>
+      {/* Its headline, for the section's description: beside it, never read as one of its rows. */}
+      {headline ? (
+        <span className="visually-hidden" id={headlineId}>
+          {headline}
+        </span>
+      ) : null}
+      <section
+        aria-describedby={headline ? headlineId : undefined}
+        aria-labelledby={headingId}
+        className={`agents-now agents-section${collapsed ? " is-collapsed" : ""}`}
+        data-tone={tone}
+      >
+        <div className="agents-section__head">
+          <button
+            aria-expanded={!collapsed}
+            className="agents-section__toggle"
+            id={headingId}
+            onClick={() => setCollapsed((value) => !value)}
+            type="button"
+          >
+            <Icon name="chevron-down" />
+            <span>Connected agents</span>
+          </button>
+          <div className="agents-section__meta">
+            {sidebar.needsYouCount > 0 ? (
+              <span className="agents-section__pill agents-section__pill--warn">
+                {sidebar.needsYouCount} needs you
+              </span>
+            ) : sidebar.liveCount > 0 ? (
+              <span className="agents-section__pill agents-section__pill--live">
+                {sidebar.liveCount} live
+              </span>
+            ) : (
+              <span className="agents-section__pill agents-section__pill--recent">Recent</span>
+            )}
+            {sidebar.onlyRecent ? (
               <button
-                className="agents-section__stop-all"
-                disabled={stopping}
-                onClick={() => stop(sidebar.stoppableSessions)}
+                aria-label="Dismiss recent connected agents"
+                className="icon-btn icon-btn--small agents-section__dismiss"
+                onClick={dismissRecent}
+                title="Dismiss"
                 type="button"
               >
-                Stop all
+                <Icon name="close" />
               </button>
-            </div>
-          ) : null}
-        </>
-      )}
+            ) : null}
+          </div>
+        </div>
 
-      {warning.length ? (
-        <p className="agents-now__inline-error" role="status">
-          <SentenceText parts={warning} />
-        </p>
-      ) : null}
-    </section>
+        {collapsed ? (
+          <button
+            aria-label={headline || "Expand connected agents"}
+            className="agents-section__collapsed"
+            data-needs-you={sidebar.needsYouCount > 0 || undefined}
+            data-live={sidebar.liveCount > 0 || undefined}
+            onClick={() => setCollapsed(false)}
+            type="button"
+          >
+            <span aria-hidden className="agents-now__marks">
+              {sidebar.groups.slice(0, 3).map(({ connectionId, agent }) => (
+                <AgentMark identity={agent} key={connectionId} />
+              ))}
+              {sidebar.groups.length > 3 ? <span>+{sidebar.groups.length - 3}</span> : null}
+              {sidebar.liveCount > 0 && sidebar.needsYouCount === 0 ? (
+                <span className="status-dot status-dot--running" />
+              ) : null}
+            </span>
+            <span className="agents-section__collapsed-text">
+              <SentenceText parts={sidebar.headlineParts} />
+            </span>
+          </button>
+        ) : (
+          <>
+            <div className="agents-section__groups">
+              {sidebar.groups.map((group) => (
+                <AgentSidebarGroup
+                  distinction={groupDistinctions.get(group.connectionId)}
+                  distinctions={distinctions}
+                  group={group}
+                  key={group.connectionId}
+                  onNavigate={onNavigate}
+                  stop={stop}
+                  stopping={stopping}
+                />
+              ))}
+            </div>
+            {sidebar.stoppableSessions.length > 1 ? (
+              <div className="agents-section__foot">
+                <button
+                  className="agents-section__stop-all"
+                  disabled={stopping}
+                  onClick={() => stop(sidebar.stoppableSessions)}
+                  type="button"
+                >
+                  Stop all
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {warning.length ? (
+          <p className="agents-now__inline-error" role="status">
+            <SentenceText parts={warning} />
+          </p>
+        ) : null}
+      </section>
+    </>
   );
 }
 
 function AgentSidebarGroup({
+  distinction,
   distinctions,
   group,
   onNavigate,
   stop,
   stopping,
 }: {
+  /** When this connection was made, where another group's agent reads the same. */
+  readonly distinction: string | undefined;
   readonly distinctions: ReadonlyMap<string, string>;
   readonly group: ConnectedAgentSidebarGroup;
   readonly onNavigate: (() => void) | undefined;
@@ -357,6 +372,7 @@ function AgentSidebarGroup({
           <span className="agents-group__name">
             <SentenceText parts={[connectedAgentNamePart(group.agent)]} quoteNames />
           </span>
+          {distinction ? <span className="agents-group__distinction">{distinction}</span> : null}
           <Icon name="chevron-right" />
         </Link>
       </div>
@@ -557,6 +573,10 @@ function CompactAgentsHeader({
     sidebar.stoppableSessions,
     deviceName,
   );
+  const groupDistinctions = useConnectedAgentGroupDistinctions(
+    anchor ? hostClient : null,
+    sidebar.groups,
+  );
   const { stopping, warning } = useStopSummary(sidebar.stoppableSessions, stops);
   const close = () => setAnchor(null);
   const leave = () => {
@@ -610,6 +630,7 @@ function CompactAgentsHeader({
           <div className="agents-section__groups agents-now-panel__groups">
             {sidebar.groups.map((group) => (
               <AgentSidebarGroup
+                distinction={groupDistinctions.get(group.connectionId)}
                 distinctions={distinctions}
                 group={group}
                 key={group.connectionId}

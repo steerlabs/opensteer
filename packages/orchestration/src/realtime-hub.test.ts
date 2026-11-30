@@ -343,3 +343,60 @@ it("keeps notificationsOnly sockets lightweight, delivers notifications, and exc
   expect(messages).toEqual([notification]);
   unregister();
 });
+
+it("delivers connected-agent activity to its owner's attached sockets alone, with no opt-in", async () => {
+  const hub = new RealtimeHub();
+  const ownerId = createId("user");
+  const owner = connect(hub, ownerId);
+  const otherDevice = connect(hub, ownerId);
+  const someoneElse = connect(hub, createId("user"));
+  const unattached = connect(hub, ownerId);
+  await owner.attach();
+  await otherDevice.attach();
+  await someoneElse.attach();
+  const notifications: HostToClientMessage[] = [];
+  const notificationsOnly = new PersonalSyncSocket({
+    async read() {
+      throw new Error("notificationsOnly must never read a shell snapshot");
+    },
+    async send() {
+      return true;
+    },
+    close() {},
+  });
+  const unregister = hub.registerConnection({
+    userId: ownerId,
+    sessionId: createId("authSession"),
+    sync: notificationsOnly,
+    sink: {
+      id: "notifications-only",
+      close: vi.fn(),
+      send: async (message) => {
+        notifications.push(message);
+      },
+    },
+  });
+  notificationsOnly.attach({
+    type: "client.attach",
+    apiVersion: scopedPersonalApiVersion,
+    generation: 1,
+    interests: [],
+    installed: {},
+    notificationsOnly: true,
+  });
+  const frame: HostToClientMessage = {
+    type: "host.connected-agent-activity",
+    connectionId: "mcn_00000000-0000-4000-8000-000000000001",
+    agent: { id: "mcn_00000000-0000-4000-8000-000000000001", label: "T3", clientName: "T3" },
+    items: [],
+    cleared: true,
+  };
+  hub.sendToUsers([ownerId], frame);
+  await Promise.resolve();
+  expect(owner.messages).toContainEqual(frame);
+  expect(otherDevice.messages).toContainEqual(frame);
+  expect(someoneElse.messages).not.toContainEqual(frame);
+  expect(unattached.messages).not.toContainEqual(frame);
+  expect(notifications).toEqual([]);
+  unregister();
+});

@@ -292,18 +292,26 @@ describe("connected agents list", () => {
           lastActionUncertain: true,
         }),
         connection({ id: "mcn_00000000-0000-4000-8000-000000000005", state: "expired" }),
+        // The Home ended it itself: one of its refresh tokens came back after it was used.
+        connection({
+          id: "mcn_00000000-0000-4000-8000-000000000006",
+          state: "stopped",
+          revokedAt: "2026-11-19T11:00:00Z",
+          revokedCause: "token-reuse",
+        }),
       ],
       names,
       new Set(["mcn_00000000-0000-4000-8000-000000000001"]),
       now,
     );
     expect(view.connected).toEqual([]);
-    expect(view.disconnected.map((row) => [row.phase, row.line, row.removable])).toEqual([
-      ["revoked", "Stopping…", false],
-      ["stopping", "Stopping…", false],
-      ["stopped", "Disconnected", true],
-      ["stopping", "Check its last action", false],
-      ["expired", "Expired", true],
+    expect(view.disconnected.map((row) => [row.phase, row.line, row.removable, row.tone])).toEqual([
+      ["revoked", "Stopping…", false, "neutral"],
+      ["stopping", "Stopping…", false, "neutral"],
+      ["stopped", "Disconnected", true, "neutral"],
+      ["stopping", "Check its last action", false, "attention"],
+      ["expired", "Expired", true, "neutral"],
+      ["stopped", "Disconnected: its sign-in was used from two places", true, "attention"],
     ]);
   });
 
@@ -445,7 +453,11 @@ describe("connected agent detail", () => {
     });
     expect(detail).toMatchObject({ editable: true, revision: 3, uncertain: null, live: null });
     expect(detail.activity).toEqual({ kind: "unavailable" });
-    expect(detail.about.map((row) => row.label)).toEqual(["Address it uses", "Added", "Expires"]);
+    expect(detail.about.map((row) => row.label)).toEqual([
+      "Address it uses",
+      "Added",
+      "Ends if unused",
+    ]);
     // Where it signed in from, as the origin a person decides about.
     expect(detail.about[0]!.value).toBe("https://grok.com");
     expect(detail.about[0]!.valueParts).toEqual([{ address: "https://grok.com" }]);
