@@ -15,15 +15,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  ActivityIndicator,
-  BackHandler,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from "react-native";
+import { ActivityIndicator, BackHandler, Linking, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
 import {
@@ -34,9 +26,9 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../ui/primitives.js";
-import { useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { Sheet } from "../ui/sheet.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { SheetScroll } from "../ui/sheet-scroll.js";
 import { AddAccountFields, useAddAccountForm } from "./add-account-form.js";
 import { sentence } from "../ui/sentence-parts.js";
 
@@ -97,8 +89,6 @@ export function AccountSignInStep(
 ): ReactNode {
   const { onClose } = props;
   const { body, footer } = useAccountSignInView(props);
-  const column = useReadingColumn();
-  const insets = useListContentInsets(space[24]);
   // Bound to focus, as the sheet's own steps are, so a hidden sheet never takes the press.
   useFocusEffect(
     useCallback(() => {
@@ -110,23 +100,18 @@ export function AccountSignInStep(
     }, [onClose]),
   );
   return (
-    <ScrollView
-      automaticallyAdjustKeyboardInsets
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-      stickyHeaderIndices={[0]}
-      style={styles.sheet}
+    <SheetScroll
+      bar={
+        <SheetBar
+          back={{ hint: "Stops signing in and returns to the list", onPress: onClose }}
+          onClose={props.onCloseSheet}
+          title={props.title}
+        />
+      }
     >
-      <SheetBar
-        back={{ hint: "Stops signing in and returns to the list", onPress: onClose }}
-        onClose={props.onCloseSheet}
-        title={props.title}
-      />
-      <View style={[styles.step, column, insets]}>
-        {body}
-        {footer}
-      </View>
-    </ScrollView>
+      {body}
+      {footer}
+    </SheetScroll>
   );
 }
 
@@ -543,9 +528,6 @@ const styles = StyleSheet.create({
   },
   copyPressed: { backgroundColor: color.surfacePressed },
   footer: { gap: space[8] },
-  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
   status: { alignItems: "center", flexDirection: "row", gap: space[10] },
   statusText: { flexShrink: 1 },
-  // The bar stands below the grabber; the step keeps its own room under the bar.
-  step: { gap: space[16], paddingTop: space[12] },
 });

@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { useContentInsets } from "./pane.js";
-import { useNativeSheetChrome } from "./sheet-chrome-context.js";
+import { useSheetChrome } from "./sheet-chrome-context.js";
 import { AppText } from "./primitives.js";
 import { useGutter, useReadingColumn } from "./screen.js";
 
@@ -50,26 +50,30 @@ export function SheetScroll(props: {
 }): ReactNode {
   const gutters = useSheetGutters();
   const column = useReadingColumn();
-  // In the platform's own sheet bar (`sheet-chrome.ios.tsx`) the bar draws nothing here, and
-  // there is nothing to hold over the content.
-  const native = useNativeSheetChrome();
+  // In the platform's own sheet bar (`sheet-chrome.ios.tsx`) the bar draws nothing here and
+  // stands over the content instead: the content starts below it, and so does the scroll
+  // indicator, while the list itself is the sheet's own size and scrolls to its end.
+  const chrome = useSheetChrome();
+  const top = chrome?.top ?? 0;
   return (
     <ScrollView
       automaticallyAdjustKeyboardInsets
-      keyboardDismissMode="on-drag"
+      keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled"
-      {...(native ? {} : { stickyHeaderIndices: [0] })}
+      {...(chrome === null
+        ? { stickyHeaderIndices: [0] }
+        : { scrollIndicatorInsets: { bottom: 0, left: 0, right: 0, top } })}
       style={styles.sheet}
       testID={props.testID}
     >
       {props.bar}
       <View
         style={[
-          styles.content,
           column,
           {
             gap: props.gap ?? space[16],
             paddingBottom: gutters.bottom,
+            paddingTop: top + space[8],
             paddingLeft: gutters.left,
             paddingRight: gutters.right,
           },
@@ -170,8 +174,6 @@ export const sheetRow = {
 export const sheetRowPressed = { backgroundColor: material.selected.backgroundColor } as const;
 
 const styles = StyleSheet.create({
-  // The bar stands below the grabber and holds its own room; the column starts just under it.
-  content: { paddingTop: space[8] },
   group: { gap: space[6] },
   groupLabel: { fontWeight: "600", paddingHorizontal: space[4] },
   railFade: {

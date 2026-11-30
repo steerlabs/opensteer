@@ -10,10 +10,12 @@ import {
   createNativeStackNavigator,
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
+import { useHeaderHeight } from "@react-navigation/elements";
 import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useRef,
   type ComponentType,
   type ReactNode,
@@ -37,11 +39,19 @@ import { SheetChromeContext } from "./sheet-chrome-context.js";
  */
 const Chrome = createNativeStackNavigator();
 
+/**
+ * The bar stands over the content, drawn solid. An opaque bar would set the content below itself
+ * while React Native still lays the content out as tall as the sheet, so the end of every list
+ * would hang below the sheet's edge, out of reach of its own scrolling. Over the content, the
+ * content is the sheet's own size at every detent and clears the bar by its height instead
+ * (`SheetChrome.top`, which `SheetScroll` applies).
+ */
 const chromeOptions: NativeStackNavigationOptions = {
   contentStyle: { backgroundColor: color.surfaceElevated },
   headerBackVisible: false,
   headerShadowVisible: false,
   headerStyle: { backgroundColor: color.surfaceElevated },
+  headerTransparent: true,
   headerTintColor: color.text,
   headerTitleStyle: { color: color.text, fontSize: 17, fontWeight: "600" },
 };
@@ -80,8 +90,10 @@ function ChromeScreen(): ReactNode {
     (options: Partial<NativeStackNavigationOptions>) => latest.current.setOptions(options),
     [],
   );
+  const top = useHeaderHeight();
+  const sheet = useMemo(() => ({ setOptions, top }), [setOptions, top]);
   return (
-    <SheetChromeContext value={setOptions}>
+    <SheetChromeContext value={sheet}>
       <NavigationContext value={outer.navigation}>
         <NavigationRouteContext value={outer.route}>{outer.children}</NavigationRouteContext>
       </NavigationContext>

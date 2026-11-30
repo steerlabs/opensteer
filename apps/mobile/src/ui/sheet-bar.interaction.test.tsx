@@ -66,7 +66,7 @@ describe("the sheet bar in the platform's own sheet bar", () => {
     const { container, root } = mount();
     await act(async () =>
       root.render(
-        <SheetChromeContext value={(options) => set.push(options)}>
+        <SheetChromeContext value={{ setOptions: (options) => void set.push(options), top: 56 }}>
           <SheetBar back={{ hint: "Shows every AI", onPress: back }} onClose={close} title="AI" />
         </SheetChromeContext>,
       ),
@@ -88,7 +88,7 @@ describe("the sheet bar in the platform's own sheet bar", () => {
     const set: Options[] = [];
     const first = vi.fn();
     const latest = vi.fn();
-    const chrome = (options: Options) => set.push(options);
+    const chrome = { setOptions: (options: Options) => void set.push(options), top: 56 };
     const { root } = mount();
     const draw = (onClose: () => void, title: string) =>
       act(async () =>

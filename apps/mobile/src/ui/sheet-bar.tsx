@@ -43,7 +43,7 @@ interface SheetBarProps {
  * every system sheet's. It draws nothing in the content.
  */
 function NativeBar(props: SheetBarProps): null {
-  const setOptions = useContext(SheetChromeContext)!;
+  const { setOptions } = useContext(SheetChromeContext)!;
   // The options are set once per title, line and Back, not per render: setting them redraws the
   // chrome, which redraws this bar. The controls read the latest callbacks when pressed.
   const latest = useRef(props);
