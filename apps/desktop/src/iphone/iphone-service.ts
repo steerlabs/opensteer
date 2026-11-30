@@ -112,6 +112,21 @@ function displayRefusal(reason: string | undefined) {
   const parsed = DisplayInputRefusalSchema.safeParse(reason);
   return { reason: parsed.success ? parsed.data : ("unavailable" as const) };
 }
+
+function isHardUnsupported(
+  capabilities: { readonly observe?: string | null } | undefined,
+  reason: string | null | undefined,
+): boolean {
+  if (
+    reason === "unsupported" ||
+    reason === "unsupported-ios" ||
+    reason === "qualification-required"
+  )
+    return true;
+  // Once linked and DDI services are live (observe === null), native-service-missing means
+  // this iOS device structurally does not offer the requested service.
+  return capabilities?.observe === null && reason === "native-service-missing";
+}
 export interface IphoneServiceOptions {
   readonly store: IphoneStore;
   readonly startNative: () => Promise<{
@@ -777,8 +792,6 @@ export class IphoneService {
     }
     if (method === "iphone.session.open" && session) throw new IphoneServiceError("phone-in-use");
     const binding = await this.#binding(record, options.signal);
-    if (method === "iphone.session.open" || method === "iphone.installedApps")
-      this.#cancelProbe(record.udid);
     const native = await this.#connect();
     const authorized = () => {
       const live = this.#slots.get(deploymentId);
@@ -951,8 +964,10 @@ export class IphoneService {
       const timeoutMs = deadline - Date.now();
       if (timeoutMs <= 0 || options.signal?.aborted)
         throw new IphoneServiceError("deadline-exceeded");
-      const reason = candidate()?.capabilities?.liveVideo;
-      if (reason !== null) throw new IphoneServiceError(reason ?? "unsupported");
+      const capabilities = candidate()?.capabilities;
+      const reason = capabilities?.liveVideo;
+      if (reason === undefined || isHardUnsupported(capabilities, reason))
+        throw new IphoneServiceError(reason ?? "unsupported");
       const { maxLongSide, maxFps } = iphoneRunnerParams[method].parse(params);
       const ref = { streamId, bindingToken: binding.token, nativeEpoch: epoch };
       // Keep the start receipt so revocation can stop a late native start.
@@ -1042,7 +1057,8 @@ export class IphoneService {
         const { geometry, sequence, events } = iphoneRunnerParams[method].parse(params);
         if (current.state?.generation !== geometry || sequence <= current.inputSequence)
           return { outcome: "stale", reason: "stale" };
-        if (current.state.state !== "live" || candidate()?.capabilities?.act !== null)
+        const capabilities = candidate()?.capabilities;
+        if (current.state.state !== "live" || isHardUnsupported(capabilities, capabilities?.act))
           return { outcome: "refused", reason: "unavailable" };
         current.inputSequence = sequence;
         const result = await native.request(
@@ -1056,7 +1072,8 @@ export class IphoneService {
         return { outcome: result.outcome, ...displayRefusal(result.reason) };
       }
       case "iphone.display.power": {
-        if (candidate()?.capabilities?.wake !== null)
+        const capabilities = candidate()?.capabilities;
+        if (isHardUnsupported(capabilities, capabilities?.wake))
           return { outcome: "refused", reason: "unsupported" };
         const { action } = iphoneRunnerParams[method].parse(params);
         const result = await native.request(
@@ -1193,6 +1210,7 @@ export class IphoneService {
   #probe(record: IphoneMapping): Promise<void> {
     const generation = this.#nativeGeneration;
     if (!this.#isAssignedBoundRecord(record, generation)) return Promise.resolve();
+    if (this.#sessions.has(record.udid)) return Promise.resolve();
     const candidate = this.#roster.find((c) => c.localPhoneId === record.localPhoneId);
     if (!candidate) return Promise.resolve();
     const pending = this.#probeWork.get(record.udid);

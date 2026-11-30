@@ -512,10 +512,21 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                   ? "paused"
                   : "helper-unavailable",
             );
-    const display =
-      !screen && physical.state === "ready" && !displayStreamSupported
+    const display = !screen
+      ? physical.state === "ready" && !displayStreamSupported
         ? { state: "unsupported" as const, reason: { kind: "unsupported" as const } }
-        : physical;
+        : physical
+      : !screen.attached
+        ? available(false, "not-connected")
+        : screenAsleep
+          ? available(false, "driver-asleep")
+          : !screenConnected
+            ? available(false, "driver-offline")
+            : screenStatus?.ownerViewVersion === 1
+              ? available(true, "driver-offline")
+              : screenStatus && screenStatus.availability.state === "ready"
+                ? available(false, "unsupported")
+                : physical;
     const access = deviceAccess(device.accessPolicy);
     const capability = (
       supported: boolean,
@@ -546,15 +557,11 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
               : screenStopped
                 ? available(false, "driver-stopped")
                 : physical,
-          view: !phoneAccess
-            ? available(false, "approval-required")
-            : screen && screenStatus && screenStatus.ownerViewVersion !== 1
-              ? available(false, "unsupported")
-              : display,
+          view: !phoneAccess ? available(false, "approval-required") : display,
           input:
             phoneAccess !== "read-write"
               ? available(false, "approval-required")
-              : screen && screenStatus && screenStatus.inputVersion !== 1
+              : display.state === "ready" && screen && screenStatus?.inputVersion !== 1
                 ? available(false, "unsupported")
                 : display,
           navigationButtons: screen

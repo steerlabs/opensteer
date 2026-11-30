@@ -658,10 +658,18 @@ describe("iPhone screen driver", () => {
     f.bridge.observation = native({
       foreground: { appId: "com.opensteer.opensteer", label: "Opensteer" },
     });
-    expect((await f.observe(context, observeParams)).observation.screenshotUnavailable).toBe(
-      "opensteer-app",
-    );
-    expect(f.events.at(-1)).toMatchObject({ actions: ["navigate", "launch", "wait"] });
+    const selfObs = (await f.observe(context, observeParams)).observation;
+    expect(selfObs.screenshotUnavailable).toBe("opensteer-app");
+    // Opensteer foreground is enforced live per observation without mutating device-global capabilities.
+    expect(
+      (
+        await f.connection.act(context, {
+          observationId: selfObs.observationId,
+          actions: [tap],
+          includeScreenshot: false,
+        })
+      ).error?.code,
+    ).toBe("permission-required");
     f.bridge.observation = native({ foreground: null });
     expect((await f.observe(context, observeParams)).observation).toMatchObject({
       foreground: null,
@@ -703,14 +711,13 @@ describe("iPhone screen driver", () => {
       state: { lock: "unlocked", display: "unknown", rotation: null, displayId: 0 },
       reason: "screen-state-unknown",
     }));
+    const eventsBefore = f.events.length;
     expect(await f.connection.observe(context, observeParams)).toEqual({
       observation: null,
       status: { locked: false, screen: "unknown", reason: "screen-state-unknown" },
     });
-    expect(f.events.at(-1)).toMatchObject({
-      availability: { state: "unavailable", reason: { kind: "protected" } },
-      actions: [],
-    });
+    // Momentary screen status never overwrites device-global target status.
+    expect(f.events.length).toBe(eventsBefore);
     const refused = await f.connection.act(context, {
       observationId: observation.observationId,
       actions: [tap],
@@ -1217,7 +1224,8 @@ it("allows only wake on a hidden screen observation and leaves passcode entry to
     screenshot: null,
     screenshotUnavailable: "screen-off",
   });
-  expect(f.events.at(-1)).toMatchObject({ wake: true, actions: ["wake"] });
+  // Device-global capabilities stay static; hidden screen enforcement happens live in act().
+  expect(f.events.at(-1)).toMatchObject({ wake: true, actions: expect.arrayContaining(["wake"]) });
   const act = (actions: Parameters<typeof f.connection.act>[1]["actions"]) =>
     f.connection.act(context, {
       observationId: observation.observationId,
@@ -1263,7 +1271,7 @@ it("wakes a screen-off iPhone from a native screen status with a wakeToken and r
     lock: true,
     powerVersion: 1,
     inputVersion: 1,
-    actions: ["wake"],
+    actions: expect.arrayContaining(["wake"]),
   });
   expect(
     (
@@ -1290,6 +1298,165 @@ it("wakes a screen-off iPhone from a native screen status with a wakeToken and r
       actions: [{ kind: "wake" }],
     }),
   ]);
+});
+
+it("auto-observes internally when wake() is called without a prior observation", async () => {
+  const f = fixture();
+  f.bridge.capabilities = fullCapabilities;
+  f.bridge.observation = native({ geometryRevision: 9, textReason: null, clearReason: null });
+  let observeCalls = 0;
+  f.bridge.replies.set("iphone.observe", async () => {
+    observeCalls++;
+    if (observeCalls === 1) {
+      return {
+        nativeEpoch: 1,
+        state: { lock: "unlocked", display: "off", rotation: 0, displayId: 0 },
+        reason: "wake-on-phone-required",
+        wakeToken: "wake-auto-1",
+        geometryRevision: 9,
+      };
+    }
+    return f.bridge.observation;
+  });
+  const context = f.context();
+  const woke = await f.connection.act(context, {
+    observationId: null,
+    includeScreenshot: false,
+    actions: [{ type: "wake" }],
+  });
+  expect(woke.error).toBeNull();
+  expect(woke.observation?.screen).toBe("on");
+  expect(observeCalls).toBe(2);
+  expect(f.bridge.effects).toEqual([
+    expect.objectContaining({
+      observationToken: "wake-auto-1",
+      geometryRevision: 9,
+      actions: [{ kind: "wake" }],
+    }),
+  ]);
+});
+
+it("keeps ownerView supported on transient link reasons so Live View can connect on demand", async () => {
+  const f = fixture();
+  f.bridge.capabilities = {
+    observe: "not-initialized",
+    act: "not-initialized",
+    launch: "not-initialized",
+    installedApps: "not-initialized",
+    text: "not-initialized",
+    clear: "not-initialized",
+    indexedTargets: "not-initialized",
+    liveVideo: "not-initialized",
+    wake: "not-initialized",
+  };
+  for (const listener of f.bridge.events)
+    listener({
+      kind: "event",
+      event: "iphone.targetsChanged",
+      params: {
+        deviceId: f.a.deviceId,
+        driverGeneration: 1,
+        nativeEpoch: 1,
+        ready: false,
+        reason: "not-initialized",
+        capabilities: f.bridge.capabilities,
+      },
+    });
+  expect(f.events.at(-1)).toMatchObject({
+    displayVersion: 1,
+    ownerViewVersion: 1,
+    inputVersion: 1,
+    powerVersion: 1,
+    actions: expect.arrayContaining(["tap", "launch", "type", "clear", "wake"]),
+  });
+  const viewId = ComputerViewIdSchema.parse(`cvw_${randomUUID()}`);
+  const view = await f.connection.ownerView(
+    {
+      type: "host.integrations.computer-view",
+      deviceId: f.a.deviceId,
+      driverGeneration: 1,
+      viewId,
+      generation: 1,
+      operation: "open",
+      version: 1,
+      target: { kind: "phone", display: "main" },
+      leaseDurationMs: 10000,
+      timeoutMs: 5000,
+      requestId: RunnerAuxiliaryRequestIdSchema.parse("view-request-on-demand"),
+    },
+    new AbortController().signal,
+    Date.now(),
+  );
+  expect(view).toMatchObject({ state: "ready" });
+
+  // Once linked (observe === null), missing optional services on that iOS device are omitted.
+  for (const listener of f.bridge.events)
+    listener({
+      kind: "event",
+      event: "iphone.targetsChanged",
+      params: {
+        deviceId: f.a.deviceId,
+        driverGeneration: 1,
+        nativeEpoch: 2,
+        ready: true,
+        reason: null,
+        capabilities: {
+          ...f.bridge.capabilities,
+          observe: null,
+          act: null,
+          launch: null,
+          installedApps: null,
+          text: "native-service-missing",
+          clear: "native-service-missing",
+          liveVideo: "native-service-missing",
+          wake: null,
+        },
+      },
+    });
+  const latestStatus = f.events.at(-1);
+  expect(latestStatus).toMatchObject({
+    type: "runner.integrations.device-status",
+    displayVersion: null,
+    ownerViewVersion: null,
+    inputVersion: null,
+    powerVersion: null,
+  });
+  if (latestStatus?.type === "runner.integrations.device-status") {
+    expect(latestStatus.actions).not.toContain("type");
+    expect(latestStatus.actions).not.toContain("clear");
+  }
+});
+
+it("does not overwrite device-global availability with paused on iphone.sessionEnded", async () => {
+  const f = fixture();
+  const context = f.context();
+  await f.observe(context, observeParams);
+  const statusCountBefore = f.events.filter(
+    (event) => event.type === "runner.integrations.device-status",
+  ).length;
+  for (const listener of f.bridge.events)
+    listener({
+      kind: "event",
+      event: "iphone.sessionEnded",
+      params: {
+        deviceId: context.deviceId,
+        driverGeneration: 1,
+        sessionId: context.sessionId,
+        runId: context.runId,
+        nativeEpoch: 1,
+        reason: "cancelled",
+      },
+    });
+  expect(
+    f.events.filter((event) => event.type === "runner.integrations.device-status"),
+  ).toHaveLength(statusCountBefore);
+  expect(
+    f.events.some(
+      (event) =>
+        event.type === "runner.integrations.computer-use-event" &&
+        event.event.event === "session.stopped",
+    ),
+  ).toBe(true);
 });
 
 it("stops a late display start before opening either media socket", async () => {

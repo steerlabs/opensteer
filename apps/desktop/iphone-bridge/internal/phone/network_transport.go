@@ -279,7 +279,7 @@ func (m *Manager) invalidateNetwork(p *localPhone) {
 	m.mu.Lock()
 	var s *Session
 	if p.entry.Properties.ConnectionType == "Network" {
-		p.epoch++
+		m.bumpEpochLocked(p)
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -437,12 +437,8 @@ func (m *Manager) preemptWifi(ref wire.PhoneRef) (wire.PhoneRef, error) {
 	}
 	var session *Session
 	if p.entry.Properties.ConnectionType == "Network" {
-		p.epoch++
+		m.bumpEpochLocked(p)
 		ref.NativeEpoch = p.epoch
-		if p.routeCancel != nil {
-			p.routeCancel()
-		}
-		p.routeCtx, p.routeCancel = context.WithCancel(m.ctx)
 		if p.cancel != nil {
 			p.cancel()
 		}

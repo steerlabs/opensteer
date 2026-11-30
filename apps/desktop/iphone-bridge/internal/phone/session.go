@@ -45,8 +45,6 @@ type Session struct {
 	mediaAvailable bool
 	visionOCR      VisionOCRFunc
 	closed         bool
-	state          DeviceState
-	stateReason    wire.Reason
 	ddiReason      wire.Reason
 }
 

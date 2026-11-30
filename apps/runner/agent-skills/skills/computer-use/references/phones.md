@@ -19,7 +19,7 @@ interface alone can do.
 ## Bind
 
 `await phones()` lists visible phones, including blocked ones, each with `name`, `computerId`, `platform`
-(`android` or `ios`), `definitionId`, `navigation` (button ids), `actions` and either `access` (`read` or `read-write`) or `blocked: {code,message,next}`. An approved iPhone can also report its `lastKnown` status. Bind and observe to check its state now.
+(`android` or `ios`), `definitionId`, `navigation` (button ids), `actions` and either `access` (`read` or `read-write`) or `blocked: {code,message,next}`. Bind and observe to check an iPhone's live state now.
 `const p = await phone(nameOrComputerId)` binds one; when two share a name, it lists their
 computerIds. `tab(tabId)` binds a phone tab exactly. `computer_list` shows each phone's
 `phoneDisplay`, including the Mac driving an iPhone.

@@ -1158,3 +1158,167 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
     })[0],
   ).not.toHaveProperty("agentsStoppedSince");
 });
+
+it("keeps iPhone Live View openable on demand after a failed link probe while preserving honest control status", () => {
+  const macId = createId("runner");
+  const phoneId = DeviceIdSchema.parse(createId("device"));
+  const mac = runner({ id: macId, connected: true });
+  const projected = projectMachines({
+    access: new Map(),
+    apps: new Map(),
+    deploymentOwnsMainComputer: true,
+    pendingRunners: [],
+    runners: [mac],
+    threadsByEnvironment: new Map(),
+    devices: [
+      {
+        device: {
+          id: phoneId,
+          kind: "phone",
+          platform: "ios",
+          form: "phone",
+          name: "Work iPhone",
+          ownerKind: "user",
+          removedAt: null,
+          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+        },
+        drivers: [
+          {
+            role: "screen",
+            runnerId: macId,
+            runnerName: mac.name,
+            generation: 1,
+            attached: true,
+          },
+        ],
+        selfRunnerId: null,
+        screenStatus: {
+          bootId: "boot_test" as import("@opensteer/protocol").RunnerBootId,
+          connectionGeneration: 1,
+          connectionId: "rcn_test" as import("@opensteer/protocol").RunnerConnectionId,
+          connectionLeaseId: "rcl_test" as import("@opensteer/protocol").RunnerConnectionLeaseId,
+          module: "integrations",
+          runnerId: macId,
+          auxiliaryStreamId: "aux_test" as import("@opensteer/protocol").RunnerAuxiliaryStreamId,
+          type: "runner.integrations.device-status",
+          deviceId: phoneId,
+          driverGeneration: 1,
+          definitionId: "iphone-screen",
+          availability: { state: "unavailable", reason: { kind: "runtime-failed" } },
+          operations: [
+            { operation: "observe", state: "unavailable", detail: "tunnel-failed", remedy: null },
+            { operation: "act", state: "unavailable", detail: "tunnel-failed", remedy: null },
+            { operation: "close", state: "ready", detail: null, remedy: null },
+            {
+              operation: "installed_apps",
+              state: "unavailable",
+              detail: "tunnel-failed",
+              remedy: null,
+            },
+          ],
+          navigationButtons: [],
+          actions: ["wake"],
+          wake: true,
+          lock: true,
+          displayVersion: 1,
+          ownerViewVersion: 1,
+          inputVersion: 1,
+          powerVersion: 1,
+        },
+        screenConnected: true,
+        phoneAccess: "read-write",
+      },
+    ],
+  });
+  const phone = DeviceMachineSummarySchema.parse(projected[0]);
+  expect(phone.phoneDisplay?.control).toEqual({
+    state: "unavailable",
+    reason: { kind: "runtime-failed" },
+  });
+  expect(phone.phoneDisplay?.view).toEqual({ state: "ready", reason: null });
+  expect(phone.phoneDisplay?.input).toEqual({ state: "ready", reason: null });
+
+  // When a USB-only iPhone is unplugged (no candidate -> ownerViewVersion: null, not-connected),
+  // view and input report not-connected rather than unsupported.
+  const unplugged = projectMachines({
+    access: new Map(),
+    apps: new Map(),
+    deploymentOwnsMainComputer: true,
+    pendingRunners: [],
+    runners: [mac],
+    threadsByEnvironment: new Map(),
+    devices: [
+      {
+        device: {
+          id: phoneId,
+          kind: "phone",
+          platform: "ios",
+          form: "phone",
+          name: "Work iPhone",
+          ownerKind: "user",
+          removedAt: null,
+          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+        },
+        drivers: [
+          {
+            role: "screen",
+            runnerId: macId,
+            runnerName: mac.name,
+            generation: 1,
+            attached: true,
+          },
+        ],
+        selfRunnerId: null,
+        screenStatus: {
+          bootId: "boot_test" as import("@opensteer/protocol").RunnerBootId,
+          connectionGeneration: 1,
+          connectionId: "rcn_test" as import("@opensteer/protocol").RunnerConnectionId,
+          connectionLeaseId: "rcl_test" as import("@opensteer/protocol").RunnerConnectionLeaseId,
+          module: "integrations",
+          runnerId: macId,
+          auxiliaryStreamId: "aux_test" as import("@opensteer/protocol").RunnerAuxiliaryStreamId,
+          type: "runner.integrations.device-status",
+          deviceId: phoneId,
+          driverGeneration: 1,
+          definitionId: "iphone-screen",
+          availability: { state: "unavailable", reason: { kind: "not-connected" } },
+          operations: [
+            {
+              operation: "observe",
+              state: "unavailable",
+              detail: "phone-disconnected",
+              remedy: null,
+            },
+            { operation: "act", state: "unavailable", detail: "phone-disconnected", remedy: null },
+            { operation: "close", state: "ready", detail: null, remedy: null },
+            {
+              operation: "installed_apps",
+              state: "unavailable",
+              detail: "phone-disconnected",
+              remedy: null,
+            },
+          ],
+          navigationButtons: [],
+          actions: [],
+          wake: false,
+          lock: null,
+          displayVersion: null,
+          ownerViewVersion: null,
+          inputVersion: null,
+          powerVersion: null,
+        },
+        screenConnected: true,
+        phoneAccess: "read-write",
+      },
+    ],
+  });
+  const unpluggedPhone = DeviceMachineSummarySchema.parse(unplugged[0]);
+  expect(unpluggedPhone.phoneDisplay?.view).toEqual({
+    state: "unavailable",
+    reason: { kind: "not-connected" },
+  });
+  expect(unpluggedPhone.phoneDisplay?.input).toEqual({
+    state: "unavailable",
+    reason: { kind: "not-connected" },
+  });
+});

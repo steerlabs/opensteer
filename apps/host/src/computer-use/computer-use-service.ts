@@ -36,6 +36,7 @@ import {
   PhoneDisplayDispatchActParamsSchema,
   PhoneDisplayObservationResultSchema,
   PhoneDisplayActResultSchema,
+  IphoneScreenActParamsSchema,
   IphoneScreenObservationResultSchema,
   IphoneScreenActResultSchema,
   IphoneScreenStatusSchema,
@@ -796,7 +797,10 @@ export class ComputerUseService {
       parsed =
         target.kind === "app"
           ? ComputerUseActParamsSchema.safeParse(params)
-          : PhoneDisplayActParamsSchema.safeParse(
+          : (target.definitionId === iphoneScreenDefinitionId
+              ? IphoneScreenActParamsSchema
+              : PhoneDisplayActParamsSchema
+            ).safeParse(
               typeof params === "object" && params !== null && "actions" in params
                 ? {
                     ...params,

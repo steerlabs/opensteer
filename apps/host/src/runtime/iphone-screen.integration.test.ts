@@ -491,7 +491,6 @@ integration("iPhone screen routing on an authenticated Mac", () => {
       definitionId: "iphone-screen",
       name: "First iPhone",
       access: "read-write",
-      lastKnown: "locked",
     });
     port.liveStatus.set(first.deviceId, {
       locked: false,
