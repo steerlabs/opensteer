@@ -40,11 +40,14 @@ export function connectionHasBrowserProfiles(grant: AgentGrant) {
   );
 }
 
+/** What a grant, as the Home holds it, lets `computer_use` reach: Mac apps, phone screens. */
 export function connectionComputerKinds(grant: AgentGrant) {
   return {
     apps:
       grant.scope === "everything" ||
-      grant.resources.some((r) => r.kind === "computer-app" && r.app.kind === "mac-app"),
+      grant.resources.some(
+        (r) => (r.kind === "computer-app" && r.app.kind === "mac-app") || r.kind === "device-apps",
+      ),
     phones:
       grant.scope === "everything" ||
       grant.resources.some((r) => r.kind === "computer-app" && r.app.kind === "phone-screen"),

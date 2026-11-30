@@ -152,6 +152,12 @@ export function connectionInstructionsFor(
     ...(names.has("ask_person")
       ? ["Use ask_person for help or a decision. Never ask for secrets in chat."]
       : []),
+    // A selected grant holds only what the person chose; asking is how it learns of a need.
+    ...(names.has("ask_person") && grant.scope === "selected"
+      ? [
+          "If you need something you do not have, use ask_person to say what and why. The person can share more under Connected agents.",
+        ]
+      : []),
     ...(names.has("opensteer_commands")
       ? ["To change Opensteer itself, use opensteer_commands."]
       : []),

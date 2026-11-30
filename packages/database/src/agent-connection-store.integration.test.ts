@@ -6,8 +6,12 @@ import { describeStore, type StoreFixture } from "./store.integration.test-suppo
 import { createDatabase } from "./connection.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { sql } from "kysely";
-import { createHash } from "node:crypto";
-import { requestExpiredCleanups } from "./connection-disconnect.js";
+import { createHash, randomUUID } from "node:crypto";
+import { createId, type AgentGrant } from "@opensteer/core";
+import { admitAgentOperation, beginAgentSession } from "./agent-session-store.js";
+import { connectionAttempts, requestExpiredCleanups } from "./connection-disconnect.js";
+import { getSelfDeviceId } from "./device-inventory-store.js";
+import { seedDevice } from "./device-approvals.test-support.js";
 import { liveAgentConnection } from "./resource-access.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -300,5 +304,168 @@ describeStore("connected agent authentication lifecycle", (it) => {
         .where("connectionId", "=", t.connection.id)
         .execute(),
     ).toEqual([]);
+  });
+});
+
+describeStore("changing a grant with covering resources", (it) => {
+  async function fixture(storeFixture: StoreFixture) {
+    const f = await storeFixture.startRunFixture(`grant-change-${randomUUID().slice(0, 8)}`);
+    const { database } = storeFixture;
+    const mac = (await getSelfDeviceId(database, f.runnerId))!;
+    const otherMac = createId("device");
+    await seedDevice(database, { id: otherMac, ownerUserId: f.userId, name: "Other Mac" });
+    const profile = (
+      await database
+        .insertInto("browserProfiles")
+        .values({
+          archivedAt: null,
+          id: createId("browserProfile"),
+          name: "Work",
+          ownerId: f.userId,
+          homeRunnerId: f.runnerId,
+          purpose: "person",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow()
+    ).id;
+    const connections = new AgentConnectionStore(database);
+    const grant = (...resources: readonly unknown[]) =>
+      ({ scope: "selected", tasks: false, resources }) as AgentGrant;
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Covering",
+      clientName: "Covering",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: grant({ kind: "device", deviceId: mac }),
+    });
+    await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+    const row = async () =>
+      database
+        .selectFrom("agentConnections")
+        .select([
+          "grantRevision",
+          "cleanupReason",
+          "cleanupMinimumGrantRevision",
+          "cleanupMaximumMode",
+        ])
+        .where("id", "=", created.id)
+        .executeTakeFirstOrThrow();
+    const update = async (next: AgentGrant) =>
+      connections.update(f.userId, {
+        connectionId: created.id,
+        expectedRevision: (await row()).grantRevision,
+        grant: next,
+      });
+    // One direct operation in the profile the Mac covers, admitted at the grant as it stood.
+    const { session } = await beginAgentSession(database, {
+      userId: f.userId,
+      agentConnectionId: created.id,
+    });
+    const target = { kind: "browser-profile", profileId: profile } as const;
+    const { operation } = await admitAgentOperation(database, {
+      userId: f.userId,
+      agentConnectionId: created.id,
+      sessionId: session.id,
+      operationKey: `op-${randomUUID()}`,
+      tool: "browser_use",
+      argumentDigest: "digest",
+      target: { grant: target, name: "Work", device: null },
+      grantTarget: target,
+      targetGeneration: null,
+      grantRevision: (await row()).grantRevision,
+      mode: "full-access",
+      effect: "write",
+      calls: "await page.goto('https://example.com')",
+      agentReason: null,
+    });
+    const attempts = async () =>
+      (await connectionAttempts(database, created.id)).map(({ kind, id }) => `${kind}:${id}`);
+    return {
+      f,
+      database,
+      mac,
+      otherMac,
+      profile,
+      grant,
+      update,
+      row,
+      attempts,
+      session,
+      operation,
+      id: created.id,
+    };
+  }
+
+  it("widening with a covering resource bumps the revision and stops nothing", async ({
+    storeFixture,
+  }) => {
+    const { mac, otherMac, profile, grant, update, row, attempts } = await fixture(storeFixture);
+    const before = await row();
+    await expect(
+      update(
+        grant({ kind: "device", deviceId: mac }, { kind: "guest-browser", deviceId: otherMac }),
+      ),
+    ).resolves.toMatchObject({ narrowed: false });
+    expect(await row()).toEqual({ ...before, grantRevision: before.grantRevision + 1 });
+    expect(await attempts()).toEqual([]);
+    // Named things replaced by the resource that covers them on that Mac: nothing withdrawn.
+    await update(grant({ kind: "browser-profile", profileId: profile }));
+    const named = await row();
+    await expect(update(grant({ kind: "device", deviceId: mac }))).resolves.toMatchObject({
+      narrowed: false,
+    });
+    expect((await row()).cleanupMinimumGrantRevision).toBe(named.cleanupMinimumGrantRevision);
+  });
+
+  it("removing a covering resource narrows: the floor moves, its work is in the Disconnect set, and what is named stays", async ({
+    storeFixture,
+  }) => {
+    const {
+      f,
+      database,
+      mac,
+      otherMac,
+      profile,
+      grant,
+      update,
+      row,
+      attempts,
+      session,
+      operation,
+      id,
+    } = await fixture(storeFixture);
+    // Another Mac's Guest browser goes; the Mac that covers the profile stays: the floor moves
+    // and the operation admitted before it is in the set, but the session's profile is still
+    // covered, so the session itself is not stopped.
+    await update(
+      grant({ kind: "device", deviceId: mac }, { kind: "guest-browser", deviceId: otherMac }),
+    );
+    const widened = await row();
+    await expect(update(grant({ kind: "device", deviceId: mac }))).resolves.toMatchObject({
+      narrowed: true,
+    });
+    expect(await row()).toEqual({
+      grantRevision: widened.grantRevision + 1,
+      cleanupReason: "narrowed",
+      cleanupMinimumGrantRevision: widened.grantRevision + 1,
+      cleanupMaximumMode: "full-access",
+    });
+    expect(await attempts()).toEqual([`operation:${operation.id}`]);
+
+    // The whole Mac replaced by the profile it covered, named: its apps, its Guest browser and
+    // its shell go, so it narrows; the profile is named, so the session stays out of the set.
+    await update(grant({ kind: "browser-profile", profileId: profile }));
+    expect((await row()).cleanupReason).toBe("narrowed");
+    expect(await attempts()).toEqual([`operation:${operation.id}`]);
+    const held = (await liveAgentConnection(database, f.userId, id)).grant;
+    expect(held).toEqual(grant({ kind: "browser-profile", profileId: profile }));
+
+    // And with nothing covering or naming the profile, the session working in it is stopped too.
+    await update(grant({ kind: "device-apps", deviceId: mac }));
+    expect((await attempts()).sort()).toEqual(
+      [`operation:${operation.id}`, `session:${session.id}`].sort(),
+    );
   });
 });

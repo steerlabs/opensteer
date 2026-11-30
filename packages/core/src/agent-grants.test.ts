@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { DeviceIdSchema } from "./devices.js";
+import { BrowserProfileIdSchema } from "./ids.js";
 import {
+  AgentGrantResourceSchema,
   AgentGrantSchema,
   agentGrantAccess,
   agentGrantAllows,
   agentGrantAllowsTasks,
+  agentGrantHolds,
   agentGrantNarrowed,
+  agentGrantResourceKey,
   agentGrantToolFamilies,
   agentGrantMaxResources,
+  chatGrantRefusal,
+  chatGrantShape,
+  isAgentGrantCoveringResource,
   minThreadAccessMode,
+  type AgentGrant,
   type AgentGrantTarget,
 } from "./agent-grants.js";
 
@@ -242,4 +251,167 @@ it("canonicalizes a shared Chrome grant by exact source identity", () => {
       resources: [{ ...resource, sourceId: profile }],
     }).success,
   ).toBe(false);
+});
+
+describe("covering resources", () => {
+  const mac = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000a1");
+  const otherMac = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000a2");
+  const phone = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000b1");
+  const grant = (...resources: unknown[]) =>
+    AgentGrantSchema.parse({ scope: "selected", tasks: false, resources });
+  const macApp = (deviceId: string, approvalId = approval) =>
+    ({
+      kind: "computer-app",
+      approvalId,
+      deviceId,
+      app: { kind: "mac-app", bundleId: "com.example.app", teamId: "ABCDE12345" },
+    }) as const satisfies AgentGrantTarget;
+  const screen = (deviceId: string) =>
+    ({
+      kind: "computer-app",
+      approvalId: account,
+      deviceId,
+      app: { kind: "phone-screen", definitionId: "iphone-screen" },
+    }) as const satisfies AgentGrantTarget;
+  const wholeMac = grant({ kind: "device", deviceId: mac });
+  const macApps = grant({ kind: "device-apps", deviceId: mac });
+  const macGuest = grant({ kind: "guest-browser", deviceId: mac });
+  const wholePhone = grant({ kind: "device", deviceId: phone });
+
+  it("are keyed by device, deduplicated and bounded like any other", () => {
+    expect(agentGrantResourceKey({ kind: "device", deviceId: mac })).toBe(`device:${mac}`);
+    expect(agentGrantResourceKey({ kind: "device-apps", deviceId: mac })).toBe(
+      `device-apps:${mac}`,
+    );
+    expect(agentGrantResourceKey({ kind: "guest-browser", deviceId: mac })).toBe(
+      `guest-browser:${mac}`,
+    );
+    expect(grant({ kind: "device", deviceId: mac }, { kind: "device", deviceId: mac })).toEqual(
+      wholeMac,
+    );
+    expect(
+      AgentGrantSchema.safeParse({
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device", deviceId: mac, apps: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentGrantSchema.safeParse({
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device-apps", deviceId: "not a device" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentGrantSchema.safeParse({
+        scope: "selected",
+        tasks: false,
+        resources: Array.from({ length: agentGrantMaxResources + 1 }, (_, index) => ({
+          kind: "guest-browser",
+          deviceId: `dev_00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        })),
+      }).success,
+    ).toBe(false);
+    expect(isAgentGrantCoveringResource({ kind: "device", deviceId: mac })).toBe(true);
+    expect(
+      isAgentGrantCoveringResource({
+        kind: "browser-profile",
+        profileId: BrowserProfileIdSchema.parse(profile),
+      }),
+    ).toBe(false);
+  });
+
+  it.each<[string, AgentGrant, AgentGrantTarget, "read-write" | null]>([
+    ["a whole Mac: an app approved there", wholeMac, macApp(mac), "read-write"],
+    ["a whole Mac: a later approval there", wholeMac, macApp(mac, account), "read-write"],
+    ["a whole Mac: an app on another Mac", wholeMac, macApp(otherMac), null],
+    [
+      "a whole Mac: its Guest browser",
+      wholeMac,
+      { kind: "guest-browser", deviceId: mac },
+      "read-write",
+    ],
+    [
+      "a whole Mac: another Guest browser",
+      wholeMac,
+      { kind: "guest-browser", deviceId: otherMac },
+      null,
+    ],
+    ["a whole Mac: a shell to it", wholeMac, { kind: "shell", deviceId: mac }, "read-write"],
+    ["a whole Mac: a shell to another", wholeMac, { kind: "shell", deviceId: otherMac }, null],
+    ["a whole Mac: files, forwarding, mini-apps", wholeMac, { kind: "device" }, null],
+    // A profile, a local server and a data account are covered by name once the Home reads it.
+    [
+      "a whole Mac: a profile, by itself",
+      wholeMac,
+      { kind: "browser-profile", profileId: profile },
+      null,
+    ],
+    [
+      "a whole Mac: a local server, by itself",
+      wholeMac,
+      { kind: "plugin", target: { kind: "local-server", serverId: server } },
+      null,
+    ],
+    ["all apps: an app approved there", macApps, macApp(mac), "read-write"],
+    ["all apps: an app on another Mac", macApps, macApp(otherMac), null],
+    ["all apps: a phone screen there", macApps, screen(mac), null],
+    ["all apps: its Guest browser", macApps, { kind: "guest-browser", deviceId: mac }, null],
+    ["all apps: a shell", macApps, { kind: "shell", deviceId: mac }, null],
+    ["Guest: its Guest browser", macGuest, { kind: "guest-browser", deviceId: mac }, "read-write"],
+    ["Guest: an app there", macGuest, macApp(mac), null],
+    ["Guest: a shell", macGuest, { kind: "shell", deviceId: mac }, null],
+    ["a whole phone: its screen", wholePhone, screen(phone), "read-write"],
+    ["a whole phone: another phone's screen", wholePhone, screen(mac), null],
+  ])("%s", (_name, held, target, expected) => {
+    expect(agentGrantAccess(held, target)).toBe(expected);
+  });
+
+  it("name the tool families of what they reach", () => {
+    expect([...agentGrantToolFamilies(macApps)]).toEqual(["computer"]);
+    expect([...agentGrantToolFamilies(macGuest)]).toEqual(["browser"]);
+    // What a whole device covers that a tool reaches is in the grant as the Home holds it.
+    expect([...agentGrantToolFamilies(wholeMac)]).toEqual([]);
+  });
+
+  it("narrow by what they cover: removing or replacing one, but not replacing named things", () => {
+    const named = grant(macApp(mac));
+    const namedAndWhole = grant(macApp(mac), { kind: "device", deviceId: mac });
+    // Named things replaced by what covers them: nothing withdrawn.
+    expect(agentGrantNarrowed(named, macApps)).toBe(false);
+    expect(agentGrantNarrowed(named, wholeMac)).toBe(false);
+    expect(agentGrantNarrowed(macApps, wholeMac)).toBe(false);
+    expect(agentGrantNarrowed(macGuest, wholeMac)).toBe(false);
+    // A covering resource taken away or made narrower: withdrawn.
+    expect(agentGrantNarrowed(wholeMac, macApps)).toBe(true);
+    expect(agentGrantNarrowed(macApps, named)).toBe(true);
+    expect(agentGrantNarrowed(wholeMac, grant())).toBe(true);
+    expect(agentGrantNarrowed(macApps, grant({ kind: "device-apps", deviceId: otherMac }))).toBe(
+      true,
+    );
+    // Named and covering together: removing the covering one narrows; the named one stays.
+    expect(agentGrantNarrowed(namedAndWhole, named)).toBe(true);
+    expect(agentGrantNarrowed(namedAndWhole, wholeMac)).toBe(false);
+    expect(agentGrantHolds(named, AgentGrantResourceSchema.parse(macApp(mac)))).toBe(true);
+    // A named app's other terms are still a withdrawal when nothing covers it.
+    expect(agentGrantNarrowed(named, grant(macApp(otherMac)))).toBe(true);
+    // Everything holds every covering resource; a covering one never holds everything.
+    expect(agentGrantNarrowed(wholeMac, { scope: "everything" })).toBe(false);
+    expect(agentGrantNarrowed({ scope: "everything" }, wholeMac)).toBe(true);
+  });
+
+  it("may be held by a chat only you can message, never by one anyone can", () => {
+    expect(chatGrantShape("owner").resources).toEqual(
+      expect.arrayContaining(["device", "device-apps", "guest-browser"]),
+    );
+    expect(chatGrantShape("anyone").resources).toEqual(["plugin"]);
+    const chat = AgentGrantSchema.parse({
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "device", deviceId: mac }],
+    });
+    expect(chatGrantRefusal(chatGrantShape("owner"), chat)).toBeNull();
+    expect(chatGrantRefusal(chatGrantShape("anyone"), chat)?.reason).toBe("bridge-anyone-grant");
+  });
 });

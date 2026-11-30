@@ -39,7 +39,7 @@ import {
   connectionState,
   liveConnection,
 } from "./connection-liveness.js";
-import { ConnectionWaiting } from "./resource-access.js";
+import { ConnectionWaiting, grantAsHeld, grantCoverage } from "./resource-access.js";
 
 export interface ConnectionCleanup {
   readonly connectionId: string;
@@ -141,6 +141,7 @@ export async function connectionAttempts(
       readonly disconnected: boolean;
       readonly recovery: StandardCdpAttemptReconciliation | null;
       readonly grant: unknown;
+      readonly coverage: unknown;
       readonly sessionTargets:
         readonly { grant: AgentOperationTarget["grant"]; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
@@ -362,6 +363,8 @@ export async function connectionAttempts(
     )
     select attempts.*, floor.disconnected, cdp_attempts.witness->'recovery' as recovery,
       case when kind = 'session' and not floor.disconnected then floor.grant end as grant,
+      case when kind = 'session' and not floor.disconnected
+        then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
       case when kind = 'session' and not floor.disconnected then (
         select jsonb_agg(distinct jsonb_build_object('grant', o.target->'grant', 'effect', o.effect))
         from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
@@ -377,6 +380,7 @@ export async function connectionAttempts(
     ({
       disconnected,
       grant,
+      coverage,
       sessionTargets,
       recovery,
       shellFence,
@@ -386,7 +390,8 @@ export async function connectionAttempts(
         return [{ ...attempt, standardCdpRecovery: recovery }];
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
       if (attempt.kind !== "session" || disconnected) return [attempt];
-      const currentGrant = AgentGrantSchema.parse(grant);
+      // As the Home holds it now: a profile a device still covers was not withdrawn.
+      const currentGrant = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
       const withdrawn = sessionTargets?.some(({ grant: target, effect }) => {
         if (target.kind === "device") return false;
         const access = agentGrantAccess(currentGrant, target);

@@ -198,6 +198,12 @@ function offersConnectionTool(
       );
     const profile = grant.resources.some(({ kind }) => kind === "browser-profile");
     if (name === "saved_login_request" || name === "card_request") return profile;
+    // Its own browser work is in a profile or a Chrome tab the person shares, never in Guest:
+    // a Guest browser it holds is its tasks' to use.
+    if (name === "browser_use" || name === "browser_connect")
+      return grant.resources.some(
+        ({ kind }) => kind === "browser-profile" || kind === "chrome-tabs",
+      );
   }
   return grantOffersTool(grant, name, mode);
 }

@@ -23,7 +23,7 @@ import { BrowserScriptConfinement, BrowserToolHandlers } from "./handlers/browse
 import { TabToolHandlers } from "./handlers/tabs.js";
 import { SessionPersonTools } from "./handlers/session-person.js";
 import type { TabServicePort } from "../tabs/ports.js";
-import { tabReadAuthority } from "../tabs/tab-authority.js";
+import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
@@ -237,6 +237,217 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     expect(JSON.stringify(foreign)).toBe(JSON.stringify(unknown));
     expect(foreign.structuredContent).toMatchObject({ error: { code: "not_found", next: null } });
+  });
+
+  it("a covering grant: discover and the tools name what it covers now and nothing else (rule 5)", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("listing-covering");
+    const [mac, other, phone] = [0, 1, 2].map(() => DeviceIdSchema.parse(createId("device")));
+    const [notes, mail, safari, screen] = [0, 1, 2, 3].map(() => createIntegrationId("connection"));
+    for (const [deviceId, name, kind] of [
+      [mac!, "Covered Mac", "computer"],
+      [other!, "Hidden Mac", "computer"],
+      [phone!, "Covered iPhone", "phone"],
+    ] as const)
+      await seedDevice(storeFixture.database, { id: deviceId, ownerUserId: f.userId, name, kind });
+    for (const [id, deviceId, name, bundleId] of [
+      [notes!, mac!, "Notes", "com.apple.Notes"],
+      [mail!, mac!, "Mail", "com.apple.mail"],
+      [safari!, other!, "Safari", "com.apple.Safari"],
+    ] as const)
+      await seedDeviceApproval(storeFixture.database, {
+        id,
+        ownerUserId: f.userId,
+        deviceId,
+        name,
+        app: { bundleId, displayName: name },
+      });
+    await seedDeviceApproval(storeFixture.database, {
+      id: screen!,
+      ownerUserId: f.userId,
+      deviceId: phone!,
+      name: "Covered iPhone",
+      definitionId: "iphone-screen",
+    });
+    const app = (connectionId: string, name: string, bundleId: string) => ({
+      connectionId,
+      name,
+      bundleId,
+      teamId: null,
+      access: "read-write",
+    });
+    const machine = (deviceId: string, name: string, apps: readonly ReturnType<typeof app>[]) => ({
+      deviceId,
+      definitionId: "macos-app",
+      name,
+      state: "ready",
+      appApproval: "automatic",
+      apps,
+    });
+    const url = await serveMcp(storeFixture, {
+      discoverSources: {
+        tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
+      },
+      computerApps: {
+        computerUseInventory: async () => ({
+          machines: [
+            machine(mac!, "Covered Mac", [
+              app(notes!, "Notes", "com.apple.Notes"),
+              app(mail!, "Mail", "com.apple.mail"),
+            ]),
+            machine(other!, "Hidden Mac", [app(safari!, "Safari", "com.apple.Safari")]),
+          ],
+          phones: [
+            {
+              deviceId: phone,
+              definitionId: "iphone-screen",
+              name: "Covered iPhone",
+              state: "ready",
+              connection: { connectionId: screen, access: "read-write" },
+              blockedByOwner: false,
+            },
+          ],
+        }),
+        installedComputerApps: (async () => ({ apps: [], total: 0 })) as never,
+      },
+    });
+    const agent = await connection(storeFixture.store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "device-apps", deviceId: mac! },
+          { kind: "device", deviceId: phone! },
+        ],
+      },
+    });
+    // The tools are those of what it covers: computer use for Mac apps and a phone screen.
+    const { tools } = await agent.client.listTools();
+    expect(tools.map(({ name }) => name).sort()).toEqual(
+      [
+        "ask_person",
+        "computer_use",
+        "discover",
+        "opensteer_command",
+        "opensteer_commands",
+        "opensteer_state",
+      ].sort(),
+    );
+    const overview = await agent.client.callTool({ name: "discover", arguments: {} });
+    expect(overview.isError, JSON.stringify(overview.content)).not.toBe(true);
+    // Every app approved on the covered Mac (Mail was never named), and the covered phone.
+    expect(overview.structuredContent).toMatchObject({
+      items: [
+        { kind: "app", name: "Notes", use: { computerId: mac } },
+        { kind: "app", name: "Mail", use: { computerId: mac } },
+        { kind: "phone", id: phone },
+      ],
+    });
+    expect(names(overview, [other!, "Hidden Mac", "Safari", safari!])).toEqual([]);
+    // A Mac it does not cover reads exactly as one that does not exist, in the fixed words.
+    const foreign = await agent.client.callTool({ name: "discover", arguments: { id: other } });
+    const unknown = await agent.client.callTool({
+      name: "discover",
+      arguments: { id: DeviceIdSchema.parse(createId("device")) },
+    });
+    expect(JSON.stringify(foreign)).toBe(JSON.stringify(unknown));
+    expect(foreign.structuredContent).toMatchObject({ error: { code: "not_found", next: null } });
+  });
+
+  it("a covering grant on a computer: its Guest pages and approved apps, behind that computer's switches", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("guest-covering");
+    const { database } = storeFixture;
+    const mac = await storeFixture.store.requireSelfDeviceId(f.runnerId);
+    const other = DeviceIdSchema.parse(createId("device"));
+    await seedDevice(database, { id: other, ownerUserId: f.userId, name: "Other Mac" });
+    const connect = async (grant: AgentGrant) => {
+      const connections = new (await import("@opensteer/database")).AgentConnectionStore(database);
+      const created = await connections.create({
+        userId: f.userId,
+        label: "Guest",
+        clientName: "Guest",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+      });
+      await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+      return selectedCaller(f.userId, created.id, grant);
+    };
+    const guestPage = (computerId: string) => ({
+      kind: "page" as const,
+      url: "https://example.test/",
+      guest: true as const,
+      computerId: DeviceIdSchema.parse(computerId),
+    });
+    const may = async (caller: ConnectionCaller, computerId: string) =>
+      authorizeTabTarget({ kind: "connection", caller }, guestPage(computerId), database).then(
+        () => true,
+        () => false,
+      );
+    const guest = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "guest-browser", deviceId: mac }],
+    });
+    const whole = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId: mac }],
+    });
+    const apps = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device-apps", deviceId: mac }],
+    });
+    // An app approved on that Mac, and one never approved there.
+    await seedDeviceApproval(database, {
+      id: createIntegrationId("connection"),
+      ownerUserId: f.userId,
+      deviceId: mac,
+      name: "Notes",
+      app: { bundleId: "com.apple.Notes", displayName: "Notes" },
+    });
+    const window = (caller: ConnectionCaller, bundleId: string) =>
+      authorizeTabTarget(
+        { kind: "connection", caller },
+        { kind: "window", computerId: mac, bundleId },
+        database,
+      ).then(
+        () => true,
+        () => false,
+      );
+    const switches = (policy: Partial<typeof machineAccessPolicyDefault>) =>
+      database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, ...policy })}::jsonb`,
+        })
+        .where("id", "=", mac)
+        .execute();
+    await switches({ apps: true });
+    expect(await may(guest, mac)).toBe(true);
+    expect(await may(whole, mac)).toBe(true);
+    expect(await may(guest, other)).toBe(false);
+    expect(await may(apps, mac)).toBe(false);
+    expect(await window(apps, "com.apple.Notes")).toBe(true);
+    expect(await window(whole, "com.apple.Notes")).toBe(true);
+    expect(await window(guest, "com.apple.Notes")).toBe(false);
+    // An app the person never approved there is not reached, whatever the grant covers.
+    expect(await window(whole, "com.apple.mail")).toBe(false);
+    // Each switch is the last word: off, no grant reaches what it governs on that computer.
+    await switches({ apps: true, browser: false });
+    expect(await may(guest, mac)).toBe(false);
+    expect(await may(whole, mac)).toBe(false);
+    expect(await window(apps, "com.apple.Notes")).toBe(true);
+    await switches({ apps: false });
+    expect(await window(apps, "com.apple.Notes")).toBe(false);
+    expect(await window(whole, "com.apple.Notes")).toBe(false);
   });
 
   it("discover: an approval blocked, or made again as a new row, reads exactly as one never made", async ({

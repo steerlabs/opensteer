@@ -2,8 +2,10 @@ import {
   DeviceIdSchema,
   OpensteerError,
   createId,
+  type AgentGrantResource,
   type RunId,
   type RunnerId,
+  type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
@@ -150,6 +152,10 @@ export interface FakeShellStore {
     readonly agentConnectionId: string;
     readonly grantRevision: number;
     readonly scope: "everything" | "selected";
+    /** A selected grant's resources; none when left out. */
+    readonly resources?: readonly AgentGrantResource[];
+    /** The lineage's mode; Full access when left out. */
+    readonly mode?: ThreadAccessMode;
   } | null;
   connectionLive: boolean;
   /** What each reservation was asked to record. */
@@ -283,13 +289,14 @@ export function fakeShellStore(
     requireSelfDeviceId: async (id: RunnerId) => DeviceIdSchema.parse(id),
     admitExecution: async () =>
       ({
-        mode: "full-access",
+        actor: state.connection ? "agent" : "native",
+        mode: state.connection?.mode ?? "full-access",
         agentConnection: state.connection && {
           agentConnectionId: state.connection.agentConnectionId,
           grant:
             state.connection.scope === "everything"
               ? { scope: "everything" }
-              : { scope: "selected", resources: [] },
+              : { scope: "selected", tasks: true, resources: state.connection.resources ?? [] },
           grantRevision: state.connection.grantRevision,
           accessMode: "full-access",
         },

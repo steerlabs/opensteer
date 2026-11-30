@@ -712,7 +712,9 @@ export class OpensteerMcpService {
     if (caller.kind === "connection") {
       const passwords = this.options.connectionPasswords;
       const passwordsOff = typeof passwords === "function" ? !passwords() : passwords === false;
-      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}`;
+      // The grant as the Home holds it is part of the key: what a device covers there (a profile
+      // or an app approved since) can change at one revision.
+      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}:${JSON.stringify(caller.grant)}`;
       let compiled = this.#connectionToolCache.get(cacheKey);
       if (!compiled) {
         const offered = await this.#toolsFor(caller);

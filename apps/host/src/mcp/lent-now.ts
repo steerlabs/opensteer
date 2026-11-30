@@ -1,4 +1,4 @@
-import type { AgentGrant, UserId } from "@opensteer/core";
+import { isAgentGrantCoveringResource, type AgentGrant, type UserId } from "@opensteer/core";
 import type { GrantedDeviceApproval, IntegrationRequesterLent } from "@opensteer/database";
 import { callerLineage, type AgentCaller } from "./agent-caller.js";
 
@@ -34,7 +34,16 @@ export function lentNow(caller: AgentCaller, reader: LendingReader): Promise<Len
       grant: lineage.grant,
       approvals,
       approvalIds: new Set(approvals.map(({ id }) => id.toLowerCase())),
-      deviceIds: new Set(approvals.map(({ deviceId }) => deviceId)),
+      // A device a covering resource names is lent itself: the grant, as the Home holds it, keeps
+      // one only while it is one of the person's devices (`grantAsHeld`).
+      deviceIds: new Set([
+        ...approvals.map(({ deviceId }) => deviceId),
+        ...(lineage.grant.scope === "selected"
+          ? lineage.grant.resources.flatMap((resource) =>
+              isAgentGrantCoveringResource(resource) ? [resource.deviceId] : [],
+            )
+          : []),
+      ]),
     }));
     // A failed read is not kept: the next asks again.
     lent.catch(() => read.delete(caller));
@@ -54,7 +63,7 @@ export function forgetLent(caller: AgentCaller): void {
 
 /**
  * The person's devices this lineage may learn of: a selected grant, the devices of what it is lent
- * now; a grant of everything, every device of the person (a device is not an approval); the
+ * now and those its covering resources name; a grant of everything, every device of the person (a device is not an approval); the
  * person's own work and their own agents, every device.
  */
 export function lentDevice(lent: LentNow | null): (deviceId: string) => boolean {

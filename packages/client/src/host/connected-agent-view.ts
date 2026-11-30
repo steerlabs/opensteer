@@ -6,6 +6,7 @@ import {
   chatGrantRefusal,
   type ChatGrantShape,
   agentGrantResourceKey,
+  isAgentGrantCoveringResource,
   type AgentGrant,
   type AgentGrantResource,
   type AgentOperationView,
@@ -13,6 +14,7 @@ import {
 } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
 import { accessModeOptions } from "./access-modes.js";
+import { coveringResourceLabel, type GrantDevice } from "./agent-grant-coverage.js";
 import { agentWithdrawnLine, type AgentWho } from "./agent-identity.js";
 import type { ThreadSummary } from "./client.js";
 import {
@@ -184,6 +186,8 @@ export interface ConnectedAgentDetail {
 /** Names this client can put to granted things without reading anything more. */
 export interface GrantNames {
   readonly profiles: readonly { readonly id: string; readonly name: string }[];
+  /** The person's devices, to name what a covering resource covers (`grantDevices`). */
+  readonly devices?: readonly GrantDevice[];
 }
 
 export function connectedAgentIdentity(
@@ -266,7 +270,9 @@ export function connectionGrant(connection: Pick<AgentConnection, "grant">): Age
 /** What a grant reaches, in a few words: names where this client knows them, counts elsewhere. */
 export function grantSummaryParts(grant: AgentGrant, names: GrantNames): readonly string[] {
   if (grant.scope === "everything") return [agentWords("agents.row.everything")];
-  const parts: string[] = [];
+  const parts: string[] = grant.resources
+    .filter(isAgentGrantCoveringResource)
+    .map((covering) => coveringResourceLabel(covering, names.devices ?? null));
   const profiles = grant.resources.filter((resource) => resource.kind === "browser-profile");
   for (const resource of profiles) {
     const name = names.profiles.find(({ id }) => id === resource.profileId)?.name;

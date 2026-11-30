@@ -289,8 +289,12 @@ function tabTargetAuthority(
         ownerUserId: ownerId,
         ...scope(actor),
         explicitAccess: "read-write",
-        // Mini-apps and guest pages have no selected resource kind.
-        grantTarget: profileId ? { kind: "browser-profile", profileId } : { kind: "device" },
+        // A Guest page is that computer's Guest browser; a mini-app has no selected resource kind.
+        grantTarget: profileId
+          ? { kind: "browser-profile", profileId }
+          : target.kind === "page" && computerId
+            ? { kind: "guest-browser", deviceId: computerId }
+            : { kind: "device" },
       }).then(({ access }) => Boolean(access && (required === "read" || access === "read-write")));
       resources.set(key, allowed);
     }

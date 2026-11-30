@@ -1,4 +1,11 @@
-import { createId, type RunId, type RunnerId } from "@opensteer/core";
+import {
+  createId,
+  DeviceIdSchema,
+  type AgentGrantResource,
+  type RunId,
+  type RunnerId,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import {
   machineAccessMaxActiveSessions,
   machineAccessMaxRunSessions,
@@ -1794,5 +1801,67 @@ describe("ShellHub stale detach (F2)", () => {
     expect(context.store.state.ended.map((entry) => entry.sessionId)).not.toContain(
       fresh.sessionId,
     );
+  });
+});
+
+describe("ShellHub under a selected grant", () => {
+  /** A connected agent's Run whose grant names `resources` (given the target's device), at `mode`. */
+  function selectedHarness(
+    resources: (target: ReturnType<typeof DeviceIdSchema.parse>) => readonly AgentGrantResource[],
+    mode: ThreadAccessMode = "full-access",
+  ) {
+    const context = harness();
+    context.store.state.connection = {
+      agentConnectionId: "agc_fixture",
+      grantRevision: 3,
+      scope: "selected",
+      resources: resources(DeviceIdSchema.parse(context.target)),
+      mode,
+    };
+    return context;
+  }
+  const open = (context: ReturnType<typeof harness>) =>
+    context.hub.connect({
+      signal: new AbortController().signal,
+      target: context.target,
+      token: "caller-token",
+    });
+  const denied = {
+    code: "reach_denied",
+    message:
+      "This connected agent may not reach other computers. The person can change what it may use under Connected agents.",
+  };
+  const whole = (deviceId: ReturnType<typeof DeviceIdSchema.parse>) =>
+    [{ kind: "device", deviceId }] as const;
+
+  it("opens a shell to a device the grant holds whole, at Full access only", async () => {
+    const context = selectedHarness(whole);
+    const connecting = open(context);
+    void connecting.catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(context.store.state.reservations).toMatchObject([
+        { connection: { connectionId: "agc_fixture", grantRevision: 3, mode: "full-access" } },
+      ]),
+    );
+    // Below Full access a shell is refused whatever the grant holds, as for everything.
+    for (const mode of ["approval-required", "auto-accept-edits", "auto"] as const) {
+      const below = selectedHarness(whole, mode);
+      await expect(open(below)).rejects.toMatchObject(denied);
+      expect(below.store.state.reservations).toEqual([]);
+    }
+  });
+
+  it("refuses a shell under anything narrower than that whole device", async () => {
+    for (const resources of [
+      () => [],
+      () => whole(DeviceIdSchema.parse(createId("device"))),
+      (deviceId) => [{ kind: "device-apps", deviceId }],
+      (deviceId) => [{ kind: "guest-browser", deviceId }],
+    ] satisfies Parameters<typeof selectedHarness>[0][]) {
+      const context = selectedHarness(resources);
+      await expect(open(context)).rejects.toMatchObject(denied);
+      expect(context.peer.sent.map((sent) => sent.type)).not.toContain("host.shell.session.open");
+      expect(context.store.state.reservations).toEqual([]);
+    }
   });
 });

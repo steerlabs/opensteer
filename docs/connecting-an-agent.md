@@ -163,11 +163,16 @@ export async function connectToHome(openInBrowser: (url: URL) => Promise<string>
 A grant defines what a connected agent may reach on the person's Home:
 
 - **`everything`**: every browser profile, shared Chrome tab, approved app or phone screen, plugin, and task on the Home.
-- **`selected`**: a boolean `tasks` flag plus up to **64** resources of four kinds:
+- **`selected`**: a boolean `tasks` flag plus up to **64** resources of these kinds:
   1. **Browser profile** (`browser-profile`, read-write): full control of that profile's cookies and signed-in sites. Dedicated sign-in profiles for AI accounts cannot be selected.
   2. **Shared Chrome tabs** (`chrome-tabs`, read-write): tabs shared one at a time from Chrome via the **Opensteer tab sharing** extension ("Share this tab with Opensteer").
   3. **Mac app or phone screen** (`computer-app`, read-write): one approved Mac app (pinned to device, approval record, bundle ID, and signing team) or one Android Agent Phone or iPhone screen. If an app's signer or approval changes, it falls out of the grant.
   4. **Plugin** (`plugin`, `read` or `read-write`): an installed plugin, local MCP server, or device data account (Calendar, Contacts, Reminders, Messages, iPhone Photos, or Location).
+  5. **Everything on a device** (`device`): on a computer, the browser profiles whose home it is, its Guest browser, every app approved there (now or later), its device data accounts and local servers, and a shell to it for tasks at Full access; on a phone, its screen and its device data.
+  6. **All apps on a computer** (`device-apps`): every Mac app approved there, including apps approved later.
+  7. **Guest browser on a computer** (`guest-browser`): its Guest pages, for the tasks it starts.
+
+  The last three cover narrower things. They never approve an app the person has not approved on that device, and never turn on a switch (Browser, Apps, Files) that is off. A covering resource on a device that was removed gives nothing. What one covers is listed by `discover` like anything named.
 
 ### Tools follow the grant
 
@@ -178,7 +183,7 @@ Tools outside your grant are neither listed by `tools/list` nor callable. Connec
 | **Any non-empty grant**     | `discover`, `ask_person`                                                                                                   |
 | **Browser profile**         | `browser_use`, `browser_connect`, plus `saved_login_request` and `card_request` when the hosting device supports Passwords |
 | **Shared Chrome tabs**      | `browser_use`, `browser_connect` (omits `profileId`, requires `tabId`)                                                     |
-| **Mac app or phone screen** | `computer_use` (`app` omitted on phone-only grants, required on Mac-only grants)                                           |
+| **Mac app or phone screen** | `computer_use` (`app` omitted on phone-only grants, required on Mac-only grants); all apps on a Mac brings it for Mac apps |
 | **Plugin (`read`)**         | `plugin_call` (read tools only), `plugin_resume`                                                                           |
 | **Plugin (`read-write`)**   | `plugin_call`, `plugin_resume`, `plugin_execute` (requires `namespace`)                                                    |
 | **Tasks (`tasks: true`)**   | `opensteer_task_create`, `opensteer_task_send`, `opensteer_task_read`, `opensteer_task_wait`, `opensteer_task_interrupt`   |
@@ -186,11 +191,12 @@ Tools outside your grant are neither listed by `tools/list` nor callable. Connec
 
 - **Listing sizes:** A full grant (`everything` on a Home with Passwords) lists **15 tools** (**9,199 bytes** of tool JSON). One browser profile with `tasks: false` lists **6 tools** (**4,127 bytes**). Full access and Supervised list the exact same tools; the grant and safety mode still govern every call.
 - **Passwords tools (`saved_login_request`, `card_request`):** Listed only when the hosting device supports Opensteer Passwords (a personal Mac Home). Omitted on Opensteer Cloud Computers and self-hosted Linux Homes.
-- **Live changes:** Editing your grant or safety mode closes your MCP transport; reconnecting returns the updated tool list and instructions. Renaming the connection alone does not change its grant version or cancel open Requests.
+- **Live changes:** Editing your grant or safety mode closes your MCP transport; reconnecting returns the updated tool list and instructions. Renaming the connection alone does not change its grant version or cancel open Requests. Something a covering resource comes to cover later (an app approved, a profile made on that device) is usable at once; a kind of tool it brings appears on your next connection.
+- **Everything on a device lists what is there:** its profiles bring the browser tools, its apps `computer_use`; a Guest browser alone brings no direct browser tool, because your own browser work is in a profile or a shared Chrome tab.
 
 ### What a connected agent cannot do
 
-A connected agent does work inside what the person shared and asks the person's own agents for work; it does not administer the Home. It has no tools to change Home settings, rename or remove devices or browser profiles, install or remove plugins, manage automations, request wider access, inspect or reorder a task's queue, rename or close tasks, or pick a different AI account or model (`opensteer_task_create` always uses the person's defaults). Ask the person to adjust your grant in **Settings → Connected agents** if wider access is needed. A person's pause also sticks: `opensteer_task_interrupt` stops the current turn and pauses the task's queue, and only the person can resume it (`opensteer_task_send` with `delivery: "queue"` waits while paused). Calling a tool outside your listing returns the MCP error text `Tool <name> not found` for the name you sent. If the grant has no tools, the MCP call method can be unavailable.
+A connected agent does work inside what the person shared and asks the person's own agents for work; it does not administer the Home. It has no tools to change Home settings, rename or remove devices or browser profiles, install or remove plugins, manage automations, request wider access, inspect or reorder a task's queue, rename or close tasks, or pick a different AI account or model (`opensteer_task_create` always uses the person's defaults). If you need something you do not have, use `ask_person` to say what and why; the person can share more in **Settings → Connected agents**. A person's pause also sticks: `opensteer_task_interrupt` stops the current turn and pauses the task's queue, and only the person can resume it (`opensteer_task_send` with `delivery: "queue"` waits while paused). Calling a tool outside your listing returns the MCP error text `Tool <name> not found` for the name you sent. If the grant has no tools, the MCP call method can be unavailable.
 
 ### Unshared resources look nonexistent
 
@@ -692,7 +698,7 @@ Tool failures return `isError: true` with identical JSON in `structuredContent` 
 | `declined_by_person`                                      | The person clicked **Don't allow** on this action.                                                      | Respect it; do not retry the same action.                                                                                                                                             |
 | `stopped_by_person`                                       | The person clicked **Stop** on this task. If `status === "unknown"`, work was interrupted mid-flight.   | Stop this task immediately. If `status === "unknown"`, check state before any later action. Ask before starting again.                                                                |
 | `access_changed`                                          | Grant narrowed, task mode lowered, Request expired, or access ended in flight (`status === "unknown"`). | If `status === "unknown"`, check current state first. Reconnect if your transport closed to read the new grant.                                                                       |
-| `not_found`                                               | Resource or tool is outside your grant or does not exist (indistinguishable on purpose).                | Do not probe other IDs. Tell the person if you need something shared in **Settings → Connected agents**.                                                                              |
+| `not_found`                                               | Resource or tool is outside your grant or does not exist (indistinguishable on purpose).                | Do not probe other IDs. If you need something shared, use `ask_person` to say what and why; the person shares it in **Settings → Connected agents**.                                  |
 | `computer_stopped` (**Stopped on this Mac** / **{name}**) | The person turned on Stop on that device.                                                               | Do not retry in a loop. Wait until they resume agents there, or do other work.                                                                                                        |
 | `computer_asleep` / `computer_offline`                    | The device is asleep or offline.                                                                        | Wait until it wakes or reconnects; never substitute another profile or device.                                                                                                        |
 | `access_denied`                                           | Any other refusal (such as a device access switch turned off or a read-only target).                    | Do not retry. Tell the person what is unavailable.                                                                                                                                    |

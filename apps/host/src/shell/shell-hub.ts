@@ -8,11 +8,12 @@ import {
   type RunId,
   type RunnerId,
 } from "@opensteer/core";
-import type {
-  OpensteerStore,
-  RevokedRunGrant,
-  ShellConnectionWitness,
-  ShellStopIdempotency,
+import {
+  authorizeTarget,
+  type OpensteerStore,
+  type RevokedRunGrant,
+  type ShellConnectionWitness,
+  type ShellStopIdempotency,
 } from "@opensteer/database";
 import type {
   RunnerAuxiliaryStream,
@@ -456,7 +457,7 @@ export class ShellHub implements ShellControlStreamHandler {
     } catch {
       throw rejection("run_invalid", "This task has ended.");
     }
-    const lineage = await this.#lineage(scope);
+    const lineage = await this.#lineage(scope, input.target);
     if (lineage === false)
       throw rejection(
         "reach_denied",
@@ -1321,10 +1322,14 @@ export class ShellHub implements ShellControlStreamHandler {
   }
 
   /**
-   * Remote Device files, commands and forwarding have no selected resource kind, so work in a
-   * selected connection's lineage reaches none; any lineage ends with its connection.
+   * Work in a connection's lineage reaches a shell to a device only when its grant holds one
+   * (`authorizeTarget`: `everything`, or that whole device) and its mode is Full access; any
+   * lineage ends with its connection.
    */
-  async #lineage(scope: RunToolScope): Promise<ShellConnectionWitness | null | false> {
+  async #lineage(
+    scope: RunToolScope,
+    target: RunnerId,
+  ): Promise<ShellConnectionWitness | null | false> {
     try {
       const execution = await this.#options.store.admitExecution({
         ownerUserId: scope.requestedBy,
@@ -1333,13 +1338,21 @@ export class ShellHub implements ShellControlStreamHandler {
       const connection = execution.agentConnection;
       if (connection === null) return null;
       // A shell is an effect: lineaged work needs a mode that allows effects without review.
-      return connection.grant.scope === "everything" && execution.mode === "full-access"
-        ? {
-            connectionId: connection.agentConnectionId,
-            grantRevision: connection.grantRevision,
-            mode: execution.mode,
-          }
-        : false;
+      if (execution.mode !== "full-access") return false;
+      // `everything` holds every device's shell; a selected grant, only that device's.
+      if (
+        connection.grant.scope === "selected" &&
+        authorizeTarget(execution, {
+          kind: "shell",
+          deviceId: await this.#options.store.requireSelfDeviceId(target),
+        }) === null
+      )
+        return false;
+      return {
+        connectionId: connection.agentConnectionId,
+        grantRevision: connection.grantRevision,
+        mode: execution.mode,
+      };
     } catch {
       return false;
     }
@@ -1431,7 +1444,7 @@ export class ShellHub implements ShellControlStreamHandler {
       return "run-ended";
     }
     if (scope.runId !== session.runId) return "run-ended";
-    if ((await this.#lineage(scope)) === false) return "run-ended";
+    if ((await this.#lineage(scope, session.runnerId)) === false) return "run-ended";
     const target = await this.#options.store.getMachineAccessTarget(session.runnerId);
     if (!target?.shell) return "machine-revoked";
     if (!isDeepStrictEqual(shellPolicy(target.policy), session.shellPolicy))

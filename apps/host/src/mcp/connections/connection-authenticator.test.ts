@@ -45,11 +45,12 @@ describe("MCP connection audience", () => {
       userId: createId("user"),
       accessMode: "full-access",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      grant: { scope: "everything" },
+      // The grant as the Home holds it (`heldGrant`) is the one the connection signs in with.
+      heldGrant: { scope: "everything" },
       grantRevision: 1,
       consentVersion: 2,
     };
-    for (const missing of ["grant", "grantRevision", "consentVersion"] as const) {
+    for (const missing of ["heldGrant", "grantRevision", "consentVersion"] as const) {
       const { [missing]: _gone, ...read } = row;
       const connections = new ConnectionAuthenticator({
         authenticate: vi.fn(async () => read),
@@ -121,6 +122,7 @@ describe("MCP connection audience", () => {
       clientName: "Client",
       accessMode: "auto" as const,
       grant: { scope: "everything" as const },
+      heldGrant: { scope: "everything" as const },
       grantRevision: 1,
       consentVersion: 2,
       createdAt: new Date().toISOString(),

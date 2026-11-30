@@ -5,7 +5,9 @@ import type {
 } from "@opensteer/integration-core/ids";
 import { assertPersonalOwner } from "./private-resource-owner.js";
 import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
+import { z } from "zod";
 import {
+  AgentGrantResourceSchema,
   AgentGrantSchema,
   AgentSessionIdSchema,
   RunIdSchema,
@@ -16,7 +18,10 @@ import {
   agentEndedForPersonMessage,
   agentGrantAccess,
   agentGrantAllowsTasks,
+  agentGrantResourceKey,
   chatEndedMessage,
+  isAgentGrantCoveringResource,
+  phoneDisplayDefinitionIds,
   requestOptionDeclines,
   intersectResourceAccess,
   isAllowedConnectionPageUrl,
@@ -27,6 +32,7 @@ import {
   type AgentGrantResource,
   type RequestId,
   type AgentGrantTarget,
+  type DeviceId,
   type ResourceAccessLevel,
   type RunId,
   type ThreadAccessMode,
@@ -102,6 +108,137 @@ export function effectiveConnectionGrant(
   return bridgeSenders === "anyone" && grant.scope === "everything"
     ? { scope: "selected", tasks: true, resources: [] }
     : grant;
+}
+
+/**
+ * What a grant's covering resources (`agentGrantCoveringKinds`) cover now, as one SQL value over
+ * a stored grant (a jsonb expression) and its owner: `devices`, the ids its covering resources
+ * name that are still one of the person's devices (the person's own, or the Home's) and not
+ * removed; and `resources`, what a `device` covers there whose device is a fact only the Home
+ * knows, named as a selected grant would name it. On a computer: its `device-apps` and
+ * `guest-browser`; every active browser profile whose home is that computer (the Runner that
+ * holds it is that device's own, never where a session of it runs; never the AI engine sign-in
+ * profile); every local server it runs; on any device, each standing data account and phone
+ * screen approval there. An app approved on it later, a profile made there later, is covered from
+ * the next read on; a removed device covers nothing, and a device id is never reused.
+ *
+ * The only definition of coverage the Home reads: a connection's standing
+ * (`readConnectionStanding`), a change's narrowing (`connectionGrantsAsHeld`) and the Disconnect
+ * set (`connectionAttempts`) all read it.
+ */
+export function grantCoverage(
+  grant: RawBuilder<unknown>,
+  ownerUserId: RawBuilder<unknown>,
+): RawBuilder<unknown> {
+  const phoneScreens = sql`${[...phoneDisplayDefinitionIds]}::text[]`;
+  return sql`(with covering as (
+      select distinct r->>'kind' as kind, r->>'deviceId' as device_id
+      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) r
+      where r->>'kind' in ('device', 'device-apps', 'guest-browser')
+    ), live as (
+      select covering.kind, devices.id, devices.kind as device_kind
+      from covering join devices on devices.id = covering.device_id
+      where devices.removed_at is null
+        and (devices.owner_user_id = ${ownerUserId} or devices.owner_kind = 'deployment')
+    ), whole as (
+      select id, device_kind from live where kind = 'device'
+    ), held as (
+      -- Its own Runner, as getSelfDeviceId reads it.
+      select whole.id, drivers.runner_id from whole join device_drivers drivers
+        on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
+      join runners on runners.id = drivers.runner_id and runners.revoked_at is null
+    )
+    select jsonb_build_object(
+      'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
+      'resources', coalesce((select jsonb_agg(resource) from (
+        select jsonb_build_object('kind', part.kind, 'deviceId', whole.id) as resource
+        from whole cross join (values ('device-apps'), ('guest-browser')) part(kind)
+        where whole.device_kind not in ('phone', 'agent-phone')
+        union all
+        select jsonb_build_object('kind', 'browser-profile', 'profileId', profiles.id)
+        from held join browser_profiles profiles on profiles.home_runner_id = held.runner_id
+        where profiles.owner_id = ${ownerUserId} and profiles.archived_at is null
+          and profiles.purpose = 'person'
+        union all
+        select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
+          jsonb_build_object('kind', 'local-server', 'serverId', servers.id))
+        from held join integration_servers servers
+          on servers.transport->>'type' = 'runner' and servers.transport->>'runnerId' = held.runner_id
+        union all
+        select case when approvals.integration_definition_id = any(${phoneScreens})
+          then jsonb_build_object('kind', 'computer-app', 'approvalId', lower(approvals.id),
+            'deviceId', approvals.device_id, 'app', jsonb_build_object('kind', 'phone-screen',
+              'definitionId', approvals.integration_definition_id))
+          else jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
+            jsonb_build_object('kind', 'device-account', 'integrationConnectionId',
+              lower(approvals.id)))
+          end
+        from whole join integration_connections approvals on approvals.device_id = whole.id
+        where approvals.owner_user_id = ${ownerUserId}
+          and approvals.connection_kind = 'computer'
+          and approvals.status = 'connected'
+          and approvals.computer_blocked_at is null
+          and approvals.computer_access is not null
+          and (approvals.integration_definition_id = any(${phoneScreens})
+            or approvals.computer_app is null)
+      ) covered), '[]'::jsonb)))`;
+}
+
+const GrantCoverageSchema = z.object({
+  devices: z.array(z.string()),
+  resources: z.array(z.unknown()),
+});
+
+/**
+ * A stored grant as the Home holds it, with its coverage (`grantCoverage`) read in the same
+ * statement: a covering resource whose device is no longer the person's grants nothing and is
+ * left out, and what a `device` covers is added by name (the widest access kept). Every rule past
+ * the standing read (`agentGrantAccess`, the listings, the tools) reads this.
+ */
+export function grantAsHeld(grant: AgentGrant, coverage: unknown): AgentGrant {
+  if (grant.scope === "everything") return grant;
+  const covered = GrantCoverageSchema.safeParse(coverage);
+  const live = new Set(covered.success ? covered.data.devices : []);
+  const byKey = new Map<string, AgentGrantResource>();
+  for (const resource of grant.resources)
+    if (!isAgentGrantCoveringResource(resource) || live.has(resource.deviceId))
+      byKey.set(agentGrantResourceKey(resource), resource);
+  for (const value of covered.success ? covered.data.resources : []) {
+    const resource = AgentGrantResourceSchema.safeParse(value);
+    if (!resource.success) continue;
+    const key = agentGrantResourceKey(resource.data);
+    const named = byKey.get(key);
+    if (!named || (named.kind === "plugin" && named.access === "read"))
+      byKey.set(key, resource.data);
+  }
+  return {
+    scope: "selected",
+    tasks: grant.tasks,
+    resources: [...byKey.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([, resource]) => resource),
+  };
+}
+
+/**
+ * Grants as the Home would hold them for this owner now (`grantAsHeld`), in one statement: what a
+ * change of a grant is compared by (`agentGrantNarrowed`), so a covering resource removed or
+ * replaced reads as a narrowing and named things replaced by one that covers them do not.
+ */
+export async function connectionGrantsAsHeld(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  grants: readonly AgentGrant[],
+): Promise<readonly AgentGrant[]> {
+  if (grants.every((grant) => grant.scope === "everything")) return grants;
+  const owner = sql`${ownerUserId}::text`;
+  const { rows } = await sql<{ coverage: unknown }>`
+    select ${grantCoverage(sql`grants.value`, owner)} as coverage
+    from jsonb_array_elements(${JSON.stringify(grants)}::jsonb) with ordinality grants(value, at)
+    order by grants.at
+  `.execute(database);
+  return grants.map((grant, index) => grantAsHeld(grant, rows[index]?.coverage));
 }
 
 /** Whether work in this lineage may use the person's personal context (memory, tabs, apps). */
@@ -241,6 +378,8 @@ async function readConnectionStanding(
       "bridgeSenders",
       "bridgeAccountId",
       connectionState().as("connectionState"),
+      // What its covering resources cover now, in this same statement (`grantAsHeld`).
+      grantCoverage(sql`agent_connections."grant"`, sql`${ownerUserId}::text`).as("coverage"),
     ])
     .$if(withCause, (query) => query.select(["cleanupReason", "revokedCause"]))
     .$if(browserProfileId !== undefined, (query) =>
@@ -252,7 +391,12 @@ async function readConnectionStanding(
     .where("userId", "=", ownerUserId);
   const row = await (lock ? query.forShare("agentConnections") : query).executeTakeFirst();
   if (!row) return undefined;
-  const { connectionState: state, browserProfileActive, ...connection } = row;
+  const { connectionState: state, browserProfileActive, coverage, ...stored } = row;
+  // The grant as the Home holds it now: nothing past this reads the stored one (G1, K6).
+  const connection = {
+    ...stored,
+    grant: grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage),
+  };
   return { connection, state, browserProfileActive };
 }
 
@@ -331,10 +475,7 @@ export async function readConnectionRowStanding(
     };
   // The effective grant, from this one place (G1, K6): nothing past it reads the stored one. A
   // chat anyone may speak in is narrowed here (its row cannot store more: agent_connections_bridge).
-  const grant = effectiveConnectionGrant(
-    AgentGrantSchema.parse(read.connection.grant),
-    read.connection.bridgeSenders,
-  );
+  const grant = effectiveConnectionGrant(read.connection.grant, read.connection.bridgeSenders);
   const row = { ...read.connection, grant };
   const access = grantTarget && agentGrantAccess(grant, grantTarget);
   if (access === null || (browserProfileId !== undefined && read.browserProfileActive !== true))
@@ -434,7 +575,7 @@ export async function delegatingConnectionStanding(
 ): Promise<"live" | "waiting" | "ended"> {
   const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false);
   if (!read || read.state !== "live") return read?.state ?? "ended";
-  return agentGrantAllowsTasks(AgentGrantSchema.parse(read.connection.grant)) ? "live" : "ended";
+  return agentGrantAllowsTasks(read.connection.grant) ? "live" : "ended";
 }
 
 /**
@@ -448,7 +589,7 @@ export async function standingGrant(
   agentConnectionId: string,
 ): Promise<AgentGrant | null> {
   const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false);
-  return read?.state === "live" ? AgentGrantSchema.parse(read.connection.grant) : null;
+  return read?.state === "live" ? read.connection.grant : null;
 }
 
 /**
@@ -910,8 +1051,10 @@ export interface GrantedDeviceApproval {
  * a phone screen, or a data app (Calendar on a Mac, Photos on an iPhone). A grant of `everything`
  * covers every such approval; a selected grant covers those it names (an app or a phone screen by
  * its approval row, device and app; a data app as its device account, at the access the grant
- * gives it). Either covers an approval only while it stands (connected, not blocked, its device not
- * removed) and only at the approval's own access.
+ * gives it) and those on a device it covers (`device`: every approval there; `device-apps`: every
+ * Mac app there), including ones approved after it was given. Either covers an approval only while
+ * it stands (connected, not blocked, its device not removed) and only at the approval's own
+ * access: a covering resource never approves an app the person has not approved on that device.
  *
  * This is the connection's whole answer for these approvals, at listing, admission and execution
  * alike: the grants the person's own tasks hold on the same rows are not a term of it, neither to
@@ -937,7 +1080,20 @@ export async function grantedDeviceApprovals(
           ),
         ]
       : null;
-  if (named?.length === 0) return [];
+  // Devices a `device` or `device-apps` resource covers: their approvals now, those made later too.
+  const covering =
+    grant.scope === "selected"
+      ? [
+          ...new Set(
+            grant.resources.flatMap((resource) =>
+              resource.kind === "device" || resource.kind === "device-apps"
+                ? [resource.deviceId]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+  if (named?.length === 0 && covering.length === 0) return [];
   let query = database
     .selectFrom("integrationConnections")
     .innerJoin(
@@ -969,7 +1125,15 @@ export async function grantedDeviceApprovals(
         eb("devices.ownerKind", "=", "deployment"),
       ]),
     );
-  if (named) query = query.where(sql<string>`lower(integration_connections.id)`, "in", named);
+  if (named)
+    query = query.where((eb) =>
+      eb.or([
+        ...(named.length ? [eb(sql<string>`lower(integration_connections.id)`, "in", named)] : []),
+        ...(covering.length
+          ? [eb("integrationConnections.deviceId", "in", covering as DeviceId[])]
+          : []),
+      ]),
+    );
   return (await query.execute()).flatMap((row) => {
     const target = integrationConnectionGrantTarget(row);
     const access = intersectResourceAccess(agentGrantAccess(grant, target), row.computerAccess);

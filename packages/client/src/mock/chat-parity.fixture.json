@@ -211,7 +211,15 @@
           "senders": "owner",
           "grantShape": {
             "everything": true,
-            "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+            "resources": [
+              "browser-profile",
+              "chrome-tabs",
+              "computer-app",
+              "plugin",
+              "device",
+              "device-apps",
+              "guest-browser"
+            ],
             "tasks": "required"
           },
           "accountName": "Workshop",
@@ -296,7 +304,15 @@
         "endedBy": null,
         "grantShape": {
           "everything": true,
-          "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+          "resources": [
+            "browser-profile",
+            "chrome-tabs",
+            "computer-app",
+            "plugin",
+            "device",
+            "device-apps",
+            "guest-browser"
+          ],
           "tasks": "required"
         },
         "tasks": [
@@ -414,7 +430,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -535,7 +559,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -653,7 +685,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -772,7 +812,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -893,7 +941,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -972,7 +1028,15 @@
           "grantShape": {
             "everything": true,
             "tasks": "required",
-            "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"]
+            "resources": [
+              "browser-profile",
+              "chrome-tabs",
+              "computer-app",
+              "plugin",
+              "device",
+              "device-apps",
+              "guest-browser"
+            ]
           },
           "tasks": []
         }
@@ -1033,7 +1097,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1058,7 +1130,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -1137,7 +1217,15 @@
           "grantShape": {
             "everything": true,
             "tasks": "required",
-            "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"]
+            "resources": [
+              "browser-profile",
+              "chrome-tabs",
+              "computer-app",
+              "plugin",
+              "device",
+              "device-apps",
+              "guest-browser"
+            ]
           },
           "tasks": []
         }
@@ -1198,7 +1286,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1223,7 +1319,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1248,7 +1352,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -1327,7 +1439,15 @@
           "grantShape": {
             "everything": true,
             "tasks": "required",
-            "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"]
+            "resources": [
+              "browser-profile",
+              "chrome-tabs",
+              "computer-app",
+              "plugin",
+              "device",
+              "device-apps",
+              "guest-browser"
+            ]
           },
           "tasks": []
         }
@@ -1388,7 +1508,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1413,7 +1541,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1438,7 +1574,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1463,7 +1607,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -1571,7 +1723,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1596,7 +1756,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1621,7 +1789,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1646,7 +1822,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -1754,7 +1938,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1779,7 +1971,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1804,7 +2004,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1829,7 +2037,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -1929,7 +2145,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1954,7 +2178,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -1979,7 +2211,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2004,7 +2244,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -2117,7 +2365,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2142,7 +2398,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2167,7 +2431,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2192,7 +2464,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -2294,7 +2574,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2319,7 +2607,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2344,7 +2640,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2369,7 +2673,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -2474,7 +2786,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2499,7 +2819,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2524,7 +2852,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2549,7 +2885,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -2699,7 +3043,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2724,7 +3076,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2749,7 +3109,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2774,7 +3142,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -2890,7 +3266,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2915,7 +3299,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2940,7 +3332,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -2965,7 +3365,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -3079,7 +3487,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3104,7 +3520,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3129,7 +3553,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3154,7 +3586,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -3299,7 +3739,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3324,7 +3772,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3349,7 +3805,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3374,7 +3838,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -3488,7 +3960,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3513,7 +3993,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3538,7 +4026,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3563,7 +4059,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -3675,7 +4179,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3700,7 +4212,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3725,7 +4245,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3750,7 +4278,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -3859,7 +4395,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3884,7 +4428,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3909,7 +4461,15 @@
             "endedBy": "you",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -3934,7 +4494,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4043,7 +4611,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4068,7 +4644,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4093,7 +4677,15 @@
             "endedBy": "you",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4118,7 +4710,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4227,7 +4827,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4252,7 +4860,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4277,7 +4893,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4388,7 +5012,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4413,7 +5045,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4438,7 +5078,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4549,7 +5197,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4574,7 +5230,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4599,7 +5263,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4710,7 +5382,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4735,7 +5415,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4760,7 +5448,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -4868,7 +5564,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4893,7 +5597,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -4918,7 +5630,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5026,7 +5746,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5051,7 +5779,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5076,7 +5812,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5188,7 +5932,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5213,7 +5965,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5238,7 +5998,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5350,7 +6118,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5375,7 +6151,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5400,7 +6184,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5517,7 +6309,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5542,7 +6342,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5567,7 +6375,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5687,7 +6503,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5712,7 +6536,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5737,7 +6569,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -5856,7 +6696,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5881,7 +6729,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -5906,7 +6762,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -6025,7 +6889,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6050,7 +6922,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6075,7 +6955,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -6195,7 +7083,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6220,7 +7116,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6245,7 +7149,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -6362,7 +7274,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6387,7 +7307,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6412,7 +7340,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [
@@ -6532,7 +7468,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6557,7 +7501,15 @@
             "endedBy": "account",
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": []
@@ -6582,7 +7534,15 @@
             "endedBy": null,
             "grantShape": {
               "everything": true,
-              "resources": ["browser-profile", "chrome-tabs", "computer-app", "plugin"],
+              "resources": [
+                "browser-profile",
+                "chrome-tabs",
+                "computer-app",
+                "plugin",
+                "device",
+                "device-apps",
+                "guest-browser"
+              ],
               "tasks": "required"
             },
             "tasks": [

@@ -31,7 +31,7 @@ import {
   standardCdpMaxLivePerBinding,
   standardCdpMaxLivePerRunner,
 } from "./standard-cdp-transport.js";
-import type { DeviceId } from "@opensteer/core";
+import type { AgentGrantTarget, DeviceId } from "@opensteer/core";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
 import type { PageTabsPort } from "../tabs/tab-service.js";
 import type { TabActor } from "../tabs/ports.js";
@@ -10026,15 +10026,16 @@ export class BrowserService {
     const record = await this.#loadUsableOwnedSession(input, sessionId);
     if (authority) {
       const grant = selectedGrantOf(authority.execution);
-      if (
-        grant &&
-        (!record.profileId ||
-          !agentGrantAllows(
-            grant,
-            { kind: "browser-profile", profileId: record.profileId },
-            "read-write",
-          ))
-      ) {
+      // A Guest session is the Guest browser of the computer it runs on.
+      const target: AgentGrantTarget | null = !grant
+        ? null
+        : record.profileId
+          ? { kind: "browser-profile", profileId: record.profileId }
+          : await this.#selfDeviceId(record.runnerId).then(
+              (deviceId) => ({ kind: "guest-browser", deviceId }) as const,
+              () => null,
+            );
+      if (grant && (!target || !agentGrantAllows(grant, target, "read-write"))) {
         if (input.agentBindingId.startsWith("session:"))
           throw new OpensteerError({ code: "not_found", message: "Tab not found." });
         throw new OpensteerError({

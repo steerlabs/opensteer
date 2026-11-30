@@ -2,6 +2,7 @@ import {
   chatGrantShape,
   BrowserProfileIdSchema,
   BrowserSourceIdSchema,
+  DeviceIdSchema,
   RunIdSchema,
   UserIdSchema,
   type AgentGrant,
@@ -29,6 +30,9 @@ import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channe
  * paused because its account needs attention, ended), with the Messaging accounts they speak
  * through; `chats-empty` has those accounts and no chat yet; `chats-unreadable` is `chats` on a
  * Home whose Messaging accounts and connected agents can't be read, as when it is unreachable.
+ * `covering` adds agents whose grants cover whole devices of the mock Home
+ * (`mockCoveringDevices`): everything on the Mac mini beside a profile it also names, all apps on
+ * the MacBook Pro and its Guest browser, and everything on a device since removed.
  */
 export const mockConnectedAgentScenes = [
   "seeded",
@@ -42,12 +46,20 @@ export const mockConnectedAgentScenes = [
   "chats",
   "chats-empty",
   "chats-unreadable",
+  "covering",
 ] as const;
 export type MockConnectedAgentScene = (typeof mockConnectedAgentScenes)[number];
 
 export const mockConsentRequestId = "mockconsentrequest0000000000000000000000000";
 const mockUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000001");
 const shoppingProfile = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000003");
+
+/** The mock Home's devices a `covering` scene's grants name (`mock-host-client`'s machines). */
+export const mockCoveringDevices = {
+  macMini: DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111"),
+  macBook: DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333"),
+  removed: DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000de"),
+} as const;
 const day = 24 * 60 * 60_000;
 
 const warning = "Only allow this if you started it yourself.";
@@ -129,7 +141,7 @@ function agent(input: {
 }): AgentConnection {
   const now = input.now.getTime();
   return {
-    id: `mcn_00000000-0000-4000-8000-00000000000${input.n}`,
+    id: `mcn_00000000-0000-4000-8000-${String(input.n).padStart(12, "0")}`,
     userId: mockUserId,
     label: input.label,
     clientName: input.clientName ?? input.label,
@@ -500,6 +512,58 @@ export function mockConnectedAgents(
     }),
   ];
   if (scene === "expired") return { connections };
+  // Agents whose grants cover whole devices, in several modes.
+  if (scene === "covering")
+    return {
+      connections: [
+        ...connections,
+        agent({
+          n: 10,
+          label: "Home helper",
+          origin: "https://helper.example",
+          accessMode: "approval-required",
+          grant: {
+            scope: "selected",
+            tasks: true,
+            resources: [
+              { kind: "browser-profile", profileId: shoppingProfile },
+              { kind: "device", deviceId: mockCoveringDevices.macMini },
+            ],
+          },
+          lastUsedMinutes: 15,
+          now,
+        }),
+        agent({
+          n: 11,
+          label: "Design agent",
+          origin: "https://design.example",
+          accessMode: "auto",
+          grant: {
+            scope: "selected",
+            tasks: false,
+            resources: [
+              { kind: "device-apps", deviceId: mockCoveringDevices.macBook },
+              { kind: "guest-browser", deviceId: mockCoveringDevices.macBook },
+            ],
+          },
+          lastUsedMinutes: 45,
+          now,
+        }),
+        agent({
+          n: 12,
+          label: "Old desk agent",
+          origin: "https://desk.example",
+          accessMode: "full-access",
+          grant: {
+            scope: "selected",
+            tasks: false,
+            resources: [{ kind: "device", deviceId: mockCoveringDevices.removed }],
+          },
+          lastUsedMinutes: 6 * 24 * 60,
+          now,
+        }),
+      ],
+    };
   // Chats are listed beside an ordinary connected agent, as on a real Home.
   if (scene === "chats")
     return {

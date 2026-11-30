@@ -1,5 +1,6 @@
 import { agentTools, connectionDirectTools } from "@opensteer/agent-tools";
 import { AgentGrantSchema, createId, requestOperationCallsMaxLength } from "@opensteer/core";
+import { grantAsHeld } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { measureMcpContext } from "../agents/agent-context-budget.test-support.js";
 import { agentToolFailure } from "./agent-tool-failure.js";
@@ -21,6 +22,21 @@ const plugin = {
 };
 const selected = (tasks: boolean, ...resources: unknown[]) =>
   AgentGrantSchema.parse({ scope: "selected", tasks, resources });
+/**
+ * A grant with covering resources as the Home holds it (`grantAsHeld`): what the one statement of
+ * its standing read found on each device, here written out. A device not in `live` is removed.
+ */
+const macId = createId("device");
+const phoneId = createId("device");
+const held = (
+  grant: ReturnType<typeof selected>,
+  live: readonly string[],
+  covered: readonly unknown[] = [],
+) => grantAsHeld(grant, { devices: live, resources: covered });
+const wholeMac = { kind: "device", deviceId: macId };
+const macApps = { kind: "device-apps", deviceId: macId };
+const macGuest = { kind: "guest-browser", deviceId: macId };
+const phoneScreen = { ...phone, deviceId: phoneId };
 
 /** Every shape that holds a Home command lists the two command tools (A5). */
 const common = [
@@ -149,6 +165,40 @@ describe("the connection's actual MCP listing", () => {
     ],
     ["tasks only", selected(true), [...common, ...tasks], undefined],
     ["empty", selected(false), [], undefined],
+    // Covering resources: what each holds now on its device, and nothing else.
+    [
+      "a whole Mac with a profile homed there",
+      held(selected(false, wholeMac), [macId], [macApps, macGuest, profile]),
+      [...common, ...browser, ...passwords, "computer_use"],
+      undefined,
+    ],
+    [
+      "a whole Mac with nothing on it yet",
+      held(selected(false, wholeMac), [macId], [macApps, macGuest]),
+      [...common, "computer_use"],
+      undefined,
+    ],
+    [
+      "all apps on a Mac",
+      held(selected(false, macApps), [macId]),
+      [...common, "computer_use"],
+      undefined,
+    ],
+    // Its own browser work is never in Guest: a Guest browser is its tasks'.
+    ["a Mac's Guest browser", held(selected(false, macGuest), [macId]), [...common], undefined],
+    [
+      "a Mac's Guest browser, with tasks",
+      held(selected(true, macGuest), [macId]),
+      [...common, ...tasks],
+      undefined,
+    ],
+    [
+      "a whole phone with its screen",
+      held(selected(false, { kind: "device", deviceId: phoneId }), [phoneId], [phoneScreen]),
+      [...common, "computer_use"],
+      undefined,
+    ],
+    ["a whole removed device", held(selected(false, wholeMac), []), [], undefined],
   ];
   it("lists no direct tool to an Everything connection whose consent predates direct work (B5)", async () => {
     const current = await measureMcpContext("connection", { grant: full });
@@ -175,7 +225,9 @@ describe("the connection's actual MCP listing", () => {
       if (!state) return;
       const areas = (state.inputSchema.properties?.area as { enum?: string[] } | undefined)?.enum;
       const selectedGrant = (grant as { scope: string }).scope === "selected";
-      const apps = JSON.stringify(grant).includes('"computer-app"');
+      const apps = /"(?:computer-app|device|device-apps|guest-browser)"/u.test(
+        JSON.stringify(grant),
+      );
       expect(areas?.sort()).toEqual(
         [
           "connections",
@@ -278,6 +330,18 @@ describe("the connection's actual MCP listing", () => {
         expect(input("browser_connect")?.properties).not.toHaveProperty("profileId");
         expect(instructions).not.toContain("browser profiles");
       }
+      const covering = grant.scope === "selected" ? grant.resources : [];
+      if (covering.some(({ kind }) => kind === "device-apps")) {
+        // Mac apps it may name; no phone screen unless one is held.
+        expect(input("computer_use")?.required).toContain("app");
+        expect(description("computer_use")).not.toMatch(/phone|\.observe\(\)/u);
+      }
+      if (
+        grant.scope === "selected" &&
+        covering.length === 1 &&
+        covering[0]!.kind === "guest-browser"
+      )
+        expect(visible).not.toMatch(/browser_use|Guest/u);
       if (grant.scope === "selected" && grant.resources[0]?.kind === "computer-app") {
         if (grant.resources[0].app.kind === "mac-app") {
           expect(input("computer_use")?.required).toContain("app");
@@ -308,6 +372,12 @@ describe("the connection's actual MCP listing", () => {
         expect(instructions).not.toMatch(/Chrome|computer_apps|plugin_search/u);
       }
       if (names.has("browser_use")) expect(instructions).toContain("returned operationId");
+      // A selected grant learns how to say what it needs, and of nothing it does not hold.
+      const askForMore =
+        "If you need something you do not have, use ask_person to say what and why. The person can share more under Connected agents.";
+      if (grant.scope === "selected" && names.has("ask_person"))
+        expect(instructions).toContain(askForMore);
+      else expect(instructions).not.toContain("something you do not have");
     },
   );
 

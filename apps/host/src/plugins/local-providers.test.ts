@@ -567,7 +567,13 @@ it.each([
     authority: {
       caller: () =>
         connection
-          ? { kind: "connection", userId, connectionId: "connection", key: "connection:x" }
+          ? {
+              kind: "connection",
+              userId,
+              connectionId: "connection",
+              key: "connection:x",
+              grant: { scope: "everything" },
+            }
           : { kind: "run", userId, thread: { id: createId("thread") } },
       session: () =>
         connection
@@ -759,7 +765,13 @@ it.each([
       authority: {
         caller: () =>
           connection
-            ? { kind: "connection", userId, connectionId: "connection", key: "connection:x" }
+            ? {
+                kind: "connection",
+                userId,
+                connectionId: "connection",
+                key: "connection:x",
+                grant: { scope: "everything" },
+              }
             : { kind: "run", userId, thread: { id: createId("thread") } },
         session: () =>
           connection

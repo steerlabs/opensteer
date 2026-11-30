@@ -99,7 +99,8 @@ export type StateArea = (typeof stateAreas)[number];
  * What a connection's grant lets it see of `opensteer_state`, the one function its listing, its
  * description and the Home's answer read (rule 5): no chats for any connection (they are other
  * connections), and for a selected grant no settings or engines, and devices
- * only with a computer app it was given.
+ * only with a computer app it was given or a device it covers (all of one, its apps, its Guest
+ * browser).
  */
 export function connectionStateAreas(
   grant:
@@ -111,7 +112,9 @@ export function connectionStateAreas(
     if (grant.scope === "everything") return true;
     if (area === "settings" || area === "engines" || area === "problems") return false;
     if (area === "devices")
-      return grant.resources.some((resource) => resource.kind === "computer-app");
+      return grant.resources.some((resource) =>
+        ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
+      );
     return true;
   });
 }

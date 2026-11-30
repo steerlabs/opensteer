@@ -11,9 +11,12 @@ import {
   chatGrantShape,
   OpensteerError,
   agentGrantNarrowed,
+  agentGrantResourceKey,
   everythingAgentGrant,
+  isAgentGrantCoveringResource,
   threadAccessModeAtMost,
   type AgentGrant,
+  type AgentGrantCoveringResource,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -49,6 +52,7 @@ import {
   outstandingAttempts,
 } from "./connection-disconnect.js";
 import { jsonValue } from "./store-primitives.js";
+import { connectionGrantsAsHeld, grantAsHeld, grantCoverage } from "./resource-access.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
   chatEndReason,
@@ -468,7 +472,14 @@ export class AgentConnectionStore {
    * `agentConnectionUseResolutionMilliseconds` stale, which also moves the idle deadline of a
    * connection that can refresh; one moved in from before refresh tokens keeps its fixed end.
    */
-  async authenticate(tokenHash: string, resource?: string): Promise<AgentConnection | null> {
+  /**
+   * The connection a live access token signs in as, with its grant as the Home holds it now
+   * (`heldGrant`, `grantAsHeld`), read in the same statement: what its tools are listed from.
+   */
+  async authenticate(
+    tokenHash: string,
+    resource?: string,
+  ): Promise<(AgentConnection & { readonly heldGrant: AgentGrant }) | null> {
     if (databaseOperation() && !this.database.isTransaction)
       return withDatabaseTransaction(this.database, (tx) =>
         new AgentConnectionStore(tx, this.now).authenticate(tokenHash, resource),
@@ -477,6 +488,11 @@ export class AgentConnectionStore {
     let query = this.database
       .selectFrom("agentConnections")
       .selectAll()
+      .select(
+        grantCoverage(sql`agent_connections."grant"`, sql`agent_connections.user_id`).as(
+          "coverage",
+        ),
+      )
       .where((eb) =>
         eb(
           "id",
@@ -495,11 +511,13 @@ export class AgentConnectionStore {
       .where("expiresAt", ">", now)
       .where(ownerCanAct);
     if (resource !== undefined) query = query.where("resource", "=", resource);
-    const row = await query.executeTakeFirst();
-    if (!row) return null;
+    const found = await query.executeTakeFirst();
+    if (!found) return null;
+    const { coverage, ...row } = found;
+    const heldGrant = grantAsHeld(AgentGrantSchema.parse(row.grant), coverage);
     const stale = new Date(now.getTime() - agentConnectionUseResolutionMilliseconds);
     if (row.lastUsedAt !== null && row.lastUsedAt.getTime() > stale.getTime())
-      return view(row, "active");
+      return { ...view(row, "active"), heldGrant };
     const used = await this.database
       .updateTable("agentConnections")
       .set({
@@ -516,7 +534,7 @@ export class AgentConnectionStore {
       .where((eb) => eb.or([eb("lastUsedAt", "is", null), eb("lastUsedAt", "<=", stale)]))
       .returningAll()
       .executeTakeFirst();
-    return view(used ?? row, "active");
+    return { ...view(used ?? row, "active"), heldGrant };
   }
   async list(
     userId: UserId,
@@ -650,14 +668,16 @@ export class AgentConnectionStore {
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
     const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
-    if (input.grant) await assertGrantable(tx, userId, grant);
+    if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)
       assertBridgeGrant(current.bridgeSenders, current.bridgeConversationId !== null, grant);
     const accessMode = input.accessMode ?? current.accessMode;
+    // What each grant covers now, read together: removing or replacing a covering resource
+    // withdraws what it covered, and replacing named things with one that covers them does not.
+    const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
     const narrowed =
-      agentGrantNarrowed(current.grant, grant) ||
-      !threadAccessModeAtMost(current.accessMode, accessMode);
+      agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
     const changed = !isDeepStrictEqual(current.grant, grant) || current.accessMode !== accessMode;
     const row = await tx
       .updateTable("agentConnections")
@@ -1070,15 +1090,54 @@ export function assertBridgeGrant(
 }
 
 /**
- * A selected grant may not name the profile an AI engine signs in through: that sign-in is the
- * person's own. `everything` is the person's whole authority and still reaches it.
+ * What a selected grant may name:
+ * - never the profile an AI engine signs in through: that sign-in is the person's own
+ *   (`everything` is the person's whole authority and still reaches it);
+ * - a device it covers (`device`, `device-apps`, `guest-browser`) only while that device is one
+ *   of the person's (their own or the Home's) and not removed, and apps or a Guest browser only on
+ *   a computer. One the grant already held as it is (`held`) is kept: a device removed since grants
+ *   nothing (`grantCoverage`), and a person's other change does not have to drop it.
  */
 async function assertGrantable(
   database: Kysely<DatabaseSchema>,
   userId: UserId,
   grant: AgentGrant,
+  held?: AgentGrant,
 ): Promise<void> {
   if (grant.scope !== "selected") return;
+  const kept = new Set(held?.scope === "selected" ? held.resources.map(agentGrantResourceKey) : []);
+  const covering = grant.resources.filter(
+    (resource): resource is AgentGrantCoveringResource =>
+      isAgentGrantCoveringResource(resource) && !kept.has(agentGrantResourceKey(resource)),
+  );
+  if (covering.length) {
+    const devices = await database
+      .selectFrom("devices")
+      .select(["id", "kind"])
+      .where(
+        "id",
+        "in",
+        covering.map(({ deviceId }) => deviceId),
+      )
+      .where("removedAt", "is", null)
+      .where((eb) => eb.or([eb("ownerUserId", "=", userId), eb("ownerKind", "=", "deployment")]))
+      .execute();
+    for (const resource of covering) {
+      const device = devices.find(({ id }) => id === resource.deviceId);
+      if (!device)
+        throw new OpensteerError({
+          code: "bad_request",
+          reason: "grant-device-unavailable",
+          message: "A device in this choice is no longer one of your devices.",
+        });
+      if (resource.kind !== "device" && (device.kind === "phone" || device.kind === "agent-phone"))
+        throw new OpensteerError({
+          code: "bad_request",
+          reason: "grant-device-kind",
+          message: "All apps and the Guest browser are given on a computer, not a phone.",
+        });
+    }
+  }
   const profileIds = grant.resources.flatMap((resource) =>
     resource.kind === "browser-profile" ? [resource.profileId] : [],
   );

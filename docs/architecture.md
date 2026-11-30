@@ -32,14 +32,16 @@ The rule is resolved in one module, `packages/database/src/resource-access.ts`:
   resolves, the answer is a refusal, never Full access.
 - The connection's standing is read in one statement by one function: its grant, grant revision,
   consent version, mode ceiling and its state (`readConnectionStanding`, with `connectionState`
-  in the same `SELECT`). Every reader of where a connection stands is a view of that statement.
+  in the same `SELECT`). The same statement reads what the grant's covering resources cover now
+  (`grantCoverage`), so the grant every later check sees is the grant as the Home holds it
+  (`grantAsHeld`). Every reader of where a connection stands is a view of that statement.
 - The effective mode is the lowest mode in the lineage (connection, task and Run;
   `minThreadAccessMode`), read at the moment of the effect. The modes from lowest to highest are
   `approval-required` (shown as Supervised), `auto-accept-edits`, `auto` and `full-access`.
 - `authorizeTarget` checks one concrete target against the grant. The device's switch
   (Browser, Apps, Files) and the person's own approval of an app are checked by the services that
   own them (`apps/host/src/administration/device-access.ts`, the app and device services) as the
-  last two terms.
+  last two terms. A covering resource never stands in for either.
 
 Why one module: every enforcement point (tool call, tab, browser, Chrome tab, app, plugin, CDP
 attach, the dispatcher that starts a Run, the inbox that accepts input) asks the same question
@@ -62,11 +64,45 @@ type AgentGrantResource =
   | { kind: "browser-profile"; profileId }
   | { kind: "chrome-tabs"; sourceId } // tabs the person shares from one Chrome
   | { kind: "computer-app"; approvalId; deviceId; app } // a Mac app (bundle id, team id) or a phone screen
-  | { kind: "plugin"; target; access: "read" | "read-write" }; // installed plugin, local MCP server or device data account
+  | { kind: "plugin"; target; access: "read" | "read-write" } // installed plugin, local MCP server or device data account
+  // Covering resources: broader things that cover narrower ones on one device.
+  | { kind: "device"; deviceId } // everything on that device
+  | { kind: "device-apps"; deviceId } // every Mac app approved on that computer, now or later
+  | { kind: "guest-browser"; deviceId }; // that computer's Guest browser
 ```
 
 The types and the matching rules are in `packages/core/src/agent-grants.ts`. A selected grant
-holds at most 64 resources.
+holds at most 64 resources, each named once.
+
+**What a covering resource covers.** Coverage is decided only by `agentGrantAccess` and, for
+things whose device only the Home knows, by `grantCoverage` in the standing read; it is listed
+for approvals by `grantedDeviceApprovals`.
+
+| Covering resource | On a computer                                                                                                                                                                                                                          | On a phone                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `device`          | browser profiles whose home is that computer (its own Runner, never where a session runs; never the AI engine sign-in profile), its Guest browser, every app approved there, its device data accounts and local servers, a shell to it | its screen and its device data |
+| `device-apps`     | every Mac app approved there                                                                                                                                                                                                           | nothing (refused when written) |
+| `guest-browser`   | its Guest browser                                                                                                                                                                                                                      | nothing (refused when written) |
+
+- Approvals stay the person's: a covering resource covers approval **rows** while they stand
+  (connected, not blocked, device not removed), at the row's own access. An app never approved
+  on that Mac is not reached. An app approved later is covered from the next read, with no change
+  to the grant; on a Mac whose app approval is automatic that means no step at all. Named
+  `computer-app` resources keep their pinning (row, device, signer); a covered row is pinned by
+  being the person's approval.
+- A shell to the device needs `device` (or `everything`) and an effective mode of Full access, the
+  same mode rule as any lineage shell (`apps/host/src/shell/shell-hub.ts`). Files, forwarding and
+  mini-apps are not a device's: only `everything` holds them.
+- A connection's own browser work is in a profile or a shared Chrome tab: a Guest browser it holds
+  is for the tasks it starts (their tabs, through `apps/host/src/tabs/tab-authority.ts`).
+- A covering resource on a device that is removed, or is no longer the person's, grants nothing:
+  the standing read leaves it out. It stays in the stored grant as the person left it, so their
+  other edits keep it, but it cannot be written anew. Device ids are never reused, so another
+  device never inherits it.
+- `everything` is not "every device": it also holds the person's own tasks, settings and the
+  Home's commands. `tasks` means the same as before; it does not need a device.
+- A chat only you can message may hold covering resources (`chatGrantShape`); a chat anyone can
+  message may not.
 
 - **`everything`** reaches what the person's own agents can reach, through the tools offered to
   connected agents.
@@ -80,7 +116,9 @@ holds at most 64 resources.
   row, or a phone screen with another definition, no longer matches. Profiles match by exact id.
 - **The grant is one validated value on the connection row** with a revision that only goes up.
   An edit names the revision it expects. Renaming a connection does not change the revision;
-  changing the grant or the mode does.
+  changing the grant or the mode does. Whether a change narrows is decided over the two grants as
+  the Home holds them now (`connectionGrantsAsHeld`, `agentGrantNarrowed`): removing or replacing a
+  covering resource narrows, replacing named things with one that covers them does not.
 
 A connection also has a label, the mode ceiling the person chose (default Supervised), a consent
 version, when its sign-in finished, an idle deadline (90 days after its last use) and a revocation
@@ -146,7 +184,7 @@ does not imply is neither listed nor callable.
 | any part below    | `discover`, `ask_person`                                                                                                 |
 | a browser profile | `browser_use`, `browser_connect`, `saved_login_request`, `card_request`                                                  |
 | Chrome tabs       | `browser_use`, `browser_connect`                                                                                         |
-| an app or phone   | `computer_use`                                                                                                           |
+| an app or phone   | `computer_use` (all apps on a Mac, or a whole Mac, brings it for Mac apps)                                               |
 | a plugin          | `plugin_call`, `plugin_resume`; `plugin_execute` with read-write                                                         |
 | `tasks`           | `opensteer_task_create`, `opensteer_task_send`, `opensteer_task_read`, `opensteer_task_wait`, `opensteer_task_interrupt` |
 
@@ -159,7 +197,12 @@ An `everything` connection lists all 18 tools on a Home with Passwords. Full acc
 list the same tools, and the grant and access mode still govern each call. Connections have no
 separate settings tools or output schemas: a change to the Home is `opensteer_command`, through
 the one door below. Shared Chrome tabs and device apps are found with `discover`. Server instructions are built from the same grant, and
-`apps/host/src/mcp/connection-contract.test.ts` checks the exact tools for eight grant shapes.
+`apps/host/src/mcp/connection-contract.test.ts` checks the exact tools for each grant shape,
+covering resources included. The tools, descriptions, instructions, `discover` and
+`opensteer_state` read the grant as the Home holds it, so they name what a covering resource
+covers now and nothing else; a whole device with nothing on it yet lists no browser tool. A
+selected grant's instructions say how to ask for more: with `ask_person`, saying what and why;
+the person shares more under Connected agents. No tool names what it does not hold.
 Listing sizes are pinned in `tests/agent-context-budget.json`.
 
 **Outside the grant reads exactly like non-existent.** A refusal about a target the connection
@@ -551,6 +594,9 @@ check first. An alert already on the phone cannot be taken back: it stays until 
 dismisses it, and opening it shows the question no longer waiting.
 
 Expiry, a narrowed grant and a lowered mode go through the same worker. The person's other work is untouched. Disconnect does not close tabs.
+A narrowing that removes a covering resource moves the floor like any other: everything admitted
+under it is in the set, and an agent session is stopped when a target it used is no longer held
+by the grant as the Home holds it (a profile still covered, or named, keeps it).
 
 ### Stop everything on this Mac
 

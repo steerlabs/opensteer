@@ -42,7 +42,8 @@ export class ConnectionAuthenticator {
     if (!connection?.expiresAt) throw invalidConnection();
     // The store always reads these from the row; a connection without them is refused, never
     // read as everything.
-    const { grant, grantRevision, consentVersion } = connection;
+    // Its grant as the Home holds it now: what a device it covers holds there (`grantAsHeld`).
+    const { heldGrant: grant, grantRevision, consentVersion } = connection;
     if (!grant || grantRevision === undefined || consentVersion === undefined)
       throw invalidConnection();
     const verificationStatus: "verified" | "unverified" | "withdrawn" | undefined =

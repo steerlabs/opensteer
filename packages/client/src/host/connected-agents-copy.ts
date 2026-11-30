@@ -374,6 +374,22 @@ export const connectedAgentsCopy = {
   "disconnect.uncertain.detail.profile-deleted":
     "You deleted the browser profile {agent} was using. Part of its work may have happened. Check before you rely on it.",
   "disconnect.uncertain.device": "It was on {device}.",
+  "grant.device": "Everything on {device}",
+  "grant.deviceApps": "All apps on {device}",
+  "grant.guestBrowser": "Guest browser on {device}",
+  "grant.removedDevice": "a removed device",
+  "grant.someDevice": "a device",
+  "grant.coveredBy": "Included in {covering}",
+  "grant.device.computer":
+    "Its browser profiles, its Guest browser, every app approved there now or later, its device data and local servers, and a shell to it for tasks at Full access.",
+  "grant.device.phone": "Its screen and its device data.",
+  "grant.deviceApps.detail": "Every app approved there, including apps approved later.",
+  "grant.deviceApps.automatic":
+    "{device} approves apps without asking you, so an app approved there later is included at once.",
+  "grant.device.removed": "This device was removed. It no longer gives anything.",
+  "grant.device.stillNeeds": "The device’s switches and the apps approved there still apply.",
+  "grant.device.oneThing": "1 thing chosen",
+  "grant.device.things": "{count} things chosen",
 } as const;
 
 export type ConnectedAgentsCopyId = keyof typeof connectedAgentsCopy;
