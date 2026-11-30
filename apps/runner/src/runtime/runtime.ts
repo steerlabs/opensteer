@@ -1,4 +1,9 @@
-import { runOutOfMemoryCode, runTerminationUnprovenCode } from "@opensteer/core";
+import {
+  harnessSessionBrokenFailureCode,
+  harnessUsageLimitFailureCode,
+  runOutOfMemoryCode,
+  runTerminationUnprovenCode,
+} from "@opensteer/core";
 import {
   createToolImageStore,
   killedSupervisedProcesses,
@@ -4195,10 +4200,16 @@ export class RunnerRuntime {
                 this.#safeRunError(active, error),
                 error instanceof OpensteerError && error.reason === "previous-stop-unconfirmed"
                   ? runTerminationUnprovenCode
-                  : // A refusal reaches the Home as one, not as an execution error.
-                    error instanceof OpensteerError && error.code === "forbidden"
-                    ? "forbidden"
+                  : // Refusals, broken native sessions, and usage limits reach the Home
+                    // with their exact code so session recovery and UI classification fire.
+                    error instanceof OpensteerError &&
+                      (error.code === "forbidden" ||
+                        error.code === harnessSessionBrokenFailureCode ||
+                        error.code === harnessUsageLimitFailureCode)
+                    ? error.code
                     : "runner_execution_error",
+                undefined,
+                error instanceof OpensteerError ? error.retryable : false,
               );
     } finally {
       // A Run without personal context had no Agent home: nothing of it is scanned after.
@@ -5525,13 +5536,18 @@ function engineKilledBySignal(scope: string): boolean {
   );
 }
 
-function failureEvent(message: string, code: string, ownerMessage?: string): HarnessDurableEvent {
+function failureEvent(
+  message: string,
+  code: string,
+  ownerMessage?: string,
+  retryable = false,
+): HarnessDurableEvent {
   return {
     data: {
       code,
       message,
       ...(ownerMessage ? { ownerMessage } : {}),
-      retryable: false,
+      retryable,
       status: "failed",
     },
     type: "run.failed",

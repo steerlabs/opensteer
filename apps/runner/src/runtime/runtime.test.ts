@@ -22,6 +22,7 @@ import {
   createId,
   harnessCatalog,
   harnessKindRecord,
+  harnessSessionBrokenFailureCode,
   requestChoiceTextMaxLength,
   requestLabelMaxLength,
   requestTextMaxLength,
@@ -9681,5 +9682,50 @@ it("caches per-Run redaction context and skips building it on non-diagnostic dur
   } finally {
     await runtime.close();
     vi.unstubAllEnvs();
+  }
+});
+
+it("preserves harness_session_broken and retryable when resumeSession fails before start", async () => {
+  const registry = new HarnessRegistry();
+  registry.registerDriver(
+    new FakeHarnessDriver("test-driver", () => {
+      throw new OpensteerError({
+        code: harnessSessionBrokenFailureCode,
+        message: "Codex app-server thread/resume failed: no rollout found for thread id dead-1",
+        retryable: true,
+      });
+    }),
+  );
+  const environmentId = createId("environment");
+  const runtime = configuredRuntime({ environmentId, registry });
+  const base = executeCommand(environmentId);
+  const command = {
+    ...base,
+    context: {
+      ...base.context,
+      providerSessionReference: "dead-1",
+    },
+  };
+  const messages: RunnerOperationalReport[] = [];
+  await reconcile(registry, command);
+  try {
+    await runtime.handleCommand(command, {
+      send: async (message) => {
+        messages.push(message);
+      },
+    });
+    await waitUntil(() => hasEvent(messages, "run.failed"));
+    const failed = messages.find(
+      (message): message is Extract<RunnerOperationalReport, { readonly type: "runner.event" }> =>
+        message.type === "runner.event" && message.event.type === "run.failed",
+    );
+    expect(failed?.event.data).toMatchObject({
+      code: harnessSessionBrokenFailureCode,
+      message: expect.stringContaining("no rollout found"),
+      retryable: true,
+      status: "failed",
+    });
+  } finally {
+    await runtime.close();
   }
 });
