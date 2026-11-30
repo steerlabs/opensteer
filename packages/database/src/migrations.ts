@@ -25,6 +25,7 @@ import {
   applyTaskOpenIndexes,
   applyThreadDoneBy,
   applyRunProviderRetry,
+  applyShellTaskMarks,
   applyPersonalStateSchema,
   browserSessionTabsIndexMigrationName,
   applyDropDeviceAccessCount,
@@ -35,6 +36,7 @@ import {
   taskOpenIndexesMigrationName,
   threadDoneByMigrationName,
   runProviderRetryMigrationName,
+  shellTaskMarksMigrationName,
   taskApprovalReceiptsMigrationName,
 } from "./personal-state-schema.js";
 import { agentGrantsMigrationName, applyAgentGrants } from "./agent-grants-migration.js";
@@ -1105,6 +1107,7 @@ export function migrationProvider(options?: {
                   await sql.raw(BROWSER_SOURCE_HEALTH_SQL).execute(database);
                 },
               },
+              [shellTaskMarksMigrationName]: { up: applyShellTaskMarks },
             }
           : {}),
       };

@@ -19,6 +19,7 @@ import {
   cardWithProgress,
   HttpHostClient,
   nodeSubagentCard,
+  taskList,
   type NodeEntry,
   type WebSocketClient,
 } from "@opensteer/client/host";
@@ -1486,6 +1487,83 @@ it("delivers detail snapshots between 512 KiB and 1 MiB over WebSocket and survi
     await attachAndVerify("reconnect");
   } finally {
     for (const socket of sockets) socket.terminate();
+    await runtime?.close();
+    await database.drop();
+  }
+});
+
+it("delivers task icon and color on shell snapshots and live updates for unopened tasks", async () => {
+  const database = await cloneTestDatabase("host");
+  let runtime: PrivateMachineHost | undefined;
+  let caller: Awaited<ReturnType<typeof connectCallerMachine>> | undefined;
+  let client: HttpHostClient | undefined;
+  try {
+    const host = (runtime = await startPrivateMachineHost(database.url));
+    caller = await connectCallerMachine(host, {
+      name: "Marks",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    const created = await host.api["commands.dispatch"]({
+      type: "thread.create",
+      environmentId: caller.environmentId,
+      harnessInstanceId: caller.harnessInstanceId,
+      idempotencyKey: "shell-marks-create",
+      modelSelection: { modelId: "gpt-5.6-sol", providerId: "openai", options: { effort: "low" } },
+      title: "Book flights",
+    });
+    if (!created.ok || created.data.type !== "thread.create")
+      throw new Error("Expected thread.create");
+    const taskId = created.data.thread.id;
+    const expectedColor = created.data.thread.color;
+    expect(expectedColor).toBeTruthy();
+    const initialIcon = await host.api["commands.dispatch"]({
+      type: "thread.icon.set",
+      threadId: taskId,
+      icon: "plane",
+      idempotencyKey: "shell-marks-seed-icon",
+    });
+    expect(initialIcon.ok).toBe(true);
+
+    client = new HttpHostClient({
+      baseUrl: host.origin,
+      fetch: (url, init) =>
+        fetch(url, {
+          ...init,
+          headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
+        }),
+      webSocketFactory: (url) =>
+        new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
+    });
+    // Never activate/open the task's detail scope: Tasks tab must read marks purely from the shell.
+    await client.load();
+    await vi.waitFor(() => {
+      const snapshot = client!.getSnapshot();
+      expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
+      const row = [...taskList(snapshot).working, ...taskList(snapshot).ready].find(
+        ({ threadId }) => threadId === taskId,
+      );
+      expect(row).toMatchObject({ threadId: taskId, icon: "plane", color: expectedColor });
+    });
+
+    // Live icon edit from another client reaches the unopened task over the shell feed.
+    const edited = await host.api["commands.dispatch"]({
+      type: "thread.icon.set",
+      threadId: taskId,
+      icon: "rocket",
+      idempotencyKey: "shell-marks-edit",
+    });
+    expect(edited.ok).toBe(true);
+    await vi.waitFor(() => {
+      const snapshot = client!.getSnapshot();
+      expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
+      const row = [...taskList(snapshot).working, ...taskList(snapshot).ready].find(
+        ({ threadId }) => threadId === taskId,
+      );
+      expect(row).toMatchObject({ threadId: taskId, icon: "rocket", color: expectedColor });
+    });
+  } finally {
+    client?.dispose();
+    await caller?.close();
     await runtime?.close();
     await database.drop();
   }

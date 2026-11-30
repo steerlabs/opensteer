@@ -1,10 +1,11 @@
 import { AgentConnectionIdentityAtConsentSchema } from "@opensteer/control-plane-protocol";
-import type { ThreadId, UserId } from "@opensteer/core";
+import type { IconName, MarkColor, ThreadId, UserId } from "@opensteer/core";
 import type { DurablePersonalResourceKind } from "@opensteer/protocol/resources";
 import { utf8Prefix } from "@opensteer/core";
 import {
   PersonalDetailSnapshotSchema,
   PersonalShellSnapshotSchema,
+  type PersonalShellTask,
 } from "@opensteer/protocol/personal-sync";
 import { activeRunQueue, encodeOverlayCursor, overlayPage } from "./personal-overlay-store.js";
 import { threadQueueView } from "./personal-queue-view.js";
@@ -42,13 +43,17 @@ function encodeTaskBoundary(
     : null;
 }
 
-export function taskView(task: Task) {
+export function taskView(
+  task: Task,
+): PersonalShellTask & { readonly icon: IconName | null; readonly color: MarkColor } {
   return {
     id: task.id,
     ...(!task.externalWork && task.originConnectionId !== null
       ? { originConnectionId: task.originConnectionId }
       : {}),
     title: task.title,
+    icon: task.icon,
+    color: task.color,
     revision: task.revision,
     status: task.status,
     inputQueuePaused: task.inputQueuePaused,

@@ -67,12 +67,14 @@ export function mockScopedTask(
   const own = runs.filter(({ threadId }) => threadId === thread.id);
   return {
     title: thread.title,
+    icon: thread.icon ?? null,
+    color: thread.color ?? null,
     id: thread.id,
     revision,
     status: thread.status,
     inputQueuePaused: thread.inputQueuePaused,
     purpose: thread.purpose,
-    askedAt: thread.askedAt,
+    askedAt: thread.askedAt ?? thread.createdAt,
     doneAt: thread.doneAt,
     doneReason: thread.doneReason,
     pendingRequestCount: thread.pendingRequests,

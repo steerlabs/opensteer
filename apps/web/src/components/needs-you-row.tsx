@@ -1,4 +1,8 @@
-import { isolatedPlainSentence, needsYouEntryKey } from "@opensteer/client/host";
+import {
+  isolatedPlainSentence,
+  needsYouEntryKey,
+  type TaskMark as TaskMarkValue,
+} from "@opensteer/client/host";
 import type { NeedsYouEntry } from "@opensteer/protocol";
 import { SentenceText } from "../ui/address-text.js";
 import { TaskMark, TaskState } from "./workspace/task-mark.js";
@@ -8,9 +12,11 @@ import { AgentMark } from "./settings/agent-mark.js";
 /** One thing waiting on the person. It opens where it is answered. */
 export function NeedsYouRow({
   entry,
+  mark,
   onOpen,
 }: {
   readonly entry: NeedsYouEntry;
+  readonly mark?: TaskMarkValue;
   readonly onOpen: () => void;
 }) {
   const agentRequest = useNeedsYouAgentRequest(entry);
@@ -27,7 +33,7 @@ export function NeedsYouRow({
         {agentRequest ? (
           <AgentMark identity={agentRequest.agent} />
         ) : (
-          <TaskMark size={20} mark={{ icon: null, color: null }} />
+          <TaskMark size={20} mark={mark ?? { icon: null, color: null }} />
         )}
         <span className="side-task__text">
           <span className="side-task__title">

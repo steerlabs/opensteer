@@ -17,6 +17,7 @@ import {
   taskOpenIndexesMigrationName,
   threadDoneByMigrationName,
   runProviderRetryMigrationName,
+  shellTaskMarksMigrationName,
   taskApprovalReceiptsMigrationName,
 } from "./personal-state-schema.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
@@ -102,6 +103,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0127_task_done_agent_session_endings",
     "0128_app_access",
     browserSourceHealthMigrationName,
+    shellTaskMarksMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

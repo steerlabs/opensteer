@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useHostSelector } from "@opensteer/client/react";
-import { needsYouEntryKey, type HostClient } from "@opensteer/client/host";
+import { needsYouEntryKey, threadMark, type HostClient } from "@opensteer/client/host";
 import type { NeedsYouEntry } from "@opensteer/protocol";
 import { Dialog } from "./dialog.js";
 import { NeedsYouRow } from "./needs-you-row.js";
@@ -20,6 +20,20 @@ export function NeedsYouList({
   const summaries = useHostSelector(client, (snapshot) => snapshot.attentionSummaries);
   const count = useHostSelector(client, (snapshot) => snapshot.needsYouCount);
   const ready = useHostSelector(client, (snapshot) => snapshot.connection === "connected");
+  const directory = useHostSelector(
+    client,
+    (snapshot) => ({
+      threads: snapshot.threads,
+      tasks: snapshot.tasks,
+      activeTasks: snapshot.activeTasks,
+      doneTasks: snapshot.doneTasks,
+    }),
+    (left, right) =>
+      left.threads === right.threads &&
+      left.tasks === right.tasks &&
+      left.activeTasks === right.activeTasks &&
+      left.doneTasks === right.doneTasks,
+  );
   useEffect(() => {
     if (ready && count && page == null) void client.loadEarlierNeedsYou().catch(() => undefined);
   }, [client, count, page, ready, summaries]);
@@ -48,7 +62,12 @@ export function NeedsYouList({
             </li>
           ))}
         {page?.entries.map((entry) => (
-          <NeedsYouRow entry={entry} key={needsYouEntryKey(entry)} onOpen={() => onOpen(entry)} />
+          <NeedsYouRow
+            entry={entry}
+            key={needsYouEntryKey(entry)}
+            mark={threadMark(entry.originThreadId, directory)}
+            onOpen={() => onOpen(entry)}
+          />
         ))}
       </ul>
       {failure ? <p role="alert">{failure}</p> : null}

@@ -170,7 +170,7 @@ import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
 import { BrowserRestartUnavailable } from "./browser-sleep.js";
-import { ThreadStateProjection } from "./thread-state.js";
+import { ThreadStateProjection, type CompactThreadFields } from "./thread-state.js";
 
 type HostCapability = AuthorityHostCapability;
 
@@ -2168,6 +2168,8 @@ export class HttpHostClient {
               ...held,
               revision: row.revision,
               title: row.title,
+              ...(row.icon === undefined ? {} : { icon: row.icon }),
+              ...(row.color === undefined ? {} : { color: row.color }),
               status: row.status,
               doneAt: row.doneAt,
               doneReason: row.doneReason,
@@ -3683,7 +3685,7 @@ export class HttpHostClient {
         this.#threadIcons.get(threadId)?.token === token
       ) {
         this.#threadIcons.delete(threadId);
-        if (!this.#disposed) this.#update(this.#snapshot);
+        if (!this.#disposed) this.#update(this.#snapshot, true);
       }
     }
   }
@@ -4664,14 +4666,7 @@ export class HttpHostClient {
     return { open, active };
   }
 
-  #reconcilePageThread(
-    thread: ThreadSummary,
-    sequence: Sequence,
-    compact?: {
-      readonly inputQueuePaused?: boolean | undefined;
-      readonly retry?: ThreadSummary["retry"];
-    },
-  ) {
+  #reconcilePageThread(thread: ThreadSummary, sequence: Sequence, compact?: CompactThreadFields) {
     const reconciled = this.#threadState.reconcile(thread, sequence, undefined, compact);
     return reconciled.pendingRequests === thread.pendingRequests
       ? reconciled
@@ -5696,8 +5691,8 @@ function compactThread(
     modelLabel: "",
     runnerLabel: "",
     parentThreadId: null,
-    icon: null,
-    color: null,
+    icon: row.icon ?? null,
+    color: row.color ?? null,
   };
 }
 

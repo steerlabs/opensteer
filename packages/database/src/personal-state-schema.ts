@@ -846,6 +846,15 @@ export async function applyTaskOpenIndexes(database: Kysely<DatabaseSchema>) {
   `.execute(database);
 }
 
+export const shellTaskMarksMigrationName = "0130_shell_task_marks";
+/**
+ * Shell task rows now carry `icon` and `color`, so every client's sync starts over: a cursor
+ * from before it holds open tasks without their marks and could replay pre-mark task changes.
+ */
+export async function applyShellTaskMarks(database: Kysely<DatabaseSchema>) {
+  await sql`update client_sync_state set epoch = gen_random_uuid()`.execute(database);
+}
+
 export async function applyPersonalStateSchema(transaction: Kysely<DatabaseSchema>) {
   await sql.raw(retainedStateDdl).execute(transaction);
   await sql.raw(currentStateIndexes).execute(transaction);

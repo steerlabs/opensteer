@@ -417,11 +417,10 @@ export function withThreadState<Snapshot extends HostSnapshot>(
 ): Snapshot {
   const threadState = <T extends ThreadSummary>(thread: T): T => {
     const view = viewOf(thread);
-    return (Object.keys(view) as (keyof ThreadView)[]).every(
-      (key) => view[key] === undefined || view[key] === thread[key],
-    )
-      ? thread
-      : { ...thread, ...view };
+    const changes = Object.entries(view).filter(
+      ([key, value]) => value !== undefined && value !== thread[key as keyof ThreadSummary],
+    );
+    return changes.length === 0 ? thread : { ...thread, ...Object.fromEntries(changes) };
   };
   const entries = (held: readonly TaskEntry[]): readonly TaskEntry[] => {
     const updated = held.map((entry) => {
@@ -445,8 +444,10 @@ export function withThreadState<Snapshot extends HostSnapshot>(
       const held = threads.find(({ id }) => id === assignment.workerThread.id);
       const workerThread =
         held &&
-        (held.title !== assignment.workerThread.title || held.icon !== assignment.workerThread.icon)
-          ? { ...assignment.workerThread, title: held.title, icon: held.icon }
+        (held.title !== assignment.workerThread.title ||
+          held.icon !== assignment.workerThread.icon ||
+          held.color !== assignment.workerThread.color)
+          ? { ...assignment.workerThread, title: held.title, icon: held.icon, color: held.color }
           : assignment.workerThread;
       return [
         id,

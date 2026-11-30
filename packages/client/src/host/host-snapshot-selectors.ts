@@ -85,12 +85,19 @@ function sameThreadsIgnoringActivityTime(
 /** The held Thread takes precedence over copies in the reader's task directory. */
 export function threadInDirectory(
   threadId: string,
-  snapshot: Pick<HostSnapshot, "threads" | "tasks" | "activeTasks">,
+  snapshot: Pick<HostSnapshot, "threads" | "tasks" | "activeTasks"> &
+    Partial<Pick<HostSnapshot, "doneTasks">>,
 ): ThreadSummary | null {
-  return (
+  const fromHeld =
     snapshot.threads.find(({ id }) => id === threadId) ??
     snapshot.tasks?.entries.find(({ thread }) => thread.id === threadId)?.thread ??
-    snapshot.activeTasks.find(({ thread }) => thread.id === threadId)?.thread ??
-    null
-  );
+    snapshot.activeTasks.find(({ thread }) => thread.id === threadId)?.thread;
+  if (fromHeld) return fromHeld;
+  if (snapshot.doneTasks) {
+    for (const list of Object.values(snapshot.doneTasks)) {
+      const match = list.entries.find(({ thread }) => thread.id === threadId)?.thread;
+      if (match) return match;
+    }
+  }
+  return null;
 }

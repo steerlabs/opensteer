@@ -117,3 +117,68 @@ it("fills in fields omitted by the command response from the same revision's soc
     returnHint: null,
   });
 });
+
+it("accepts icon and color from compact shell rows and updates them on newer revisions", () => {
+  const projection = new ThreadStateProjection();
+  const thread = {
+    id: createId("thread"),
+    title: "Task",
+    icon: null,
+    color: null,
+    status: "idle",
+    inputQueuePaused: false,
+    pendingRequests: 0,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as unknown as ThreadSummary;
+  const initial = projection.reconcile(
+    { ...thread, icon: null, color: "blue" },
+    SequenceSchema.parse("1"),
+    undefined,
+    { icon: null, color: "blue" },
+  );
+  expect(initial.icon).toBeNull();
+  expect(initial.color).toBe("blue");
+
+  const named = projection.reconcile(
+    { ...thread, title: "Book flights", icon: "plane", color: "blue" },
+    SequenceSchema.parse("2"),
+    undefined,
+    { icon: "plane", color: "blue" },
+  );
+  expect(named.icon).toBe("plane");
+  expect(named.color).toBe("blue");
+  expect(projection.view(thread)).toMatchObject({
+    title: "Book flights",
+    icon: "plane",
+    color: "blue",
+  });
+});
+
+it("preserves previously known icon and color when a pre-mark compact shell row omits them", () => {
+  const projection = new ThreadStateProjection();
+  const thread = {
+    id: createId("thread"),
+    title: "Task",
+    icon: "calendar",
+    color: "teal",
+    status: "idle",
+    inputQueuePaused: false,
+    pendingRequests: 0,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as unknown as ThreadSummary;
+  projection.reconcile(thread, SequenceSchema.parse("5"));
+
+  const preMarkUpdate = projection.reconcile(
+    { ...thread, title: "Updated", icon: null, color: null },
+    SequenceSchema.parse("6"),
+    undefined,
+    { inputQueuePaused: false },
+  );
+  expect(preMarkUpdate.title).toBe("Updated");
+  expect(preMarkUpdate.icon).toBe("calendar");
+  expect(preMarkUpdate.color).toBe("teal");
+  expect(projection.view({ ...thread, icon: null, color: null })).toMatchObject({
+    icon: "calendar",
+    color: "teal",
+  });
+});

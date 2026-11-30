@@ -23,6 +23,7 @@ export type ThreadView = Pick<ThreadSummary, "title" | "icon"> &
   Partial<
     Pick<
       ThreadSummary,
+      | "color"
       | "doneAt"
       | "doneReason"
       | "latestRunCompletedAt"
@@ -31,6 +32,13 @@ export type ThreadView = Pick<ThreadSummary, "title" | "icon"> &
       | "inputQueuePaused"
     >
   >;
+
+export interface CompactThreadFields {
+  readonly inputQueuePaused?: boolean | undefined;
+  readonly icon?: ThreadSummary["icon"] | undefined;
+  readonly color?: ThreadSummary["color"] | undefined;
+  readonly retry?: ThreadSummary["retry"];
+}
 
 type OptionalThreadContext = {
   readonly [Field in keyof ThreadContext]?: ThreadContext[Field] | undefined;
@@ -44,6 +52,7 @@ type ThreadState = OptionalThreadContext &
     readonly doneReason?: ThreadSummary["doneReason"] | undefined;
     readonly title?: string | undefined;
     readonly icon?: ThreadSummary["icon"] | undefined;
+    readonly color?: ThreadSummary["color"] | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly stateSequence: Sequence;
   };
@@ -53,6 +62,7 @@ const stateFields = [
   "doneReason",
   "title",
   "icon",
+  "color",
   "latestRunCompletedAt",
   ...contextFields,
   "status",
@@ -85,17 +95,15 @@ export class ThreadStateProjection {
     summary: ThreadSummary,
     asOfSequence: Sequence,
     current?: ThreadSummary,
-    compact?: {
-      readonly inputQueuePaused?: boolean | undefined;
-      readonly retry?: ThreadSummary["retry"];
-    },
+    compact?: CompactThreadFields,
   ): ThreadSummary {
     const accepted = this.#accept(
       summary.id,
       {
         ...summary,
         ...(compact && {
-          icon: undefined,
+          icon: compact.icon,
+          color: compact.color,
           inputQueuePaused: compact.inputQueuePaused,
           returnHint: undefined,
           endedOrigin: undefined,
@@ -112,6 +120,7 @@ export class ThreadStateProjection {
       doneReason: accepted.doneAt === undefined ? summary.doneReason : accepted.doneReason,
       title: accepted.title ?? summary.title,
       icon: accepted.icon === undefined ? summary.icon : accepted.icon,
+      color: accepted.color === undefined ? summary.color : accepted.color,
     };
     const updatedAt = [state.updatedAt, current?.updatedAt ?? ""].reduce(
       (latest, timestamp) => (timestamp > latest ? timestamp : latest),
@@ -126,6 +135,7 @@ export class ThreadStateProjection {
       doneReason: state.doneReason ?? null,
       title: state.title,
       icon: state.icon,
+      color: state.color,
       latestRunCompletedAt:
         state.latestRunCompletedAt === undefined
           ? summary.latestRunCompletedAt
@@ -149,6 +159,7 @@ export class ThreadStateProjection {
           : state.latestRunCompletedAt,
       title: state?.title ?? thread.title,
       icon: state?.icon === undefined ? thread.icon : state.icon,
+      color: state?.color === undefined ? thread.color : state.color,
       // A page counts only the Requests its reader may see, so the count stays the page's.
       ...(state && {
         status: state.status,
@@ -200,6 +211,7 @@ export class ThreadStateProjection {
         incoming.doneAt === undefined ? previous?.doneReason : (incoming.doneReason ?? null),
       title: incoming.title ?? previous?.title,
       icon: incoming.icon === undefined ? previous?.icon : incoming.icon,
+      color: incoming.color === undefined ? previous?.color : incoming.color,
       latestRunCompletedAt:
         incoming.latestRunCompletedAt === undefined
           ? previous?.latestRunCompletedAt

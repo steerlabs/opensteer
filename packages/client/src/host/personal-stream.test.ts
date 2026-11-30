@@ -5629,3 +5629,91 @@ test("an in-flight usage read capturing pre-archive rows is discarded and re-rea
     client.dispose();
   }
 });
+
+test("shell snapshot and live task changes carry icon and color into unopened tasks, and failed icon edits roll back", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const listed = mock
+    .getSnapshot()
+    .threads.filter((candidate) => candidate.listed && candidate.purpose === "task");
+  expect(listed.length).toBeGreaterThan(0);
+  const target = listed[0]!;
+  expect(target.color).not.toBeNull();
+  await mock.dispatch({
+    type: "thread.icon.set",
+    threadId: target.id,
+    icon: "plane",
+    idempotencyKey: "seed-icon-plane",
+  });
+  const host = new MockPersonalHost(mock);
+  let failIconSet = false;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-marks-v1"],
+    fetch: (input, init) => {
+      const requestUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (
+        failIconSet &&
+        new URL(requestUrl).pathname.endsWith("/commands.dispatch") &&
+        typeof init?.body === "string" &&
+        init.body.includes('"thread.icon.set"')
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "internal", message: "icon write failed", retryable: true },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  try {
+    await client.load();
+    // Without opening the task's detail scope, the Tasks tab reads its icon and colour from the shell.
+    expect(client.getSnapshot().threads.find((thread) => thread.id === target.id)).toBeUndefined();
+    const initialEntry = client
+      .getSnapshot()
+      .tasks?.entries.find(({ thread }) => thread.id === target.id);
+    expect(initialEntry?.thread.icon).toBe("plane");
+    expect(initialEntry?.thread.color).toBe(target.color);
+
+    // Live icon updates (such as background ThreadNaming or another client) arrive over the shell.
+    await mock.dispatch({
+      type: "thread.icon.set",
+      threadId: target.id,
+      icon: "rocket",
+      idempotencyKey: "live-icon-rocket",
+    });
+    await vi.waitFor(() => {
+      const updated = client
+        .getSnapshot()
+        .tasks?.entries.find(({ thread }) => thread.id === target.id);
+      expect(updated?.thread.icon).toBe("rocket");
+      expect(updated?.thread.color).toBe(target.color);
+    });
+
+    // A failed optimistic icon edit rolls back cleanly instead of sticking in the task list.
+    failIconSet = true;
+    await expect(
+      client.dispatch({
+        type: "thread.icon.set",
+        threadId: target.id,
+        icon: "coffee",
+        idempotencyKey: "icon-fail-rollback",
+      }),
+    ).rejects.toThrow();
+    const afterFailure = client
+      .getSnapshot()
+      .tasks?.entries.find(({ thread }) => thread.id === target.id);
+    expect(afterFailure?.thread.icon).toBe("rocket");
+    expect(afterFailure?.thread.color).toBe(target.color);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});

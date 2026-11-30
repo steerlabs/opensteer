@@ -31,6 +31,8 @@ type TaskBoundary = {
 const taskFields = [
   "id",
   "title",
+  "icon",
+  "color",
   "listed",
   "purpose",
   "askedAt",
