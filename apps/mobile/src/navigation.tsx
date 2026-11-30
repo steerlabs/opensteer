@@ -284,17 +284,19 @@ const RootStack = createNativeStackNavigator({
     // Every tab this person may see, from the sidebar. A tab opened from here
     // is shown alone.
     Tabs: { screen: TabsScreen, options: { headerLargeTitle: true, title: "Tabs" } },
-    // The person's published apps, from the sidebar like Tabs.
-    Apps: { screen: AppsScreen, options: { headerLargeTitle: true, title: "Apps" } },
-    // Everything set to run on its own, from the sidebar like Tabs, or one
+    // The person's published apps, a page of the Home's like the settings beside it,
+    // with their compact title.
+    Apps: { screen: AppsScreen, options: { title: "Apps" } },
+    // Everything set to run on its own, a page of the Home's, or one
     // conversation's automations, from its menu.
     Schedules: {
       screen: SchedulesScreen,
-      options: ({ route }) =>
-        isRecord(route.params) && typeof route.params["threadId"] === "string"
-          ? // A name a bar can hold: a large title would cut it short.
-            { headerLargeTitle: false, title: "This task's automations" }
-          : { headerLargeTitle: true, title: "Automations" },
+      options: ({ route }) => ({
+        title:
+          isRecord(route.params) && typeof route.params["threadId"] === "string"
+            ? "This task's automations"
+            : "Automations",
+      }),
     },
     // One schedule, from Automations. Its name is the large title, set once
     // it loads.
