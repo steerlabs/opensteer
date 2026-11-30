@@ -102,10 +102,7 @@ export function ThreadSettingsScreen(props: ThreadSettingsScreenProps): ReactNod
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return (
-      <UnavailableSheet
-        detail="This deployment is no longer open."
-        onDone={() => navigation.goBack()}
-      />
+      <UnavailableSheet detail="This Home is no longer open." onDone={() => navigation.goBack()} />
     );
   }
   return (
@@ -135,9 +132,7 @@ function SubscribedThreadSettings(props: {
       snapshot.connection !== "offline" && snapshot.threadLookups[props.threadId] === undefined;
     return (
       <UnavailableSheet
-        {...(loading
-          ? {}
-          : { detail: "It may have been deleted, or it belongs to another deployment." })}
+        {...(loading ? {} : { detail: "It may have been deleted, or it belongs to another Home." })}
         onDone={() => navigation.goBack()}
       />
     );
@@ -1121,10 +1116,7 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
   }, [pickerAttemptId, unavailable]);
   if (unavailable || selection.hostClient === null) {
     return (
-      <UnavailableSheet
-        detail="This deployment is no longer open."
-        onDone={() => navigation.goBack()}
-      />
+      <UnavailableSheet detail="This Home is no longer open." onDone={() => navigation.goBack()} />
     );
   }
   return (

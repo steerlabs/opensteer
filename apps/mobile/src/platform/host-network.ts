@@ -64,9 +64,7 @@ export function createHostNetwork(options: {
 }): HostNetwork {
   const fence = (destination: string): void => {
     if (!isSameHostDestination(options.origin, destination)) {
-      throw new Error(
-        "This request was addressed outside the deployment this phone is attached to.",
-      );
+      throw new Error("This request was addressed outside the Home this phone is attached to.");
     }
   };
 
@@ -85,7 +83,7 @@ export function createHostNetwork(options: {
       });
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
-        throw new Error("This deployment redirected a request this app will not follow.");
+        throw new Error("This Home redirected a request this app will not follow.");
       }
       return response;
     },

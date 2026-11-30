@@ -764,7 +764,7 @@ function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }):
     opensteerOn(
       rows.find((row) => row.deploymentId === notice.deploymentId)?.name ??
         notice.deploymentName ??
-        "this deployment",
+        "this Home",
     ),
   );
   return (

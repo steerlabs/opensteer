@@ -120,9 +120,11 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * How a screen arrives, in three ways.
  *
  * A page is pushed and needs nothing here. A sheet is a short look or choice over the screen it
- * came from: it draws its own bar (`SheetBar`), opens part-way and grows, and nothing is ever
- * presented over it. A flow is a task with an end, presented apart from the stack with exactly
- * one way out: Cancel while it can still be abandoned, Done once what it changes is already kept.
+ * came from: it draws its own bar (`SheetBar`), opens part-way and grows, and leads nowhere
+ * while it is open: a row in it closes it first. Only a confirmation it asks for itself (Stop,
+ * or sharing with an AI) stands over it. A flow is a task with an end, presented apart from the
+ * stack with exactly one way out: Cancel while it can still be abandoned, Done once what it
+ * changes is already kept.
  *
  * The one exception is the file viewer, which takes the whole screen for a picture or long lines
  * and closes from its own bar.
@@ -235,7 +237,7 @@ const AddFlow = createNativeStackNavigator({
       : {}),
   }),
   screens: {
-    AddDeployment: { screen: AddDeploymentScreen, options: { title: "Add a deployment" } },
+    AddDeployment: { screen: AddDeploymentScreen, options: { title: "Add a Home" } },
     AddServer: { screen: AddServerScreen, options: { title: "Server" } },
     AddPersonal: { screen: AddPersonalScreen, options: { title: "Computer" } },
   },

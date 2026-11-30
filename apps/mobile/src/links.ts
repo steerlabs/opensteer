@@ -56,7 +56,7 @@ export function resolveApplicationLink(
       ? { deploymentId: agent.deploymentId, kind: "authorize-agent", requestId: agent.requestId }
       : {
           detail:
-            "That agent wants to connect to a deployment this phone has not been added to. Add it, then start again from the agent.",
+            "That agent wants to connect to a Home this phone has not been added to. Add it, then start again from the agent.",
           kind: "unknown-deployment",
         };
   const needsYou = parseMobileNeedsYouDeepLink(url);
@@ -66,14 +66,14 @@ export function resolveApplicationLink(
       : {
           kind: "unknown-deployment",
           detail:
-            "Those requests are on a deployment this phone has not been added to. Add it, then open the link again.",
+            "Those requests are on a Home this phone has not been added to. Add it, then open the link again.",
         };
   const link = parseMobileThreadDeepLink(url);
   if (link === null) return { kind: "ignore" };
   if (!knownDeploymentIds.includes(link.deploymentId)) {
     return {
       detail:
-        "That thread is on a deployment this phone has not been added to. Add it, then open the link again.",
+        "That thread is on a Home this phone has not been added to. Add it, then open the link again.",
       kind: "unknown-deployment",
     };
   }

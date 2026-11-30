@@ -54,7 +54,7 @@ export function BrowserProfilesScreen({
         <View style={styles.away}>
           <AppText role="secondary" tone="muted">
             {row === undefined
-              ? "This deployment is no longer on this phone."
+              ? "This Home is no longer on this phone."
               : `Open ${row.name} to manage its browser profiles.`}
           </AppText>
           {failure === null ? null : <ActionLine line={failure} />}

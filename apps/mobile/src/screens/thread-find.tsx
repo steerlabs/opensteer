@@ -48,7 +48,7 @@ export function ThreadFindScreen(props: ThreadFindScreenProps): ReactNode {
         <SheetBar onClose={() => navigation.goBack()} title={findTitle} />
         <View style={styles.centred}>
           <AppText role="secondary" tone="muted">
-            This deployment is no longer open.
+            This Home is no longer open.
           </AppText>
         </View>
       </View>
