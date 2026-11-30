@@ -1666,6 +1666,10 @@ export async function createHostServer(
       ),
     "browser.tabIcon.get": async (input, context) =>
       rpcSuccess(await dependencies.browser.readTabIcon(requireRpcSession(context).user.id, input)),
+    "browser.tabStill.get": async (input, context) =>
+      rpcSuccess(
+        await dependencies.browser.readTabStill(requireRpcSession(context).user.id, input),
+      ),
     "thread.browserUsage.get": async (input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       const thread = await dependencies.store.getThreadForOwner(input.threadId, ownerId);
@@ -1783,6 +1787,7 @@ export async function createHostServer(
     | "browser.searchSuggestions.get"
     | "browser.contextCandidate.get"
     | "browser.tabIcon.get"
+    | "browser.tabStill.get"
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"

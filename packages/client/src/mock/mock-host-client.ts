@@ -2429,6 +2429,16 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       const row = client.tabCatalog.store.get(tabId);
       return rpcSuccess({ favicon: await client.places.icon(tabId, input.iconRef, row) });
     },
+    "browser.tabStill.get": async (input) => {
+      if (!client.places) return unsupportedMockRpc();
+      return rpcSuccess(
+        await client.places.still(
+          input.tabId,
+          input.have,
+          client.tabCatalog.store.get(input.tabId),
+        ),
+      );
+    },
     "personal.shell.get": async ({ selectedThreadId }) =>
       rpcSuccess({
         ...mockScopedShell(client.getSnapshot(), mockThread, selectedThreadId),
@@ -4763,6 +4773,8 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  readonly readBrowserTabStill = (tabId: string, have?: string) =>
+    this.#places.still(tabId, have, this.getSnapshot().tabs.get(tabId as TabId));
   readonly retainBrowserWatch = (sessionId: string, surfaceId: string): (() => void) =>
     this.retainBrowserViewer(sessionId, surfaceId);
   readonly subscribeLifecycle = (

@@ -41,18 +41,18 @@ import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { Symbol } from "../ui/symbol.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
 /**
- * Tabs: the person's one tab list, as web and desktop show it — pages, Mac
- * windows, Agent Phones and apps in the Host's one order, groups mixing any
- * of them. A row opens exactly its tab, alone, and an agent's mark on it opens
- * that agent's task. A row shows only a picture this phone already holds and
- * never asks for one: on cellular a picture asked for per row costs a stream
- * per row.
+ * Tabs: the person's tabs as a phone's browser shows them, a grid of cards —
+ * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
+ * and desktop list them, groups mixing any of them. A card opens exactly its
+ * tab, alone, and an agent's mark on it opens that agent's task. A page's card
+ * is a small still the Home already holds of it, asked for once per card and
+ * never streamed: a stream per card is what a grid must not cost on cellular.
  */
 export function TabsScreen(props: TabsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -136,7 +136,6 @@ function TabsForReader(props: {
   const { deploymentId, hostClient } = props;
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const syncing = useTabsSyncing(hostClient);
   const [filter, setFilter] = useState<TabFilter>(allTabs);
@@ -206,7 +205,7 @@ function TabsForReader(props: {
   return (
     <Screen edgeToEdge>
       <TabList
-        contentStyle={[styles.content, column, insets]}
+        contentStyle={[styles.content, insets]}
         empty={
           syncing ? (
             <PlaceholderRows />

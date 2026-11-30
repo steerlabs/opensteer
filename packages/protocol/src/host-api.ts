@@ -227,6 +227,8 @@ import {
   BrowserProfileSchema,
   BrowserTabIconInputSchema,
   BrowserTabIconResultSchema,
+  BrowserTabStillInputSchema,
+  BrowserTabStillResultSchema,
   CreateBrowserProfileBodySchema,
   CreateBrowserProfileResponseSchema,
   StartHostedBrowserBodySchema,
@@ -1648,6 +1650,11 @@ const hostApiGroup2 = defineRpc({
     BrowserContextCandidateSchema,
   ),
   "browser.tabIcon.get": declaration("GET", BrowserTabIconInputSchema, BrowserTabIconResultSchema),
+  "browser.tabStill.get": declaration(
+    "GET",
+    BrowserTabStillInputSchema,
+    BrowserTabStillResultSchema,
+  ),
   "browser.history.get": declaration("GET", BrowserHistoryInputSchema, BrowserHistorySchema),
   "browser.history.icons.get": declaration(
     "GET",

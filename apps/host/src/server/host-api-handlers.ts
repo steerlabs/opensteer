@@ -69,6 +69,7 @@ export function createHostApiHandlers(
     | "browser.searchSuggestions.get"
     | "browser.contextCandidate.get"
     | "browser.tabIcon.get"
+    | "browser.tabStill.get"
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"

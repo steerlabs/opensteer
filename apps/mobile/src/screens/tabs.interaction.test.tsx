@@ -227,6 +227,10 @@ function row(container: HTMLElement, title: string): HTMLButtonElement {
   if (!found) throw new Error(`No row for ${title}: ${rowTitles(container).join(" | ")}`);
   return found;
 }
+/** A tab's whole card: its picture's press, the marks over it, its words and its menu. */
+function card(container: HTMLElement, title: string): HTMLElement {
+  return row(container, title).parentElement!.parentElement!;
+}
 function menuChoice(container: HTMLElement, menu: string, label: string): HTMLButtonElement {
   const found = [
     ...(container.querySelector(`[aria-label="${menu}"]`)?.querySelectorAll("button") ?? []),
@@ -273,7 +277,7 @@ describe("one mixed list", () => {
       try {
         const { host, container } = await mount("tabs", true);
         const tab = [...host.getSnapshot().tabs.rows.values()].find((tab) => tab.sharedByPerson)!;
-        const shown = row(container, `Chrome · ${tab.title}`);
+        const shown = card(container, `Chrome · ${tab.title}`);
         expect(shown.textContent).toContain(`Shared from ${tab.computer.name}`);
         expect(shown.textContent).toContain("Used by Grok");
       } finally {
@@ -348,14 +352,14 @@ describe("one mixed list", () => {
   });
 
   // Build the new architecture's question waits on the person, so its mark says so.
-  it("opens an agent's task from its mark, named by its task and state, and the row its tab", async () => {
+  it("opens an agent's task from its mark, named by its task and state, and the card its tab", async () => {
     const { container, host } = await mount();
-    const line = row(container, "Le Petit Jardin").parentElement!;
+    const line = card(container, "Le Petit Jardin");
     const mark = [...line.querySelectorAll("button")].find(
       (each) => each.getAttribute("aria-label") === "Build the new architecture, Needs you",
     );
     expect(mark).toBeDefined();
-    // The mark is its own control beside the row's press and its menu, not inside the press.
+    // The mark is its own control over the picture and beside its menu, not inside the press.
     expect(row(container, "Le Petit Jardin").contains(mark!)).toBe(false);
     expect(line.querySelector('[aria-label="Le Petit Jardin actions"]')).not.toBeNull();
     await press(mark!);
@@ -650,5 +654,31 @@ describe("the tab sheet over a tab", () => {
     expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
     expect(container.querySelector('[aria-label="This task\'s tabs"]')).toBeNull();
     expect(container.querySelector('[aria-label="Every tab"]')).toBeNull();
+  });
+});
+
+describe("the grid's pictures", () => {
+  it("draws a page's still from the Home and an icon for a tab with none, never a stream", async () => {
+    const { container, host } = await mount();
+    const watched = vi.spyOn(host, "retainBrowserWatch");
+    await vi.waitFor(() =>
+      expect(row(container, "Le Petit Jardin").querySelector("[data-picture]")).not.toBeNull(),
+    );
+    // A phone's screen and a Mac's window have no still: their card is their icon.
+    expect(row(container, "Pixel 7").querySelector("[data-picture]")).toBeNull();
+    expect(watched).not.toHaveBeenCalled();
+  });
+
+  it("pictures every page the Home has carried, and no other kind of tab", async () => {
+    const { container, host } = await mount();
+    const pictured = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
+        .filter((button) => button.querySelector("[data-picture]") !== null)
+        .map((button) => button.getAttribute("data-testid"));
+    const pages = [...host.getSnapshot().tabs.rows.values()].filter(
+      (tab) => tab.kind === "page" && tab.state !== "unavailable",
+    );
+    await vi.waitFor(() => expect(pictured()).toHaveLength(pages.length));
+    expect(pictured().every((id) => id?.startsWith("tab:page:"))).toBe(true);
   });
 });

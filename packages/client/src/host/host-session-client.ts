@@ -116,6 +116,7 @@ import {
   includeDeviceAccessRequests,
   type BrowserSessionUsageProjection,
   type HostApiClient,
+  type BrowserTabStillResult,
   type HostApiCommand,
   type HostApiCommandInput,
   type HostApiCommandOutput,
@@ -682,6 +683,14 @@ export class HttpHostClient {
         iconRef,
       }),
     ).favicon;
+  }
+  async readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult> {
+    return unwrapRpcResult(
+      await this.rpc["browser.tabStill.get"]({
+        tabId: BrowserSurfaceIdSchema.parse(tabId),
+        ...(have === undefined ? {} : { have }),
+      }),
+    );
   }
   /** Holds on Threads observed beside the active one, counted per Thread. */
   readonly #observedThreads = new Map<string, number>();

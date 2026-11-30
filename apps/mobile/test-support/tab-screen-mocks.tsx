@@ -38,6 +38,8 @@ export const reactNative = {
           ))}
     </div>
   ),
+  // A picture, as its presence alone: a journey reads whether a card drew one.
+  Image: () => <i data-picture="" />,
   Platform: { OS: "ios", Version: "18.0", select: (choices: { ios?: unknown }) => choices.ios },
   Pressable: (props: Pressing) => (
     <button

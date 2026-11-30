@@ -44,6 +44,7 @@ export const hostApiScopes = {
   "browser.searchSuggestions.get": "session",
   "browser.contextCandidate.get": "session",
   "browser.tabIcon.get": "session",
+  "browser.tabStill.get": "session",
   "browser.history.get": "session",
   "browser.history.icons.get": "session",
   "agentPhone.target.get": "session",

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
+import { TabStills, type TabPictureSource } from "./tab-stills.js";
 import {
   cdpCommandRefusal,
   connectionAutoAttachParameters,
@@ -190,6 +191,8 @@ import {
   type BrowserTabCloseCommand,
   type BrowserTabCloseResult,
   type BrowserTabIconInput,
+  type BrowserTabStillInput,
+  type BrowserTabStillResult,
   type BrowserTabOpenBinding,
   type BrowserTabOpenCommand,
   type BrowserTabOpenRefusalReason,
@@ -983,6 +986,7 @@ export class BrowserService {
   readonly #historyTails = new Map<BrowserProfileId, Promise<unknown>>();
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
+  readonly #tabStills = new TabStills();
   readonly #onTabsChanged: NonNullable<BrowserServiceOptions["onTabsChanged"]>;
   /**
    * Pages whose saved URL is a destination their runtime has not committed yet (an intended
@@ -1963,6 +1967,9 @@ export class BrowserService {
         },
         readSessionState: () => this.#sessionState(sessionId),
         onPageChanged: () => this.#announcePresence(sessionId),
+        onTabPicture: (surfaceId, documentId, source) =>
+          this.#tabStills.keep(surfaceId, documentId, source),
+        onTabDocument: (surfaceId, documentId) => this.#tabStills.settle(surfaceId, documentId),
         onTabsChanged: (structural) => {
           if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
           else this.#queueTabDescriptors(sessionId);
@@ -2557,6 +2564,19 @@ export class BrowserService {
     return {
       favicon: (broker?.live ? broker.icon(input.iconRef) : null) ?? null,
     };
+  }
+
+  /**
+   * A small still of one of the person's own page tabs, from a picture this Home already
+   * carried (`TabStills`). It reaches no runtime, starts no stream, and neither wakes the tab nor
+   * marks it used. A tab that is not this person's reads as one with no still.
+   */
+  async readTabStill(ownerId: UserId, input: BrowserTabStillInput): Promise<BrowserTabStillResult> {
+    if (!this.#workspaceTabs) return { still: null };
+    const { rows } = await this.#workspaceTabs.snapshot(ownerId);
+    if (!rows.some((row) => row.kind === "page" && row.id === input.tabId)) return { still: null };
+    const still = await this.#tabStills.read(input.tabId, input.have);
+    return still === "unchanged" ? { still: null, unchanged: true } : { still };
   }
 
   async readContextCandidate(
@@ -9599,6 +9619,9 @@ export class BrowserService {
               : {}),
             readSessionState: () => this.#sessionState(sessionId),
             onPageChanged: () => this.#announcePresence(sessionId),
+            onTabPicture: (surfaceId, documentId, source) =>
+              this.#tabStills.keep(surfaceId, documentId, source),
+            onTabDocument: (surfaceId, documentId) => this.#tabStills.settle(surfaceId, documentId),
             ...(this.#workspaceTabs
               ? {
                   personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
@@ -10958,6 +10981,10 @@ interface HostedBrowserBrokerOptions {
   readonly personTabGeneration?: (surfaceId: BrowserSurfaceId) => Promise<number | null>;
   readonly onTabsChanged: (structural?: boolean) => void;
   readonly onRecordsChanged: (ids: readonly string[]) => void;
+  /** A picture of a tab's document this broker carried for a viewer or an agent. */
+  readonly onTabPicture?: (surfaceId: string, documentId: string, source: TabPictureSource) => void;
+  /** The document a tab shows now, or null once it is closed, for whoever keeps its picture. */
+  readonly onTabDocument?: (surfaceId: string, documentId: string | null) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
   /** The active page's title or site changed; called at most once per `pageNoticeDelayMs`. */
   readonly onPageChanged: () => void;
@@ -11160,6 +11187,8 @@ export class HostedBrowserBroker {
   >();
   readonly #frameIds = new Map<string, number>();
   readonly #onPageChanged: () => void;
+  readonly #onTabPicture: HostedBrowserBrokerOptions["onTabPicture"];
+  readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
     (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void
@@ -11186,6 +11215,7 @@ export class HostedBrowserBroker {
     {
       readonly attachmentId: string;
       readonly action: string;
+      readonly surfaceId: string | undefined;
       readonly resolve: (result: BrowserActionResult) => void;
       readonly reject: (error: unknown) => void;
       readonly timeout: NodeJS.Timeout;
@@ -11313,6 +11343,8 @@ export class HostedBrowserBroker {
     this.#onRecordsChanged = options.onRecordsChanged;
     this.#onActivity = options.onActivity;
     this.#onPageChanged = options.onPageChanged;
+    this.#onTabPicture = options.onTabPicture;
+    this.#onTabDocument = options.onTabDocument;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
     this.basicInput = options.basicInput;
@@ -11879,6 +11911,7 @@ export class HostedBrowserBroker {
       this.#pendingActions.set(message.requestId, {
         attachmentId: message.attachmentId,
         action: message.request.action.type,
+        surfaceId: message.request.surfaceId,
         resolve,
         reject,
         timeout,
@@ -12406,6 +12439,10 @@ export class HostedBrowserBroker {
         this.#latestFrames.delete(id);
         retainedBytes -= entry.frame.byteLength;
       }
+      this.#onTabPicture?.(decoded.header.surfaceId, targetSurface.documentId, {
+        data: decoded.data,
+        kind: "frame",
+      });
       for (const consumer of this.#consumers.values()) {
         if (consumer.subscription === "frames" && consumer.surfaceId === decoded.header.surfaceId)
           consumer.sendFrame(frame, decoded.header);
@@ -12483,7 +12520,23 @@ export class HostedBrowserBroker {
         pending.reject(
           browserActionFailure("outcome-unknown", "The browser answered a different action."),
         );
-      else pending.resolve(message.result);
+      else {
+        // What an agent just looked at is the tab's picture for the person's grid: the whole
+        // viewport, kept as it came.
+        if (
+          message.result.type === "page.capture" &&
+          message.result.clip === undefined &&
+          pending.surfaceId !== undefined
+        ) {
+          const documentId = this.#tabs.rows.get(pending.surfaceId)?.documentId;
+          if (documentId !== undefined)
+            this.#onTabPicture?.(pending.surfaceId, documentId, {
+              base64: message.result.data,
+              kind: "capture",
+            });
+        }
+        pending.resolve(message.result);
+      }
       return false;
     }
     if (isCdpResponse(message)) {
@@ -12699,6 +12752,9 @@ export class HostedBrowserBroker {
           this.#latestFrames.delete(id);
           this.#frameIds.delete(id);
         }
+      if (this.#onTabDocument)
+        for (const id of [...changes.updated, ...changes.removed])
+          this.#onTabDocument(id, this.#tabs.rows.get(id)?.documentId ?? null);
       const changedIds = new Set([...changes.added, ...changes.updated, ...changes.removed]);
       for (const consumer of this.#consumers.values()) {
         consumer.dropPendingOutside(consumer.surfaceId);

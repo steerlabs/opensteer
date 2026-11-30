@@ -1400,6 +1400,32 @@ export const BrowserTabIconResultSchema = z.object({ favicon: BrowserFaviconSche
 export type BrowserTabIconInput = z.infer<typeof BrowserTabIconInputSchema>;
 export type BrowserTabIconResult = z.infer<typeof BrowserTabIconResultSchema>;
 
+/**
+ * A small still of one page tab for the person's own app: the last picture the Home already
+ * carried of it, or none. `have` is the revision the reader holds, answered with `unchanged`
+ * and no image when it is still the newest.
+ */
+export const BrowserTabStillInputSchema = z.strictObject({
+  tabId: BrowserSurfaceIdSchema,
+  have: z.string().min(1).max(96).optional(),
+});
+export const BrowserTabStillSchema = z.object({
+  revision: z.string().min(1).max(96),
+  image: z
+    .string()
+    .max(700_000)
+    .regex(/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/u),
+  width: z.number().int().positive().max(4096),
+  height: z.number().int().positive().max(16384),
+});
+export const BrowserTabStillResultSchema = z.object({
+  still: BrowserTabStillSchema.nullable(),
+  unchanged: z.literal(true).optional(),
+});
+export type BrowserTabStillInput = z.infer<typeof BrowserTabStillInputSchema>;
+export type BrowserTabStill = z.infer<typeof BrowserTabStillSchema>;
+export type BrowserTabStillResult = z.infer<typeof BrowserTabStillResultSchema>;
+
 /** A browsing-history address: web only, without credentials. */
 export const BrowserHistoryUrlSchema = z
   .url()

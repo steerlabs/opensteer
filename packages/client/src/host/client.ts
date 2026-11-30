@@ -58,6 +58,7 @@ import type {
   ApprovedComputerApp,
   BrowserRasterDensity,
   BrowserSessionOpener,
+  BrowserTabStillResult,
   ComputerView,
   ComputerViewTarget,
   DurableWindow,
@@ -1466,6 +1467,12 @@ export interface HostClient extends TabsClient {
   subscribeBrowserWatch(sessionId: string, surfaceId: string, listener: () => void): () => void;
   /** A page tab's stored site icon, whether or not this device has the page awake. */
   readBrowserTabIcon(tabId: string, iconRef: string): Promise<string | null>;
+  /**
+   * A small still of a page tab from a picture the Home already carried, or none. `have` is the
+   * revision this device holds, answered `unchanged` when it is still the newest. Reading it
+   * starts no stream and never wakes the tab.
+   */
+  readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult>;
   /**
    * The view is done with this Control or Watch picture — drawn, or dropped because it
    * could not be — so the next may come. A late or repeated token is ignored.
