@@ -67,6 +67,8 @@ import {
   BridgeSendersSchema,
   AgentConnectionIdSchema,
   AgentConnectionConsentSchema,
+  AgentConnectionPendingSignInSchema,
+  AgentConnectionSignInCodeSchema,
 } from "./agent-connections.js";
 import {
   PluginsOverviewViewSchema,
@@ -95,7 +97,10 @@ import {
   ConsumePersonalHostAccountLinkRequestSchema,
   PersonalRemoteAccessStatusSchema,
 } from "./personal-remote-access.js";
-import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
+import {
+  AgentDirectoryEntryIdSchema,
+  ControlPlaneAccountIdSchema,
+} from "@opensteer/control-plane-protocol";
 import {
   AssignmentIdSchema,
   AssignmentSummarySchema,
@@ -916,9 +921,23 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
           .optional(),
         /** Sent by a client with the grant screen; without it the connection may do everything. */
         grant: AgentGrantSchema.optional(),
+        /**
+         * The code shown where the sign-in started. Required to approve: the page that started it
+         * reads it itself; on any other device the person types it.
+         */
+        confirmationCode: AgentConnectionSignInCodeSchema.optional(),
       }),
     ]),
     type: z.literal("connection.authorize"),
+  }),
+  /**
+   * The person chose to connect this agent (a directory id): for ten minutes, the one sign-in
+   * verified as it is listed as expected. It approves nothing.
+   */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    agent: AgentDirectoryEntryIdSchema,
+    type: z.literal("connection.intent.create"),
   }),
   /** Changes take effect on the agent's next call; a narrowing stops its live work. */
   z.strictObject({
@@ -1470,6 +1489,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("connection.authorize"),
     completionPath: z.string().startsWith("/oauth/mcp/complete?"),
   }),
+  z.object({
+    type: z.literal("connection.intent.create"),
+    expiresAt: z.iso.datetime({ offset: true }),
+  }),
   z.object({ type: z.literal("session.revoke") }),
   z.object({
     enrollmentId: z.string().min(1).max(256),
@@ -1801,6 +1824,12 @@ const hostApiGroup3 = defineRpc({
     "GET",
     z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
     AgentConnectionConsentSchema,
+  ),
+  /** Sign-ins waiting for the person, oldest first, without their codes. */
+  "connections.authorizations.list": declaration(
+    "GET",
+    emptyInputSchema,
+    z.object({ authorizations: z.array(AgentConnectionPendingSignInSchema).max(100) }),
   ),
   "personal.remoteAccess.get": declaration(
     "GET",

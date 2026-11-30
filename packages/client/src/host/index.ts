@@ -91,6 +91,8 @@ export * from "./remote-access.js";
 export * from "./remote-access-activity.js";
 export * from "./browser-cursor.js";
 export * from "./connected-agents.js";
+export * from "./agent-setup.js";
+export * from "./agent-sign-in.js";
 export * from "./chat-screen-host.js";
 export * from "./connected-agents-copy.js";
 export * from "./connected-agent-view.js";

@@ -463,7 +463,9 @@ it.skipIf(Boolean(reportPath))(
         resource: "https://parity.test/mcp",
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+      expect(await connections.connect(connection.id, { accessHash: crypto.randomUUID() })).toBe(
+        true,
+      );
       const { grantRevision } = await host.store.database
         .selectFrom("agentConnections")
         .select("grantRevision")

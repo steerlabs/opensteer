@@ -461,7 +461,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
-    await connections.activate(sessionConn.id, "h".repeat(64));
+    await connections.connect(sessionConn.id, { accessHash: "h".repeat(64) });
     const dirtyProfile = await createBrowserProfile(database, {
       homeRunnerId: null,
       idempotencyKey: "outside-session-profile",
@@ -985,7 +985,9 @@ describeStore("a name from outside enters the Home clean", (it) => {
       expiresAt: new Date(Date.now() + 86_400_000),
       grant: { scope: "selected", tasks: true, resources: [] },
     });
-    expect(await connections.activate(connection.id, "outside-direct-work-token")).toBe(true);
+    expect(
+      await connections.connect(connection.id, { accessHash: "outside-direct-work-token" }),
+    ).toBe(true);
     const { session } = await beginAgentSession(database, {
       agentConnectionId: connection.id,
       userId,

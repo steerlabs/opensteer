@@ -938,7 +938,7 @@ integration.sequential("automation failure notices", () => {
         lastUsedAt: null,
         resource: "https://example.test/mcp",
         revokedAt: null,
-        tokenHash: `hash_${randomUUID()}`,
+        connectedAt: new Date(),
         userId: fixture.userId,
       })
       .execute();
@@ -1001,7 +1001,7 @@ integration.sequential("automation failure notices", () => {
         lastUsedAt: null,
         resource: "https://example.test/mcp",
         revokedAt: null,
-        tokenHash: `hash_${randomUUID()}`,
+        connectedAt: new Date(),
         userId: fixture.userId,
       })
       .execute();
@@ -1083,7 +1083,7 @@ integration.sequential("automation failure notices", () => {
         lastUsedAt: null,
         resource: "https://example.test/mcp",
         revokedAt: null,
-        tokenHash: `hash_${randomUUID()}`,
+        connectedAt: new Date(),
         userId: fixture.userId,
       })
       .execute();

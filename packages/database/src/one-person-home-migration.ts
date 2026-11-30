@@ -49,7 +49,8 @@ export async function applyRemoveOrganizations(database: Kysely<unknown>): Promi
       -- What the policy refused could do nothing: it ends, as Disconnect ends it. So does every
       -- open connection of a Home its organization was closing. Already-expired connections stay
       -- as they are.
-      update agent_connections set revoked_at = now(), token_hash = null,
+      -- Its token goes with 0132, which moves only unrevoked connections' tokens.
+      update agent_connections set revoked_at = now(),
         grant_revision = grant_revision + 1, cleanup_reason = 'revoked',
         cleanup_requested_at = now(), cleanup_completed_at = null
       where revoked_at is null and (bridge_account_id is not null or expires_at > now())

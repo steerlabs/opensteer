@@ -187,10 +187,11 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         expiresAt: new Date(Date.now() + 60 * 60_000),
         grant,
       });
-      await connections.activate(
-        record.id,
-        credentialHash(`${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`),
-      );
+      await connections.connect(record.id, {
+        accessHash: credentialHash(
+          `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`,
+        ),
+      });
       if (anyone)
         await database
           .updateTable("agentConnections")

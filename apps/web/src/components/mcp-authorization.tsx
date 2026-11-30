@@ -36,6 +36,8 @@ import {
   type HostSnapshot,
   type SentencePart,
   agentSentence,
+  agentSignInStatus,
+  waitForAgentSignIn,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { AgentGrantEditor, ConnectionModeChoices } from "./settings/agent-grant-editor.js";
@@ -174,11 +176,21 @@ export function McpAuthorization({
             : undefined,
         );
       }
+      // The page that started the sign-in reads its own code with its browser's cookie; any
+      // other page has none to read and the Home refuses the approval until it is typed.
+      const confirmationCode = approve ? await startingPageCode(consent) : undefined;
+      if (stale()) return;
       const completion = await answerAgentConnection(
         client,
         consent,
         approve
-          ? { kind: "approve", label, accessMode: mode, ...(grant ? { grant } : {}) }
+          ? {
+              kind: "approve",
+              label,
+              accessMode: mode,
+              ...(grant ? { grant } : {}),
+              ...(confirmationCode ? { confirmationCode } : {}),
+            }
           : { kind: "deny" },
       );
       if (stale()) return;
@@ -497,6 +509,16 @@ function ConsentForm({
  * A phone or tablet hands the request to the mobile app; anything else to the
  * desktop app. iPad Safari presents itself as a Mac, so touch tells them apart.
  */
+/** The sign-in's code, when this page runs on the Home's origin in the browser that started it. */
+async function startingPageCode(consent: AgentConnectionConsent): Promise<string | undefined> {
+  const origin = new URL(consent.resource).origin;
+  if (window.location.origin !== origin) return undefined;
+  const status = await agentSignInStatus({ origin, requestId: consent.requestId }).catch(
+    () => null,
+  );
+  return status?.status === "waiting" ? status.code : undefined;
+}
+
 function installedClient() {
   const agent = navigator.userAgent;
   return /Android|iPhone|iPad|iPod/u.test(agent) ||
@@ -512,12 +534,36 @@ function installedClient() {
 export function McpAuthorizationLaunch({
   requestId,
   deploymentId,
+  fetch: request,
 }: {
   readonly requestId: string | null;
   readonly deploymentId: string | null;
+  /** How the page reads its sign-in's status; the browser's own by default. */
+  readonly fetch?: typeof fetch;
 }) {
   const target = AgentConnectionAuthorizationTargetSchema.safeParse({ requestId, deploymentId });
   const { client, device } = installedClient();
+  const [code, setCode] = useState<string | null>(null);
+  const [ended, setEnded] = useState(false);
+  // This page started the sign-in: it shows the code to type in Opensteer, and finishes the
+  // sign-in itself once the person answers on any device.
+  useEffect(() => {
+    if (!target.success) return;
+    const controller = new AbortController();
+    void waitForAgentSignIn({
+      origin: window.location.origin,
+      requestId: target.data.requestId,
+      signal: controller.signal,
+      onWaiting: (waiting) => setCode(waiting.code),
+      ...(request ? { fetch: request } : {}),
+    })
+      .then((outcome) => {
+        if (outcome.kind === "decided") window.location.assign(outcome.completion);
+        else setEnded(true);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [target.success, target.data?.requestId, request]);
   return (
     <main className="page settings settings-layout settings--alone">
       <div className="settings-content">
@@ -526,6 +572,19 @@ export function McpAuthorizationLaunch({
             title={agentWords("consent.launch.title")}
             lead={agentWords("consent.launch.lead", { device })}
           />
+          {ended ? (
+            <p className="notice" role="status">
+              {agentWords("consent.edge.expired.detailUnnamed")}
+            </p>
+          ) : null}
+          {code ? (
+            <div className="agent-consent__code" role="status">
+              <p className="settings-footnote">{agentWords("consent.code.label")}</p>
+              <p className="agent-consent__code-value">{`${code.slice(0, 3)} ${code.slice(3)}`}</p>
+              <p className="settings-footnote">{agentWords("consent.code.shown")}</p>
+              <p className="settings-footnote">{agentWords("consent.waiting")}</p>
+            </div>
+          ) : null}
           {target.success ? (
             <>
               <div>

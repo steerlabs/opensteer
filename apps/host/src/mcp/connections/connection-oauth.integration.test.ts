@@ -30,6 +30,7 @@ import { registerHostApi } from "../../server/host-api-registration.js";
 import { injectRpcRequest } from "../../server/test-host-api-request.js";
 import {
   ConnectionOAuth,
+  mcpBrowserCookie,
   mcpIssuerPath,
   mcpResourceMetadataPath,
   mcpResourcePath,
@@ -41,6 +42,7 @@ import {
   handleConnectionCommand,
   isConnectionCommand,
   registerConnectionRoutes,
+  type ConnectionRoutesOptions,
 } from "./connection-routes.js";
 import { credentialHash } from "./connection-authenticator.js";
 import { AgentDirectoryCache } from "./agent-directory.js";
@@ -52,7 +54,12 @@ const redirectUri = "http://127.0.0.1:49210/callback";
 const verifier = "a".repeat(64);
 const testDirectoryIssuer = "https://accounts.example.test";
 
-async function fixture(options: { readonly directory?: AgentDirectoryDocument | null } = {}) {
+async function fixture(
+  options: {
+    readonly directory?: AgentDirectoryDocument | null;
+    readonly admit?: ConnectionRoutesOptions["admit"];
+  } = {},
+) {
   const fixture = await createStoreFixture();
   const database = fixture.database;
   let now = Date.now();
@@ -96,6 +103,9 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
   const authenticator = new HostAuthenticator({ identity, publicUrl: new URL(origin) });
   const keys = generateKeyPairSync("ed25519");
   const connections = new AgentConnectionStore(database, () => new Date(now));
+  /** What the runtime does after the Home revokes a connection itself, as after a Disconnect. */
+  const revocations: { userId: string; connectionId: string; cleaned: Promise<void> }[] = [];
+  let notices = 0;
   const startOAuth = () =>
     new ConnectionOAuth({
       deploymentId: deployment.id,
@@ -103,6 +113,12 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
       now: () => now,
+      statusWaitMs: 2_000,
+      onPendingChanged: () => {
+        notices += 1;
+      },
+      onRevoked: (userId, connectionId) =>
+        revocations.push({ userId, connectionId, cleaned: effects.driveCleanups() }),
       ...(options.directory !== undefined
         ? {
             directory: {
@@ -132,11 +148,15 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
     canonicalOrigin: origin,
     loopbackOriginAliases: true,
     remoteOrigin: async () => remoteOrigin,
+    ...(options.admit ? { admit: options.admit } : {}),
   });
   // The runtime's own effects: Disconnect drives its durable cleanup before it answers.
+  const closedLineages: string[] = [];
   const effects = connectionCommandEffects({
     store: fixture.store,
-    closeLineage: async () => {},
+    closeLineage: async (connectionId) => {
+      closedLineages.push(connectionId);
+    },
     onFailure: (error) => {
       throw error;
     },
@@ -171,6 +191,39 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
     await transport.handleRequest(request.raw, reply.raw, request.body);
   });
   const headers = { host: new URL(origin).host, origin, cookie };
+  /** The browser cookie each sign-in was started with, as that browser keeps it. */
+  const browsers = new Map<string, string>();
+  /** What the starting page reads: its code while it waits, with its browser's cookie. */
+  function status(requestId: string, options: { browser?: string | null; wait?: boolean } = {}) {
+    const browser = options.browser === undefined ? browsers.get(requestId) : options.browser;
+    return app.inject({
+      method: "GET",
+      url: `${mcpIssuerPath}/status?request=${requestId}${options.wait ? "&wait=1" : ""}`,
+      headers: {
+        host: headers.host,
+        ...(browser ? { cookie: `${mcpBrowserCookie}=${browser}` } : {}),
+      },
+    });
+  }
+  async function codeOf(requestId: string): Promise<string> {
+    const read = await status(requestId);
+    expect(read.json(), read.body).toMatchObject({ status: "waiting" });
+    return read.json().code as string;
+  }
+  /** Opens the completion in the browser that started the sign-in (or another one). */
+  function complete(
+    requestId: string,
+    browser: string | null | undefined = browsers.get(requestId),
+  ) {
+    return app.inject({
+      method: "GET",
+      url: `${mcpIssuerPath}/complete?request=${requestId}`,
+      headers: {
+        host: headers.host,
+        ...(browser ? { cookie: `${mcpBrowserCookie}=${browser}` } : {}),
+      },
+    });
+  }
   async function register(redirect = redirectUri) {
     const registration = await app.inject({
       method: "POST",
@@ -218,7 +271,11 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
     const location = new URL(authorization.headers.location!, origin);
     expect(location.pathname, location.href).toBe("/mcp-authorization");
     const requestId = location.searchParams.get("request")!;
-    return { clientId, requestId, query };
+    const setCookie = String(authorization.headers["set-cookie"]);
+    const browser = new RegExp(`^${mcpBrowserCookie}=([A-Za-z0-9_-]{43});`).exec(setCookie)?.[1];
+    expect(browser, setCookie).toBeTruthy();
+    browsers.set(requestId, browser!);
+    return { clientId, requestId, query, browser: browser! };
   }
   async function authorize(
     mode: ThreadAccessMode = "approval-required",
@@ -233,6 +290,8 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
     );
     expect(read.statusCode, read.body).toBe(200);
     expect(read.json().data.grantsAvailable).toBe(true);
+    // The page that started it reads its own code; the approval carries it.
+    const confirmationCode = await codeOf(requestId);
     const approval = await injectRpcRequest(
       app,
       "commands.dispatch",
@@ -240,33 +299,41 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
         type: "connection.authorize",
         requestId,
         idempotencyKey: "consent",
-        decision: { kind: "approve", label: "My agent", accessMode: mode },
+        decision: { kind: "approve", label: "My agent", accessMode: mode, confirmationCode },
       },
       headers,
     );
     expect(approval.statusCode, approval.body).toBe(200);
     expect(approval.body).not.toContain("code=");
-    const complete = await app.inject({
-      method: "GET",
-      url: approval.json().data.completionPath,
-      headers: { host: headers.host },
-    });
-    expect(complete.statusCode).toBe(303);
-    const redirect = new URL(complete.headers.location!);
+    expect(approval.body).not.toContain(confirmationCode);
+    expect(approval.json().data.completionPath).toBe(
+      `${mcpIssuerPath}/complete?request=${requestId}`,
+    );
+    const finished = await complete(requestId);
+    expect(finished.statusCode).toBe(303);
+    const redirect = new URL(finished.headers.location!);
     expect(redirect.searchParams.get("state")).toBe("client-state");
     expect(redirect.searchParams.get("iss")).toBe(origin + mcpIssuerPath);
     const code = redirect.searchParams.get("code")!;
-    return { code, clientId, requestId, query, redirect, consent: read.json().data };
+    return {
+      code,
+      clientId,
+      requestId,
+      query,
+      redirect,
+      redirectUri: query.get("redirect_uri")!,
+      consent: read.json().data,
+    };
   }
   function exchange(
-    grant: { code: string; clientId: string },
+    grant: { code: string; clientId: string; redirectUri?: string },
     changes: Record<string, string | undefined> = {},
   ) {
     const payload = new URLSearchParams({
       grant_type: "authorization_code",
       code: grant.code,
       client_id: grant.clientId,
-      redirect_uri: redirectUri,
+      redirect_uri: grant.redirectUri ?? redirectUri,
       code_verifier: verifier,
       resource: origin + mcpResourcePath,
     });
@@ -281,11 +348,69 @@ async function fixture(options: { readonly directory?: AgentDirectoryDocument | 
       payload: payload.toString(),
     });
   }
+  /** Trades a refresh token, as an agent's token request does. */
+  function refresh(
+    grant: { refreshToken: string; clientId: string },
+    changes: Record<string, string | undefined> = {},
+  ) {
+    const payload = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: grant.refreshToken,
+      client_id: grant.clientId,
+    });
+    for (const [name, value] of Object.entries(changes)) {
+      if (value === undefined) payload.delete(name);
+      else payload.set(name, value);
+    }
+    return app.inject({
+      method: "POST",
+      url: `${mcpIssuerPath}/token`,
+      headers: { host: headers.host, "content-type": "application/x-www-form-urlencoded" },
+      payload: payload.toString(),
+    });
+  }
+  /** Finishes an approved sign-in where it started, and exchanges its code. */
+  async function finish(begun: { requestId: string; clientId: string; query: URLSearchParams }) {
+    const completed = await complete(begun.requestId);
+    expect(completed.statusCode, completed.body).toBe(303);
+    const code = new URL(completed.headers.location!).searchParams.get("code")!;
+    const token = await exchange({
+      code,
+      clientId: begun.clientId,
+      redirectUri: begun.query.get("redirect_uri")!,
+    });
+    expect(token.statusCode, token.body).toBe(200);
+    return token.json() as { access_token: string; refresh_token: string };
+  }
+  /** A finished sign-in: approved, completed where it started, and exchanged. */
+  async function connect(mode: ThreadAccessMode = "approval-required") {
+    const grant = await authorize(mode);
+    const token = await exchange(grant);
+    expect(token.statusCode, token.body).toBe(200);
+    const body = token.json() as { access_token: string; refresh_token: string };
+    const caller = await oauth.authenticator.authenticate(body.access_token);
+    return {
+      ...grant,
+      accessToken: body.access_token,
+      refreshToken: body.refresh_token,
+      connectionId: caller.connectionId,
+    };
+  }
   return {
     ...fixture,
     database,
     app,
     oauth,
+    register,
+    status,
+    codeOf,
+    complete,
+    refresh,
+    connect,
+    finish,
+    revocations,
+    closedLineages,
+    notices: () => notices,
     startOAuth,
     identity,
     owner,
@@ -331,8 +456,20 @@ integration("external MCP OAuth over HTTP", () => {
       .selectFrom("agentConnections")
       .selectAll()
       .executeTakeFirstOrThrow();
-    expect(row.tokenHash).toBe(credentialHash(bearer));
-    expect(JSON.stringify(row)).not.toContain(bearer);
+    const refreshToken: string = token.json().refresh_token;
+    expect(refreshToken).toMatch(/^ost_mcr_[A-Za-z0-9_-]{43}$/);
+    const tokens = await f.database
+      .selectFrom("agentConnectionTokens")
+      .selectAll()
+      .orderBy("kind")
+      .execute();
+    expect(tokens).toMatchObject([
+      { tokenHash: credentialHash(bearer), connectionId: row.id, kind: "access" },
+      { tokenHash: credentialHash(refreshToken), connectionId: row.id, kind: "refresh" },
+    ]);
+    expect(row.connectedAt).toEqual(new Date(f.now()));
+    expect(JSON.stringify([row, tokens])).not.toContain(bearer);
+    expect(JSON.stringify([row, tokens])).not.toContain(refreshToken);
     const mcpHeaders = {
       ...f.headers,
       authorization: `Bearer ${bearer}`,
@@ -538,14 +675,24 @@ integration("external MCP OAuth over HTTP", () => {
     }
   });
 
-  it("grants only opensteer for an empty scope or extra scopes such as offline_access", async () => {
+  it("grants a refreshable connection for no scope, opensteer or offline_access", async () => {
     const f = await fixture();
-    for (const scope of ["", "opensteer offline_access", "offline_access"]) {
+    for (const scope of [
+      undefined,
+      "",
+      "opensteer",
+      "opensteer offline_access",
+      "offline_access",
+    ]) {
       const grant = await f.authorize("approval-required", { parameters: { scope } });
       const response = await f.exchange(grant, { scope });
       expect(response.statusCode, response.body).toBe(200);
-      expect(response.json()).toMatchObject({ scope: "opensteer" });
-      expect(response.json()).not.toHaveProperty("refresh_token");
+      expect(response.json()).toMatchObject({
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "opensteer offline_access",
+        refresh_token: expect.stringMatching(/^ost_mcr_[A-Za-z0-9_-]{43}$/u),
+      });
     }
     const { authorization: malformed } = await f.request({
       parameters: { scope: 'opensteer "bad"' },
@@ -645,10 +792,12 @@ integration("external MCP OAuth over HTTP", () => {
     expect((await f.exchange(grant)).statusCode).toBe(400);
     const active = await f.authorize();
     const token = (await f.exchange(active)).json().access_token as string;
-    f.setNow(f.now() + 30 * 24 * 60 * 60_000 + 1);
+    // An access token lasts an hour; its end is not the connection's.
+    f.setNow(f.now() + 60 * 60_000 + 1);
     await expect(f.oauth.authenticator.authenticate(token)).rejects.toMatchObject({
       code: "unauthorized",
     });
+    expect(await f.connections.list(f.owner.user.id)).toMatchObject([{ state: "active" }]);
     const pending = await f.begin();
     expect(
       (
@@ -690,6 +839,9 @@ integration("external MCP OAuth over HTTP", () => {
       headers: f.headers,
     });
     const requestId = new URL(begin.headers.location!, origin).searchParams.get("request")!;
+    const browser = /opensteer_mcp_browser=([A-Za-z0-9_-]{43})/.exec(
+      String(begin.headers["set-cookie"]),
+    )![1]!;
     const command = {
       type: "connection.authorize",
       requestId,
@@ -712,21 +864,13 @@ integration("external MCP OAuth over HTTP", () => {
         })
       ).statusCode,
     ).toBe(403);
-    expect(
-      (
-        await f.app.inject({
-          method: "GET",
-          url: `${mcpIssuerPath}/complete?request=${requestId}`,
-          headers: f.headers,
-        })
-      ).statusCode,
-    ).toBe(403);
+    // Before an answer, the starting browser is told to approve first.
+    expect((await f.complete(requestId, browser)).statusCode).toBe(403);
     const denied = await injectRpcRequest(f.app, "commands.dispatch", command, f.headers);
-    const complete = await f.app.inject({
-      method: "GET",
-      url: denied.json().data.completionPath,
-      headers: f.headers,
-    });
+    // Denying needs no code, and the answer goes back only to the browser that started it.
+    expect(denied.statusCode, denied.body).toBe(200);
+    expect((await f.complete(requestId, null)).headers.location).toBeUndefined();
+    const complete = await f.complete(requestId, browser);
     expect(new URL(complete.headers.location!).searchParams.get("error")).toBe("access_denied");
     expect(await f.connections.list(f.owner.user.id)).toEqual([]);
   });
@@ -815,11 +959,17 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: verified.requestId,
         idempotencyKey: "verified-consent",
-        decision: { kind: "approve", label: "AgentPay", accessMode: "approval-required" },
+        decision: {
+          kind: "approve",
+          label: "AgentPay",
+          accessMode: "approval-required",
+          confirmationCode: await f.codeOf(verified.requestId),
+        },
       },
       f.headers,
     );
     expect(approval.statusCode, approval.body).toBe(200);
+    await f.finish(verified);
     const listed = (await injectRpcRequest(f.app, "connections.list", {}, f.headers)).json().data
       .connections;
     expect(listed).toMatchObject([
@@ -860,7 +1010,7 @@ integration("external MCP OAuth over HTTP", () => {
         expect(result.statusCode, result.body).toBe(200);
         return result.json().data;
       },
-      approve: (requestId: string, verificationSnapshot: string) =>
+      approve: async (requestId: string, verificationSnapshot: string) =>
         injectRpcRequest(
           f.app,
           "commands.dispatch",
@@ -873,6 +1023,7 @@ integration("external MCP OAuth over HTTP", () => {
               label: "My agent",
               accessMode: "approval-required",
               verificationSnapshot,
+              confirmationCode: await f.codeOf(requestId),
             },
           },
           f.headers,
@@ -883,6 +1034,7 @@ integration("external MCP OAuth over HTTP", () => {
   it("withdraws a listed connection when a higher revision no longer lists its origin", async () => {
     const f = await verifiedDirectoryFixture();
     const approved = await f.authorize("approval-required", { redirect: f.callback });
+    expect((await f.exchange(approved)).statusCode).toBe(200);
     expect(approved.consent.identityAtConsent).toMatchObject({
       kind: "verified",
       directoryRevision: 1,
@@ -912,6 +1064,7 @@ integration("external MCP OAuth over HTTP", () => {
     expect(read.identity).toMatchObject({ evidenceKind: "unverified", verified: false });
     const approved = await f.approve(pending.requestId, read.verificationSnapshot);
     expect(approved.statusCode, approved.body).toBe(200);
+    await f.finish(pending);
     const list = await injectRpcRequest(f.app, "connections.list", {}, f.headers);
     expect(
       list
@@ -943,6 +1096,7 @@ integration("external MCP OAuth over HTTP", () => {
     expect((await f.connections.list(f.owner.user.id)).length).toBe(0);
     const fresh = await f.approve(pending.requestId, after.verificationSnapshot);
     expect(fresh.statusCode, fresh.body).toBe(200);
+    await f.finish(pending);
     const [connection] = await f.connections.list(f.owner.user.id);
     expect(connection?.identityAtConsent?.kind).toBe("unverified");
     expect(connection?.verificationWithdrawnAt).toBeUndefined();
@@ -960,6 +1114,7 @@ integration("external MCP OAuth over HTTP", () => {
     const approved = await f.authorize("approval-required", {
       redirect: "https://platform.example/cb",
     });
+    expect((await f.exchange(approved)).statusCode).toBe(200);
     expect(approved.consent.identityAtConsent).toMatchObject({
       kind: "verified",
       directoryRevision: 3,
@@ -1085,7 +1240,10 @@ integration("external MCP OAuth over HTTP", () => {
     const f = await fixture();
     const read = (requestId: string) =>
       injectRpcRequest(f.app, "connections.authorization.get", { requestId }, f.headers);
-    const answered = await read((await f.authorize()).requestId);
+    // Answered and sent back to the agent, which spent its code.
+    const sent = await f.authorize();
+    expect((await f.exchange(sent)).statusCode).toBe(200);
+    const answered = await read(sent.requestId);
     expect(answered.statusCode).not.toBe(200);
     expect(answered.body).toContain("consent-answered");
     expect(answered.body).toContain("This agent connection request was already answered.");
@@ -1114,7 +1272,9 @@ integration("external MCP OAuth over HTTP", () => {
       tasks: false,
       resources: [{ kind: "browser-profile" as const, profileId }],
     });
-    const { requestId } = await f.begin();
+    const begun = await f.begin();
+    const { requestId } = begun;
+    const confirmationCode = await f.codeOf(requestId);
     const approve = (key: string, grant: unknown) =>
       injectRpcRequest(
         f.app,
@@ -1123,7 +1283,13 @@ integration("external MCP OAuth over HTTP", () => {
           type: "connection.authorize",
           requestId,
           idempotencyKey: key,
-          decision: { kind: "approve", label: "My agent", accessMode: "auto", grant },
+          decision: {
+            kind: "approve",
+            label: "My agent",
+            accessMode: "auto",
+            grant,
+            confirmationCode,
+          },
         },
         f.headers,
       );
@@ -1133,6 +1299,7 @@ integration("external MCP OAuth over HTTP", () => {
     expect(await f.database.selectFrom("agentConnections").select("id").execute()).toEqual([]);
     const approved = await approve("without-sign-in", selected(shopping.id));
     expect(approved.statusCode, approved.body).toBe(200);
+    await f.finish(begun);
     const { id } = await f.database
       .selectFrom("agentConnections")
       .select("id")
@@ -1166,5 +1333,412 @@ integration("external MCP OAuth over HTTP", () => {
       .data.connections.find((connection: { readonly id: string }) => connection.id === id);
     expect(row.identity).toBeDefined();
     expect(everything.json().data.connection).toEqual(row);
+  });
+
+  it("refreshes with rotation; a retry within 30 seconds gets the same pair; reuse disconnects as the person's Disconnect does", async () => {
+    const f = await fixture();
+    const signed = await f.connect();
+    const first = await f.refresh({ refreshToken: signed.refreshToken, clientId: signed.clientId });
+    expect(first.statusCode, first.body).toBe(200);
+    const rotated = first.json() as { access_token: string; refresh_token: string };
+    expect(rotated).toMatchObject({ expires_in: 3600, scope: "opensteer offline_access" });
+    expect(rotated.access_token).not.toBe(signed.accessToken);
+    expect(rotated.refresh_token).not.toBe(signed.refreshToken);
+    // What a call admitted with it is held to is the connection's idle deadline, never the
+    // access token's hour: the MCP gateway never ends a call when a token rolls over.
+    await expect(f.oauth.authenticator.authenticate(rotated.access_token)).resolves.toMatchObject({
+      connectionId: signed.connectionId,
+      expiresAt: f.now() + 90 * 24 * 60 * 60_000,
+    });
+    // The answer was lost: the same refresh again is given the very same pair.
+    f.setNow(f.now() + 10_000);
+    const retried = await f.refresh({
+      refreshToken: signed.refreshToken,
+      clientId: signed.clientId,
+    });
+    expect(retried.json()).toEqual(first.json());
+    // A refresh is bound to its client and to the route it was issued on.
+    const otherClient = await f.connect();
+    const stranger = await f.app.inject({
+      method: "POST",
+      url: `${mcpIssuerPath}/register`,
+      headers: f.headers,
+      payload: { client_name: "Another agent", redirect_uris: [redirectUri] },
+    });
+    expect(
+      (
+        await f.refresh({
+          refreshToken: rotated.refresh_token,
+          clientId: stranger.json().client_id,
+        })
+      ).json(),
+    ).toEqual({ error: "invalid_grant" });
+    expect(
+      (
+        await f.refresh(
+          { refreshToken: rotated.refresh_token, clientId: signed.clientId },
+          { resource: "https://other.example/internal/v1/mcp" },
+        )
+      ).json(),
+    ).toEqual({ error: "invalid_target" });
+    expect(f.revocations).toEqual([]);
+    // Past the retry window, the old token again is someone else's copy.
+    f.setNow(f.now() + 30_000);
+    const reused = await f.refresh({
+      refreshToken: signed.refreshToken,
+      clientId: signed.clientId,
+    });
+    expect(reused.json()).toEqual({ error: "invalid_grant" });
+    expect(f.revocations).toMatchObject([
+      { userId: f.owner.user.id, connectionId: signed.connectionId },
+    ]);
+    await f.revocations[0]!.cleaned;
+    // The Disconnect set ran for it: its lineage closed, and its cleanup is recorded complete.
+    expect(f.closedLineages).toContain(signed.connectionId);
+    const row = await f.database
+      .selectFrom("agentConnections")
+      .select(["revokedAt", "revokedCause", "cleanupReason", "cleanupCompletedAt"])
+      .where("id", "=", signed.connectionId)
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({
+      revokedAt: expect.any(Date),
+      revokedCause: "token-reuse",
+      cleanupReason: "revoked",
+      cleanupCompletedAt: expect.any(Date),
+    });
+    await expect(f.oauth.authenticator.authenticate(rotated.access_token)).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    const listed = await injectRpcRequest(f.app, "connections.list", {}, f.headers);
+    expect(listed.json().data.endedConnections).toContainEqual(
+      expect.objectContaining({ id: signed.connectionId, revokedCause: "token-reuse" }),
+    );
+    // Its holder's later refresh finds nothing; the other client's connection is untouched.
+    expect(
+      (await f.refresh({ refreshToken: rotated.refresh_token, clientId: signed.clientId })).json(),
+    ).toEqual({ error: "invalid_grant" });
+    await expect(
+      f.oauth.authenticator.authenticate(otherClient.accessToken),
+    ).resolves.toMatchObject({ connectionId: otherClient.connectionId });
+  });
+
+  it("binds a sign-in to the browser that started it: a request id alone reads nothing and gets no code", async () => {
+    const f = await fixture();
+    const begun = await f.begin();
+    const authorize = await f.request();
+    const cookie = String(authorize.authorization.headers["set-cookie"]);
+    expect(cookie).toMatch(
+      /^opensteer_mcp_browser=[A-Za-z0-9_-]{43}; Path=\/oauth\/mcp; Max-Age=600; HttpOnly; SameSite=Lax$/u,
+    );
+    // Over HTTPS (Remote access) the cookie is Secure too.
+    f.setRemoteOrigin("https://home.connect.example");
+    const remote = { host: "home.connect.example", "x-forwarded-proto": "https" };
+    const registered = await f.app.inject({
+      method: "POST",
+      url: `${mcpIssuerPath}/register`,
+      headers: remote,
+      payload: { client_name: "Remote agent", redirect_uris: ["https://agent.example/cb"] },
+    });
+    const secure = await f.app.inject({
+      method: "GET",
+      url: `${mcpIssuerPath}/authorize?${new URLSearchParams({
+        client_id: registered.json().client_id,
+        response_type: "code",
+        redirect_uri: "https://agent.example/cb",
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+      })}`,
+      headers: remote,
+    });
+    expect(secure.statusCode, secure.body).toBe(303);
+    expect(String(secure.headers["set-cookie"])).toContain("; Secure");
+    // Without the cookie, or with another browser's, status and completion learn nothing.
+    const other = authorize.authorization.headers["set-cookie"]!.toString().split(/[=;]/u)[1]!;
+    for (const browser of [null, other, "x".repeat(43)]) {
+      const read = await f.status(begun.requestId, { browser });
+      expect(read.json()).toEqual({ status: "expired" });
+      expect(read.body).not.toMatch(/\d{6}/u);
+    }
+    const unknown = await f.status("u".repeat(43), { browser: begun.browser });
+    expect(unknown.json()).toEqual({ status: "expired" });
+    // The starting browser reads its code while it waits.
+    const waiting = await f.status(begun.requestId);
+    expect(waiting.json()).toMatchObject({
+      status: "waiting",
+      code: expect.stringMatching(/^\d{6}$/u),
+    });
+    const code = waiting.json().code as string;
+    const approval = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId: begun.requestId,
+        idempotencyKey: "approve",
+        decision: {
+          kind: "approve",
+          label: "Agent",
+          accessMode: "approval-required",
+          confirmationCode: code,
+        },
+      },
+      f.headers,
+    );
+    expect(approval.statusCode, approval.body).toBe(200);
+    // Approved: still nothing for a request id alone, while its browser finishes it.
+    for (const browser of [null, other]) {
+      const completed = await f.complete(begun.requestId, browser);
+      expect(completed.statusCode).toBe(400);
+      expect(completed.headers.location).toBeUndefined();
+      expect((await f.status(begun.requestId, { browser })).json()).toEqual({ status: "expired" });
+    }
+    expect((await f.status(begun.requestId)).json()).toEqual({
+      status: "decided",
+      completionPath: `${mcpIssuerPath}/complete?request=${begun.requestId}`,
+    });
+    // The completion is minted once: the same browser opening it again gets the same code.
+    const once = await f.complete(begun.requestId);
+    const twice = await f.complete(begun.requestId);
+    expect(once.statusCode).toBe(303);
+    expect(twice.headers.location).toBe(once.headers.location);
+    const issued = new URL(once.headers.location!).searchParams.get("code")!;
+    expect((await f.exchange({ code: issued, clientId: begun.clientId })).statusCode).toBe(200);
+    // Spent: the sign-in is gone, and reads answered.
+    expect((await f.complete(begun.requestId)).headers.location).toBeUndefined();
+    expect(
+      (
+        await injectRpcRequest(
+          f.app,
+          "connections.authorization.get",
+          { requestId: begun.requestId },
+          f.headers,
+        )
+      ).body,
+    ).toContain("consent-answered");
+  });
+
+  it("needs the code to approve from another device, never says it over the Host API, and ends the sign-in after five wrong codes", async () => {
+    const f = await fixture();
+    const begun = await f.begin();
+    const code = await f.codeOf(begun.requestId);
+    const approve = (key: string, confirmationCode?: string) =>
+      injectRpcRequest(
+        f.app,
+        "commands.dispatch",
+        {
+          type: "connection.authorize",
+          requestId: begun.requestId,
+          idempotencyKey: key,
+          decision: {
+            kind: "approve",
+            label: "Agent",
+            accessMode: "approval-required",
+            ...(confirmationCode === undefined ? {} : { confirmationCode }),
+          },
+        },
+        f.headers,
+      );
+    const read = await injectRpcRequest(
+      f.app,
+      "connections.authorization.get",
+      { requestId: begun.requestId },
+      f.headers,
+    );
+    const listed = await injectRpcRequest(f.app, "connections.authorizations.list", {}, f.headers);
+    expect(listed.json().data.authorizations).toMatchObject([
+      { requestId: begun.requestId, expected: false, createdAt: expect.any(String) },
+    ]);
+    for (const response of [read, listed]) {
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.body).not.toContain(code);
+    }
+    const missing = await approve("none");
+    expect(missing.body).toContain("consent-code-required");
+    const wrong = code === "000000" ? "000001" : "000000";
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const refused = await approve(`wrong-${attempt}`, wrong);
+      expect(refused.body).toContain("consent-code-mismatch");
+      expect(refused.body).not.toContain(code);
+    }
+    expect(await f.connections.list(f.owner.user.id, { includeRevoked: true })).toEqual([]);
+    const fifth = await approve("wrong-5", wrong);
+    expect(fifth.statusCode).toBe(404);
+    // Ended: even the right code finds nothing, and the starting page reads it expired.
+    expect((await approve("late", code)).statusCode).toBe(404);
+    expect((await f.status(begun.requestId)).json()).toEqual({ status: "expired" });
+    expect((await f.database.selectFrom("agentConnections").select("id").execute()).length).toBe(0);
+    // Denying never needs it.
+    const denying = await f.begin();
+    const denied = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId: denying.requestId,
+        idempotencyKey: "deny",
+        decision: { kind: "deny" },
+      },
+      f.headers,
+    );
+    expect(denied.statusCode, denied.body).toBe(200);
+    // The pending list is the owner's alone.
+    expect(
+      (
+        await injectRpcRequest(
+          f.app,
+          "connections.authorizations.list",
+          {},
+          {
+            host: f.headers.host,
+            origin,
+          },
+        )
+      ).statusCode,
+    ).toBe(401);
+  });
+
+  it("lets the starting page wait for the answer given on another device, with bounded waiters", async () => {
+    const f = await fixture();
+    const begun = await f.begin();
+    const code = await f.codeOf(begun.requestId);
+    const waiting = f.status(begun.requestId, { wait: true });
+    await expect.poll(() => f.oauth.heldStatusRequests).toBe(1);
+    const approval = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId: begun.requestId,
+        idempotencyKey: "phone",
+        decision: {
+          kind: "approve",
+          label: "Agent",
+          accessMode: "approval-required",
+          confirmationCode: code,
+        },
+      },
+      f.headers,
+    );
+    expect(approval.statusCode, approval.body).toBe(200);
+    expect((await waiting).json()).toMatchObject({ status: "decided" });
+    // A request held by its most waiters refuses one more, rather than queueing without end.
+    const other = await f.begin();
+    const held = [1, 2, 3, 4].map(() => f.status(other.requestId, { wait: true }));
+    await expect.poll(() => f.oauth.heldStatusRequests).toBe(4);
+    expect((await f.status(other.requestId, { wait: true })).statusCode).toBe(429);
+    for (const response of await Promise.all(held))
+      expect(response.json()).toMatchObject({ status: "waiting" });
+  });
+
+  it("marks a sign-in expected only when it is verified as the agent the person chose and is the only one since", async () => {
+    const directory: AgentDirectoryDocument = {
+      revision: 1,
+      issuedAt: new Date().toISOString(),
+      entries: [{ id: "platform", displayName: "Platform", origins: ["https://platform.example"] }],
+    };
+    const f = await fixture({ directory });
+    const callback = "https://platform.example/cb";
+    const intent = (agent: string) =>
+      injectRpcRequest(
+        f.app,
+        "commands.dispatch",
+        { type: "connection.intent.create", agent, idempotencyKey: randomUUID() },
+        f.headers,
+      );
+    const pending = async () =>
+      (await injectRpcRequest(f.app, "connections.authorizations.list", {}, f.headers)).json().data
+        .authorizations as { requestId: string; expected: boolean }[];
+    const expectedOf = async (requestId: string) =>
+      (await pending()).find((entry) => entry.requestId === requestId)?.expected;
+    // Before any intent, nothing is expected; one that arrived before the intent never is.
+    const early = await f.begin({ redirect: callback });
+    expect(await expectedOf(early.requestId)).toBe(false);
+    const made = await intent("platform");
+    expect(made.statusCode, made.body).toBe(200);
+    expect(made.json().data).toMatchObject({
+      type: "connection.intent.create",
+      expiresAt: expect.any(String),
+    });
+    expect(await expectedOf(early.requestId)).toBe(false);
+    // Unverified, the same agent's name or not, is never expected.
+    const unverified = await f.begin({ redirect: "https://unknown.example/cb" });
+    expect(await expectedOf(unverified.requestId)).toBe(false);
+    const one = await f.begin({ redirect: callback });
+    expect(await expectedOf(one.requestId)).toBe(true);
+    // A second arrival for that agent: neither is expected any more.
+    const two = await f.begin({ redirect: callback });
+    expect(await expectedOf(one.requestId)).toBe(false);
+    expect(await expectedOf(two.requestId)).toBe(false);
+    // A new intent, then one arrival; the intent ends after ten minutes.
+    await intent("platform");
+    const three = await f.begin({ redirect: callback });
+    expect(await expectedOf(three.requestId)).toBe(true);
+    f.setNow(f.now() + 9 * 60_000);
+    await intent("other-agent");
+    f.setNow(f.now() + 60_000 + 1);
+    expect((await pending()).every((entry) => !entry.expected)).toBe(true);
+    // An intent is the person's own: without a session it is refused, and it approves nothing.
+    expect(
+      (
+        await injectRpcRequest(
+          f.app,
+          "commands.dispatch",
+          { type: "connection.intent.create", agent: "platform", idempotencyKey: "x" },
+          { host: f.headers.host, origin },
+        )
+      ).statusCode,
+    ).toBe(401);
+    expect(await f.connections.list(f.owner.user.id, { includeRevoked: true })).toEqual([]);
+  });
+
+  it("limits sign-in requests per client address and waiting sign-ins per client, and coalesces its notices", async () => {
+    const counts = new Map<string, number>();
+    const f = await fixture({
+      admit: async (kind, address) => {
+        const key = `${kind}:${address}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return (counts.get(key) ?? 0) <= 2;
+      },
+    });
+    const clientId = await f.register();
+    await f.register();
+    const third = await f.app.inject({
+      method: "POST",
+      url: `${mcpIssuerPath}/register`,
+      headers: f.headers,
+      payload: { client_name: "Test agent", redirect_uris: [redirectUri] },
+    });
+    expect(third.statusCode).toBe(429);
+    expect(third.json()).toEqual({ error: "temporarily_unavailable" });
+    expect([...counts.keys()]).toEqual(["register:127.0.0.1"]);
+    await f.begin({ clientId });
+    await f.begin({ clientId });
+    expect((await f.request({ clientId })).authorization.statusCode).toBe(429);
+    expect(
+      (
+        await f.app.inject({
+          method: "POST",
+          url: `${mcpIssuerPath}/token`,
+          headers: { host: f.headers.host, "content-type": "application/json" },
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(400);
+    counts.clear();
+    // One client holds at most three waiting sign-ins: a fourth replaces its oldest.
+    const started = [];
+    for (let index = 0; index < 4; index++) {
+      counts.clear();
+      started.push(await f.begin({ clientId }));
+    }
+    const waiting = (
+      await injectRpcRequest(f.app, "connections.authorizations.list", {}, f.headers)
+    ).json().data.authorizations as { requestId: string }[];
+    expect(waiting.map((entry) => entry.requestId)).toEqual(
+      started.slice(1).map((entry) => entry.requestId),
+    );
+    expect((await f.status(started[0]!.requestId)).json()).toEqual({ status: "expired" });
+    // However many arrived, the person's apps were told at most about once a second.
+    expect(f.notices()).toBeLessThanOrEqual(2);
   });
 });

@@ -40,6 +40,10 @@ import {
   taskApprovalReceiptsMigrationName,
 } from "./personal-state-schema.js";
 import { agentGrantsMigrationName, applyAgentGrants } from "./agent-grants-migration.js";
+import {
+  agentConnectionTokensMigrationName,
+  applyAgentConnectionTokens,
+} from "./agent-connection-tokens-migration.js";
 import { agentSessionsMigrationName, applyAgentSessions } from "./agent-sessions-migration.js";
 import {
   agentDirectoryMigrationName,
@@ -1200,6 +1204,7 @@ export function migrationProvider(options?: {
                   }
                 },
               },
+              [agentConnectionTokensMigrationName]: { up: applyAgentConnectionTokens },
             }
           : {}),
       };

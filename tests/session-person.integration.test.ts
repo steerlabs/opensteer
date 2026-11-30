@@ -388,7 +388,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         },
       });
       const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      expect(await connection.activate(agent.id, credentialHash(token))).toBe(true);
+      expect(await connection.connect(agent.id, { accessHash: credentialHash(token) })).toBe(true);
       const call = await connectAgent(token);
       const opened = await call("browser_use", {
         profileId: profile.id,
@@ -676,7 +676,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         },
       });
       const siblingToken = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      expect(await connection.activate(sibling.id, credentialHash(siblingToken))).toBe(true);
+      expect(
+        await connection.connect(sibling.id, { accessHash: credentialHash(siblingToken) }),
+      ).toBe(true);
       const siblingCall = await connectAgent(siblingToken);
       expectExpired(
         await siblingCall("browser_use", {
@@ -903,7 +905,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         grant: workGrant,
       });
       const reviewedToken = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      expect(await connection.activate(supervised.id, credentialHash(reviewedToken))).toBe(true);
+      expect(
+        await connection.connect(supervised.id, { accessHash: credentialHash(reviewedToken) }),
+      ).toBe(true);
       const reviewedCall = await connectAgent(reviewedToken);
       const openScript = `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);\n/* `;
       const reviewedOpen = {
@@ -970,7 +974,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           grant,
         });
         const bearer = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-        expect(await connection.activate(entry.id, credentialHash(bearer))).toBe(true);
+        expect(await connection.connect(entry.id, { accessHash: credentialHash(bearer) })).toBe(
+          true,
+        );
         return { entry, call: await connectAgent(bearer) };
       };
       const restricted = await newAgent("Other agent");
@@ -1141,7 +1147,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         grant: workGrant,
       });
       const lostToken = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      if (!(await connection.activate(lostAgent.id, credentialHash(lostToken))))
+      if (!(await connection.connect(lostAgent.id, { accessHash: credentialHash(lostToken) })))
         throw new Error("Failed to activate lost-reply connection");
       const lostCall = await connectAgent(lostToken);
 
@@ -1277,7 +1283,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         grant: { scope: "everything" },
       });
       const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      expect(await connection.activate(agent.id, credentialHash(token))).toBe(true);
+      expect(await connection.connect(agent.id, { accessHash: credentialHash(token) })).toBe(true);
       const call = await connectAgent(token);
       narrow = async () => {
         const { grantRevision } = await host.store.database

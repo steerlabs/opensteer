@@ -834,7 +834,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -901,7 +901,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -968,7 +968,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -1038,7 +1038,7 @@ describeStore("command Requests at the Home", (it) => {
         expiresAt: new Date(Date.now() + 60_000),
         grant,
       });
-      await connections.activate(connection.id, `hash-${randomUUID()}`);
+      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
       return connection;
     };
     const other = await connect({ scope: "selected", tasks: true, resources: [] });
@@ -1074,6 +1074,9 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
       resource: "https://home.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
+    });
+    await new AgentConnectionStore(storeFixture.database).connect(connection.id, {
+      accessHash: `research-${randomUUID()}`,
     });
     const profile = { id: `bpr_${randomUUID()}` };
     await storeFixture.database
@@ -1228,7 +1231,7 @@ describeStore("command Requests at the Home", (it) => {
         expiresAt: new Date(Date.now() + 60 * 60_000),
         grant,
       });
-      await connections.activate(record.id, randomUUID());
+      await connections.connect(record.id, { accessHash: randomUUID() });
       return {
         kind: "connection",
         key: `connection:${record.id}`,
@@ -1614,6 +1617,9 @@ describeStore("command Requests at the Home", (it) => {
       resource: "https://home.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
+    await new AgentConnectionStore(storeFixture.database).connect(connection.id, {
+      accessHash: `research-${randomUUID()}`,
+    });
     const command = {
       type: "connection.update",
       idempotencyKey: randomUUID(),
@@ -1775,7 +1781,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await new AgentConnectionStore(database).activate(connection.id, randomUUID());
+    await new AgentConnectionStore(database).connect(connection.id, { accessHash: randomUUID() });
     // It asks from its direct session, as a connected agent does.
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
@@ -1830,6 +1836,9 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
       resource: "https://home.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
+    });
+    await new AgentConnectionStore(storeFixture.database).connect(connection.id, {
+      accessHash: `research-${randomUUID()}`,
     });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
@@ -1945,7 +1954,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -2087,7 +2096,7 @@ describeStore("command Requests at the Home", (it) => {
         expiresAt: new Date(Date.now() + 60 * 60_000),
         grant: { scope: "everything" },
       });
-      await connections.activate(connection.id, `hash-${randomUUID()}`);
+      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
       return connection;
     };
     const narrow = (connectionId: string) =>
@@ -2224,7 +2233,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const askIn = async (id: string) => {
       const { session } = await beginAgentSession(database, {
         userId: f.userId,
@@ -2612,7 +2621,7 @@ describeStore("command Requests at the Home", (it) => {
         resources: [{ kind: "browser-profile", profileId: profile }],
       },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -2688,7 +2697,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -2812,7 +2821,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -3001,7 +3010,7 @@ describeStore("command Requests at the Home", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,

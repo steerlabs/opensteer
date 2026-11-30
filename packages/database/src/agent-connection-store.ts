@@ -31,7 +31,13 @@ import {
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import {
+  sql,
+  type ExpressionBuilder,
+  type Kysely,
+  type Selectable,
+  type Transaction,
+} from "kysely";
 import { AgentOperationEndingSchema, type RunId } from "@opensteer/core";
 import type { AgentConnectionTable, DatabaseSchema } from "./schema.js";
 import { isIdentityStillVerified } from "./agent-directory-verification.js";
@@ -53,6 +59,17 @@ import {
   expiresByTime,
 } from "./connection-liveness.js";
 import type { BridgeEndedBy, BridgeSenders } from "./schema.js";
+import {
+  agentConnectionIdleMilliseconds,
+  agentConnectionRefreshRetryMilliseconds,
+  agentConnectionSignInWindowMilliseconds,
+  agentConnectionUseResolutionMilliseconds,
+  dropConnectionTokens,
+  insertConnectionTokens,
+  pruneConnectionTokens,
+  type AgentConnectionTokenHashes,
+} from "./agent-connection-tokens.js";
+import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { channelProviderCatalog, type ChannelAccountId } from "@opensteer/channel-core";
 
 interface AgentConnectionEdit {
@@ -75,12 +92,25 @@ export interface BridgeConsent {
   readonly label?: string | undefined;
 }
 
+/** What a refresh did with the refresh token it was given. */
+export type AgentConnectionRefresh =
+  | { readonly kind: "rotated" }
+  /** The token just exchanged, again within the retry window: its successor is given again. */
+  | { readonly kind: "retried" }
+  /** A retired refresh token came back: the connection is revoked now, as a Disconnect does. */
+  | { readonly kind: "reused"; readonly userId: UserId; readonly connectionId: string }
+  | { readonly kind: "invalid" };
+
 export class AgentConnectionStore {
   readonly database: Kysely<DatabaseSchema>;
   readonly now: () => Date;
   constructor(database: Kysely<DatabaseSchema>, now: () => Date = () => new Date()) {
     this.database = database;
     this.now = now;
+  }
+  /** Refuses anyone but the personal owner, who alone approves and manages agents. */
+  requireOwner(userId: UserId): Promise<void> {
+    return requirePersonalOwner(this.database, userId);
   }
   /** A client that sent a grant made its consent on the grant screen (`consentVersion` 2). */
   async create(input: {
@@ -89,7 +119,8 @@ export class AgentConnectionStore {
     clientName: string;
     accessMode: AgentConnection["accessMode"];
     resource: string;
-    expiresAt: Date;
+    /** Until when it may finish signing in; `agentConnectionSignInWindowMilliseconds` by default. */
+    expiresAt?: Date;
     grant?: AgentGrant;
     clientFingerprint?: string;
     redirectUri?: string;
@@ -126,8 +157,9 @@ export class AgentConnectionStore {
           accessMode,
           resource: input.resource,
           createdAt: this.now(),
-          expiresAt: input.expiresAt,
-          tokenHash: null,
+          expiresAt:
+            input.expiresAt ??
+            new Date(this.now().getTime() + agentConnectionSignInWindowMilliseconds),
           lastUsedAt: null,
           revokedAt: null,
           grant: jsonValue(grant),
@@ -192,7 +224,6 @@ export class AgentConnectionStore {
           resource: bridgeResource,
           createdAt: this.now(),
           expiresAt: bridgeStoredExpiry,
-          tokenHash: null,
           lastUsedAt: null,
           revokedAt: null,
           grant: jsonValue(grant),
@@ -301,21 +332,142 @@ export class AgentConnectionStore {
     return rows[0]?.next ?? null;
   }
 
-  async activate(id: string, tokenHash: string): Promise<boolean> {
-    const result = await this.database
-      .updateTable("agentConnections")
-      .set({
-        tokenHash,
-      })
-      .where("id", "=", id)
-      .where("tokenHash", "is", null)
-      .where("bridgeAccountId", "is", null)
-      .where("revokedAt", "is", null)
-      .where("expiresAt", ">", this.now())
-      .returning("id")
-      .executeTakeFirst();
-    return result !== undefined;
+  /**
+   * Finishes an approved agent's sign-in, once: its first access and refresh tokens. From then on
+   * it is connected, and its idle deadline runs from now.
+   */
+  async connect(connectionId: string, tokens: AgentConnectionTokenHashes): Promise<boolean> {
+    return withPersonalTransaction(this.database, async (tx) => {
+      const now = this.now();
+      const row = await tx
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", connectionId)
+        .where("bridgeAccountId", "is", null)
+        .where("connectedAt", "is", null)
+        .where("revokedAt", "is", null)
+        .where("expiresAt", ">", now)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!row) return false;
+      await tx
+        .updateTable("agentConnections")
+        .set({
+          connectedAt: now,
+          expiresAt: new Date(now.getTime() + agentConnectionIdleMilliseconds),
+        })
+        .where("id", "=", row.id)
+        .execute();
+      await insertConnectionTokens(tx, row.id, tokens, now);
+      return true;
+    });
   }
+  /**
+   * Trades a refresh token for `successor`. The presented token retires; presented again, it is
+   * reuse (someone else holds a copy), which revokes the connection as the person's Disconnect
+   * does, in the same transaction. The one exception is a retry: the token exchanged last, within
+   * `agentConnectionRefreshRetryMilliseconds`, while its successor (which the caller derives from
+   * it, so it is the same one) was not exchanged yet.
+   */
+  async refresh(input: {
+    readonly presentedHash: string;
+    readonly clientFingerprint: string;
+    readonly resource: string;
+    readonly successor: Required<AgentConnectionTokenHashes>;
+  }): Promise<AgentConnectionRefresh> {
+    const found = await this.database
+      .selectFrom("agentConnectionTokens")
+      .select("connectionId")
+      .where("tokenHash", "=", input.presentedHash)
+      .where("kind", "=", "refresh")
+      .executeTakeFirst();
+    if (!found) return { kind: "invalid" };
+    return commitPersonalMutation(this.database, async (tx) => {
+      const now = this.now();
+      // The connection first, then its tokens, as revoking and every refresh lock them.
+      const connection = await tx
+        .selectFrom("agentConnections")
+        .select([
+          "id",
+          "userId",
+          "grantRevision",
+          "revokedAt",
+          "connectedAt",
+          "expiresAt",
+          "clientFingerprint",
+          "resource",
+        ])
+        .where("id", "=", found.connectionId)
+        .where("bridgeAccountId", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const tokens = await tx
+        .selectFrom("agentConnectionTokens")
+        .select(["tokenHash", "connectionId", "retiredAt"])
+        .where("tokenHash", "in", [input.presentedHash, input.successor.refreshHash])
+        .where("kind", "=", "refresh")
+        .execute();
+      const token = tokens.find(({ tokenHash }) => tokenHash === input.presentedHash);
+      if (!connection || connection.revokedAt || token?.connectionId !== connection.id)
+        return { kind: "invalid" } as const;
+      await tx
+        .selectFrom("agentConnectionTokens")
+        .select("tokenHash")
+        .where("connectionId", "=", connection.id)
+        .orderBy("tokenHash")
+        // FOR UPDATE: A refresh retires, deletes or revokes with these rows.
+        .forUpdate()
+        .execute();
+      if (token.retiredAt !== null) {
+        const successor = tokens.find(({ tokenHash }) => tokenHash === input.successor.refreshHash);
+        if (
+          token.retiredAt.getTime() > now.getTime() - agentConnectionRefreshRetryMilliseconds &&
+          successor?.connectionId === connection.id &&
+          successor.retiredAt === null
+        )
+          return { kind: "retried" } as const;
+        // Reuse means the token was copied, whoever presents it: the connection ends either way.
+        await revokeHeldConnection(tx, connection.userId, connection, now, {
+          cause: "token-reuse",
+        });
+        return { kind: "reused", userId: connection.userId, connectionId: connection.id } as const;
+      }
+      if (
+        connection.connectedAt === null ||
+        connection.clientFingerprint !== input.clientFingerprint ||
+        connection.resource !== input.resource ||
+        connection.expiresAt.getTime() <= now.getTime() ||
+        !(await tx
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("id", "=", connection.id)
+          .where(ownerCanAct)
+          .executeTakeFirst())
+      )
+        return { kind: "invalid" } as const;
+      await tx
+        .updateTable("agentConnectionTokens")
+        .set({ retiredAt: now })
+        .where("tokenHash", "=", input.presentedHash)
+        .execute();
+      await pruneConnectionTokens(tx, connection.id, now);
+      await insertConnectionTokens(tx, connection.id, input.successor, now);
+      await tx
+        .updateTable("agentConnections")
+        .set({
+          lastUsedAt: now,
+          expiresAt: new Date(now.getTime() + agentConnectionIdleMilliseconds),
+        })
+        .where("id", "=", connection.id)
+        .execute();
+      return { kind: "rotated" } as const;
+    });
+  }
+  /**
+   * The live connection an unexpired access token acts for. Use is recorded once it is
+   * `agentConnectionUseResolutionMilliseconds` stale, which also moves the idle deadline of a
+   * connection that can refresh; one moved in from before refresh tokens keeps its fixed end.
+   */
   async authenticate(tokenHash: string, resource?: string): Promise<AgentConnection | null> {
     if (databaseOperation() && !this.database.isTransaction)
       return withDatabaseTransaction(this.database, (tx) =>
@@ -323,32 +475,48 @@ export class AgentConnectionStore {
       );
     const now = this.now();
     let query = this.database
+      .selectFrom("agentConnections")
+      .selectAll()
+      .where((eb) =>
+        eb(
+          "id",
+          "=",
+          eb
+            .selectFrom("agentConnectionTokens")
+            .select("agentConnectionTokens.connectionId")
+            .where("agentConnectionTokens.tokenHash", "=", tokenHash)
+            .where("agentConnectionTokens.kind", "=", "access")
+            .where("agentConnectionTokens.expiresAt", ">", now),
+        ),
+      )
+      .where("bridgeAccountId", "is", null)
+      .where("revokedAt", "is", null)
+      .where("connectedAt", "is not", null)
+      .where("expiresAt", ">", now)
+      .where(ownerCanAct);
+    if (resource !== undefined) query = query.where("resource", "=", resource);
+    const row = await query.executeTakeFirst();
+    if (!row) return null;
+    const stale = new Date(now.getTime() - agentConnectionUseResolutionMilliseconds);
+    if (row.lastUsedAt !== null && row.lastUsedAt.getTime() > stale.getTime())
+      return view(row, "active");
+    const used = await this.database
       .updateTable("agentConnections")
       .set({
         lastUsedAt: now,
+        expiresAt: sql<Date>`case when exists (
+          select 1 from agent_connection_tokens refresh
+          where refresh.connection_id = agent_connections.id and refresh.kind = 'refresh'
+            and refresh.retired_at is null)
+          then ${new Date(now.getTime() + agentConnectionIdleMilliseconds)}::timestamptz
+          else agent_connections.expires_at end`,
       })
-      .where("tokenHash", "=", tokenHash)
-      .where("bridgeAccountId", "is", null)
+      .where("id", "=", row.id)
       .where("revokedAt", "is", null)
-      .where("expiresAt", ">", now)
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("users")
-            .select("id")
-            .whereRef("users.id", "=", "agentConnections.userId")
-            .where("disabledAt", "is", null),
-        ),
-      )
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("personalSettings")
-            .select("singletonKey")
-            .whereRef("personalSettings.ownerId", "=", "agentConnections.userId"),
-        ),
-      );
-    if (resource !== undefined) query = query.where("resource", "=", resource);
-    const row = await query.returningAll().executeTakeFirst();
-    return row ? view(row, "active") : null;
+      .where((eb) => eb.or([eb("lastUsedAt", "is", null), eb("lastUsedAt", "<=", stale)]))
+      .returningAll()
+      .executeTakeFirst();
+    return view(used ?? row, "active");
   }
   async list(
     userId: UserId,
@@ -361,6 +529,10 @@ export class AgentConnectionStore {
       .selectAll()
       .select(connectionState(now).as("connectionState"))
       .where("userId", "=", userId)
+      // An approval the agent never finished is not a connection: it is never listed.
+      .where((eb) =>
+        eb.or([eb("bridgeAccountId", "is not", null), eb("connectedAt", "is not", null)]),
+      )
       .$if(!options.includeRevoked, (query) =>
         query
           .where("revokedAt", "is", null)
@@ -548,36 +720,9 @@ export class AgentConnectionStore {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!row || row.revokedAt !== null) return false;
-      await tx
-        .updateTable("agentConnections")
-        .set({
-          revokedAt: this.now(),
-          tokenHash: null,
-          grantRevision: row.grantRevision + 1,
-          // One durable record: the Home drives cleanup to completion from here, even after a
-          // restart, and its state is read from what is still outstanding.
-          cleanupReason: "revoked",
-          cleanupRequestedAt: this.now(),
-          cleanupCompletedAt: null,
-          // A chat remembers why it ended; the person disconnecting it is the default.
-          bridgeEndedBy: sql<BridgeEndedBy | null>`case when bridge_account_id is not null
-            then ${options.endedBy ?? "you"} end`,
-        })
-        .where("id", "=", row.id)
-        .execute();
-      const originated = await tx
-        .selectFrom("threads")
-        .select("id")
-        .where("originConnectionId", "=", row.id)
-        .where("removedAt", "is", null)
-        .orderBy("id")
-        .execute();
-      for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
-      // Every proposal it made closes with the Disconnect (D5).
-      await closeLostConnectionProposals(tx, {
-        ownerUserId: userId,
-        connectionId: row.id,
-        all: true,
+      await revokeHeldConnection(tx, userId, row, this.now(), {
+        cause: "person",
+        ...(options.endedBy ? { endedBy: options.endedBy } : {}),
       });
       return true;
     });
@@ -590,6 +735,7 @@ export class AgentConnectionStore {
         .selectFrom("agentConnections")
         .select([
           "revokedAt",
+          "connectedAt",
           "expiresAt",
           "bridgeAccountId",
           "cleanupRequestedAt",
@@ -742,6 +888,74 @@ async function chatFacts(
   );
 }
 
+/** The connection's owner is enabled and is the personal owner. */
+function ownerCanAct(eb: ExpressionBuilder<DatabaseSchema, "agentConnections">) {
+  return eb.and([
+    eb.exists(
+      eb
+        .selectFrom("users")
+        .select("users.id")
+        .whereRef("users.id", "=", "agentConnections.userId")
+        .where("users.disabledAt", "is", null),
+    ),
+    eb.exists(
+      eb
+        .selectFrom("personalSettings")
+        .select("personalSettings.singletonKey")
+        .whereRef("personalSettings.ownerId", "=", "agentConnections.userId"),
+    ),
+  ]);
+}
+
+/**
+ * Disconnect's durable decision, on a row the caller locked `FOR NO KEY UPDATE` inside the
+ * personal fence: the person's Disconnect and a reused refresh token both end a connection here
+ * and nowhere else. Authority ends, its tokens go, its revision moves, one cleanup record drives
+ * its Disconnect set to completion, its tasks are published again and its proposals close.
+ */
+async function revokeHeldConnection(
+  tx: PersonalMutationTransaction,
+  userId: UserId,
+  row: { readonly id: string; readonly grantRevision: number },
+  now: Date,
+  options: { readonly cause: "person" | "token-reuse"; readonly endedBy?: BridgeEndedBy },
+): Promise<void> {
+  await tx
+    .updateTable("agentConnections")
+    .set({
+      revokedAt: now,
+      // Why a connected agent ended; a chat says it in `bridge_ended_by`.
+      revokedCause: sql<"person" | "token-reuse" | null>`case when bridge_account_id is null
+        then ${options.cause} end`,
+      grantRevision: row.grantRevision + 1,
+      // One durable record: the Home drives cleanup to completion from here, even after a
+      // restart, and its state is read from what is still outstanding.
+      cleanupReason: "revoked",
+      cleanupRequestedAt: now,
+      cleanupCompletedAt: null,
+      // A chat remembers why it ended; the person disconnecting it is the default.
+      bridgeEndedBy: sql<BridgeEndedBy | null>`case when bridge_account_id is not null
+        then ${options.endedBy ?? "you"} end`,
+    })
+    .where("id", "=", row.id)
+    .execute();
+  await dropConnectionTokens(tx, row.id);
+  const originated = await tx
+    .selectFrom("threads")
+    .select("id")
+    .where("originConnectionId", "=", row.id)
+    .where("removedAt", "is", null)
+    .orderBy("id")
+    .execute();
+  for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+  // Every proposal it made closes with the Disconnect (D5).
+  await closeLostConnectionProposals(tx, {
+    ownerUserId: userId,
+    connectionId: row.id,
+    all: true,
+  });
+}
+
 function view(row: Selectable<AgentConnectionTable>, state: AgentConnectionState): AgentConnection {
   return connectionView(row, state, undefined);
 }
@@ -782,11 +996,13 @@ function connectionView(
         }
       : null,
     revokedAt: row.revokedAt?.toISOString() ?? null,
+    ...(row.revokedCause ? { revokedCause: row.revokedCause } : {}),
     identityAtConsent: identityAtConsent(row.identityAtConsent),
     ...(row.verificationWithdrawnAt
       ? { verificationWithdrawnAt: row.verificationWithdrawnAt.toISOString() }
       : {}),
     createdAt: row.createdAt.toISOString(),
+    ...(row.connectedAt ? { connectedAt: row.connectedAt.toISOString() } : {}),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     // A bridge does not expire; what its row stores there is never shown.
     expiresAt: row.bridgeAccountId === null ? row.expiresAt.toISOString() : null,

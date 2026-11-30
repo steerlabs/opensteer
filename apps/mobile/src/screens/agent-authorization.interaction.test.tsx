@@ -299,7 +299,7 @@ describe("agent consent on the phone", () => {
     });
     // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
     expect(form.finePrint).toBe(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings. It lasts 30 days. Disconnect it any time in Settings → Connected agents.",
+      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
     );
   });
 
@@ -320,7 +320,7 @@ describe("agent consent on the phone", () => {
     );
     expect(JSON.stringify(modes)).not.toContain("a rule you set in the engine");
     expect(ready().finePrint).toBe(
-      "It can’t approve requests, open your saved passwords or give anyone access. This lasts 30 days, and you can remove it any time in Settings → Connected agents.",
+      "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
     );
     await act(async () => ready().onAllow());
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);

@@ -1,3 +1,4 @@
+import { dropConnectionTokens } from "./agent-connection-tokens.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   AgentGrantSchema,
@@ -427,6 +428,7 @@ export async function requestExpiredCleanups(
         .select([
           "id",
           "revokedAt",
+          "connectedAt",
           "expiresAt",
           "bridgeAccountId",
           "cleanupReason",
@@ -462,15 +464,20 @@ export async function requestExpiredCleanups(
         return;
       }
       if (connectionActive(row, now)) return;
+      // An approval never finished in its window was never a connection: it leaves no entry.
+      const neverConnected =
+        row.bridgeAccountId === null && row.connectedAt === null && row.revokedAt === null;
       await tx
         .updateTable("agentConnections")
         .set({
           cleanupReason: row.revokedAt ? "revoked" : "expired",
           cleanupRequestedAt: row.revokedAt ?? now,
           cleanupCompletedAt: null,
+          ...(neverConnected ? { removedAt: now } : {}),
         })
         .where("id", "=", row.id)
         .execute();
+      await dropConnectionTokens(tx, row.id);
       const originated = await tx
         .selectFrom("threads")
         .select("id")

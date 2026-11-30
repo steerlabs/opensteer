@@ -108,7 +108,7 @@ integration("a connection's Stop of a live shell session (G3)", () => {
       grant: { scope: "everything" },
     });
     const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-    await connections.activate(record.id, credentialHash(token));
+    await connections.connect(record.id, { accessHash: credentialHash(token) });
     const client = new Client({ name: "session-stop", version: "1" });
     await client.connect(
       new StreamableHTTPClientTransport(new URL(mcpResourcePath, host.origin), {
@@ -168,7 +168,7 @@ integration("a connection's Stop of a live shell session (G3)", () => {
       grant: { scope: "everything" },
     });
     const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-    await connections.activate(record.id, credentialHash(token));
+    await connections.connect(record.id, { accessHash: credentialHash(token) });
     const client = new Client({ name: "session-stop", version: "1" });
     await client.connect(
       new StreamableHTTPClientTransport(new URL(mcpResourcePath, host.origin), {

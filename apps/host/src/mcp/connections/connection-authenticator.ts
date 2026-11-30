@@ -8,6 +8,8 @@ import type { AgentConnectionStore } from "@opensteer/database";
 import { createHash } from "node:crypto";
 
 export const connectionCredentialPrefix = "ost_mcp_";
+/** A refresh token's prefix: never a bearer, only ever exchanged at the token endpoint. */
+export const connectionRefreshPrefix = "ost_mcr_";
 export function credentialHash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -18,6 +20,7 @@ export interface AuthenticatedConnection {
   readonly grant: AgentGrant;
   readonly grantRevision: number;
   readonly consentVersion: number;
+  /** The connection's idle deadline, never one access token's end. */
   readonly expiresAt: number;
   readonly label?: string;
   readonly clientName?: string;

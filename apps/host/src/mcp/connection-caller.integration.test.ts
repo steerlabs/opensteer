@@ -2625,7 +2625,7 @@ describeStore("connection grants and lineage", (it) => {
     await Promise.race([writeStarted.promise, late]);
     await database
       .updateTable("agentConnections")
-      .set({ revokedAt: new Date(), tokenHash: null })
+      .set({ revokedAt: new Date() })
       .where("id", "=", agent.id)
       .execute();
     // The writer already holds its attempt but is invisible to this pass's first SELECT.

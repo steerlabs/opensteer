@@ -38,7 +38,7 @@ export async function connectAgent(
     grant,
   });
   const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-  if (!(await connections.activate(record.id, credentialHash(token))))
+  if (!(await connections.connect(record.id, { accessHash: credentialHash(token) })))
     throw new Error("The connection did not activate");
   const client = new Client({ name: "data-app-agent", version: "1" });
   await client.connect(

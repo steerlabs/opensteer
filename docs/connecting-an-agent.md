@@ -26,8 +26,8 @@ WWW-Authenticate: Bearer resource_metadata="<home-origin>/.well-known/oauth-prot
 
 Metadata endpoints (served with `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`):
 
-- **Protected-resource metadata:** `GET /.well-known/oauth-protected-resource/internal/v1/mcp` (and `/.well-known/oauth-protected-resource`) — returns `resource` (`<home-origin>/internal/v1/mcp`), `authorization_servers` (`["<home-origin>/oauth/mcp"]`), `bearer_methods_supported` (`["header"]`), and `scopes_supported` (`["opensteer"]`).
-- **Authorization-server metadata:** `GET /.well-known/oauth-authorization-server/oauth/mcp` (and `/.well-known/oauth-authorization-server`) — `issuer` `<home-origin>/oauth/mcp`, endpoints `/authorize`, `/token`, `/register`, `response_types_supported: ["code"]`, `grant_types_supported: ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `authorization_response_iss_parameter_supported: true`.
+- **Protected-resource metadata:** `GET /.well-known/oauth-protected-resource/internal/v1/mcp` (and `/.well-known/oauth-protected-resource`) — returns `resource` (`<home-origin>/internal/v1/mcp`), `authorization_servers` (`["<home-origin>/oauth/mcp"]`), `bearer_methods_supported` (`["header"]`), and `scopes_supported` (`["opensteer", "offline_access"]`).
+- **Authorization-server metadata:** `GET /.well-known/oauth-authorization-server/oauth/mcp` (and `/.well-known/oauth-authorization-server`) — `issuer` `<home-origin>/oauth/mcp`, endpoints `/authorize`, `/token`, `/register`, `response_types_supported: ["code"]`, `grant_types_supported: ["authorization_code", "refresh_token"]`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `scopes_supported: ["opensteer", "offline_access"]`, `authorization_response_iss_parameter_supported: true`.
 
 #### Registration (`POST <home-origin>/oauth/mcp/register`)
 
@@ -36,20 +36,26 @@ JSON body up to 16 KiB:
 - `client_name`: 1–100 characters after control characters are stripped (defaults to `"MCP client"`).
 - `redirect_uris`: 1–5 callback URLs, each `https://` or loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`) with no `#fragment` and no embedded credentials. Invalid or custom schemes are dropped; if none remain, registration returns `400` (`{"error":"invalid_client_metadata"}`).
 
-Returns `201 Created` with a signed, stateless `client_id` (up to **16 KiB** — do not store it in a short fixed-width column) and `token_endpoint_auth_method: "none"`.
+Returns `201 Created` with a signed, stateless `client_id` (up to **16 KiB** — do not store it in a short fixed-width column), `token_endpoint_auth_method: "none"` and `grant_types: ["authorization_code", "refresh_token"]`.
 
 #### Authorization (`GET <home-origin>/oauth/mcp/authorize`)
 
-Required query parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match for `https://`; for loopback `http://`, port may differ), `code_challenge` (43-character base64url SHA-256), `code_challenge_method=S256`. Optional: `state` (up to 2,048 chars), `scope` (always granted `"opensteer"`), `resource` (must equal `<home-origin>/internal/v1/mcp` or with one trailing `/`). Consent requests expire in **10 minutes**.
+Required query parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match for `https://`; for loopback `http://`, port may differ), `code_challenge` (43-character base64url SHA-256), `code_challenge_method=S256`. Optional: `state` (up to 2,048 chars), `scope` (any well-formed value, or none; every connection is granted `"opensteer offline_access"` and may refresh), `resource` (must equal `<home-origin>/internal/v1/mcp` or with one trailing `/`). Consent requests expire in **10 minutes**.
 
-The browser redirects to `/mcp-authorization`, where the person sees:
+`/authorize`, `/register` and `/token` are each limited per client address (20, 20 and 60 requests a minute; over it, HTTP `429` with `{"error":"temporarily_unavailable"}`). One client holds at most **3** waiting sign-ins (a fourth replaces its oldest) and a Home at most 1,000.
+
+**The sign-in belongs to the browser that started it.** `/authorize` sets an `HttpOnly`, `SameSite=Lax` cookie scoped to `/oauth/mcp` (also `Secure` on an `https://` origin) and generates a random **6-digit code** for the sign-in. Only that browser, by its cookie, can read the sign-in's state and code (`GET /oauth/mcp/status?request=<id>`) or finish it (`GET /oauth/mcp/complete?request=<id>`); a request id alone, from a URL, QR code or deep link, reads exactly like an unknown or expired request and never obtains an authorization code. The code is shown only on that page and is never sent over the Home's own API: approving requires it, so the page that started the sign-in sends it itself when the person approves there, and on any other device (their phone, the Mac app) the person types it. Five wrong codes end the sign-in. Denying needs no code.
+
+The browser redirects to `/mcp-authorization`. If the person is signed in to Opensteer in that browser, they approve there. Otherwise the page shows the code and "Waiting for you to approve in Opensteer…", offers to open the request in the Opensteer app (or on the phone, by QR code), and waits (`/oauth/mcp/status?request=<id>&wait=1`, held up to 25 seconds, at most 4 waiters per sign-in and 256 in all). Once the person answers on any device, that page itself opens the completion, which redirects to your `redirect_uri`. The person sees:
 
 1. **Who is asking.** If your `redirect_uri` origin is in Opensteer's signed agent directory (from the Opensteer account service), it shows the verified name and origin. Otherwise it shows your self-claimed `client_name`, your redirect origin (or `"an app on this computer"` for loopback), and `"Only allow this if you started it yourself."`
 2. **What it can use.** **Choose what it can use** (specific browser profiles, shared Chrome tabs, apps or phone screens, plugins, and/or Tasks) or **Everything my own agents can do**.
 3. **Safety mode** and connection **Name**.
-4. **Terms.** Access lasts 30 days and can be ended any time in **Settings → Connected agents**.
+4. **Terms.** The connection stays while it keeps working and ends after **90 days unused**; it can be ended any time in **Settings → Connected agents**.
 
-Approval redirects to `redirect_uri` with `code`, `iss`, and `state`; denial redirects with `error=access_denied`, `iss`, and `state`. Codes expire in **60 seconds**, are single-use, and are burned on any failed exchange.
+If the person just chose to connect a given agent in Opensteer (it remembers that for 10 minutes), a sign-in verified by the signed agent directory as that agent is listed as expected, but only while it is the only sign-in for that agent since; it still needs the code. An approved sign-in becomes a connection only once your token exchange finishes it; one never finished within 10 minutes leaves nothing behind.
+
+Approval redirects to `redirect_uri` with `code`, `iss`, and `state`; denial redirects with `error=access_denied`, `iss`, and `state`. Codes expire in **60 seconds**, are single-use, and are burned on any failed exchange. Opening the completion again in the same browser gives the same redirect until the code is spent or expires.
 
 #### Token exchange (`POST <home-origin>/oauth/mcp/token`)
 
@@ -59,20 +65,29 @@ Send `application/x-www-form-urlencoded` or `application/json` (up to 24 KiB) wi
 {
   "access_token": "ost_mcp_...",
   "token_type": "Bearer",
-  "expires_in": 2592000,
-  "scope": "opensteer"
+  "expires_in": 3600,
+  "refresh_token": "ost_mcr_...",
+  "scope": "opensteer offline_access"
 }
 ```
 
-Send `Authorization: Bearer <access_token>` on every request to `<home-origin>/internal/v1/mcp`. Access tokens expire after **30 days**.
+Send `Authorization: Bearer <access_token>` on every request to `<home-origin>/internal/v1/mcp`. Access tokens expire after **1 hour**; an access token's expiry never ends the connection or a call already admitted.
+
+#### Refresh (`POST <home-origin>/oauth/mcp/token`)
+
+Send `grant_type=refresh_token`, `refresh_token`, `client_id` (the one the connection was approved for), and optional `resource` and `scope`. The answer has the same shape as above, with a new access token and a **new refresh token**: each refresh token works once. The connection's idle deadline is 90 days after its last use (a refresh or a request, recorded at most every 5 minutes).
+
+- **Retry:** if you lost the answer, presenting the same refresh token again within **30 seconds**, before you used the new one, returns the very same pair.
+- **Reuse:** any other use of a refresh token already exchanged means someone else holds a copy. The Home then disconnects the connection exactly as the person's **Disconnect** does (below), and the person sees why. Store refresh tokens as secrets and keep only the latest.
+- A connection made before refresh tokens keeps its one bearer until the end it had, and then signs in again.
 
 - **Server instructions:** During MCP `initialize`, the Home sends short `instructions` built from what this connection was offered (granted kinds, `discover`, `taskId`, `operationId`, `pending`, `unknown`, and refusals). Pass them to your model.
 - **Transport limits:** Up to **8** concurrent MCP connections per connected agent (`mcp-session-id` is the MCP transport header; idle transports close after 30 minutes, and every request still checks the live bearer token). Browser `Origin` headers other than `<home-origin>` are rejected (`403`).
-- **Not offered:** No refresh tokens (requesting `offline_access` returns no `refresh_token`; re-run OAuth when the 30-day token expires) and no Client ID Metadata Documents (CIMD).
+- **Not offered:** Client ID Metadata Documents (CIMD): a Home never fetches an address an agent supplies.
 
 ### Disconnect
 
-When the person clicks **Disconnect** in **Settings → Connected agents**, the Home revokes the connection in one transaction, deletes its token hash, closes browser WebSockets, cancels pending Requests, and stops in-flight work. From then on a call already running is answered with its receipt only, never its content: work the Disconnect stops returns its own ending (`status: "unknown"`, `error.message: "The person disconnected this agent."`) within a short grace; an operation that completed or failed in that window returns its status, `taskId` and `operationId` with "Its result was withheld"; a read or a wait gets "The person disconnected this agent." at once; then its MCP session closes. An expiring connection's calls read "This agent's access expired."; a connection whose grant or mode the person changed (narrowed or widened) reads "The person changed this agent's access." with `access_changed`, and its next call answers under the changed access. The next call gets HTTP `401` with `WWW-Authenticate`. On the person's screen, the connection moves from **Stopping** to **Disconnected** once devices confirm work stopped, or shows **Check its last action** if contact was lost mid-effect.
+When the person clicks **Disconnect** in **Settings → Connected agents** (or the Home detects a reused refresh token), the Home revokes the connection in one transaction, deletes its tokens, closes browser WebSockets, cancels pending Requests, and stops in-flight work. From then on a call already running is answered with its receipt only, never its content: work the Disconnect stops returns its own ending (`status: "unknown"`, `error.message: "The person disconnected this agent."`) within a short grace; an operation that completed or failed in that window returns its status, `taskId` and `operationId` with "Its result was withheld"; a read or a wait gets "The person disconnected this agent." at once; then its MCP session closes. A connection that ends after 90 days unused reads "This agent's access expired."; one the Home ended on a reused refresh token reads "This connected agent's access ended."; a connection whose grant or mode the person changed (narrowed or widened) reads "The person changed this agent's access." with `access_changed`, and its next call answers under the changed access. The next call gets HTTP `401` with `WWW-Authenticate`. On the person's screen, the connection moves from **Stopping** to **Disconnected** once devices confirm work stopped, or shows **Check its last action** if contact was lost mid-effect.
 
 ### Minimal working example (Node.js + official MCP SDK)
 
@@ -103,7 +118,7 @@ class OpensteerOAuth implements OAuthClientProvider {
   clientMetadata: OAuthClientMetadata = {
     client_name: "My Research Agent",
     redirect_uris: [redirectUri],
-    grant_types: ["authorization_code"],
+    grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
     token_endpoint_auth_method: "none",
   };
@@ -672,16 +687,16 @@ Tool failures return `isError: true` with identical JSON in `structuredContent` 
 
 ### Refusal codes and what to do
 
-| Code / signal                                             | Meaning                                                                                                 | What your agent should do                                                                                              |
-| :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------- |
-| `declined_by_person`                                      | The person clicked **Don't allow** on this action.                                                      | Respect it; do not retry the same action.                                                                              |
-| `stopped_by_person`                                       | The person clicked **Stop** on this task. If `status === "unknown"`, work was interrupted mid-flight.   | Stop this task immediately. If `status === "unknown"`, check state before any later action. Ask before starting again. |
-| `access_changed`                                          | Grant narrowed, task mode lowered, Request expired, or access ended in flight (`status === "unknown"`). | If `status === "unknown"`, check current state first. Reconnect if your transport closed to read the new grant.        |
-| `not_found`                                               | Resource or tool is outside your grant or does not exist (indistinguishable on purpose).                | Do not probe other IDs. Tell the person if you need something shared in **Settings → Connected agents**.               |
-| `computer_stopped` (**Stopped on this Mac** / **{name}**) | The person turned on Stop on that device.                                                               | Do not retry in a loop. Wait until they resume agents there, or do other work.                                         |
-| `computer_asleep` / `computer_offline`                    | The device is asleep or offline.                                                                        | Wait until it wakes or reconnects; never substitute another profile or device.                                         |
-| `access_denied`                                           | Any other refusal (such as a device access switch turned off or a read-only target).                    | Do not retry. Tell the person what is unavailable.                                                                     |
-| HTTP `401` / WebSocket `1008`                             | Disconnected or 30-day token expired.                                                                   | Discard the bearer token and stop calling the Home. Re-run OAuth only if the person asks to reconnect.                 |
+| Code / signal                                             | Meaning                                                                                                 | What your agent should do                                                                                                                                                             |
+| :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `declined_by_person`                                      | The person clicked **Don't allow** on this action.                                                      | Respect it; do not retry the same action.                                                                                                                                             |
+| `stopped_by_person`                                       | The person clicked **Stop** on this task. If `status === "unknown"`, work was interrupted mid-flight.   | Stop this task immediately. If `status === "unknown"`, check state before any later action. Ask before starting again.                                                                |
+| `access_changed`                                          | Grant narrowed, task mode lowered, Request expired, or access ended in flight (`status === "unknown"`). | If `status === "unknown"`, check current state first. Reconnect if your transport closed to read the new grant.                                                                       |
+| `not_found`                                               | Resource or tool is outside your grant or does not exist (indistinguishable on purpose).                | Do not probe other IDs. Tell the person if you need something shared in **Settings → Connected agents**.                                                                              |
+| `computer_stopped` (**Stopped on this Mac** / **{name}**) | The person turned on Stop on that device.                                                               | Do not retry in a loop. Wait until they resume agents there, or do other work.                                                                                                        |
+| `computer_asleep` / `computer_offline`                    | The device is asleep or offline.                                                                        | Wait until it wakes or reconnects; never substitute another profile or device.                                                                                                        |
+| `access_denied`                                           | Any other refusal (such as a device access switch turned off or a read-only target).                    | Do not retry. Tell the person what is unavailable.                                                                                                                                    |
+| HTTP `401` / WebSocket `1008`                             | The access token expired (after 1 hour), or the connection was disconnected or ended unused.            | Refresh with your refresh token. If the refresh is refused (`invalid_grant`), the connection has ended: stop calling the Home, and re-run OAuth only if the person asks to reconnect. |
 
 Other tool error codes a connected agent can receive: `invalid_input`, `conflict`, `outcome_unknown`, `unsupported`, `port_in_use`, `resource_exhausted`, `timeout`, `plugin_unavailable`, `folder_unavailable`, `harness_error`, `harness_usage_limit`, `canonical_surface_required`, `internal_error`.
 

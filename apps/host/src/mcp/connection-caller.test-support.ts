@@ -353,7 +353,7 @@ export async function connection(
     expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1_000),
   });
   const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-  expect(await connections.activate(record.id, credentialHash(token))).toBe(true);
+  expect(await connections.connect(record.id, { accessHash: credentialHash(token) })).toBe(true);
   const client = new Client({ name: "connected-agent", version: "1" });
   clients.push(client);
   await client.connect(

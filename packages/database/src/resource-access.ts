@@ -242,7 +242,7 @@ async function readConnectionStanding(
       "bridgeAccountId",
       connectionState().as("connectionState"),
     ])
-    .$if(withCause, (query) => query.select("cleanupReason"))
+    .$if(withCause, (query) => query.select(["cleanupReason", "revokedCause"]))
     .$if(browserProfileId !== undefined, (query) =>
       query.select(
         activeOwnedBrowserProfileExists(ownerUserId, browserProfileId!).as("browserProfileActive"),
@@ -469,7 +469,8 @@ export async function connectionEndReason(
 /**
  * Where a connection stands after a change, from the one statement of its standing: still
  * standing (its grant or mode may have moved either way), revoked by the person, or expired
- * (ended without a revocation); null when there is no such connection.
+ * (ended without a revocation); ended otherwise (a chat, or one the Home revoked on a reused
+ * refresh token); null when there is no such connection.
  */
 export async function connectionAfterChange(
   database: Kysely<DatabaseSchema>,
@@ -479,7 +480,9 @@ export async function connectionAfterChange(
   const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, true);
   if (!read) return null;
   if (read.state === "live") return "live";
-  if (read.connection.cleanupReason === "revoked") return "revoked";
+  // The Home itself ended it on a reused refresh token: the person did not disconnect it.
+  if (read.connection.cleanupReason === "revoked")
+    return read.connection.revokedCause === "token-reuse" ? "ended" : "revoked";
   // A chat ends with its account or its computer, not by expiring.
   if (read.state !== "ended" || read.connection.bridgeAccountId !== null) return "ended";
   return "expired";

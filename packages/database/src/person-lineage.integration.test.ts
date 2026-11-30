@@ -27,7 +27,7 @@ async function connectedAgent(f: StoreFixture, ownerId: string) {
     resource: "https://test-host.invalid",
     userId: ownerId as never,
   });
-  await connections.activate(connection.id, randomUUID());
+  await connections.connect(connection.id, { accessHash: randomUUID() });
   return connection;
 }
 

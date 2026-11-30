@@ -257,7 +257,7 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
         grant,
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-      await connections.activate(record.id, credentialHash(token));
+      await connections.connect(record.id, { accessHash: credentialHash(token) });
       const client = new Client({ name: "app-access", version: "1" });
       close.unshift(() => client.close());
       await client.connect(

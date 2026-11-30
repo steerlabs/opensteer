@@ -364,7 +364,7 @@ async function setUpParity() {
         grant,
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-      await connections.activate(record.id, credentialHash(token));
+      await connections.connect(record.id, { accessHash: credentialHash(token) });
       return { id: record.id, token, client: await mcp(connectionUrl, token) };
     };
 

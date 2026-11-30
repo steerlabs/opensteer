@@ -1916,11 +1916,15 @@ export interface AgentConnectionTable {
   accessMode: ThreadAccessMode;
 
   resource: string;
-  tokenHash: string | null;
   createdAt: Timestamp;
+  /** When its sign-in finished (the first token exchange); null for a bridge or an unfinished one. */
+  connectedAt: Generated<Date | null>;
   lastUsedAt: NullableTimestamp;
+  /** A connected agent's idle deadline (90 days after its last use); its sign-in window before. */
   expiresAt: Timestamp;
   revokedAt: NullableTimestamp;
+  /** Who revoked it: the person, or the Home on a reused refresh token. Null for a bridge. */
+  revokedCause: Generated<"person" | "token-reuse" | null>;
   grant: ColumnType<AgentGrant, AgentGrant | undefined, AgentGrant>;
   grantRevision: Generated<number>;
   consentVersion: Generated<number>;
@@ -1956,6 +1960,18 @@ export interface AgentConnectionTable {
   bridgeConversationName: Generated<string | null>;
   /** Why the bridge ended, recorded when it was revoked. */
   bridgeEndedBy: Generated<BridgeEndedBy | null>;
+}
+
+/** A connected agent's access and refresh tokens, by hash. */
+export interface AgentConnectionTokenTable {
+  tokenHash: string;
+  connectionId: string;
+  kind: "access" | "refresh";
+  createdAt: Timestamp;
+  /** An access token's end; null for a refresh token, which lasts until it is used. */
+  expiresAt: NullableTimestamp;
+  /** A refresh token that was exchanged: kept so that its reuse is recognised. */
+  retiredAt: NullableTimestamp;
 }
 
 export type BridgeSenders = "owner" | "anyone";
@@ -2177,6 +2193,7 @@ export interface DatabaseSchema {
   personalAttention: PersonalAttentionTable;
 
   agentConnections: AgentConnectionTable;
+  agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
   apps: AppTable;
   appAccess: AppAccessTable;

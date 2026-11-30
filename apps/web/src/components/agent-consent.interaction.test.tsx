@@ -5,13 +5,21 @@ import { createId } from "@opensteer/core";
 import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import type { MachineSummary } from "@opensteer/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpAuthorization, McpAuthorizationLaunch } from "./mcp-authorization.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;
 let host: MockHostClient | undefined;
+// A page that lands on the Home's origin reads its sign-in's code there; these pages started none.
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ status: "expired" }), { status: 200 })),
+  );
+});
 afterEach(() => {
+  vi.unstubAllGlobals();
   act(() => root?.unmount());
   host?.dispose();
   document.body.replaceChildren();

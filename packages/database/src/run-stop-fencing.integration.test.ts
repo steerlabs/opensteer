@@ -1446,7 +1446,7 @@ integration.sequential("Run stop fencing", () => {
       grant: { scope: "everything" },
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(connection.id, "fixture-shell-disconnect");
+    await connections.connect(connection.id, { accessHash: "fixture-shell-disconnect" });
     await database
       .updateTable("runs")
       .set({ connectionId: connection.id })
@@ -1485,7 +1485,7 @@ integration.sequential("Run stop fencing", () => {
       grant: { scope: "everything" },
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(connection.id, `fixture-${suffix}`);
+    await connections.connect(connection.id, { accessHash: `fixture-${suffix}` });
     await database
       .updateTable("runs")
       .set({ connectionId: connection.id })
@@ -1742,7 +1742,7 @@ integration.sequential("Run stop fencing", () => {
       grant: { scope: "everything" },
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(connection.id, `fixture-${suffix}`);
+    await connections.connect(connection.id, { accessHash: `fixture-${suffix}` });
     const notifications = new NotificationStore(database);
     const decide = async () => {
       const [decision] = await notifications.decide({

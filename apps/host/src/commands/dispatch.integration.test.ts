@@ -66,7 +66,7 @@ describeStore("the door with the Home's own admission", (it) => {
         expiresAt: new Date(Date.now() + 60_000),
         grant,
       });
-      await connections.activate(connection.id, `hash-${randomUUID()}`);
+      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
       return connection;
     };
     await database

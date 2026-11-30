@@ -102,7 +102,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         grant,
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-      await connections.activate(record.id, credentialHash(token));
+      await connections.connect(record.id, { accessHash: credentialHash(token) });
       return { id: record.id, client: await mcp(new URL(mcpResourcePath, host.origin), token) };
     };
     const call = async (client: Client, name: string, args: Record<string, unknown>) =>
@@ -1517,7 +1517,9 @@ it("reports a failed plugin build to the person and the connected agent that ask
       grant: { scope: "everything" },
     });
     const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-    expect(await connections.activate(connection.id, credentialHash(token))).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: credentialHash(token) })).toBe(
+      true,
+    );
     await client.connect(
       new StreamableHTTPClientTransport(url, {
         requestInit: { headers: { authorization: `Bearer ${token}` } },
@@ -1755,7 +1757,9 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
         grant,
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-      expect(await connections.activate(record.id, credentialHash(token))).toBe(true);
+      expect(await connections.connect(record.id, { accessHash: credentialHash(token) })).toBe(
+        true,
+      );
       const client = new Client({ name: "empty-plugin-discovery", version: "1" });
       clients.push(client);
       await client.connect(

@@ -598,7 +598,7 @@ async function connect(
     expiresAt: new Date(Date.now() + 60000),
     grant,
   });
-  await connections.activate(connection.id, randomUUID());
+  await connections.connect(connection.id, { accessHash: randomUUID() });
   return fixtureConnectionCaller(connection);
 }
 
@@ -3049,7 +3049,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     resource: "http://127.0.0.1/mcp",
     expiresAt: new Date(Date.now() + 60000),
   });
-  await connections.activate(connection.id, "matrix-token-hash");
+  await connections.connect(connection.id, { accessHash: "matrix-token-hash" });
   const callers: AgentCaller[] = [
     await run("full-access"),
     await run("approval-required"),

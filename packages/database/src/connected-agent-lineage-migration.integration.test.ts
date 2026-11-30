@@ -253,7 +253,7 @@ describe("a connected agent's work from before the update", () => {
 
     const after = await database
       .selectFrom("agentConnections")
-      .select(["id", "userId", "revokedAt", "removedAt", "tokenHash", "grant", "accessMode"])
+      .select(["id", "userId", "revokedAt", "removedAt", "connectedAt", "grant", "accessMode"])
       .select(["cleanupReason", "cleanupRequestedAt", "cleanupCompletedAt", "bridgeSenders"])
       .execute();
     const carriers = after.filter(({ id }) => !before.some((row) => row.id === id));
@@ -262,7 +262,7 @@ describe("a connected agent's work from before the update", () => {
     const [carrier] = carriers;
     expect(carrier).toMatchObject({
       userId: home.userId,
-      tokenHash: null,
+      connectedAt: null,
       accessMode: "approval-required",
       grant: { scope: "selected", tasks: true, resources: [] },
       cleanupReason: "revoked",

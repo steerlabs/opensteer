@@ -173,7 +173,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
         accessMode: "full-access",
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await connections.activate(record.id, "5".repeat(64))).toBe(true);
+      expect(await connections.connect(record.id, { accessHash: "5".repeat(64) })).toBe(true);
       const caller = {
         kind: "connection",
         grant: { scope: "everything" },

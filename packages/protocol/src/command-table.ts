@@ -978,6 +978,17 @@ export const commandTable: CommandTable = {
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.requestId),
     answersAsk: { faces: [0], of: (c) => ({ kind: "consent", id: c.requestId }) },
+    // The code shown where the sign-in started is the person's to type, never an agent's.
+    secretFields: ["decision.confirmationCode"],
+  },
+  "connection.intent.create": {
+    family: "connections",
+    scope: "other-connection",
+    step: "none",
+    // Only the person says what they are connecting; it approves nothing.
+    faces: [personView],
+    governsKinds: ["connection"],
+    governs: (c) => resource("connection", c.agent),
   },
   "connection.update": {
     family: "connections",

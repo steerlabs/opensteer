@@ -121,7 +121,9 @@ it
         resources: [{ kind: "chrome-tabs", sourceId }],
       }),
     });
-    expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: crypto.randomUUID() })).toBe(
+      true,
+    );
     const { session } = await beginAgentSession(fixture.database, {
       userId: ownerId,
       agentConnectionId: connection.id,
@@ -277,7 +279,9 @@ it.skipIf(databaseMissing)(
         ],
       }),
     });
-    expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: crypto.randomUUID() })).toBe(
+      true,
+    );
     const { session } = await beginAgentSession(fixture.database, {
       userId: ownerId,
       agentConnectionId: connection.id,
@@ -852,7 +856,9 @@ async function proveChromeShares(
           resources: granted ? [{ kind: "chrome-tabs", sourceId }] : [],
         }),
       });
-      expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+      expect(await connections.connect(connection.id, { accessHash: crypto.randomUUID() })).toBe(
+        true,
+      );
       const { session } = await beginAgentSession(fixture.database, {
         userId: ownerId,
         agentConnectionId: connection.id,

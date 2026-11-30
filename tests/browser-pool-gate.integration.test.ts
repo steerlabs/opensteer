@@ -199,7 +199,7 @@ it("keeps outstanding Shared Chrome and plugin handoffs outside D", async () => 
       resource: "https://fixture.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
     const { grantRevision } = await database
       .selectFrom("agentConnections")
       .select("grantRevision")
@@ -3327,7 +3327,7 @@ for (const revoke of ["device-off", "grant-narrowed", "disconnect"] as const)
         resource: "https://pooled.test/mcp",
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+      expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
       const { session: agentSession } = await beginAgentSession(j.database, {
         userId: j.task.userId,
         agentConnectionId: connection.id,
@@ -3579,7 +3579,7 @@ it("re-checks authority after #holdForAgent waits in the profile queue on a pers
         resource: "https://personal.test/mcp",
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+      expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
       const { session: agentSession } = await beginAgentSession(database, {
         userId: task.userId,
         agentConnectionId: connection.id,
@@ -4241,7 +4241,7 @@ it("enforces authority on dismissBrowserPoolUnconfirmedSession: outside grant is
       resource: "https://x2.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(outsideGrant.id, randomUUID())).toBe(true);
+    expect(await connections.connect(outsideGrant.id, { accessHash: randomUUID() })).toBe(true);
 
     const readOnlyGrant = await connections.create({
       userId: j.task.userId,
@@ -4256,7 +4256,7 @@ it("enforces authority on dismissBrowserPoolUnconfirmedSession: outside grant is
       resource: "https://x2.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(readOnlyGrant.id, randomUUID())).toBe(true);
+    expect(await connections.connect(readOnlyGrant.id, { accessHash: randomUUID() })).toBe(true);
 
     const writeGrant = await connections.create({
       userId: j.task.userId,
@@ -4271,7 +4271,7 @@ it("enforces authority on dismissBrowserPoolUnconfirmedSession: outside grant is
       resource: "https://x2.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(writeGrant.id, randomUUID())).toBe(true);
+    expect(await connections.connect(writeGrant.id, { accessHash: randomUUID() })).toBe(true);
 
     // Outside grant reads identically to non-existent (Rule 5).
     const missingId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
@@ -4917,7 +4917,7 @@ it("V4, V5 & V6 (Opus N2/N5/N7): Stop during reserve wait reports task ended, CO
       resource: "https://pooled.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
     const { session: agentSession } = await beginAgentSession(j.database, {
       userId: j.task.userId,
       agentConnectionId: connection.id,
@@ -5131,7 +5131,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
       resource: "https://pooled.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
     const { grantRevision } = await j.database
       .selectFrom("agentConnections")
       .select("grantRevision")

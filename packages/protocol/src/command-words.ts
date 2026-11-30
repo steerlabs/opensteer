@@ -94,6 +94,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "connection.revoke": "Disconnect a connected agent",
   "connection.remove": "Remove a disconnected agent from the list",
   "connection.uncertain.acknowledge": "Mark a connected agent's last action checked",
+  "connection.intent.create": "Start connecting an agent",
   "plugins.install": "Install a plugin",
   "plugins.version.activate": "Switch a plugin's version",
   "plugins.remove": "Remove a plugin",

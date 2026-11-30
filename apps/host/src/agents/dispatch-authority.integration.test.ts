@@ -1019,7 +1019,7 @@ describeStore("a connected agent's authority at the send", (it) => {
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
-    await connections.activate(agent.id, "person-agent-ended-hash");
+    await connections.connect(agent.id, { accessHash: "person-agent-ended-hash" });
     const { thread } = await store.createThread({
       authority: {
         kind: "connection",

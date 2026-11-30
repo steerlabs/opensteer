@@ -4,7 +4,11 @@ import {
   type AuthSessionId,
   type DeploymentId,
 } from "@opensteer/core";
-import type { AgentConnectionStore } from "@opensteer/database";
+import {
+  agentConnectionAccessTokenMilliseconds,
+  agentConnectionSignInWindowMilliseconds,
+  type AgentConnectionStore,
+} from "@opensteer/database";
 import type {
   AgentConnectionIdentityAtConsent,
   AgentDirectoryDocument,
@@ -14,14 +18,26 @@ import {
   agentConnectionConsentRefusals,
   agentConnectionVerificationChangedMessage,
   agentConnectionMcpPath,
+  agentConnectionSignInStatusPath,
+  type AgentConnectionPendingSignIn,
+  type AgentConnectionSignInStatus,
   type HostApiCommand,
 } from "@opensteer/protocol";
-import { randomBytes, sign, verify, timingSafeEqual, type KeyObject } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomInt,
+  sign,
+  verify,
+  timingSafeEqual,
+  type KeyObject,
+} from "node:crypto";
 import { z } from "zod";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   credentialHash,
   connectionCredentialPrefix,
+  connectionRefreshPrefix,
   ConnectionAuthenticator,
 } from "./connection-authenticator.js";
 import {
@@ -34,11 +50,34 @@ export const mcpResourcePath = agentConnectionMcpPath;
 export const mcpIssuerPath = "/oauth/mcp";
 export const mcpResourceMetadataPath = `/.well-known/oauth-protected-resource${agentConnectionMcpPath}`;
 export const mcpServerMetadataPath = "/.well-known/oauth-authorization-server/oauth/mcp";
+export const mcpStatusPath = agentConnectionSignInStatusPath;
+/** The scopes a client may name. Every connection may refresh, whichever it names. */
+export const mcpScopes = ["opensteer", "offline_access"] as const;
+/**
+ * The cookie that binds a sign-in to the browser that started it. Only that browser may read the
+ * sign-in's code and state, and only it may finish the sign-in.
+ */
+export const mcpBrowserCookie = "opensteer_mcp_browser";
 const consentTtl = 10 * 60_000;
+/** How long a decided sign-in waits for the page that started it to finish it. */
+const decidedTtl = 2 * 60_000;
 const codeTtl = 60_000;
-const connectionTtl = 30 * 24 * 60 * 60_000;
+const intentTtl = 10 * 60_000;
 const maximumPending = 1_000;
+/** Undecided sign-ins one client may hold; a newer one replaces its oldest. */
+const maximumPendingPerClient = 3;
+const maximumIntents = 16;
+const maximumListed = 100;
+/** Wrong codes an approval may try before the sign-in ends. */
+const maximumCodeAttempts = 5;
+/** How long one status request waits for an answer before it says "waiting". */
+const statusWaitMs = 25_000;
+const maximumWaitersPerRequest = 4;
+const maximumWaiters = 256;
+/** At most one notice that the waiting sign-ins changed, per this long. */
+const noticeIntervalMs = 1_000;
 const opaqueId = () => randomBytes(32).toString("base64url");
+const opaquePattern = /^[A-Za-z0-9_-]{43}$/;
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const challengePattern = /^[A-Za-z0-9_-]{43}$/;
 const RedirectValueSchema = z.string().min(1).max(2048);
@@ -63,6 +102,7 @@ const RegistrationSchema = z.object({
     .default(defaultClientName),
   redirect_uris: z.array(z.string()).min(1).max(5),
 });
+/** Any well-formed scope is accepted, none or `offline_access` included; every grant is the same. */
 const ScopeSchema = z
   .string()
   .max(2048)
@@ -86,13 +126,30 @@ const TokenSchema = z.object({
   code_verifier: z.string().regex(verifierPattern),
   resource: z.unknown().optional(),
 });
+const RefreshSchema = z.object({
+  grant_type: z.literal("refresh_token"),
+  refresh_token: z.string().max(256),
+  client_id: z.string().max(16_384),
+  resource: z.unknown().optional(),
+  scope: ScopeSchema,
+});
 type Authorization = Omit<z.infer<typeof AuthorizationSchema>, "resource"> & { resource: string };
 interface Consent {
+  /** The nonce the starting page holds; kept so the owner's apps can list and answer it. */
+  readonly requestId: string;
   readonly authorization: Authorization;
   readonly client: Client;
   readonly origin: string;
-  readonly expiresAt: number;
+  readonly createdAt: number;
+  expiresAt: number;
   readonly identityAtConsent: AgentConnectionIdentityAtConsent;
+  /** SHA-256 of the client ID: what a client's cap counts. */
+  readonly clientFingerprint: string;
+  /** SHA-256 of the cookie of the browser that started it. */
+  readonly browser: string;
+  /** Shown only on the page that started it; an approval must carry it. */
+  readonly code: string;
+  codeAttempts: number;
   decision?: {
     userId: UserId;
     sessionId: AuthSessionId;
@@ -101,12 +158,24 @@ interface Consent {
   };
   approving?: boolean;
   verificationChanged?: boolean;
+  /** The one redirect `complete` gives, minted once; repeating it gives the same. */
+  completion?: string;
+  readonly waiters: Set<() => void>;
 }
 interface Code {
   readonly authorization: Authorization;
   readonly connectionId: string;
   readonly origin: string;
   readonly expiresAt: number;
+  /** The consent it finishes, which goes once the code is spent. */
+  readonly consentKey: string;
+}
+/** The person chose to connect one agent (a directory id). */
+interface Intent {
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  /** Sign-ins verified as that agent since: it is expected only while there is exactly one. */
+  arrivals: number;
 }
 export class ConnectionOAuthError extends Error {
   readonly error: string;
@@ -125,6 +194,18 @@ interface ConnectionOAuthOptions {
   readonly verificationKey: KeyObject;
   readonly now?: () => number;
   readonly onMaintenanceChanged?: () => void;
+  /**
+   * The waiting sign-ins or the connections changed on their own (one arrived, was decided or
+   * expired, or an agent finished signing in). Called at most once a second.
+   */
+  readonly onPendingChanged?: () => void;
+  /**
+   * The Home revoked a connection itself, as the person's Disconnect does (one of its retired
+   * refresh tokens came back): what follows a Disconnect's commit follows this.
+   */
+  readonly onRevoked?: (userId: UserId, connectionId: string) => void;
+  /** How long one status request waits; tests shorten it. */
+  readonly statusWaitMs?: number;
   /**
    * The Account-signed directory of known agents, from the Home's own Account origin. Absent when
    * the Home has none: every client is then shown as the name it gave itself.
@@ -154,7 +235,12 @@ export class ConnectionOAuth {
   /** Requests answered and sent back to the agent, so a late read says so instead of "expired". */
   readonly #answered = new Map<string, number>();
   readonly #codes = new Map<string, Code>();
+  readonly #intents = new Map<string, Intent>();
   readonly #options: ConnectionOAuthOptions;
+  #waiting = 0;
+  #expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  #noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastNotice = 0;
   constructor(options: ConnectionOAuthOptions) {
     this.#options = options;
     this.authenticator = new ConnectionAuthenticator(options.store);
@@ -162,20 +248,73 @@ export class ConnectionOAuth {
   get store() {
     return this.#options.store;
   }
+  /** How many status requests are held for an answer right now. */
+  get heldStatusRequests(): number {
+    return this.#waiting;
+  }
   #now() {
     return this.#options.now?.() ?? Date.now();
   }
+  /** Tells the person's apps, at most once a second however many sign-ins move. */
+  #notice() {
+    if (this.#noticeTimer) return;
+    this.#noticeTimer = setTimeout(
+      () => {
+        this.#noticeTimer = null;
+        this.#lastNotice = Date.now();
+        this.#options.onPendingChanged?.();
+      },
+      Math.max(0, this.#lastNotice + noticeIntervalMs - Date.now()),
+    );
+    this.#noticeTimer.unref();
+  }
+  /** Forgets a sign-in, waking the page that waits on it. */
+  #drop(key: string, consent: Consent, answered: boolean) {
+    this.#consents.delete(key);
+    if (answered && this.#answered.size < maximumPending)
+      this.#answered.set(key, this.#now() + consentTtl);
+    for (const wake of consent.waiters) wake();
+  }
   #sweep() {
     const now = this.#now();
+    let unanswered = false;
     for (const [key, value] of this.#consents)
-      if (value.expiresAt <= now && !value.approving) this.#consents.delete(key);
+      if (value.expiresAt <= now && !value.approving) {
+        if (!value.decision) unanswered = true;
+        this.#drop(key, value, value.decision !== undefined);
+      }
     for (const [key, value] of this.#codes) if (value.expiresAt <= now) this.#codes.delete(key);
     for (const [key, until] of this.#answered) if (until <= now) this.#answered.delete(key);
+    for (const [key, value] of this.#intents) if (value.expiresAt <= now) this.#intents.delete(key);
+    if (unanswered) this.#notice();
+  }
+  /** Wakes when the next undecided sign-in expires, so the owner's apps stop listing it. */
+  #scheduleExpiry() {
+    if (this.#expiryTimer) clearTimeout(this.#expiryTimer);
+    this.#expiryTimer = null;
+    let next = Infinity;
+    for (const consent of this.#consents.values())
+      if (!consent.decision) next = Math.min(next, consent.expiresAt);
+    if (next === Infinity) return;
+    this.#expiryTimer = setTimeout(
+      () => {
+        this.#expiryTimer = null;
+        this.#sweep();
+        this.#scheduleExpiry();
+      },
+      Math.min(Math.max(0, next - this.#now()) + 1, 2_147_483_647),
+    );
+    this.#expiryTimer.unref();
   }
   close() {
+    if (this.#expiryTimer) clearTimeout(this.#expiryTimer);
+    if (this.#noticeTimer) clearTimeout(this.#noticeTimer);
+    this.#expiryTimer = this.#noticeTimer = null;
+    for (const consent of this.#consents.values()) for (const wake of consent.waiters) wake();
     this.#consents.clear();
     this.#answered.clear();
     this.#codes.clear();
+    this.#intents.clear();
   }
 
   register(origin: string, input: unknown) {
@@ -202,7 +341,7 @@ export class ConnectionOAuth {
       client_name: client.name,
       redirect_uris: client.redirects,
       token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code"],
+      grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
     };
   }
@@ -232,7 +371,16 @@ export class ConnectionOAuth {
       throw new ConnectionOAuthError("invalid_client");
     }
   }
-  async authorize(origin: string, input: unknown): Promise<string> {
+  /**
+   * Starts a sign-in in the browser that opened this, bound to it by `browser` (its cookie, kept
+   * when it already holds one, else a new one to set): only that browser may read its code and
+   * state, and only it may finish it.
+   */
+  async authorize(
+    origin: string,
+    input: unknown,
+    browser?: string,
+  ): Promise<{ readonly location: string; readonly browser: string }> {
     const boundary = AuthorizationSchema.pick({ client_id: true, state: true })
       .extend({ redirect_uri: RedirectValueSchema })
       .safeParse(input);
@@ -270,27 +418,94 @@ export class ConnectionOAuth {
       now: () => this.#now(),
     });
     this.#sweep();
+    const clientFingerprint = credentialHash(authorization.client_id);
+    const own = [...this.#consents].filter(
+      ([, consent]) =>
+        !consent.decision && !consent.approving && consent.clientFingerprint === clientFingerprint,
+    );
+    // A client that starts again abandons its oldest sign-in, so one client never holds more.
+    for (const [key, consent] of own.slice(
+      0,
+      Math.max(0, own.length + 1 - maximumPendingPerClient),
+    ))
+      this.#drop(key, consent, false);
     if (this.#consents.size >= maximumPending)
       throw new ConnectionOAuthError("temporarily_unavailable", 503);
+    const binding = browser !== undefined && opaquePattern.test(browser) ? browser : opaqueId();
     const id = opaqueId();
+    const now = this.#now();
     this.#consents.set(credentialHash(id), {
+      requestId: id,
       authorization,
       client,
       origin,
-      expiresAt: this.#now() + consentTtl,
+      createdAt: now,
+      expiresAt: now + consentTtl,
       identityAtConsent: identity,
+      clientFingerprint,
+      browser: credentialHash(binding),
+      code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
+      codeAttempts: 0,
+      waiters: new Set(),
     });
-    return `/mcp-authorization?request=${id}&deploymentId=${this.#options.deploymentId}`;
+    if (identity.kind === "verified") {
+      const intent = this.#intents.get(identity.directoryId);
+      if (intent && intent.expiresAt > now) intent.arrivals += 1;
+    }
+    this.#scheduleExpiry();
+    this.#notice();
+    return {
+      location: `/mcp-authorization?request=${id}&deploymentId=${this.#options.deploymentId}`,
+      browser: binding,
+    };
   }
-  #consent(requestId: string, origin?: string): Consent {
-    const key = credentialHash(requestId);
-    const pending = this.#consents.get(key);
+  /**
+   * Records that the owner just chose to connect `agent` (a directory id). For ten minutes, the
+   * sign-in verified as it is expected while it is the only one to arrive. It approves nothing.
+   */
+  async expect(userId: UserId, agent: string): Promise<{ readonly expiresAt: string }> {
+    await this.store.requireOwner(userId);
+    this.#sweep();
+    this.#intents.delete(agent);
+    while (this.#intents.size >= maximumIntents)
+      this.#intents.delete(this.#intents.keys().next().value!);
+    const now = this.#now();
+    this.#intents.set(agent, { createdAt: now, expiresAt: now + intentTtl, arrivals: 0 });
+    this.#notice();
+    return { expiresAt: new Date(now + intentTtl).toISOString() };
+  }
+  #expected(pending: Consent): boolean {
+    const identity = this.#currentConsentIdentity(pending);
+    if (identity.kind !== "verified") return false;
+    const intent = this.#intents.get(identity.directoryId);
+    return (
+      intent !== undefined &&
+      intent.expiresAt > this.#now() &&
+      intent.createdAt <= pending.createdAt &&
+      intent.arrivals === 1
+    );
+  }
+  #find(requestId: string, origin?: string, browser?: string): Consent | null {
+    const pending = this.#consents.get(credentialHash(requestId));
     if (
       !pending ||
       pending.expiresAt <= this.#now() ||
       (origin !== undefined && pending.origin !== origin)
-    ) {
-      const answered = (this.#answered.get(key) ?? 0) > this.#now();
+    )
+      return null;
+    if (browser === undefined) return pending;
+    const presented = Buffer.from(credentialHash(browser));
+    const bound = Buffer.from(pending.browser);
+    return opaquePattern.test(browser) &&
+      presented.length === bound.length &&
+      timingSafeEqual(presented, bound)
+      ? pending
+      : null;
+  }
+  #consent(requestId: string, origin?: string, browser?: string): Consent {
+    const pending = this.#find(requestId, origin, browser);
+    if (!pending) {
+      const answered = (this.#answered.get(credentialHash(requestId)) ?? 0) > this.#now();
       throw new OpensteerError({
         code: "not_found",
         reason: answered
@@ -316,9 +531,7 @@ export class ConnectionOAuth {
       evidence.recordedAt,
     );
   }
-
-  async consent(requestId: string, _userId: UserId) {
-    const pending = this.#consent(requestId);
+  #view(requestId: string, pending: Consent) {
     const identity = this.#currentConsentIdentity(pending);
     return {
       requestId,
@@ -331,11 +544,35 @@ export class ConnectionOAuth {
       verificationSnapshot: verificationSnapshot(requestId, identity),
     };
   }
+
+  async consent(requestId: string, _userId: UserId) {
+    return this.#view(requestId, this.#consent(requestId));
+  }
+  /** Sign-ins waiting for the owner's answer, oldest first, without their codes. */
+  async pending(userId: UserId): Promise<AgentConnectionPendingSignIn[]> {
+    await this.store.requireOwner(userId);
+    this.#sweep();
+    return [...this.#consents.values()]
+      .filter((consent) => !consent.decision && !consent.approving)
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .slice(0, maximumListed)
+      .map((consent) => ({
+        ...this.#view(consent.requestId, consent),
+        createdAt: new Date(consent.createdAt).toISOString(),
+        expected: this.#expected(consent),
+      }));
+  }
+  /**
+   * The owner's answer. Approving needs the sign-in's code, which only the page that started it
+   * can read: that page sends it itself, any other device has the person type it. Five wrong
+   * codes end the sign-in. Denying needs none.
+   */
   async decide(
     command: Extract<HostApiCommand, { type: "connection.authorize" }>,
     userId: UserId,
     sessionId: AuthSessionId,
   ) {
+    const key = credentialHash(command.requestId);
     const pending = this.#consent(command.requestId);
     const fingerprint = JSON.stringify(command.decision);
     if (pending.approving)
@@ -354,9 +591,10 @@ export class ConnectionOAuth {
           message: "This connection request has already been answered.",
         });
     } else {
+      const decision = command.decision;
+      if (decision.kind === "approve") this.#checkCode(key, pending, decision.confirmationCode);
       pending.approving = true;
       try {
-        const decision = command.decision;
         let connectionId: string | null = null;
         if (decision.kind === "approve") {
           const identity = this.#currentConsentIdentity(pending);
@@ -378,8 +616,9 @@ export class ConnectionOAuth {
             clientName: pending.client.name,
             accessMode: decision.accessMode,
             resource: pending.authorization.resource,
-            expiresAt: new Date(this.#now() + connectionTtl),
-            clientFingerprint: credentialHash(pending.authorization.client_id),
+            // It becomes a connection only once the agent finishes signing in.
+            expiresAt: new Date(this.#now() + agentConnectionSignInWindowMilliseconds),
+            clientFingerprint: pending.clientFingerprint,
             redirectUri: pending.authorization.redirect_uri,
             identityAtConsent: identity,
             ...(this.#options.directory?.issuer
@@ -391,32 +630,121 @@ export class ConnectionOAuth {
           this.#options.onMaintenanceChanged?.();
         }
         pending.decision = { userId, sessionId, fingerprint, connectionId };
+        // The page that started it finishes it, wherever the person answered.
+        pending.expiresAt = Math.max(pending.expiresAt, this.#now() + decidedTtl);
+        for (const wake of pending.waiters) wake();
       } finally {
         pending.approving = false;
       }
+      this.#scheduleExpiry();
+      this.#notice();
     }
     return {
       type: "connection.authorize" as const,
-      completionPath: `/oauth/mcp/complete?request=${command.requestId}`,
+      completionPath: completionPath(command.requestId),
     };
   }
-  complete(requestId: string, origin: string): string {
-    const pending = this.#consent(requestId, origin);
+  #checkCode(key: string, pending: Consent, presented: string | undefined) {
+    if (presented === undefined)
+      throw new OpensteerError({
+        code: "conflict",
+        reason: agentConnectionConsentRefusals.codeRequired,
+        message: "Enter the code shown where this sign-in started.",
+      });
+    const expected = Buffer.from(pending.code);
+    const given = Buffer.from(presented);
+    if (given.length === expected.length && timingSafeEqual(given, expected)) return;
+    pending.codeAttempts += 1;
+    if (pending.codeAttempts >= maximumCodeAttempts) {
+      this.#drop(key, pending, false);
+      this.#scheduleExpiry();
+      this.#notice();
+      throw new OpensteerError({
+        code: "not_found",
+        reason: agentConnectionConsentRefusals.expired,
+        message: "Too many wrong codes. Start connecting again from the agent.",
+      });
+    }
+    throw new OpensteerError({
+      code: "conflict",
+      reason: agentConnectionConsentRefusals.codeMismatch,
+      message: "That code doesn’t match. Check the page where this sign-in started.",
+    });
+  }
+  /**
+   * What the page that started a sign-in may learn, with its browser's cookie: its code while it
+   * waits, where to finish it once answered on any device. With `wait` it holds the request for
+   * an answer a short while. Anything else, a browser without the cookie included, reads expired.
+   */
+  async status(
+    requestId: string,
+    origin: string,
+    browser: string,
+    wait: boolean,
+    signal?: AbortSignal,
+  ): Promise<AgentConnectionSignInStatus> {
+    const read = (): AgentConnectionSignInStatus => {
+      const pending = this.#find(requestId, origin, browser);
+      if (!pending) return { status: "expired" };
+      return pending.decision
+        ? { status: "decided", completionPath: completionPath(requestId) }
+        : {
+            status: "waiting",
+            code: pending.code,
+            expiresAt: new Date(pending.expiresAt).toISOString(),
+          };
+    };
+    const now = read();
+    if (!wait || now.status !== "waiting") return now;
+    const pending = this.#find(requestId, origin, browser)!;
+    if (pending.waiters.size >= maximumWaitersPerRequest || this.#waiting >= maximumWaiters)
+      throw new ConnectionOAuthError("slow_down", 429);
+    this.#waiting += 1;
+    try {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          pending.waiters.delete(wake);
+          signal?.removeEventListener("abort", wake);
+          resolve();
+        };
+        const timer = setTimeout(
+          wake,
+          Math.min(
+            this.#options.statusWaitMs ?? statusWaitMs,
+            Math.max(0, pending.expiresAt - this.#now()),
+          ),
+        );
+        timer.unref?.();
+        pending.waiters.add(wake);
+        signal?.addEventListener("abort", wake, { once: true });
+        if (signal?.aborted) wake();
+      });
+    } finally {
+      this.#waiting -= 1;
+    }
+    return read();
+  }
+  /**
+   * Sends the starting browser back to the agent with the answer. The code is minted once;
+   * opening this again in that browser gives the same redirect until it is spent or expires.
+   */
+  complete(requestId: string, origin: string, browser: string): string {
+    const pending = this.#consent(requestId, origin, browser);
     if (!pending.decision)
       throw new OpensteerError({
         code: "forbidden",
         message: "Approve this agent in Opensteer first.",
       });
+    if (pending.completion) return pending.completion;
     this.#sweep();
     if (this.#codes.size >= maximumPending)
       throw new ConnectionOAuthError("temporarily_unavailable", 503);
-    this.#consents.delete(credentialHash(requestId));
-    if (this.#answered.size < maximumPending)
-      this.#answered.set(credentialHash(requestId), this.#now() + consentTtl);
     const redirect = new URL(pending.authorization.redirect_uri);
     redirect.searchParams.set("iss", origin + mcpIssuerPath);
     if (pending.authorization.state !== undefined)
       redirect.searchParams.set("state", pending.authorization.state);
+    const expiresAt = this.#now() + codeTtl;
     if (pending.decision.connectionId === null) redirect.searchParams.set("error", "access_denied");
     else {
       const code = opaqueId();
@@ -424,19 +752,28 @@ export class ConnectionOAuth {
         authorization: pending.authorization,
         connectionId: pending.decision.connectionId,
         origin,
-        expiresAt: this.#now() + codeTtl,
+        expiresAt,
+        consentKey: credentialHash(requestId),
       });
       redirect.searchParams.set("code", code);
     }
-    return redirect.toString();
+    pending.completion = redirect.toString();
+    pending.expiresAt = expiresAt;
+    return pending.completion;
   }
   async exchange(origin: string, input: unknown) {
+    const grant = z.object({ grant_type: z.string() }).safeParse(input);
+    if (grant.success && grant.data.grant_type === "refresh_token")
+      return this.#refresh(origin, input);
     // Spend a presented code before checking its binding, even on a failed exchange.
     const rawCode = z.object({ code: z.string().max(256) }).safeParse(input);
     const key = rawCode.success ? credentialHash(rawCode.data.code) : "";
     const pending = this.#codes.get(key);
     this.#codes.delete(key);
-    const grant = z.object({ grant_type: z.string() }).safeParse(input);
+    if (pending) {
+      const consent = this.#consents.get(pending.consentKey);
+      if (consent) this.#drop(pending.consentKey, consent, true);
+    }
     if (grant.success && grant.data.grant_type !== "authorization_code")
       throw new ConnectionOAuthError("unsupported_grant_type");
     const parsed = TokenSchema.safeParse(input);
@@ -452,21 +789,85 @@ export class ConnectionOAuth {
       !equalChallenge(token.code_verifier, pending.authorization.code_challenge)
     )
       throw new ConnectionOAuthError("invalid_grant");
-    const resource = pending.authorization.resource;
+    if (!matchesResource(token.resource, pending.authorization.resource))
+      throw new ConnectionOAuthError("invalid_target");
+    const tokens = issuedTokens(
+      connectionCredentialPrefix + opaqueId(),
+      connectionRefreshPrefix + opaqueId(),
+    );
+    if (!(await this.store.connect(pending.connectionId, tokens)))
+      throw new ConnectionOAuthError("invalid_grant");
+    this.#notice();
+    return tokenResponse(tokens);
+  }
+  /**
+   * A refresh token for a new pair. The pair is derived from the token presented, so a retry of
+   * the same refresh, inside its short window, is given the very same pair again.
+   */
+  async #refresh(origin: string, input: unknown) {
+    const parsed = RefreshSchema.safeParse(input);
+    if (!parsed.success) throw new ConnectionOAuthError("invalid_request");
+    const token = parsed.data;
+    const resource = origin + mcpResourcePath;
     if (!matchesResource(token.resource, resource))
       throw new ConnectionOAuthError("invalid_target");
-    const credential = connectionCredentialPrefix + opaqueId();
-    if (!(await this.store.activate(pending.connectionId, credentialHash(credential))))
+    this.#client(token.client_id, origin);
+    if (!refreshPattern.test(token.refresh_token)) throw new ConnectionOAuthError("invalid_grant");
+    const successor = this.#successor(token.refresh_token);
+    const result = await this.store.refresh({
+      presentedHash: credentialHash(token.refresh_token),
+      clientFingerprint: credentialHash(token.client_id),
+      resource,
+      successor,
+    });
+    if (result.kind === "reused") {
+      this.#options.onRevoked?.(result.userId, result.connectionId);
+      this.#notice();
+    }
+    if (result.kind !== "rotated" && result.kind !== "retried")
       throw new ConnectionOAuthError("invalid_grant");
-    const connection = await this.store.authenticate(credentialHash(credential), resource);
-    if (!connection?.expiresAt) throw new ConnectionOAuthError("invalid_grant");
-    return {
-      access_token: credential,
-      token_type: "Bearer",
-      expires_in: Math.max(0, Math.floor((Date.parse(connection.expiresAt) - this.#now()) / 1000)),
-      scope: "opensteer",
-    };
+    return tokenResponse(successor);
   }
+  #successor(refreshToken: string) {
+    // Ed25519 signatures are deterministic: a keyed function of the token, known only here.
+    const seed = sign(
+      null,
+      Buffer.from(`opensteer-mcp-refresh-successor-v1.${refreshToken}`),
+      this.#options.signingKey,
+    );
+    const part = (label: string) =>
+      createHash("sha256").update(label).update(seed).digest("base64url");
+    return issuedTokens(
+      connectionCredentialPrefix + part("access"),
+      connectionRefreshPrefix + part("refresh"),
+    );
+  }
+}
+const refreshPattern = new RegExp(`^${connectionRefreshPrefix}[A-Za-z0-9_-]{43}$`);
+
+function issuedTokens(accessToken: string, refreshToken: string) {
+  return {
+    accessToken,
+    refreshToken,
+    accessHash: credentialHash(accessToken),
+    refreshHash: credentialHash(refreshToken),
+  };
+}
+/**
+ * Every grant is the same, whatever was asked for: Opensteer, refreshable until the connection
+ * is disconnected or goes unused (RFC 6749 §3.3 lets the granted scope differ from the asked).
+ */
+function tokenResponse(tokens: ReturnType<typeof issuedTokens>) {
+  return {
+    access_token: tokens.accessToken,
+    token_type: "Bearer",
+    expires_in: Math.floor(agentConnectionAccessTokenMilliseconds / 1000),
+    refresh_token: tokens.refreshToken,
+    scope: mcpScopes.join(" "),
+  };
+}
+function completionPath(requestId: string) {
+  return `${mcpIssuerPath}/complete?request=${requestId}`;
 }
 function verificationSnapshot(
   requestId: string,

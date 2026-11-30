@@ -26,7 +26,7 @@ describeStore("a Runner that goes away mid-work", (it) => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     // Two Runs started by the connection, both still working on the same boot of one Runner.
     const bootId = `boot-${randomUUID()}`;
     const runIds = [first.run.id, second.run.id];

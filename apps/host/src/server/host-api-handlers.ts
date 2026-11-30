@@ -118,6 +118,7 @@ export function createHostApiHandlers(
   | "personal.accountLink.get"
   | "connections.list"
   | "connections.authorization.get"
+  | "connections.authorizations.list"
   | "connections.activity"
   | "threads.activity"
   | `team.${string}`
@@ -213,6 +214,7 @@ export function createHostApiHandlers(
     | "personal.accountLink.get"
     | "connections.list"
     | "connections.authorization.get"
+    | "connections.authorizations.list"
     | "connections.activity"
     | "threads.activity"
     | "connections.activity"

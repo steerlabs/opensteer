@@ -55,7 +55,9 @@ it("carries connection lineage on the owner's task views", async () => {
       resource: "https://fixture.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: crypto.randomUUID() })).toBe(
+      true,
+    );
     const create = (
       title: string,
       authority?: Parameters<typeof store.createThread>[0]["authority"],
@@ -191,7 +193,9 @@ describe("owner task window totals", () => {
             resource: "https://fixture.test/mcp",
             expiresAt: new Date(Date.now() + 600_000),
           });
-          expect(await connections.activate(connection.id, crypto.randomUUID())).toBe(true);
+          expect(
+            await connections.connect(connection.id, { accessHash: crypto.randomUUID() }),
+          ).toBe(true);
           for (let index = 0; index < 30; index++) {
             const { session } = await beginAgentSession(store.database, {
               userId: ownerId,

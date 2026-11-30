@@ -323,7 +323,7 @@ integration.sequential("Host computer-use approval transactions", () => {
         expiresAt: new Date(Date.now() + 60_000),
         grant,
       });
-      expect(await connections.activate(created.id, `hash-${label}`)).toBe(true);
+      expect(await connections.connect(created.id, { accessHash: `hash-${label}` })).toBe(true);
       return created;
     };
     const [narrowed, kept] = [await agent("narrowed"), await agent("kept")];

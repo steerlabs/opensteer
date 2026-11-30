@@ -169,6 +169,11 @@ export const AgentConnectionSchema = z.object({
     .nullable()
     .optional(),
   revokedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  /**
+   * Who ended a connected agent: the person, or the Home when one of its refresh tokens was used
+   * twice (someone else held a copy). A cause from a newer Home reads as not said.
+   */
+  revokedCause: z.enum(["person", "token-reuse"]).optional().catch(undefined),
   /** What the Home could prove about who asked, recorded at consent; null before it was kept. */
   identityAtConsent: AgentConnectionIdentityAtConsentViewSchema.nullable().optional(),
   verificationWithdrawnAt: z.iso.datetime({ offset: true }).optional(),
@@ -181,8 +186,13 @@ export const AgentConnectionSchema = z.object({
   bridge: AgentConnectionBridgeSchema.optional(),
 
   createdAt: z.iso.datetime({ offset: true }),
+  /** When the agent finished signing in; absent for a chat. */
+  connectedAt: z.iso.datetime({ offset: true }).optional(),
   lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
-  /** Null when it does not expire: a bridge ends only when it is disconnected. */
+  /**
+   * Null when it does not expire: a bridge ends only when it is disconnected. A connected agent's
+   * is its idle deadline, 90 days after it was last used, moved forward as it keeps working.
+   */
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type AgentConnection = z.infer<typeof AgentConnectionSchema>;
@@ -201,12 +211,62 @@ export const AgentConnectionConsentSchema = ChromeTabGrantCatalogSchema.extend({
   identity: AgentConnectionIdentityPresentationSchema.optional(),
 });
 export type AgentConnectionConsent = z.infer<typeof AgentConnectionConsentSchema>;
-/** Why a consent read is refused (`OpensteerError.reason`): answered and expired read differently. */
+/**
+ * A sign-in waiting for the person, as every one of their apps lists it: what its consent carries,
+ * when it arrived, and whether it is the one they just chose to connect. Never its code.
+ */
+export const AgentConnectionPendingSignInSchema = AgentConnectionConsentSchema.pick({
+  requestId: true,
+  clientName: true,
+  redirectUri: true,
+  resource: true,
+  expiresAt: true,
+  identityAtConsent: true,
+  verificationSnapshot: true,
+  identity: true,
+}).extend({
+  createdAt: z.iso.datetime({ offset: true }),
+  /**
+   * The person chose to connect this agent (`connection.intent.create`), its identity is verified
+   * by the agent directory as that agent, and it is the only sign-in for that agent since. Computed
+   * when read; it never approves anything and never replaces the code.
+   */
+  expected: z.boolean(),
+});
+export type AgentConnectionPendingSignIn = z.infer<typeof AgentConnectionPendingSignInSchema>;
+
+/** Why a consent read or answer is refused (`OpensteerError.reason`). */
 export const agentConnectionConsentRefusals = {
   answered: "consent-answered",
   expired: "consent-expired",
   verificationChanged: "consent-verification-changed",
+  /** An approval needs the code shown where the sign-in started. */
+  codeRequired: "consent-code-required",
+  /** The code did not match; five wrong codes end the sign-in. */
+  codeMismatch: "consent-code-mismatch",
 } as const;
+
+/** A sign-in's code: six digits, shown only on the page that started it. */
+export const AgentConnectionSignInCodeSchema = z.string().regex(/^\d{6}$/u);
+
+/**
+ * Where the page that started a sign-in reads it, on the Host's OAuth path, with the cookie that
+ * page was given; without it every request reads like an expired one. `wait=1` holds the request
+ * until the person answers or a short while passes.
+ */
+export const agentConnectionSignInStatusPath = "/oauth/mcp/status";
+export const AgentConnectionSignInStatusSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("waiting"),
+    code: AgentConnectionSignInCodeSchema,
+    expiresAt: z.iso.datetime({ offset: true }),
+  }),
+  /** Answered on any device: the page finishes the sign-in at `completionPath`. */
+  z.object({ status: z.literal("decided"), completionPath: z.string().startsWith("/oauth/mcp/") }),
+  /** Unknown, expired, ended by wrong codes, finished, or not this browser's. */
+  z.object({ status: z.literal("expired") }),
+]);
+export type AgentConnectionSignInStatus = z.infer<typeof AgentConnectionSignInStatusSchema>;
 
 export const agentConnectionVerificationChangedMessage =
   "This agent’s verification changed. Review it again.";

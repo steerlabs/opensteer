@@ -77,7 +77,7 @@ integration.sequential("Shared task Done", () => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${key}`);
+    await connections.connect(connection.id, { accessHash: `hash-${key}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,

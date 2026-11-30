@@ -746,6 +746,9 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
+    // Both finished signing in: only a connected agent is listed.
+    await connections.connect(fallbackAgent.id, { accessHash: "routes-end-names-fallback" });
+    await connections.connect(emojiAgent.id, { accessHash: "routes-end-names-emoji" });
     const bridgeAgent = await connections.createBridge({
       userId: fixture.userId,
       accountId: configured.account.id,

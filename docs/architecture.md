@@ -83,7 +83,8 @@ holds at most 64 resources.
   changing the grant or the mode does.
 
 A connection also has a label, the mode ceiling the person chose (default Supervised), a consent
-version, an expiry 30 days after consent and a revocation time. Connections made before direct
+version, when its sign-in finished, an idle deadline (90 days after its last use) and a revocation
+time with its cause (the person, or a reused refresh token). Connections made before direct
 work existed have `everything` at consent version 1; direct tools need a consent made on the
 current screen (version 2). A version-1 connection is listed none of the direct tools, so what it
 is shown is what it can call: the listing and the call ask the same consent rule.
@@ -94,8 +95,20 @@ Over OAuth 2 with PKCE (S256) and a public client (`apps/host/src/mcp/connection
 
 - **Registration** is stateless. The `client_id` the Home returns is a document the Home signed,
   listing the client's name and up to five redirect addresses (`https:`, or `http:` on loopback).
-  Client ID metadata documents and refresh tokens are not built. The access token lasts as long
-  as the connection (30 days); then the agent signs in again.
+  Client ID metadata documents are not built.
+- **Tokens.** An access token lasts an hour; a refresh token rotates on each use. Both are kept
+  only as hashes (`agent_connection_tokens`), the retired refresh tokens a while longer so their
+  reuse is recognised. A connection is live from the moment its sign-in finishes until it is
+  revoked or goes 90 days unused (`connectionState`); an access token's own expiry is never a
+  connection event. A reused refresh token, other than one retry of the last within 30 seconds,
+  revokes the connection through the same transaction as the person's Disconnect.
+- **The sign-in belongs to the browser that started it.** That browser holds a cookie bound to it
+  and alone reads the sign-in's 6-digit code and finishes it; a request id from a link or a QR code
+  reads nothing. An approval carries the code, which the starting page reads itself and any other
+  device has the person type, so a sign-in an outsider started can be approved only by typing the
+  outsider's code. The person's apps list waiting sign-ins (never their codes); one is "expected"
+  only when it is verified as the agent the person just chose to connect and is its only sign-in
+  since.
 - **What the Home can prove** about a client: its fingerprint (a hash of the `client_id`) and the
   redirect address the person consented to. The name a client gives itself is shown as its own
   claim ("It calls itself: …"). A loopback redirect is "an app on this computer".
@@ -1016,7 +1029,8 @@ product analytics on devices are never to be built.
   device is updated. `browser_use` is not affected.
 - **The egress proxy is a browser setting**, not a boundary against an agent that controls the
   browser.
-- **A connection lasts 30 days** and then needs a new sign-in; there are no refresh tokens.
+- **A connection ends after 90 days unused** and then needs a new sign-in. A connection made
+  before refresh tokens keeps its one bearer until the end it had.
 - **An `everything` connection lists up to 18 tools.** The person’s own agents can administer the Home.
 - **Stop while watching** interrupts the picture until the viewer reconnects.
 - **A Mac's sleep notice** reaches the device Runners it serves, not the Runner of a Home on the

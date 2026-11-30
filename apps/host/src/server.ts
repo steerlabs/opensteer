@@ -66,6 +66,8 @@ import {
   createConnectionRpcHandlers,
   handleConnectionCommand,
   isConnectionCommand,
+  connectionRouteLimits,
+  type ConnectionRouteLimit,
   type ConnectionCommandEffects,
   type ConnectionOAuth,
 } from "./mcp/connections/index.js";
@@ -758,6 +760,15 @@ export async function createHostServer(
         remoteOrigin: async () =>
           (await dependencies.personalRemoteAccess?.service.status())?.route?.document.route
             .origin ?? null,
+        // Per client address as this Host's proxy policy vetted it: behind Remote access through
+        // the account, the address the tunnel's edge saw.
+        admit: (kind: ConnectionRouteLimit, address: string) =>
+          consumeAnonymousRateLimit(
+            dependencies.store.database,
+            `mcp-oauth-${kind}:${address}`,
+            connectionRouteLimits[kind],
+            new Date(),
+          ),
       }
     : undefined;
   if (connectionRoutes) registerConnectionRoutes(app, connectionRoutes);
@@ -2829,6 +2840,12 @@ export async function createHostServer(
             });
           },
           "connections.authorization.get": async () => {
+            throw new OpensteerError({
+              code: "not_found",
+              message: "Agent connections are unavailable.",
+            });
+          },
+          "connections.authorizations.list": async () => {
             throw new OpensteerError({
               code: "not_found",
               message: "Agent connections are unavailable.",

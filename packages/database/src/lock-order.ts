@@ -111,6 +111,8 @@ export const databaseLockOrder = [
   // Run admission and control precede Occurrences and browser execution state.
   "agent_directory_cache",
   "agent_connections",
+  // A connection's tokens change only under its row.
+  "agent_connection_tokens",
   // A session and its operations are admitted under their connection, before any Run.
   "agent_sessions",
   "agent_operations",

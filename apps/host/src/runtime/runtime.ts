@@ -801,6 +801,14 @@ export async function createHostRuntime(
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
+      // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
+      onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),
+      // A reused refresh token revoked a connection as Disconnect does: what follows a
+      // Disconnect's commit follows it, the cleanup worker driven and woken.
+      onRevoked: (userId) => {
+        void driveConnectionCleanups();
+        realtime.publishConnectionsChanged(userId);
+      },
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database);

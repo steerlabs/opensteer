@@ -658,7 +658,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       resource: "https://home.example.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
     const { trigger } = await triggers.create({
       actorThreadId: null,
       actorConnectionId: connection.id,
@@ -2977,7 +2977,7 @@ integration.sequential("Trigger failure auto-pause", () => {
         lastUsedAt: null,
         resource: "https://opensteer.test/mcp",
         revokedAt: null,
-        tokenHash: "sha256-live-agent-token",
+        connectedAt: new Date(),
         userId: fixture.userId,
       })
       .execute();
@@ -3677,7 +3677,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       resource: "https://opensteer.test/mcp",
       userId: fixture.userId,
     });
-    await connections.activate(connection.id, "a2-disconnect-token");
+    await connections.connect(connection.id, { accessHash: "a2-disconnect-token" });
     await database
       .updateTable("threads")
       .set({ originConnectionId: connection.id })

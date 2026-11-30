@@ -10,6 +10,7 @@ import {
   externalAgentsReach,
   guideAddress,
 } from "./connected-agents.js";
+import { externalAgentSetup } from "./agent-setup.js";
 
 const personal = { exposure: "loopback", publicOrigin: "http://127.0.0.1:4310" } as const;
 function remote(mode: "off" | "connect" | "private", origin: string | null) {
@@ -65,9 +66,12 @@ describe("where cloud agents reach this Deployment", () => {
       expect(guideAddress(guide, reach).kind, guide.id).toBe("blocked");
     }
     for (const guide of anyGuides) {
+      const url = "https://mac.tailnet.example/internal/v1/mcp";
+      const setup = externalAgentSetup(guide.id, url);
       expect(guideAddress(guide, reach), guide.id).toEqual({
         kind: "address",
-        url: "https://mac.tailnet.example/internal/v1/mcp",
+        url,
+        ...(setup ? { setup } : {}),
       });
     }
 
@@ -77,9 +81,12 @@ describe("where cloud agents reach this Deployment", () => {
     });
     if (internetReach.kind !== "ready") throw new Error("Expected an internet address");
     for (const guide of externalAgentGuides) {
+      const url = "https://mac.connect.example/internal/v1/mcp";
+      const setup = externalAgentSetup(guide.id, url);
       expect(guideAddress(guide, internetReach), guide.id).toEqual({
         kind: "address",
-        url: "https://mac.connect.example/internal/v1/mcp",
+        url,
+        ...(setup ? { setup } : {}),
       });
     }
   });

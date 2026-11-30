@@ -227,9 +227,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
               }
             : { scope },
       });
-      expect(await connectionStore.activate(connection.id, randomBytes(32).toString("hex"))).toBe(
-        true,
-      );
+      expect(
+        await connectionStore.connect(connection.id, {
+          accessHash: randomBytes(32).toString("hex"),
+        }),
+      ).toBe(true);
       const task = await stack.api["commands.dispatch"]({
         type: "thread.create",
         environmentId: stack.environmentId,
@@ -425,7 +427,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["same Runtime boot", "
         resources: [{ kind: "browser-profile", profileId: profile.id }],
       },
     });
-    expect(await connections.activate(connection.id, randomBytes(32).toString("hex"))).toBe(true);
+    expect(
+      await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
+    ).toBe(true);
     const threadId = await createTask(stack, "Reconnect lease");
     await store.database
       .updateTable("threads")
@@ -593,7 +597,9 @@ it
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    expect(await connections.activate(connection.id, randomBytes(32).toString("hex"))).toBe(true);
+    expect(
+      await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
+    ).toBe(true);
     const { session } = await beginAgentSession(store.database, {
       userId: owner.id,
       agentConnectionId: connection.id,

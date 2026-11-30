@@ -575,7 +575,7 @@ describeStore("automation secrets through the one door", (it) => {
       resource: "https://secrets.opensteer.test/mcp",
       expiresAt: new Date(Date.now() + 60 * 60_000),
     });
-    await connections.activate(connection.id, `hash-selected-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-selected-${randomUUID()}` });
     const selectedCaller = {
       kind: "connection",
       key: `connection:${connection.id}`,
@@ -836,7 +836,7 @@ describeStore("automation secrets through the one door", (it) => {
       resource: "https://secrets.opensteer.test/mcp",
       expiresAt: new Date(Date.now() + 60 * 60_000),
     });
-    await connections.activate(everythingConn.id, `hash-everything-${randomUUID()}`);
+    await connections.connect(everythingConn.id, { accessHash: `hash-everything-${randomUUID()}` });
     const everythingCaller = {
       kind: "connection",
       key: `connection:${everythingConn.id}`,

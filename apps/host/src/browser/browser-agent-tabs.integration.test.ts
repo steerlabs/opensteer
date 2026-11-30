@@ -390,7 +390,7 @@ integration("page tab adapter", () => {
       resource: "https://connected.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
     const { session } = await beginAgentSession(database as unknown as Kysely<DatabaseSchema>, {
       userId: f.userId,
       agentConnectionId: connection.id,

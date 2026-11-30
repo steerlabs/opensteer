@@ -106,9 +106,9 @@ export const connectedAgentsCopy = {
   "consent.name.title": "Name",
   "consent.name.placeholder": "Connection name",
   "consent.finePrint":
-    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings. It lasts 30 days. Disconnect it any time in Settings → Connected agents.",
+    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.legacyFinePrint":
-    "It can’t approve requests, open your saved passwords or give anyone access. This lasts 30 days, and you can remove it any time in Settings → Connected agents.",
+    "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
   "consent.allow": "Allow",
   "consent.allowing": "Allowing…",
   "consent.deny": "Deny",
@@ -117,6 +117,25 @@ export const connectedAgentsCopy = {
   "consent.hide": "Hide",
   "consent.loading": "Loading connection request…",
   "consent.missing": "This connection request is missing. Start again from the agent.",
+  "consent.code.label": "Code",
+  "consent.code.shown":
+    "When Opensteer asks for a code to approve this agent, enter this one. Only enter it on your own devices.",
+  "consent.code.prompt": "Enter the code shown where you started connecting {agent}.",
+  "consent.code.placeholder": "6-digit code",
+  "consent.code.warning":
+    "Only enter a code shown on a page you opened yourself. Opensteer never asks for it any other way.",
+  "consent.code.mismatch":
+    "That code doesn’t match. Check the page where you started and try again.",
+  "consent.code.ended": "Too many wrong codes. Start connecting again from the agent.",
+  "consent.waiting": "Waiting for you to approve in Opensteer…",
+  "consent.finishing": "Approved. Finishing the connection…",
+  "consent.answeredElsewhere": "Done. {agent} finishes connecting where it started.",
+  "consent.expected": "You started connecting {agent} a moment ago.",
+  "consent.unexpected":
+    "You didn’t start connecting {agent} from Opensteer. Only allow it if you started it yourself.",
+  "consent.sameAgentWaiting":
+    "{count} sign-ins for {agent} are waiting. Enter the code shown where you started.",
+  "agents.row.tokenReuse": "Disconnected: its sign-in was used from two places",
   "consent.allowed.title": "Connected agent added",
   "consent.allowed.detail": "Go back to the agent to continue.",
   "consent.error.verificationChanged": agentConnectionVerificationChangedMessage,

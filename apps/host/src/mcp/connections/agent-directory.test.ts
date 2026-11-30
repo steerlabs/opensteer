@@ -121,8 +121,8 @@ function authorize(cache: AgentDirectoryCache) {
       code_challenge: "a".repeat(43),
       code_challenge_method: "S256",
     })
-    .then((path) => {
-      const id = new URL(path, origin).searchParams.get("request")!;
+    .then(({ location }) => {
+      const id = new URL(location, origin).searchParams.get("request")!;
       return oauth.consent(id, createId("user"));
     });
 }

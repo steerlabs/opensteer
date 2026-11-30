@@ -59,7 +59,7 @@ describeStore("the page-bind gate", (it) => {
         expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
         grant: { scope: "selected", tasks: true, resources: [] },
       });
-      expect(await connections.activate(agent.id, "page-bind-gate")).toBe(true);
+      expect(await connections.connect(agent.id, { accessHash: "page-bind-gate" })).toBe(true);
       await database
         .updateTable("runs")
         .set({ connectionId: agent.id })

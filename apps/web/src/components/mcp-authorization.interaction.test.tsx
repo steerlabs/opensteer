@@ -217,11 +217,33 @@ describe("signed-in MCP connection consent", () => {
     const container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
+    // The page reads its own sign-in's code with its browser's cookie, and shows it to type.
+    // The first read answers at once; the held one waits for the person, until the page goes.
+    const status = vi.fn(async (url: URL, init?: RequestInit) =>
+      url.searchParams.get("wait") === "1"
+        ? new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          )
+        : new Response(
+            JSON.stringify({
+              status: "waiting",
+              code: "482913",
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+    );
     await act(async () =>
       root!.render(
-        <McpAuthorizationLaunch requestId={"r".repeat(43)} deploymentId={deploymentId} />,
+        <McpAuthorizationLaunch
+          requestId={"r".repeat(43)}
+          deploymentId={deploymentId}
+          fetch={status as unknown as typeof fetch}
+        />,
       ),
     );
+    expect(container.textContent).toContain("482 913");
+    expect(status.mock.calls[0]![1]).toMatchObject({ credentials: "same-origin" });
     const links = [...container.querySelectorAll("a")];
     expect(links).toHaveLength(1);
     expect(links[0]!.getAttribute("href")).toMatch(/^com\.opensteer\.opensteer:/);
@@ -236,7 +258,11 @@ describe("signed-in MCP connection consent", () => {
     vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(5);
     await act(async () =>
       root!.render(
-        <McpAuthorizationLaunch requestId={"s".repeat(43)} deploymentId={deploymentId} />,
+        <McpAuthorizationLaunch
+          requestId={"s".repeat(43)}
+          deploymentId={deploymentId}
+          fetch={status as unknown as typeof fetch}
+        />,
       ),
     );
     expect(container.querySelector("a")!.getAttribute("href")).toMatch(/^com\.opensteer\.mobile:/);

@@ -414,6 +414,13 @@ integration("a second agent on the person's computer", () => {
       const consentPage = new URL(authorize.headers.get("location")!, home.hostOrigin);
       expect(consentPage.pathname).toBe("/mcp-authorization");
       const requestId = consentPage.searchParams.get("request")!;
+      // The browser that started the sign-in holds its cookie, and reads its code with it.
+      const browser = (authorize.headers.get("set-cookie") ?? "").split(";", 1)[0]!;
+      const status = await fetch(
+        new URL(`/oauth/mcp/status?request=${requestId}`, home.hostOrigin),
+        { headers: { cookie: browser } },
+      );
+      const { code: confirmationCode } = (await status.json()) as { code: string };
       const consent = ok(await home.api["connections.authorization.get"]({ requestId }));
       expect(consent.grantsAvailable).toBe(true);
       const approval = ok(
@@ -421,13 +428,14 @@ integration("a second agent on the person's computer", () => {
           type: "connection.authorize",
           requestId,
           idempotencyKey: randomUUID(),
-          decision: { kind: "approve", label, accessMode, grant },
+          decision: { kind: "approve", label, accessMode, grant, confirmationCode },
         }),
       );
       if (approval.type !== "connection.authorize")
         throw new Error(`Consent was not completed: ${JSON.stringify(approval)}`);
       const complete = await fetch(new URL(approval.completionPath, home.hostOrigin), {
         redirect: "manual",
+        headers: { cookie: browser },
       });
       expect(complete.status).toBe(303);
       const back = new URL(complete.headers.get("location")!);

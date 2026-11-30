@@ -1081,7 +1081,7 @@ async function createConnectedAgentSession(
     resource: `${homeOrigin}/mcp`,
     expiresAt: new Date(Date.now() + 60_000),
   });
-  expect(await connections.activate(connection.id, randomUUID())).toBe(true);
+  expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
   const { session } = await beginAgentSession(host.store.database, {
     userId: ownerId,
     agentConnectionId: connection.id,

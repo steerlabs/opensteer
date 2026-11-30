@@ -51,6 +51,7 @@ import {
   admitExecution,
   connectionAfterChange,
   findAgentOperation,
+  liveAgentConnection,
   grantedDeviceApprovals,
   lineageAllowsPersonalContext,
   reachesTarget,
@@ -327,7 +328,13 @@ export class OpensteerMcpService {
     this.options = options;
     this.#runtimeOrigin = options.publicUrl;
     this.#detachObserve = options.realtime?.observe((change) => {
-      if (change.type.startsWith("host.")) void this.#revalidateConnections();
+      // What an agent is doing changes no one's standing: those notices re-check nothing.
+      if (
+        change.type.startsWith("host.") &&
+        change.type !== "host.connected-agent-activity" &&
+        change.type !== "host.agent-working-in"
+      )
+        void this.#revalidateConnections();
     });
     // Idle sessions close on time, not only when the next request arrives.
     this.#sweepTimer = setInterval(() => void this.#sweep(), sessionIdleLifetimeMs / 6);
@@ -1140,7 +1147,12 @@ export class OpensteerMcpService {
     const invoke = async () => {
       const liveCaller = async () => {
         identity.signal?.throwIfAborted();
-        caller = await authenticate();
+        // A connected agent is re-read by its connection's standing, never by the bearer this
+        // call arrived with: that access token may expire or rotate while the work runs.
+        caller =
+          caller.kind === "connection" && !identity.resolveCaller && database
+            ? await connectionAsItStands(database, caller)
+            : await authenticate();
         await check();
         return caller;
       };
@@ -1385,8 +1397,19 @@ export class OpensteerMcpService {
       [...this.#activeSessions]
         .filter((s) => s.kind === "connection" || s.authority !== "")
         .map(async (session) => {
-          const current = await this.options.callers.authenticate(session.token).catch(() => null);
-          if (current && sessionAuthority(current) === session.authority) return;
+          const database = this.options.store.database;
+          // A connected agent's session stands by its connection, never by the access token it
+          // opened with: that token expires within the hour and the agent refreshes it.
+          const current =
+            session.kind === "connection" && session.connectionId && database
+              ? await liveAgentConnection(database, session.owner, session.connectionId).then(
+                  (live) => `${live.agentConnectionId}:${live.grantRevision}:${live.accessMode}`,
+                  () => null,
+                )
+              : await this.options.callers
+                  .authenticate(session.token)
+                  .then(sessionAuthority, () => null);
+          if (current === session.authority) return;
           // Still authenticated: its grant or mode moved, either way. Otherwise, as it stands.
           await this.#closeSession(session, current ? "changed" : undefined);
         }),
@@ -1564,6 +1587,31 @@ function unavailableTool(caller: AgentCaller, name: string): OpensteerError {
     code: "forbidden",
     message: "This tool is unavailable to this caller",
   });
+}
+
+/**
+ * A connected agent's caller as its connection stands now, from the one statement of its standing
+ * (`liveAgentConnection`), keyed by its connection: refused once it is revoked, expired or ended.
+ */
+async function connectionAsItStands(
+  database: NonNullable<OpensteerStore["database"]>,
+  caller: Extract<AgentCaller, { kind: "connection" }>,
+): Promise<AgentCaller> {
+  const live = await liveAgentConnection(database, caller.userId, caller.connectionId);
+  return {
+    ...caller,
+    accessMode: live.accessMode,
+    grant: live.grant,
+    grantRevision: live.grantRevision,
+    agentConnection: {
+      agentConnectionId: live.agentConnectionId,
+      grant: live.grant,
+      grantRevision: live.grantRevision,
+      consentVersion: live.consentVersion,
+      accessMode: live.accessMode,
+      bridgeSenders: live.bridgeSenders ?? null,
+    },
+  };
 }
 
 function sessionAuthority(caller: AgentCaller): string {

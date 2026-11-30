@@ -320,7 +320,7 @@ describeStore("Track B: automation commands through the one door (brief section 
         expiresAt: new Date(Date.now() + 60 * 60_000),
         grant,
       });
-      await connections.activate(record.id, `hash-${label}-${randomUUID()}`);
+      await connections.connect(record.id, { accessHash: `hash-${label}-${randomUUID()}` });
       return {
         id: record.id,
         caller: {
@@ -633,7 +633,7 @@ describeStore("Track B: automation commands through the one door (brief section 
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "selected", tasks: true, resources: [] },
     });
-    await connections.activate(record.id, `hash-cmd-door-${randomUUID()}`);
+    await connections.connect(record.id, { accessHash: `hash-cmd-door-${randomUUID()}` });
     const outsideCaller = {
       kind: "connection",
       key: `connection:${record.id}`,

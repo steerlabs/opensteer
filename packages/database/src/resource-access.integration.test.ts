@@ -29,7 +29,7 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(agent.id, "known-owner-hash");
+    await connections.connect(agent.id, { accessHash: "known-owner-hash" });
     const admit = (bindingId: string) =>
       admitExecution(database, {
         ownerUserId: f.userId,
@@ -167,7 +167,7 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
         expiresAt: new Date(Date.now() + 60_000),
         grant,
       });
-      await connections.activate(created.id, `hash-${created.id}`);
+      await connections.connect(created.id, { accessHash: `hash-${created.id}` });
       return created.id;
     };
     const selectedId = await connect({

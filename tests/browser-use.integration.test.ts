@@ -779,7 +779,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       expiresAt: new Date(Date.now() + 60_000),
       grant: AgentGrantSchema.parse({ scope: "everything" }),
     });
-    expect(await connections.activate(lineage.id, randomUUID())).toBe(true);
+    expect(await connections.connect(lineage.id, { accessHash: randomUUID() })).toBe(true);
     const lineageTab = text(
       await scripts.runBrowserScript({
         authority: b,
@@ -860,7 +860,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       expiresAt: new Date(Date.now() + 60_000),
       grant,
     });
-    expect(await connections.activate(direct.id, randomUUID())).toBe(true);
+    expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
     const { grantRevision } = await database
       .selectFrom("agentConnections")
       .select("grantRevision")
@@ -997,7 +997,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         resources: [{ kind: "browser-profile", profileId: profile.id }],
       }),
     });
-    expect(await connections.activate(direct.id, randomUUID())).toBe(true);
+    expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
     const { session } = await beginAgentSession(database, {
       userId: first.userId,
       agentConnectionId: direct.id,
@@ -1079,7 +1079,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         resources: [{ kind: "browser-profile", profileId: profile.id }],
       }),
     });
-    expect(await connections.activate(direct.id, randomUUID())).toBe(true);
+    expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
     const { session } = await beginAgentSession(database, {
       userId: first.userId,
       agentConnectionId: direct.id,
@@ -1157,7 +1157,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         resources: [{ kind: "browser-profile", profileId: profile.id }],
       }),
     });
-    expect(await connections.activate(direct.id, randomUUID())).toBe(true);
+    expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
     const { session } = await beginAgentSession(database, {
       userId: first.userId,
       agentConnectionId: direct.id,
@@ -1333,7 +1333,7 @@ async function connectedAgent(home: Awaited<ReturnType<typeof browserUseHome>>) 
     expiresAt: new Date(Date.now() + 60_000),
     grant: AgentGrantSchema.parse({ scope: "everything" }),
   });
-  expect(await connections.activate(direct.id, randomUUID())).toBe(true);
+  expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
   const { session } = await beginAgentSession(database, {
     userId: first.userId,
     agentConnectionId: direct.id,

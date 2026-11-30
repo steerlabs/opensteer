@@ -166,7 +166,7 @@ describe("stateless MCP registration", () => {
     ).toString("base64url");
     const signature = sign(null, Buffer.from(`opensteer-mcp-client-v1.${body}`), pair.privateKey);
     const request = oauth();
-    const path = await request.authorize(origin, {
+    const { location: path } = await request.authorize(origin, {
       client_id: `${body}.${signature.toString("base64url")}`,
       redirect_uri: redirectUri,
       response_type: "code",
@@ -193,7 +193,9 @@ describe("stateless MCP registration", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     };
-    expect(await oauth().authorize(origin, request)).toMatch(/^\/mcp-authorization\?request=/);
+    expect((await oauth().authorize(origin, request)).location).toMatch(
+      /^\/mcp-authorization\?request=/,
+    );
     await expect(
       oauth().authorize("https://other.example", {
         ...request,

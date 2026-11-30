@@ -176,6 +176,10 @@ function fixture() {
     change: () => {
       for (const listener of changes) listener({ type: "host.tasks-changed" });
     },
+    /** Any Home frame, as the realtime hub hands it to its observers. */
+    emit: (type: string) => {
+      for (const listener of changes) listener({ type } as never);
+    },
     thread,
     run,
     callers,
@@ -186,7 +190,7 @@ function fixture() {
     service: new OpensteerMcpService(configuredOptions),
   };
 }
-async function httpFixture() {
+async function httpFixture(database?: unknown) {
   const f = fixture();
   await f.service.close();
   let service: OpensteerMcpService;
@@ -221,7 +225,11 @@ async function httpFixture() {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("MCP test did not listen");
   const url = new URL(`http://127.0.0.1:${address.port}/internal/v1/mcp`);
-  service = new OpensteerMcpService({ ...f.options, publicUrl: url });
+  service = new OpensteerMcpService({
+    ...f.options,
+    ...(database ? { store: { ...f.options.store, database: database as never } } : {}),
+    publicUrl: url,
+  });
   return { ...f, service, url };
 }
 async function connect(url: URL, token: string) {
@@ -801,6 +809,115 @@ describe("Opensteer MCP spine", () => {
       expect(JSON.stringify(body.result)).toContain("This agent's access expired.");
     } finally {
       for (const resolve of finish) resolve();
+      await f.service.close();
+    }
+  });
+  it("keeps a connected agent's call in flight across its access token's expiry and refresh, and ends it on narrowing or Disconnect as before", async () => {
+    // Where the connection stands, as the one statement reads it (`readConnectionStanding`).
+    let standing: Record<string, unknown> | undefined;
+    const query: Record<string, unknown> = {};
+    for (const name of ["select", "where", "forShare"]) query[name] = vi.fn(() => query);
+    query.$if = vi.fn((condition: boolean, add: (inner: unknown) => unknown) =>
+      condition ? add(query) : query,
+    );
+    const read = vi.fn(async () => standing);
+    query.executeTakeFirst = read;
+    // No operation of these calls was handed off.
+    query.execute = vi.fn(async () => []);
+    const database = { selectFrom: vi.fn(() => query) };
+    const f = await httpFixture(database);
+    const caller = f.callers.get("connection")!;
+    const live = (grantRevision: number) => ({
+      id: "mcn_test",
+      label: "Agent",
+      grant: { scope: "everything" },
+      grantRevision,
+      consentVersion: 2,
+      accessMode: caller.accessMode,
+      cleanupMinimumGrantRevision: null,
+      cleanupMaximumMode: null,
+      bridgeSenders: null,
+      bridgeAccountId: null,
+      connectionState: "live",
+      cleanupReason: null,
+      revokedCause: null,
+    });
+    const gates: (() => void)[] = [];
+    const checked = vi.fn();
+    f.handlers.opensteer_task_wait = async (call) => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      // Direct work re-checks its caller before each step: by the connection, not the bearer.
+      await call.checkLive?.();
+      checked();
+      return { status: "running", items: [], hasMore: false };
+    };
+    const call = () =>
+      fetch(f.url, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer connection",
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-session-id": "detached",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
+        }),
+      }).then(async (response) => (await response.json()) as { result?: { isError?: boolean } });
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    try {
+      standing = live(1);
+      const surviving = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      // The access token it arrived with expires, or is rotated away by a refresh.
+      f.callers.delete("connection");
+      const authenticated = vi.mocked(f.options.callers.authenticate).mock.calls.length;
+      read.mockClear();
+      // What an agent is doing never changes anyone's standing: those frames re-check nothing.
+      f.emit("host.connected-agent-activity");
+      f.emit("host.agent-working-in");
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      // A frame that may change standing re-reads it by the connection: still live, unchanged.
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await settled();
+      expect(vi.mocked(f.options.callers.authenticate).mock.calls.length).toBe(authenticated);
+      gates.shift()!();
+      const survived = await surviving;
+      expect(
+        survived.result?.isError,
+        String(vi.mocked(f.options.onToolError).mock.calls[0]?.[0]),
+      ).not.toBe(true);
+      expect(checked).toHaveBeenCalledOnce();
+
+      // Narrowed while a call is in flight: it ends as before.
+      f.callers.set("connection", caller);
+      const narrowing = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      standing = live(2);
+      f.emit("host.connections-changed");
+      const narrowed = await narrowing;
+      expect(narrowed.result?.isError).toBe(true);
+      expect(JSON.stringify(narrowed.result)).toContain("The person changed this agent's access.");
+      gates.shift()!();
+
+      // Disconnected while a call is in flight: it ends as before.
+      standing = live(1);
+      const disconnecting = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      standing = { ...live(2), connectionState: "ended", cleanupReason: "revoked" };
+      f.emit("host.connections-changed");
+      const disconnected = await disconnecting;
+      expect(disconnected.result?.isError).toBe(true);
+      expect(JSON.stringify(disconnected.result)).toContain("The person disconnected this agent.");
+      gates.shift()!();
+    } finally {
+      for (const resolve of gates) resolve();
       await f.service.close();
     }
   });

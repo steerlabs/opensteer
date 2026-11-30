@@ -95,7 +95,7 @@ integration("the task path's refusals on a real Home", () => {
       grant,
     });
     const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-    expect(await connections.activate(record.id, credentialHash(token))).toBe(true);
+    expect(await connections.connect(record.id, { accessHash: credentialHash(token) })).toBe(true);
     const client = new Client({ name: "connected-agent", version: "1" });
     clients.push(client);
     await client.connect(

@@ -21,6 +21,7 @@ import {
   taskApprovalReceiptsMigrationName,
 } from "./personal-state-schema.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
+import { agentConnectionTokensMigrationName } from "./agent-connection-tokens-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { agentDirectoryMigrationName } from "./agent-directory-migration.js";
 import { automationsContractMigrationName } from "./automation-scripts-migration.js";
@@ -105,6 +106,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     browserSourceHealthMigrationName,
     shellTaskMarksMigrationName,
     "0131_retire_pre_overhaul_stripped_personal_sessions",
+    agentConnectionTokensMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

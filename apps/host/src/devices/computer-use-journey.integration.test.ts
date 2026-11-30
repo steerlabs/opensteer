@@ -5944,7 +5944,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       expiresAt: new Date(Date.now() + 86_400_000),
       grant,
     });
-    expect(await agents.activate(record.id, `hash:${randomUUID()}`)).toBe(true);
+    expect(await agents.connect(record.id, { accessHash: `hash:${randomUUID()}` })).toBe(true);
     const { grantRevision } = await database
       .selectFrom("agentConnections")
       .select("grantRevision")

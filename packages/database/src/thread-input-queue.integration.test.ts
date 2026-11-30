@@ -746,7 +746,7 @@ integration.sequential("thread input queue promotion", () => {
       resource: "https://test-host.invalid",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(connection.id, randomUUID());
+    await connections.connect(connection.id, { accessHash: randomUUID() });
     const sent = await store.enqueueThreadInput({
       threadId: call.threadId,
       requestedBy: f.ownerId,
@@ -2235,10 +2235,9 @@ integration.sequential("thread input queue promotion", () => {
           resource: "https://test-host.invalid/internal/v1/mcp",
           expiresAt: new Date(Date.now() + 60_000),
         });
-        await connections.activate(
-          connection.id,
-          createHash("sha256").update(connection.id).digest("hex"),
-        );
+        await connections.connect(connection.id, {
+          accessHash: createHash("sha256").update(connection.id).digest("hex"),
+        });
         return {
           kind: "connection",
           connectionId: connection.id,

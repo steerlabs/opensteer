@@ -702,7 +702,9 @@ integration("session-scoped browser agent backends", () => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: AgentGrantSchema.parse({ scope: "everything" }),
     });
-    expect(await new AgentConnectionStore(database).activate(lineage.id, randomUUID())).toBe(true);
+    expect(
+      await new AgentConnectionStore(database).connect(lineage.id, { accessHash: randomUUID() }),
+    ).toBe(true);
     const row = await database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
@@ -754,7 +756,9 @@ integration("session-scoped browser agent backends", () => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: AgentGrantSchema.parse({ scope: "everything" }),
     });
-    expect(await new AgentConnectionStore(database).activate(lineage.id, randomUUID())).toBe(true);
+    expect(
+      await new AgentConnectionStore(database).connect(lineage.id, { accessHash: randomUUID() }),
+    ).toBe(true);
     const row = await database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")

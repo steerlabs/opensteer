@@ -17,6 +17,7 @@ import {
   type PersonalRemoteAdministrationStatus,
 } from "@opensteer/protocol";
 import { accessModeOptions } from "./access-modes.js";
+import { externalAgentSetup, type ExternalAgentSetup } from "./agent-setup.js";
 import { connectionStateEnded } from "./connected-agent-view.js";
 import type { HostClient } from "./client.js";
 import type { ChatScreenHost } from "./chat-screen-host.js";
@@ -393,7 +394,7 @@ export const externalAgentGuides = [
     providerId: "anthropic",
     reach: "any",
     summary: "Use Opensteer from Claude Code in your terminal.",
-    step: "In your terminal, run claude mcp add --transport http opensteer <address>, then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
+    step: "In your terminal, run claude mcp add --transport http opensteer <address> --scope user, then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
   },
   {
     id: "codex",
@@ -501,12 +502,15 @@ export function externalAgentsReach(input: {
   return remote === null ? { kind: "needs-remote" } : { kind: "ready", personal, ...remote };
 }
 
-/** What one guide offers as its first step: the address, or why that agent can't use it. */
+/**
+ * What one guide offers as its first step: the address, with the link or command that adds it
+ * where the agent has one (`externalAgentSetup`), or why that agent can't use it.
+ */
 export function guideAddress(
-  guide: Pick<ExternalAgentGuide, "name" | "reach">,
+  guide: Pick<ExternalAgentGuide, "id" | "name" | "reach">,
   reach: Extract<ExternalAgentsReach, { kind: "ready" }>,
 ):
-  | { readonly kind: "address"; readonly url: string }
+  | { readonly kind: "address"; readonly url: string; readonly setup?: ExternalAgentSetup }
   | { readonly kind: "blocked"; readonly detail: string } {
   // Cloud agents connect from the vendor's servers, so a private network address can't work.
   if (reach.reach === "private-network" && guide.reach === "internet")
@@ -514,7 +518,8 @@ export function guideAddress(
       kind: "blocked",
       detail: `${guide.name} can’t reach a private network address. Switch Remote access to your Opensteer account, under Advanced.`,
     };
-  return { kind: "address", url: reach.url };
+  const setup = externalAgentSetup(guide.id, reach.url);
+  return { kind: "address", url: reach.url, ...(setup ? { setup } : {}) };
 }
 
 export const externalAgentsLead =
@@ -571,6 +576,11 @@ export async function answerAgentConnection(
         readonly label: string;
         readonly accessMode: ThreadAccessMode;
         readonly grant?: AgentGrant;
+        /**
+         * The code shown where the sign-in started: the starting page reads it itself
+         * (`agentSignInStatus`), every other device has the person type it.
+         */
+        readonly confirmationCode?: string;
       },
 ): Promise<string> {
   const result = await client.dispatch({
@@ -588,6 +598,9 @@ export async function answerAgentConnection(
               ? { verificationSnapshot: consent.verificationSnapshot }
               : {}),
             ...(consent.grantsAvailable && decision.grant ? { grant: decision.grant } : {}),
+            ...(decision.confirmationCode !== undefined
+              ? { confirmationCode: decision.confirmationCode }
+              : {}),
           },
   });
   if (result.type !== "connection.authorize") throw new Error("Unexpected consent result.");

@@ -109,7 +109,13 @@ integration("An idle personal Host", () => {
       resource: new URL("/mcp", personal.origin).href,
       expiresAt,
     });
-    await connections.activate(agent.id, "fixture-credential-hash");
+    await connections.connect(agent.id, { accessHash: "fixture-credential-hash" });
+    // Its idle deadline two minutes away: last used 90 days ago, less two minutes.
+    await db
+      .updateTable("agentConnections")
+      .set({ expiresAt })
+      .where("id", "=", agent.id)
+      .execute();
     const readCleanup = () =>
       db
         .selectFrom("agentConnections")

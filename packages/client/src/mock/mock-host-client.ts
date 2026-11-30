@@ -1934,6 +1934,17 @@ export interface MockHostClientOptions {
    * refused for the change, and the request reads like this from then on.
    */
   connectionConsentChange?: import("@opensteer/protocol").AgentConnectionConsent;
+  /**
+   * The code the page that started `connectionConsent` shows. With it, approving that consent
+   * needs the code, as the Home's does (five wrong codes end it); without it the preview approves
+   * as before.
+   */
+  connectionConsentCode?: string;
+  /**
+   * More sign-ins waiting for the person (`connections.authorizations.list`), each with the code
+   * its starting page shows and when it arrived; `arriveSignIn` adds one later.
+   */
+  pendingSignIns?: readonly MockPendingSignIn[];
   /** Which paired Chromes can share tabs with a connected agent, as `browser.sources.get` says. */
   chromeTabs?: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   /** Whether the connection reads report grants support. Defaults to true. */
@@ -2228,6 +2239,8 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         endedConnections: client.listConnections(true).filter(({ id }) => !activeIds.has(id)),
       });
     },
+    "connections.authorizations.list": async () =>
+      rpcSuccess({ authorizations: client.pendingSignIns() }),
     "connections.authorization.get": async ({ requestId }) => {
       try {
         return rpcSuccess({
@@ -3520,6 +3533,8 @@ async function executeMockCommand(
       client.acknowledgeUncertainConnection(command.connectionId);
       for (const listener of client.connectionsListeners) listener();
       return rpcSuccess({ type: command.type });
+    case "connection.intent.create":
+      return rpcSuccess({ type: command.type, expiresAt: client.expectConnection(command.agent) });
     case "session.revoke":
       await client.revokeSession(command.sessionId);
       return rpcSuccess({ type: command.type });
@@ -5292,6 +5307,18 @@ export class MockHostClient implements HostClient {
   }
 
   /** Ends one of the preview's direct operations and publishes its task again, as the Home does. */
+  /** Another sign-in arrives, as an agent starting one does: every app's list reads it. */
+  arriveSignIn(signIn: MockPendingSignIn): void {
+    this.#state.arriveSignIn(signIn);
+  }
+  /** What the page that started a sign-in reads at `/oauth/mcp/status`. */
+  signInStatus(requestId: string): import("@opensteer/protocol").AgentConnectionSignInStatus {
+    return this.#state.signInStatus(requestId);
+  }
+  /** The Home revokes a connection itself, on a refresh token that came back after use. */
+  revokeConnectionForTokenReuse(id: string): void {
+    this.#state.revokeConnectionForTokenReuse(id);
+  }
   settleAgentOperation(id: string, outcome: "completed" | "failed" | "unknown"): void {
     this.#state.settleAgentOperation(id, outcome);
   }
@@ -6353,8 +6380,111 @@ class MockHostState {
   private pendingConnectionConsent: import("@opensteer/protocol").AgentConnectionConsent | null;
   readonly chromeTabs: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   private connectionDecision: { requestId: string; fingerprint: string } | null = null;
+  /** Every waiting sign-in by request id: its code, arrival and wrong tries, as the Home keeps. */
+  readonly #signIns = new Map<
+    string,
+    {
+      consent: import("@opensteer/protocol").AgentConnectionConsent;
+      code: string | null;
+      createdAt: string;
+      attempts: number;
+    }
+  >();
+  readonly #intents = new Map<string, { readonly createdAt: string; readonly expiresAt: string }>();
+  /** Another sign-in arrives, as an agent starting one does: every app's list reads it. */
+  arriveSignIn(signIn: MockPendingSignIn): void {
+    this.#signIns.set(signIn.consent.requestId, {
+      consent: mockConsent(signIn.consent)!,
+      code: signIn.code,
+      createdAt: signIn.createdAt ?? this.now().toISOString(),
+      attempts: 0,
+    });
+    for (const listener of this.connectionsListeners) listener();
+  }
+  /** The person chose to connect `agent`; its one verified sign-in since then reads expected. */
+  expectConnection(agent: string): string {
+    const expiresAt = new Date(this.now().getTime() + 10 * 60_000).toISOString();
+    this.#intents.set(agent, { createdAt: this.now().toISOString(), expiresAt });
+    return expiresAt;
+  }
+  /** The waiting sign-ins as `connections.authorizations.list` gives them: never their codes. */
+  pendingSignIns(): import("@opensteer/protocol").AgentConnectionPendingSignIn[] {
+    const now = this.now().getTime();
+    const waiting = [...this.#signIns.values()].filter(
+      (entry) =>
+        Date.parse(entry.consent.expiresAt) > now &&
+        this.connectionDecision?.requestId !== entry.consent.requestId,
+    );
+    const verifiedAs = (entry: (typeof waiting)[number]) =>
+      entry.consent.identityAtConsent?.kind === "verified"
+        ? entry.consent.identityAtConsent.directoryId
+        : null;
+    return [...waiting]
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
+      .map((entry) => {
+        const agent = verifiedAs(entry);
+        const intent = agent === null ? undefined : this.#intents.get(agent);
+        const since =
+          intent && Date.parse(intent.expiresAt) > now
+            ? [...this.#signIns.values()].filter(
+                (other) =>
+                  verifiedAs(other) === agent &&
+                  Date.parse(other.createdAt) >= Date.parse(intent.createdAt),
+              ).length
+            : 0;
+        const { requestId, clientName, redirectUri, resource, expiresAt } = entry.consent;
+        return {
+          requestId,
+          clientName,
+          redirectUri,
+          resource,
+          expiresAt,
+          ...(entry.consent.identityAtConsent
+            ? { identityAtConsent: entry.consent.identityAtConsent }
+            : {}),
+          ...(entry.consent.verificationSnapshot
+            ? { verificationSnapshot: entry.consent.verificationSnapshot }
+            : {}),
+          ...(entry.consent.identity ? { identity: entry.consent.identity } : {}),
+          createdAt: entry.createdAt,
+          expected:
+            intent !== undefined &&
+            since === 1 &&
+            Date.parse(entry.createdAt) >= Date.parse(intent.createdAt),
+        };
+      });
+  }
+  /**
+   * What the page that started a sign-in reads at `/oauth/mcp/status`, for building that page
+   * against the preview: its code while waiting, where to finish once answered.
+   */
+  signInStatus(requestId: string): import("@opensteer/protocol").AgentConnectionSignInStatus {
+    const entry = this.#signIns.get(requestId);
+    if (!entry || Date.parse(entry.consent.expiresAt) <= this.now().getTime())
+      return { status: "expired" };
+    if (this.connectionDecision?.requestId === requestId)
+      return { status: "decided", completionPath: `/oauth/mcp/complete?request=${requestId}` };
+    return entry.code === null
+      ? { status: "expired" }
+      : { status: "waiting", code: entry.code, expiresAt: entry.consent.expiresAt };
+  }
+  /**
+   * The Home revoked a connection itself: one of its refresh tokens came back after it had been
+   * exchanged. It ends as a Disconnect does, with its cause.
+   */
+  revokeConnectionForTokenReuse(id: string): void {
+    this.revokeConnection(id);
+    this.connections = this.connections.map((row) =>
+      row.id === id ? { ...row, revokedCause: "token-reuse" as const } : row,
+    );
+    for (const listener of this.connectionsListeners) listener();
+  }
   connectionConsent(requestId: string) {
-    const consent = this.pendingConnectionConsent;
+    const signIn = this.#signIns.get(requestId);
+    const consent =
+      this.pendingConnectionConsent?.requestId === requestId || !signIn
+        ? this.pendingConnectionConsent
+        : signIn.consent;
     if (
       !this.snapshot.user ||
       !consent ||
@@ -6383,6 +6513,35 @@ class MockHostState {
         status: 409,
       });
     const fingerprint = JSON.stringify(command.decision);
+    const signIn = this.#signIns.get(command.requestId);
+    if (
+      command.decision.kind === "approve" &&
+      signIn?.code &&
+      this.connectionDecision?.requestId !== command.requestId
+    ) {
+      if (command.decision.confirmationCode === undefined)
+        throw new HostClientRequestError({
+          code: "conflict",
+          reason: agentConnectionConsentRefusals.codeRequired,
+          message: "Enter the code shown where this sign-in started.",
+          status: 409,
+        });
+      if (command.decision.confirmationCode !== signIn.code) {
+        signIn.attempts += 1;
+        if (signIn.attempts >= 5) {
+          this.#signIns.delete(command.requestId);
+          if (this.pendingConnectionConsent?.requestId === command.requestId)
+            this.pendingConnectionConsent = null;
+          throw mockNotFound("Too many wrong codes. Start connecting again from the agent.");
+        }
+        throw new HostClientRequestError({
+          code: "conflict",
+          reason: agentConnectionConsentRefusals.codeMismatch,
+          message: "That code doesn’t match. Check the page where this sign-in started.",
+          status: 409,
+        });
+      }
+    }
     if (this.connectionDecision?.requestId === command.requestId) {
       if (this.connectionDecision.fingerprint !== fingerprint)
         throw mockConflict("This connection request has already been answered.");
@@ -6403,8 +6562,10 @@ class MockHostState {
           lastActionUncertain: false,
           revokedAt: null,
           createdAt: this.now().toISOString(),
+          connectedAt: this.now().toISOString(),
           lastUsedAt: null,
-          expiresAt: new Date(this.now().getTime() + 30 * 24 * 60 * 60_000).toISOString(),
+          // Its idle deadline: 90 days unused.
+          expiresAt: new Date(this.now().getTime() + 90 * 24 * 60 * 60_000).toISOString(),
         });
       }
       this.connectionDecision = { requestId: command.requestId, fingerprint };
@@ -7496,6 +7657,20 @@ class MockHostState {
     this.latencyMs = options.latencyMs ?? 420;
     this.replies = options.replies ?? "scripted";
     this.now = options.now ?? (() => new Date());
+    if (this.pendingConnectionConsent)
+      this.#signIns.set(this.pendingConnectionConsent.requestId, {
+        consent: this.pendingConnectionConsent,
+        code: options.connectionConsentCode ?? null,
+        createdAt: this.now().toISOString(),
+        attempts: 0,
+      });
+    for (const signIn of options.pendingSignIns ?? [])
+      this.#signIns.set(signIn.consent.requestId, {
+        consent: mockConsent(signIn.consent)!,
+        code: signIn.code,
+        createdAt: signIn.createdAt ?? this.now().toISOString(),
+        attempts: 0,
+      });
     this.chrome = new MockChromeSignIns(this.now);
     const initial = {
       ...seedMockTaskMarks(createInitialSnapshot(this.tabCatalog.store)),
@@ -16058,6 +16233,13 @@ function mockPluginRequest(task: (typeof mockPluginTasks)[number]): Request {
       },
     },
   });
+}
+
+/** A sign-in the preview Home holds: its consent, the code its page shows, when it arrived. */
+export interface MockPendingSignIn {
+  readonly consent: import("@opensteer/protocol").AgentConnectionConsent;
+  readonly code: string;
+  readonly createdAt?: string;
 }
 
 function mockConsent(

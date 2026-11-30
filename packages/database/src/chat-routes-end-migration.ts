@@ -1416,11 +1416,11 @@ export async function applyChatRoutesEnd(database: Kysely<unknown>): Promise<voi
     -- (removed): no list draws it, and its cleanup stays open so the Home's ordinary Disconnect
     -- interrupts any active Run, ends sessions, and cancels pending Requests and waiting work.
     insert into agent_connections (
-      id, user_id, label, client_name, access_mode, resource, token_hash, created_at,
+      id, user_id, label, client_name, access_mode, resource, created_at,
       expires_at, revoked_at, removed_at, "grant", grant_revision, consent_version,
       cleanup_reason, cleanup_requested_at, cleanup_completed_at, bridge_senders)
     select legacy.id, legacy.user_id, 'Chats from before the update', 'Messaging',
-      'approval-required', 'opensteer:bridge', null, now(), now(), now(), now(),
+      'approval-required', 'opensteer:bridge', now(), now(), now(), now(),
       '{"scope":"selected","tasks":true,"resources":[]}'::jsonb, 2, 2, 'revoked', now(), null,
       'anyone'
     from chat_routes_ended legacy;

@@ -36,7 +36,6 @@ async function insertBridgeRow(
       clientName: "Slack",
       accessMode: "approval-required",
       resource: "opensteer:bridge",
-      tokenHash: null,
       lastUsedAt: null,
       revokedAt: null,
       expiresAt: new Date(Date.UTC(9999, 11, 31)),
@@ -76,7 +75,7 @@ describeStore("a messaging bridge is a connection", (it) => {
 
     // Nothing an MCP client holds ever matches a bridge.
     const connections = new AgentConnectionStore(database);
-    expect(await connections.activate(bridgeId, "bridge-token-hash")).toBe(false);
+    expect(await connections.connect(bridgeId, { accessHash: "bridge-token-hash" })).toBe(false);
     expect(await connections.authenticate("bridge-token-hash")).toBeNull();
 
     // Its provider account stops speaking: the bridge has no authority in the same read.

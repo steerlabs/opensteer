@@ -443,7 +443,7 @@ integration("notification rechecks against committed PostgreSQL facts", () => {
         grant: { scope: "everything" },
         expiresAt: new Date(Date.now() + 60_000),
       });
-      await connections.activate(connection.id, `fixture-${kind}-${order}`);
+      await connections.connect(connection.id, { accessHash: `fixture-${kind}-${order}` });
       if (order !== "your own agent")
         await database
           .updateTable("runs")

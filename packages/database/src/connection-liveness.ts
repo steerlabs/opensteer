@@ -5,8 +5,9 @@ import type { BridgeEndedBy } from "./schema.js";
  * Where a connection stands, from one statement, for every query that reads an
  * `agent_connections` row (the row is `agent_connections`, unaliased):
  *
- * - `ended`: it has no authority and never will again. A connected agent's credential is
- *   revoked, missing or expired. A chat is revoked; its grant holds no tasks; its chat account or
+ * - `ended`: it has no authority and never will again. A connected agent is revoked, never
+ *   finished signing in, or went unused past its idle deadline (an access token's own expiry is
+ *   never a connection's end: the agent refreshes it). A chat is revoked; its grant holds no tasks; its chat account or
  *   channel is disconnected or gone, or belongs to someone else; a chat that runs on a computer
  *   lost that computer's Messages app at read and send, or the computer itself (its device or
  *   Runner removed, or its own driver detached).
@@ -96,7 +97,7 @@ export function connectionState(now: Date = new Date()): RawBuilder<ConnectionSt
   return sql<ConnectionState>`(case
     when agent_connections.revoked_at is not null then 'ended'
     when agent_connections.bridge_account_id is null then (case
-      when agent_connections.token_hash is not null
+      when agent_connections.connected_at is not null
         and agent_connections.expires_at > ${now}::timestamptz then 'live'
       else 'ended' end)
     when not ${chatHoldsTasks} then 'ended'
@@ -141,16 +142,21 @@ export const expiresByTime = sql<boolean>`agent_connections.bridge_account_id is
 export const bridgeStoredExpiry = new Date(Date.UTC(9999, 11, 31));
 
 /**
- * Whether a connected agent's row, read whole, is still active. Never used for a chat, whose
- * state needs the statement above.
+ * Whether a connected agent's row, read whole, is still active: it finished signing in and its idle
+ * deadline has not passed, as `connectionState` reads it. Never used for a chat, whose state needs
+ * the statement above.
  */
 export function connectionActive(
   row: {
     readonly revokedAt: Date | null;
+    readonly connectedAt: Date | null;
     readonly expiresAt: Date;
     readonly bridgeAccountId: string | null;
   },
   now: Date,
 ): boolean {
-  return row.revokedAt === null && (row.bridgeAccountId !== null || row.expiresAt > now);
+  return (
+    row.revokedAt === null &&
+    (row.bridgeAccountId !== null || (row.connectedAt !== null && row.expiresAt > now))
+  );
 }

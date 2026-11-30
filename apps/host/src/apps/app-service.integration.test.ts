@@ -1197,7 +1197,9 @@ describeStore("app lifecycle admission", (it) => {
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await new AgentConnectionStore(database).activate(connection.id, `hash-${crypto.randomUUID()}`);
+    await new AgentConnectionStore(database).connect(connection.id, {
+      accessHash: `hash-${crypto.randomUUID()}`,
+    });
     await database
       .updateTable("threads")
       .set({ originConnectionId: connection.id, accessMode: "full-access" })

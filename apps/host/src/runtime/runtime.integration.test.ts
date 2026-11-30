@@ -545,7 +545,7 @@ integration("Host vertical slice", () => {
         resource: `${origin}/mcp`,
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await connections.activate(agent.id, randomUUID())).toBe(true);
+      expect(await connections.connect(agent.id, { accessHash: randomUUID() })).toBe(true);
       const harness = await seedStore.createHarnessInstance({
         config: {},
         driverKind: HarnessIdSchema.parse("native"),

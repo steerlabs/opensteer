@@ -44,6 +44,9 @@ describeStore("a connection verified through a platform reads as verified by its
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "selected", tasks: false, resources: [] },
     });
+    // Both finished signing in: only a connected agent is listed.
+    await connections.connect(agent.id, { accessHash: "platform-removal-errand" });
+    await connections.connect(direct.id, { accessHash: "platform-removal-agentpay" });
     await sql`
       update agent_connections set identity_at_consent = ${JSON.stringify({
         kind: "platform-and-embedder",

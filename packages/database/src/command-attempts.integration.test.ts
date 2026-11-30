@@ -24,7 +24,7 @@ describeStore("a connection's command acting outside the database (G4)", (test) 
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(record.id, `hash-${randomBytes(8).toString("hex")}`);
+    await connections.connect(record.id, { accessHash: `hash-${randomBytes(8).toString("hex")}` });
     const attempt = async (key: string) => {
       const begun = await beginCommandAttempt(f.database, {
         requestedBy: owner,
@@ -74,7 +74,7 @@ describeStore("a narrowed grant and a connection's command acting outside (K4)",
       expiresAt: new Date(Date.now() + 60 * 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(record.id, `hash-${randomBytes(8).toString("hex")}`);
+    await connections.connect(record.id, { accessHash: `hash-${randomBytes(8).toString("hex")}` });
     const begun = await beginCommandAttempt(f.database, {
       requestedBy: owner,
       callerKey: `connection:${record.id}`,

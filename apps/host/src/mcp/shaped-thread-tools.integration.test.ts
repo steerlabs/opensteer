@@ -1564,7 +1564,7 @@ describeStore("shaped agent task tools", (it) => {
       accessMode: "full-access",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(connection.id, "1".repeat(64));
+    await connections.connect(connection.id, { accessHash: "1".repeat(64) });
     await s.settle();
     expect(
       (
@@ -2440,7 +2440,7 @@ describeStore("shaped agent task tools", (it) => {
       accessMode: "approval-required",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await connections.activate(record.id, "2".repeat(64));
+    await connections.connect(record.id, { accessHash: "2".repeat(64) });
     const connection: AgentCaller = {
       kind: "connection",
       grant: { scope: "everything" },

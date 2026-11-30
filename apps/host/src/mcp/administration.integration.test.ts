@@ -94,7 +94,7 @@ async function mcp(
     resource: "https://home.test",
     expiresAt: new Date(Date.now() + 60_000),
   });
-  await connections.activate(connection.id, randomUUID());
+  await connections.connect(connection.id, { accessHash: randomUUID() });
   const caller: AgentCaller = {
     kind: "connection",
     grant: { scope: "everything" },

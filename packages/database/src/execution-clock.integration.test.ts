@@ -352,7 +352,7 @@ describeStore("execution lease clock", (it) => {
     });
     await database
       .updateTable("agentConnections")
-      .set({ tokenHash: "hash-for-live-connection" })
+      .set({ connectedAt: new Date() })
       .where("id", "=", connection.id)
       .execute();
     await database

@@ -221,7 +221,7 @@ describeStore("command Requests in the store", (it) => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,
@@ -271,7 +271,7 @@ describeStore("command Requests in the store", (it) => {
       expiresAt: new Date(Date.now() + 60_000),
       grant: { scope: "everything" },
     });
-    await connections.activate(connection.id, `hash-${randomUUID()}`);
+    await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const { session } = await beginAgentSession(database, {
       userId: f.userId,
       agentConnectionId: connection.id,

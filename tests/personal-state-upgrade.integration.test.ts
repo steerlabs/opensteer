@@ -287,6 +287,10 @@ test("carries a person's work from a database the released Home last migrated th
       "0126_agent_operation_profile_deleted",
       "0127_task_done_agent_session_endings",
       "0128_app_access",
+      "0129_browser_source_health",
+      "0130_shell_task_marks",
+      "0131_retire_pre_overhaul_stripped_personal_sessions",
+      "0132_agent_connection_tokens_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

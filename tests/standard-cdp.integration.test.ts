@@ -307,7 +307,9 @@ async function startConnectedTask(database: TabStore["database"], userId: UserId
     resource: "https://home.example.test/mcp",
     expiresAt: new Date(Date.now() + 60_000),
   });
-  expect(await connections.activate(connection.id, randomBytes(32).toString("hex"))).toBe(true);
+  expect(
+    await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
+  ).toBe(true);
   const { session } = await beginAgentSession(database, {
     userId,
     agentConnectionId: connection.id,

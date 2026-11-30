@@ -88,7 +88,7 @@ async function connected(
     expiresAt: new Date(Date.now() + 60 * 60_000),
     grant: { scope: "selected", tasks: false, resources: [] },
   });
-  await connections.activate(agent.id, `hash-${agent.id}`);
+  await connections.connect(agent.id, { accessHash: `hash-${agent.id}` });
   await database
     .updateTable("agentConnections")
     .set({ accessMode, grant: sql`${JSON.stringify(grant)}::jsonb` as never })
@@ -109,7 +109,6 @@ function connection(database: Kysely<DatabaseSchema>, id: string) {
       "accessMode",
       "grantRevision",
       "revokedAt",
-      "tokenHash",
       "cleanupReason",
       "cleanupMaximumMode",
     ])
@@ -244,7 +243,6 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
     expect(await connection(database, refused)).toEqual({
       ...refusedBefore,
       revokedAt: expect.any(Date),
-      tokenHash: null,
       grantRevision: refusedBefore.grantRevision + 1,
       cleanupReason: "revoked",
     });
@@ -282,7 +280,6 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
 
     expect(await connection(database, refused)).toMatchObject({
       revokedAt: expect.any(Date),
-      tokenHash: null,
       cleanupReason: "revoked",
     });
     await expect(admit(database, fixture.userId, refused)).rejects.toMatchObject({
@@ -384,7 +381,6 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
       ...before,
       grantRevision: before.grantRevision + 1,
       revokedAt: expect.any(Date),
-      tokenHash: null,
       cleanupReason: "revoked",
     });
     await expect(admit(database, fixture.userId, agent)).rejects.toMatchObject({
@@ -449,7 +445,6 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
           "accessMode",
           "grantRevision",
           "revokedAt",
-          "tokenHash",
           "expiresAt",
           "cleanupReason",
           "cleanupRequestedAt",
