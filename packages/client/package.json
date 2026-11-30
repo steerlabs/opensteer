@@ -7,6 +7,7 @@
   "exports": {
     "./assets/*": "./assets/*",
     "./auth": "./src/auth/index.ts",
+    "./composer-shelf": "./src/composer-shelf/index.ts",
     "./computers": "./src/computers/index.ts",
     "./connections": "./src/connections/index.ts",
     "./dictation": "./src/dictation/index.ts",

@@ -29,7 +29,7 @@ import { type ArtifactContentPart, type PlaceContentPart } from "@opensteer/core
 import type { PendingSubmission } from "../host/message-outbox.js";
 import { mutationIdempotencyKey, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { collectComposerTokens, type ComposerSnapshot } from "@opensteer/client/references";
-import { AttachmentTray, filesWaitLine } from "./attachments/attachment-tray.js";
+import { pickablePlaces } from "@opensteer/client/composer-shelf";
 import {
   ComposerEditor,
   type ComposerChange,
@@ -37,9 +37,10 @@ import {
 } from "./composer-editor.js";
 import { useReferencePicker, type ComposerLinkCandidate } from "./composer-reference-picker.js";
 import type { ComposerContext, ContextChip } from "./workspace/composer-context.js";
-import { AttachMenu, pickablePlaces } from "./workspace/place-picker.js";
-import { PlaceMark } from "./workspace/place-mark.js";
+import { AttachMenu } from "./workspace/place-picker.js";
 import { useFocusRescue } from "./workspace/occupant-marks.js";
+import { ComposerShelf, focusLastPiece } from "./composer-shelf/composer-shelf.js";
+import { useComposerShelf } from "./composer-shelf/use-composer-shelf.js";
 import {
   useStagedAttachments,
   type AttachmentTarget,
@@ -184,6 +185,8 @@ export interface ComposerRecipient {
 
 const nothingSending: ReadonlySet<string> = new Set();
 const noPlaces: readonly PlaceItem[] = [];
+/** The composer's one line while files wait for the connection; each piece says its own part. */
+const filesWaitLine = presentClientIssue({ code: "preparation-required" }).detail ?? "";
 
 /**
  * The message composer: auto-growing textarea, Enter to send (Shift+Enter for
@@ -282,6 +285,8 @@ export function Composer({
     };
   }, []);
   const editorRef = useRef<ComposerEditorControl | null>(null);
+  /** The composer itself, whose shelf the keyboard steps back into from the words. */
+  const rootRef = useRef<HTMLDivElement | null>(null);
   /** The editable element: where focus goes back to. */
   const fieldRef = useRef<HTMLElement | null>(null);
   const microphoneRef = useRef<HTMLButtonElement | null>(null);
@@ -694,6 +699,18 @@ export function Composer({
 
   const handleKeyDown = (event: KeyboardEvent): boolean => {
     if (picker.keyDown(event)) return true;
+    // Backspace in an empty field steps back onto the last thing the message carries.
+    if (
+      event.key === "Backspace" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !dictating &&
+      editorRef.current?.readSnapshot().text === "" &&
+      focusLastPiece(rootRef.current)
+    )
+      return true;
     if (event.key === "Enter" && !event.shiftKey) {
       void finishAndSend();
       return true;
@@ -761,10 +778,23 @@ export function Composer({
     }
   };
 
-  const removeAttachment = (localId: string) => {
-    staged.remove(localId);
-    editorRef.current?.focus();
-  };
+  const shelf = useComposerShelf({
+    chips,
+    dropping,
+    items: staged.items,
+    notice: staged.notice,
+    quote,
+    sending,
+  });
+  const focusField = useCallback(() => editorRef.current?.focus(), []);
+  const removePlace = useCallback((key: string) => context?.remove(key), [context]);
+  const { remove: removeAttachment, retry: retryAttachment } = staged;
+  const retryAttachments = useCallback(
+    (localIds: readonly string[]) => {
+      for (const localId of localIds) retryAttachment(localId);
+    },
+    [retryAttachment],
+  );
 
   const fittedPlaceholder = useFittedPlaceholder(
     fieldRef,
@@ -961,6 +991,7 @@ export function Composer({
 
   return (
     <div
+      ref={rootRef}
       className={[
         "composer",
         variant === "conversation" ? "composer--conversation" : "",
@@ -1016,40 +1047,20 @@ export function Composer({
           {sendBlocked}
         </p>
       ) : null}
-      {quote ? (
-        <section aria-label="Quoted message" className="composer-quote">
-          <span className="composer-quote__mark" aria-hidden>
-            <Icon name="message" />
-          </span>
-          <span className="composer-quote__text">
-            <span className="composer-quote__attribution">{quote.attribution}</span>
-            <span className="composer-quote__excerpt">{quote.excerpt}</span>
-          </span>
-          <button
-            aria-label="Remove quote"
-            className="icon-btn icon-btn--small"
-            onClick={() => {
-              setQuote(null);
-              editorRef.current?.focus();
-            }}
-            title="Remove quote"
-            type="button"
-          >
-            <Icon name="close" />
-          </button>
-        </section>
-      ) : null}
-      {attachments !== null ? (
-        <AttachmentTray
-          disabled={disabled || readOnly}
-          items={staged.items}
-          notice={staged.notice}
-          onDismissNotice={staged.dismissNotice}
-          onRemove={removeAttachment}
-          onRetry={staged.retry}
-          sending={sending}
-        />
-      ) : null}
+      <ComposerShelf
+        disabled={disabled || readOnly}
+        hostClient={placeContext?.hostClient ?? null}
+        onDismissNotice={staged.dismissNotice}
+        onLeave={focusField}
+        onRemoveFile={removeAttachment}
+        onRemovePlace={removePlace}
+        onRemoveReply={() => {
+          setQuote(null);
+          editorRef.current?.focus();
+        }}
+        onRetry={retryAttachments}
+        shelf={shelf}
+      />
       {draftUnsaved ? (
         <p className="composer__error" role="status">
           <Icon name="alert-circle" />
@@ -1066,16 +1077,6 @@ export function Composer({
             </button>
           ) : null}
         </p>
-      ) : null}
-      {context && placeContext && chips.length > 0 ? (
-        <ContextChips
-          chips={chips}
-          hostClient={placeContext.hostClient}
-          onRemove={(key) => {
-            context.remove(key);
-            editorRef.current?.focus();
-          }}
-        />
       ) : null}
       {context?.error ? (
         <p className="composer__error" role="alert">
@@ -1247,56 +1248,4 @@ function useFittedPlaceholder(
     }
     return best === null ? "" : shortened(best);
   }, [fallback, lead, name, room, thing]);
-}
-
-/**
- * What the draft carries beside its words: each place as its picture (taken
- * once) or mark, its name, and a way to take it off.
- */
-function ContextChips({
-  chips,
-  hostClient,
-  onRemove,
-}: {
-  readonly chips: readonly ContextChip[];
-  readonly hostClient: HostClient;
-  readonly onRemove: (key: string) => void;
-}) {
-  return (
-    <div className="context-chips" role="group" aria-label="Included with your message">
-      <div className="context-chips__row">
-        {chips.map((chip) => (
-          <span
-            aria-busy={chip.pending || undefined}
-            className={[
-              "context-chip",
-              chip.gone ? "context-chip--gone" : "",
-              chip.pending ? "context-chip--pending" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            key={chip.key}
-            title={
-              chip.site && chip.site !== chip.title ? `${chip.title} — ${chip.site}` : chip.title
-            }
-          >
-            {chip.thumbnail ? (
-              <img alt="" className="context-chip__thumb" src={chip.thumbnail} />
-            ) : null}
-            <PlaceMark hostClient={hostClient} icon={chip.icon} />
-            <span className="context-chip__title">{chip.title}</span>
-            <button
-              aria-label={`Don’t include ${chip.title}`}
-              className="context-chip__remove"
-              onClick={() => onRemove(chip.key)}
-              title="Don’t include"
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
-          </span>
-        ))}
-      </div>
-    </div>
-  );
 }

@@ -15,7 +15,7 @@ import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
 import { fileIcon, type FileOpenInput } from "@opensteer/client/references";
 import type { ThreadId } from "@opensteer/core";
 import type { FileResource, FileSource } from "@opensteer/protocol";
-import { attachmentDetail } from "../attachments/attachment-parts.js";
+import { attachmentDetail } from "@opensteer/client/composer-shelf";
 import { handleModalKeyDown } from "../dialog.js";
 import { saveFile } from "../file-actions.js";
 import { openImageRead, useImageActions, type ImageActions } from "../image-actions.js";

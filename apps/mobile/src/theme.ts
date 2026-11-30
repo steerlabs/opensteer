@@ -76,6 +76,10 @@ export const color = {
   /** People only: a channel agents can't be woken in, read or search. */
   blueWash: "rgba(132, 181, 224, 0.09)",
   blueLine: "rgba(132, 181, 224, 0.32)",
+
+  /** Grounds that must read over any photo: a remove badge, an upload's veil. */
+  scrimBadge: "rgba(8, 8, 8, 0.72)",
+  scrimMedia: "rgba(8, 8, 8, 0.46)",
 } as const;
 
 /** The web's even 2px rhythm through 24px, then 4px steps. */
@@ -148,6 +152,32 @@ export const barHeight = 44;
  * not, through `hitSlop` rather than through padding that would swell the bar.
  */
 export const pillHeight = 32;
+
+/**
+ * The composer bar's corner: half its 48-point capsule, and the send circle's
+ * radius plus the glass around it, so the bar grows without its corners changing.
+ */
+export const barRadius = 24;
+
+/**
+ * The composer's shelf: what a message carries beside its words, one row inside
+ * the bar. Every corner is concentric with the bar's — a piece's radius is the
+ * bar's minus the inset, a well's is the piece's minus the well's own inset.
+ * With places alone a piece is a 32-point line (a pill, given its hit area by
+ * `hitSlop`); with any photo or file every piece is a 56-point tile.
+ */
+export const shelf = {
+  inset: space[8],
+  gap: space[8],
+  tile: 56,
+  line: pillHeight,
+  well: 40,
+  radius: barRadius - space[8],
+  wellRadius: 8,
+  badge: 20,
+  cardMinWidth: 136,
+  cardMaxWidth: 216,
+} as const;
 
 /** The width of a control's edge: see `color.lineControl`. */
 export const controlBorderWidth = 1;

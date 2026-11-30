@@ -55,9 +55,11 @@ function lostSendSettled() {
 /** The place the workspace shows now, as its address names it. */
 const shownPlace = () => new URLSearchParams(history.at(-1)?.search ?? "").get("tab");
 const chipTitles = () =>
-  [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent);
+  [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+    (chip) => chip.textContent,
+  );
 /** Every explicit pick has been read: none is still pending. */
-const picksRead = () => document.querySelector(".context-chip--pending") === null;
+const picksRead = () => document.querySelector(".shelf-piece--reading") === null;
 
 import {
   root,
@@ -174,7 +176,10 @@ describe("the draft's places", () => {
     }, sentOnly);
     const form = placeList(client.getSnapshot()).find((place) => place.key === "mock-tab-0-2")!;
     await vi.waitFor(
-      () => expect(document.querySelector(".context-chip__title")?.textContent).toBe(form.title),
+      () =>
+        expect(document.querySelector(".shelf-piece--place .shelf-piece__title")?.textContent).toBe(
+          form.title,
+        ),
       { timeout: 1_000 },
     );
     const sessionId = pageSession(form.key);
@@ -233,12 +238,12 @@ describe("the draft's places", () => {
     await click(element(`.side-tab[data-place-key="${other.key}"] .side-tab__main`));
     // A frozen draft's chips are its own state, so the render showing the other tab is final.
     await until("The other tab was never shown", () => expect(shownPlace()).toBe(other.key));
-    expect(element(".context-chip__title").textContent).toBe(place.title);
+    expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title);
     // Removing it is a choice that sticks across tabs.
-    await click(element(".context-chip__remove"));
+    await click(element(".shelf-piece--place .shelf-piece__action"));
     await click(element(`.side-tab[data-place-key="${place.key}"] .side-tab__main`));
     await until("The first tab was never shown again", () => expect(shownPlace()).toBe(place.key));
-    expect(document.querySelector(".context-chip")).toBeNull();
+    expect(document.querySelector(".shelf-piece--place")).toBeNull();
   });
 
   // The followed page's read answers after the draft moved on: the draft shows
@@ -257,7 +262,8 @@ describe("the draft's places", () => {
       }, sentOnly);
       await until("The followed page was never read", () => expect(read).toHaveBeenCalled());
       const place = pageTab();
-      const chipTitle = () => document.querySelector(".context-chip__title")?.textContent ?? null;
+      const chipTitle = () =>
+        document.querySelector(".shelf-piece--place .shelf-piece__title")?.textContent ?? null;
       expect(chipTitle()).toBeNull();
       const field = element<HTMLElement>("[data-composer-input]");
       const sent = deferred<void>();
@@ -312,7 +318,7 @@ describe("the draft's places", () => {
       expect(history.at(-1)?.path).toBe(`/tasks/${threadId}`);
       element("[data-composer-input]");
     });
-    expect(document.querySelector(".context-chip")).toBeNull();
+    expect(document.querySelector(".shelf-piece--place")).toBeNull();
   });
 
   it("explicit + attaches a tab through the candidate read", async () => {
@@ -326,9 +332,36 @@ describe("the draft's places", () => {
     await click(row);
     await until("The picked tab was never read into a chip", () => {
       expect(picksRead()).toBe(true);
-      expect(element(".context-chip__title").textContent).toBe(place.title);
+      expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title);
     });
     expect(read).toHaveBeenCalled();
+  });
+
+  it("steps from an empty field onto the last piece with Backspace, and back once it is gone", async () => {
+    await mount("/", sentOnly);
+    const place = pageTab();
+    await click(element('.composer__attach[aria-label="Attach"]'));
+    await click(
+      [...document.querySelectorAll<HTMLButtonElement>(".popover--attach .place-pick")].find(
+        (button) => button.textContent?.includes(place.title),
+      )!,
+    );
+    await until("The picked tab was never read into a piece", () => expect(picksRead()).toBe(true));
+    const field = element<HTMLElement>("[data-composer-input]");
+    const backspace = (target: Element) =>
+      act(() => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Backspace" }));
+      });
+    await act(async () => field.focus());
+    backspace(field);
+    const remove = element<HTMLButtonElement>(".shelf-piece--place .shelf-piece__action");
+    expect(document.activeElement).toBe(remove);
+    backspace(remove);
+    expect(document.querySelector(".shelf-piece--place")).toBeNull();
+    expect(field.contains(document.activeElement)).toBe(true);
+    // With nothing left on the shelf, Backspace in the empty field stays in the words.
+    backspace(field);
+    expect(field.contains(document.activeElement)).toBe(true);
   });
 
   it.each(["navigate", "reload"] as const)(
@@ -358,7 +391,7 @@ describe("the draft's places", () => {
         ),
       );
       // The draft froze on typing: its chip is its own state, whatever the tab shows now.
-      expect(element(".context-chip__title").textContent).toBe(frozen.title);
+      expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(frozen.title);
       const dispatch = vi.spyOn(client, "dispatch");
       await click(element(".composer__send"));
       await until("Send never reached the Host", () => expect(sends(dispatch)).toHaveLength(1));
@@ -396,7 +429,9 @@ describe("the draft's places", () => {
         (item) => item.key !== place.key && isMockPage(item),
       )!;
       const titles = () =>
-        [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent);
+        [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+          (chip) => chip.textContent,
+        );
       const field = element<HTMLElement>("[data-composer-input]");
       await write(field, "About this");
       act(() => element<HTMLButtonElement>('.composer__attach[aria-label="Attach"]').click());
@@ -441,7 +476,7 @@ describe("the draft's places", () => {
       await act(async () => client.goOffline());
       await close(other);
       expect(titles()).toEqual([other.title]);
-      expect(document.querySelector(".context-chip--gone")).not.toBeNull();
+      expect(document.querySelector(".shelf-piece--gone")).not.toBeNull();
       await vi.waitFor(
         () => expect(sendEnabled(), "The offline draft could not be kept").toBe(true),
         { timeout: 1000 },
@@ -515,7 +550,9 @@ describe("the draft's places", () => {
       });
     }
     expect(
-      [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent),
+      [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+        (chip) => chip.textContent,
+      ),
     ).toEqual([other.title, place.title]);
     await act(async () => refusal.resolve());
     const rejected = await until("The refusal never came back as a kept message", () => {
@@ -529,11 +566,13 @@ describe("the draft's places", () => {
     await click(element("button", element("[role=status]", rejected)));
     expect(composerText(field)).toBe("First message\n\nNewer draft");
     expect(
-      [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent),
+      [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+        (chip) => chip.textContent,
+      ),
     ).toEqual([place.title, other.title]);
     expect(rejected.isConnected).toBe(false);
     expect(document.body.textContent).not.toContain(message);
-    expect(document.querySelector(".context-chip--refused, .context-refusal")).toBeNull();
+    expect(document.querySelector(".shelf-piece--refused, .context-refusal")).toBeNull();
     expect(document.body.textContent).not.toContain("Send without it");
     expect(document.body.textContent).not.toContain("Include it");
     // Closing a page explicitly picked by the newer draft keeps that pick.
@@ -543,7 +582,9 @@ describe("the draft's places", () => {
       expect(document.querySelector(`.side-tab[data-place-key="${place.key}"]`)).toBeNull(),
     );
     expect(
-      [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent),
+      [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+        (chip) => chip.textContent,
+      ),
     ).toEqual([place.title, other.title]);
   });
 
@@ -551,10 +592,10 @@ describe("the draft's places", () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`, sentOnly);
     const place = pageTab();
     await until("The shown page never became the chip", () =>
-      expect(element(".context-chip__title").textContent).toBe(place.title),
+      expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title),
     );
     expect(sendEnabled()).toBe(false);
-    await click(element(".context-chip__remove"));
+    await click(element(".shelf-piece--place .shelf-piece__action"));
     await click(element('.composer__attach[aria-label="Attach"]'));
     await click(
       [...document.querySelectorAll<HTMLButtonElement>(".popover--attach .place-pick")].find(
@@ -636,7 +677,8 @@ describe("the draft's places", () => {
         command.type === "thread.sendMessage" ? [command] : [],
       );
     }
-    const chip = () => document.querySelector(".context-chip__title")?.textContent ?? null;
+    const chip = () =>
+      document.querySelector(".shelf-piece--place .shelf-piece__title")?.textContent ?? null;
     const field = () => element<HTMLElement>("[data-composer-input]");
 
     it("carries the app in front on the Mac it is shown from, whichever Mac that is", async () => {
@@ -701,7 +743,7 @@ describe("the draft's places", () => {
         expect(shownPlace()).toBe(notes.destination.tabId),
       );
       expect(chip()).toBe(keynote.title);
-      await click(element(".context-chip__remove"));
+      await click(element(".shelf-piece--place .shelf-piece__action"));
       await show(keynote);
       await until("Keynote was never shown again", () =>
         expect(shownPlace()).toBe(keynote.destination.tabId),
@@ -776,7 +818,7 @@ describe("the draft's places", () => {
       const keynote = viewed(studioMac, "com.apple.Keynote");
       expect(chip()).toBe(keynote.title);
       expect(sendEnabled()).toBe(false);
-      await click(element(".context-chip__remove"));
+      await click(element(".shelf-piece--place .shelf-piece__action"));
       await click(element('.composer__attach[aria-label="Attach"]'));
       await click(
         [...document.querySelectorAll<HTMLButtonElement>(".popover--attach .place-pick")].find(
@@ -803,7 +845,7 @@ describe("the draft's places", () => {
         expect(history.at(-1)?.path).toBe(`/tasks/${threadId}`);
         element("[data-composer-input]");
       });
-      expect(document.querySelector(".context-chip")).toBeNull();
+      expect(document.querySelector(".shelf-piece--place")).toBeNull();
     });
 
     it("retries the app it carried with identical content and key, again after a reload", async () => {

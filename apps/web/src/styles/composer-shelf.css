@@ -1,0 +1,699 @@
+/* The composer's shelf: everything a message carries beside its words, inside
+   the composer and above them. One row that scrolls sideways and never wraps.
+   Places alone sit on it as a quiet line; any photo or file turns every piece
+   into a tile. Each piece wears its own state; the row has one status line.
+   Tokens: tokens.css, "Composer shelf". */
+
+.composer-shelf {
+  /* Resolved here, against the composer it sits in: a conversation's composer
+     rounds more than the default, and its pieces follow. */
+  --piece-radius: calc(var(--composer-radius) - 1px - var(--shelf-inset));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* ---- Reply bar: the message this one answers ---- */
+
+.composer-reply {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 40px;
+  padding: var(--space-6) var(--space-4) var(--space-6) var(--space-14);
+  border-bottom: 1px solid var(--line);
+}
+
+.composer-reply__mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ember-dim);
+}
+
+.composer-reply__text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: var(--space-6);
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-md);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.composer-reply__attribution {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--weight-bold);
+  text-overflow: ellipsis;
+}
+
+.composer-reply__excerpt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+}
+
+/* ---- The row ---- */
+
+.composer-shelf__pieces {
+  padding: var(--shelf-inset) var(--shelf-inset) 0;
+}
+
+.composer-shelf__row {
+  position: relative;
+  display: flex;
+  gap: var(--shelf-gap);
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  list-style: none;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.composer-shelf__row::-webkit-scrollbar {
+  display: none;
+}
+
+/* More than fits: the trailing edge fades, which is also how the row says it scrolls. */
+.composer-shelf__row[data-overflow]:not([data-at-end]) {
+  mask-image: linear-gradient(to right, var(--mask-ink) calc(100% - 28px), transparent);
+}
+
+/* ---- Pieces ---- */
+
+.shelf-piece {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--piece-radius);
+  color: var(--text);
+  animation: shelf-piece-in var(--duration-med) var(--ease-spring);
+}
+
+/* Keyboard focus on any of a piece's controls rings the whole piece, inside
+   it, so the row's scrolling edge never clips the ring. */
+.shelf-piece:has(:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--ember) 55%, transparent);
+  outline-offset: -2px;
+}
+
+.shelf-piece :focus-visible {
+  outline: none;
+}
+
+.shelf-piece--line,
+.shelf-piece--card {
+  border: 1px solid var(--rim-plate);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+}
+
+/* A place the draft picked up by itself: present, but quieter than a choice. */
+.shelf-piece--auto {
+  border-color: transparent;
+  background: var(--fill-quiet);
+  box-shadow: none;
+}
+
+.shelf-piece--auto .shelf-piece__title {
+  color: var(--text-soft);
+}
+
+/* Places only: a line the height of a control. */
+.shelf-piece--line {
+  gap: var(--space-6);
+  max-width: min(100%, 280px);
+  height: var(--shelf-line);
+  padding: 0 var(--space-2) 0 var(--space-8);
+  font-size: var(--text-md);
+  line-height: 16px;
+}
+
+.shelf-piece--line .shelf-piece__text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+}
+
+/* The site gives way before the title does. */
+.shelf-piece--line .shelf-piece__title {
+  flex: 0 1 auto;
+}
+
+.shelf-piece--line .shelf-piece__subtitle {
+  flex: 0 100 auto;
+}
+
+/* A tile: a well, two lines and its controls. */
+.shelf-piece--card {
+  gap: var(--space-10);
+  min-width: var(--piece-min);
+  max-width: var(--piece-max);
+  height: var(--shelf-tile);
+  padding: 0 var(--space-4) 0 calc((var(--shelf-tile) - var(--shelf-well)) / 2 - 1px);
+  font-size: var(--text-md);
+  line-height: 16px;
+}
+
+.shelf-piece__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shelf-piece__title,
+.shelf-piece__subtitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf-piece__title {
+  font-weight: var(--weight-medium);
+}
+
+.shelf-piece__subtitle {
+  color: var(--muted);
+}
+
+.shelf-piece--card .shelf-piece__subtitle {
+  font-size: var(--text-sm);
+}
+
+/* The well a tile's mark sits in. */
+.shelf-piece__well {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--shelf-well);
+  height: var(--shelf-well);
+  overflow: hidden;
+  border-radius: var(--well-radius);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-soft);
+}
+
+/* A Mac app's own icon draws its own shape: it fills the well, which steps back. */
+.shelf-piece__well--bare {
+  background: none;
+  box-shadow: none;
+}
+
+.shelf-piece__well .place-mark,
+.shelf-piece__well .place-mark .site-mark {
+  width: 20px;
+  height: 20px;
+}
+
+.shelf-piece__well .place-mark--glyph svg {
+  width: 18px;
+  height: 18px;
+}
+
+.shelf-piece__well--bare .place-mark,
+.shelf-piece__well--bare .place-mark .computer-use__app-mark {
+  width: var(--shelf-well);
+  height: var(--shelf-well);
+}
+
+.shelf-piece__well--bare .place-mark .computer-use__app-mark {
+  --intg-icon-size: var(--shelf-well);
+  padding: 0;
+}
+
+/* A file's mark: a document, its kind printed on it, in the same quiet ink for every kind. */
+.shelf-doc {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 32px;
+  color: var(--muted);
+}
+
+.shelf-doc svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.shelf-doc b {
+  position: absolute;
+  right: 0;
+  bottom: 5px;
+  left: 0;
+  color: var(--text-soft);
+  font-size: 7.5px;
+  font-weight: var(--weight-heavy);
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-align: center;
+}
+
+/* ---- A piece's controls ---- */
+
+.shelf-piece__action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.shelf-piece--line .shelf-piece__action {
+  width: 22px;
+  height: 22px;
+}
+
+.shelf-piece__action svg {
+  width: 11px;
+  height: 11px;
+}
+
+.shelf-piece__action:hover:not(:disabled) {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.shelf-piece__action--retry {
+  color: var(--ember);
+}
+
+.shelf-piece__action--retry svg {
+  width: 13px;
+  height: 13px;
+}
+
+.shelf-piece__action:disabled {
+  opacity: 0.45;
+}
+
+/* ---- Images: the picture is the piece ---- */
+
+.shelf-piece--image {
+  width: var(--shelf-tile);
+  height: var(--shelf-tile);
+  overflow: hidden;
+}
+
+/* An inner rim and a top light, over any photo. */
+.shelf-piece--image::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--light) / 12%),
+    inset 0 1px 0 rgb(var(--light) / 14%);
+  pointer-events: none;
+}
+
+.shelf-piece__frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: var(--surface-raised);
+  cursor: zoom-in;
+}
+
+.shelf-piece__frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shelf-piece--failed .shelf-piece__frame {
+  cursor: pointer;
+}
+
+.shelf-piece__badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: var(--layer-raised);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--scrim-badge);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 22%);
+  color: var(--text-on-color);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+  backdrop-filter: blur(8px);
+}
+
+.shelf-piece__badge svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.4;
+}
+
+.shelf-piece--image:hover .shelf-piece__badge,
+.shelf-piece--image:focus-within .shelf-piece__badge {
+  opacity: 1;
+}
+
+/* Where an upload stands, over the picture or in a well. */
+.shelf-piece__veil {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--scrim-media);
+  color: var(--text-on-color);
+  pointer-events: none;
+}
+
+.shelf-piece__veil .spinner {
+  border-color: rgb(255 255 255 / 28%);
+  border-top-color: var(--text-on-color);
+}
+
+.shelf-piece__veil svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Waiting for the connection: a pause mark on its own dark ground. */
+.shelf-piece__pause {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  background: rgb(0 0 0 / 50%);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 28%);
+}
+
+.shelf-piece__pause svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.4;
+}
+
+.shelf-piece__well .shelf-piece__veil {
+  border-radius: inherit;
+}
+
+/* ---- States ---- */
+
+.shelf-piece--failed.shelf-piece--card {
+  border-color: var(--red-line);
+  background: var(--red-wash);
+  box-shadow: none;
+}
+
+.shelf-piece--failed .shelf-piece__subtitle {
+  color: var(--red-text);
+}
+
+.shelf-piece--failed .shelf-piece__veil {
+  background: linear-gradient(var(--red-wash), var(--red-wash)), var(--scrim-media);
+  color: var(--red-text);
+}
+
+.shelf-piece--failed.shelf-piece--image::after {
+  box-shadow:
+    inset 0 0 0 1px var(--red-line),
+    inset 0 0 0 2px color-mix(in srgb, var(--red) 25%, transparent);
+}
+
+.shelf-piece--paused .shelf-piece__subtitle {
+  color: var(--amber-text);
+}
+
+/* Gone from its computer since it was picked: still removable, never substituted. */
+.shelf-piece--gone {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+/* Picked, and still being read: Send waits for it, × cancels it. */
+.shelf-piece--reading .shelf-piece__subtitle {
+  animation: shelf-reading 1.2s var(--ease-out) infinite alternate;
+}
+
+.shelf-piece--sending {
+  opacity: 0.6;
+}
+
+/* ---- A drop ---- */
+
+.shelf-ghost {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--shelf-tile);
+  height: var(--shelf-tile);
+  border: 1.5px dashed var(--ember-line);
+  border-radius: var(--piece-radius);
+  background: var(--ember-wash);
+  color: var(--ember);
+}
+
+.shelf-ghost svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---- The one status line ---- */
+
+.composer-shelf__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: 0;
+  padding: var(--space-6) var(--space-14) 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 17px;
+}
+
+.composer-shelf__status > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.composer-shelf__status > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-shelf__status--danger {
+  color: var(--red-text);
+}
+
+.composer-shelf__status--danger > svg {
+  color: var(--red);
+}
+
+.composer-shelf__status--caution {
+  color: var(--amber-text);
+}
+
+.composer-shelf__status-action {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs);
+  color: var(--ember);
+  font-weight: var(--weight-strong);
+}
+
+.composer-shelf__status-action:hover {
+  background-color: var(--fill-quiet);
+}
+
+.composer-shelf__status-action--quiet {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--muted);
+}
+
+.composer-shelf__status-action--quiet svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* ---- A page's hover preview ---- */
+
+.piece-peek {
+  position: fixed;
+  z-index: var(--layer-popover);
+  width: 260px;
+  padding: var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--surface-elevated);
+  box-shadow: var(--edge-plate), var(--lift-float);
+  pointer-events: none;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.piece-peek__shot {
+  display: block;
+  width: 100%;
+  height: 150px;
+  border-radius: calc(var(--radius-md) - 1px - var(--space-6));
+  object-fit: cover;
+  object-position: top;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.piece-peek__title {
+  margin: 0;
+  padding: var(--space-8) var(--space-6) var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.piece-peek__shot + .piece-peek__title {
+  padding-top: var(--space-8);
+}
+
+.piece-peek__address {
+  margin: 0;
+  padding: 0 var(--space-6) var(--space-4);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- A photo, larger ---- */
+
+.shelf-preview {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-dialog);
+  display: grid;
+  place-items: center;
+  padding: var(--space-40) var(--space-22);
+}
+
+.shelf-preview__scrim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: var(--scrim-strong);
+  animation: fade-in var(--duration-med) var(--ease-out);
+  backdrop-filter: blur(6px);
+}
+
+.shelf-preview__figure {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  max-width: min(960px, 100%);
+  max-height: 100%;
+  margin: 0;
+  animation: dialog-in var(--duration-med) var(--ease-out);
+}
+
+.shelf-preview__image {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 140px);
+  margin: 0 auto;
+  border-radius: var(--radius-md);
+  object-fit: contain;
+  box-shadow:
+    0 0 0 1px rgb(var(--light) / 12%),
+    0 30px 60px rgb(0 0 0 / 60%);
+}
+
+.shelf-preview__caption {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.shelf-preview__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Motion ---- */
+
+@keyframes shelf-piece-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes shelf-reading {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shelf-piece,
+  .piece-peek,
+  .shelf-preview__scrim,
+  .shelf-preview__figure,
+  .shelf-piece--reading .shelf-piece__subtitle {
+    animation: none;
+  }
+}
+
+/* Fingers: a photo's × is always there, and every control is easy to land on. */
+@media (any-pointer: coarse) {
+  .shelf-piece__badge {
+    opacity: 1;
+  }
+
+  .shelf-piece__action {
+    position: relative;
+  }
+
+  .shelf-piece__action::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
+}

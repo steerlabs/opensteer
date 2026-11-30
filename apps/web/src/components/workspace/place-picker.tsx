@@ -1,21 +1,9 @@
 import { useState } from "react";
+import { pickablePlaces } from "@opensteer/client/composer-shelf";
 import type { HostClient, PlaceItem } from "@opensteer/client/host";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { PlaceMark } from "./place-mark.js";
-
-/** The places a message can carry, in the sidebar's order, filtered by what was typed. */
-export function pickablePlaces(places: readonly PlaceItem[], query: string): readonly PlaceItem[] {
-  const needle = query.trim().toLocaleLowerCase();
-  return places.filter(
-    (place) =>
-      place.availability !== "unavailable" &&
-      (!needle ||
-        place.title.toLocaleLowerCase().includes(needle) ||
-        (place.site ?? "").toLocaleLowerCase().includes(needle) ||
-        (place.device?.name ?? "").toLocaleLowerCase().includes(needle)),
-  );
-}
 
 function PlaceRow({
   active = false,
@@ -54,7 +42,7 @@ function PlaceRow({
 
 /**
  * `+`: a small field that filters the places as `@` does, the places in the
- * sidebar's order under it, and "Files…" pinned at the foot.
+ * sidebar's order under it, and "Photos & files…" pinned at the foot.
  */
 export function AttachMenu({
   anchor,
@@ -134,7 +122,7 @@ export function AttachMenu({
             <span className="picker__check picker__check--icon">
               <Icon name="paperclip" />
             </span>
-            <span className="picker__label">Files…</span>
+            <span className="picker__label">Photos & files…</span>
           </button>
         </div>
       ) : null}

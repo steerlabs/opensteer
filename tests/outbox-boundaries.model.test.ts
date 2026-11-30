@@ -750,8 +750,7 @@ it("P1.4 preserves the newer mobile draft when an old submission reaches the cla
         ]),
       () => drafts.writeDraft(...input, "B"),
       () =>
-        drafts.writeDraftPage(
-          ...input,
+        drafts.writeDraftPlaces(...input, [
           BrowserPageContentPartSchema.parse({
             type: "browser-page",
             sessionId: "bsn_00000000-0000-4000-8000-000000000001",
@@ -759,7 +758,7 @@ it("P1.4 preserves the newer mobile draft when an old submission reaches the cla
             title: "Notes",
             url: "https://example.com/",
           }),
-        ),
+        ]),
     ];
     await drafts.writeDraft(...input, "A");
     let captured: Awaited<ReturnType<typeof drafts.readSavedDraft>> = null;

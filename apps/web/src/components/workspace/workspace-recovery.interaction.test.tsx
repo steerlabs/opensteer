@@ -47,7 +47,9 @@ import { composerText } from "../composer-editor.test-support.js";
 /** The place the workspace shows now, as its address names it. */
 const shownPlace = () => new URLSearchParams(history.at(-1)?.search ?? "").get("tab");
 const chipTitles = () =>
-  [...document.querySelectorAll(".context-chip__title")].map((chip) => chip.textContent);
+  [...document.querySelectorAll(".shelf-piece--place .shelf-piece__title")].map(
+    (chip) => chip.textContent,
+  );
 /** Messages this page saved and has not yet seen answered. */
 const savedSends = () =>
   storedMessageRecords().filter((raw) => raw.includes('"thread.sendMessage"'));
@@ -122,9 +124,9 @@ describe("the review's findings", () => {
     await click(element(`.side-tab[data-place-key="${other.key}"] .side-tab__main`));
     // A frozen draft's chips are its own state, so the render showing the other tab is final.
     await until("The other tab was never shown", () => expect(shownPlace()).toBe(other.key));
-    expect(element(".context-chip__title").textContent).toBe(place.title);
+    expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title);
     // Removed while the first send waits: a choice of the second draft's that sticks.
-    await click(element(".context-chip__remove"));
+    await click(element(".shelf-piece--place .shelf-piece__action"));
     expect(savedSends()).toHaveLength(1);
     await act(async () => answer.resolve());
     // The outbox lets the saved message go only once it has handled the Host's answer.
@@ -135,7 +137,7 @@ describe("the review's findings", () => {
     expect(composerText(element("[data-composer-input]"))).toBe(
       "Second draft typed before acknowledgement",
     );
-    expect(document.querySelector(".context-chip")).toBeNull();
+    expect(document.querySelector(".shelf-piece--place")).toBeNull();
   });
 
   it("2 · an explicit pick still being read holds Send, can be cancelled, and never lands in a later draft", async () => {
@@ -160,10 +162,10 @@ describe("the review's findings", () => {
     );
     // Picked and still being read: it stands as a chip, and the message waits for it.
     await until("The pick never stood as a chip being read", () =>
-      expect(element(".context-chip--pending").getAttribute("aria-busy")).toBe("true"),
+      expect(element(".shelf-piece--reading").getAttribute("aria-busy")).toBe("true"),
     );
     expect(element<HTMLButtonElement>(".composer__send").disabled).toBe(true);
-    await click(element(".context-chip__remove"));
+    await click(element(".shelf-piece--place .shelf-piece__action"));
     const dispatch = vi.spyOn(client, "dispatch");
     dispatch.mockImplementationOnce(async () => ({ type: "thread.sendMessage" }) as never);
     await click(element(".composer__send"));
@@ -174,7 +176,7 @@ describe("the review's findings", () => {
     await act(async () => reading.resolve(candidate));
     // The read's answer is handled by a promise chain with no timer: it has run by now.
     await microtasksDrained();
-    expect(document.querySelector(".context-chip")).toBeNull();
+    expect(document.querySelector(".shelf-piece--place")).toBeNull();
   });
 
   it("3 · a delayed open from the start page keeps the conversation chosen meanwhile, and loses to a newer place choice", async () => {

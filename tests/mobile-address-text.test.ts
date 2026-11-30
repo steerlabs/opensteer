@@ -61,6 +61,10 @@ export const hostLineFiles: Readonly<Record<string, string>> = {
     "the cover of a page still loading names its site; nothing is asked of the person",
   "apps/mobile/src/thread/surface-chips.tsx":
     "a thread's chip names the page or app an agent works in; a press opens it, nothing more",
+  "apps/mobile/src/thread/shelf/shelf-pieces.tsx":
+    "a piece of the composer's shelf names the site of a page the message includes; removing it or sending decides nothing about the site",
+  "apps/mobile/src/thread/shelf/place-sheet.tsx":
+    "a row of the places sheet names a tab's site beside its title; checking it includes the page in a message, deciding nothing about the site",
 };
 
 /** A name that says the value is an address, a host or a URL: whole, or as its camelCase end. */

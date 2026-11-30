@@ -4,7 +4,7 @@ import type { HostClient } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { saveFile } from "../file-actions.js";
 import { Icon } from "../icon.js";
-import { attachmentDetail, isInlineImage } from "./attachment-parts.js";
+import { attachmentDetail, isInlineImageType } from "@opensteer/client/composer-shelf";
 import { useImageActions } from "../image-actions.js";
 import { useReferenceScope } from "../references/reference-scope.js";
 import { useNearViewport } from "../use-near-viewport.js";
@@ -27,7 +27,7 @@ export function MessageAttachments({
     <ul aria-label="Attachments" className="message-attachments">
       {attachments.map((part) => (
         <li key={part.artifactId}>
-          {client && isInlineImage(part.mediaType) ? (
+          {client && isInlineImageType(part.mediaType) ? (
             <ImageAttachment client={client} part={part} />
           ) : (
             <FileAttachment client={client} part={part} />

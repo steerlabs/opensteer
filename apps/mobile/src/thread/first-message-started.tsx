@@ -11,7 +11,7 @@ import { Message } from "./transcript.js";
 /** What a sent first message shows of itself, from the moment Send is pressed. */
 export type FirstMessageSent = Pick<
   TaskStartRecord,
-  "attachments" | "browserPage" | "idempotencyKey" | "text"
+  "attachments" | "idempotencyKey" | "places" | "text"
 >;
 
 /**

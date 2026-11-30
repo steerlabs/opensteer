@@ -138,7 +138,15 @@ const references: readonly ComposerLinkCandidate[] = [
 const draft = query.has("tokens")
   ? `Compare ${references[0]!.markdown} with ${references[1]!.markdown}, then run it on ${references[3]!.markdown} `
   : null;
-const restore = draft ? { key: 1, text: draft } : null;
+/** `?quote`: a draft answering an update, which the shelf names in its reply bar. */
+const quote = query.has("quote")
+  ? {
+      attribution: "Codex",
+      excerpt: "I drafted three replies to the hiring thread; the second is the warmest.",
+      messageId: "msg_visual",
+    }
+  : null;
+const restore = draft || quote ? { key: 1, text: draft ?? "", ...(quote ? { quote } : {}) } : null;
 function App() {
   const inputRef = useRef<HTMLElement | null>(null);
   const variant = query.get("variant") === "conversation" ? "conversation" : "work";

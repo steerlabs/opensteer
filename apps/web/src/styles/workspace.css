@@ -3120,8 +3120,7 @@ button.start-apps__row--away:focus-visible {
     min-height: var(--touch-target);
   }
 
-  .occupant-mark,
-  .context-chip__remove {
+  .occupant-mark {
     width: var(--touch-target);
     height: var(--touch-target);
   }
@@ -3322,106 +3321,6 @@ html[data-tab-sorting] * {
 
   .viewfinder__image {
     transition: none;
-  }
-}
-
-/* ---- Composer: what the draft carries ---- */
-
-/* Exactly the composer's width: an implicit column grows to a chip's whole
-   untruncated title, and the chips' 100% cap then resolves against that. */
-/* Inset evenly from the composer's edge, so each chip's corner can follow
-   the composer's own. */
-.context-chips {
-  --chip-inset: var(--space-8);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
-  padding: var(--chip-inset) var(--chip-inset) 0;
-}
-
-.context-chips__row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-6);
-}
-
-/* A segment of the composer it sits in: no frame of its own. */
-.context-chip {
-  --ring-bg: var(--surface-raised);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-  max-width: min(100%, 320px);
-  height: var(--control-height);
-  padding: 0 var(--space-4);
-  --chip-radius: calc(var(--composer-radius) - 1px - var(--chip-inset, var(--space-8)));
-  border-radius: var(--chip-radius);
-  background-color: var(--fill-quiet);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-}
-
-.context-chip__thumb {
-  flex: none;
-  width: 44px;
-  height: 28px;
-  border-radius: calc(var(--chip-radius) - var(--space-4));
-  object-fit: cover;
-  object-position: top;
-  box-shadow: 0 0 0 1px var(--line);
-}
-
-.context-chip:not(:has(.context-chip__thumb)) {
-  padding-left: var(--space-10);
-}
-
-.context-chip__title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.context-chip__remove {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: var(--control-height-sm);
-  height: var(--control-height-sm);
-  border-radius: var(--radius-xs);
-  color: var(--muted);
-}
-
-.context-chip__remove:hover {
-  color: var(--text);
-  background-color: var(--fill-quiet);
-}
-
-.context-chip__remove svg {
-  width: 11px;
-  height: 11px;
-}
-
-.context-chip--gone {
-  filter: grayscale(1);
-  opacity: 0.55;
-}
-
-/* Picked, and still being read: present, quiet, cancellable; the send waits for it. */
-.context-chip--pending {
-  color: var(--muted);
-}
-
-.context-chip--pending .context-chip__title {
-  animation: chip-reading 1.2s var(--ease-out) infinite alternate;
-}
-
-@keyframes chip-reading {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0.55;
   }
 }
 

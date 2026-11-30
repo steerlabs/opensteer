@@ -8,6 +8,7 @@ import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { ComposerEditor } from "../ui/composer-editor.js";
 import {
   activeReferenceQuery,
+  clearReference,
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
@@ -28,11 +29,7 @@ import {
   type HostSnapshot,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import {
-  attachmentMaxBytes,
-  type BrowserPageContentPart,
-  type ThreadAccessMode,
-} from "@opensteer/core";
+import { attachmentMaxBytes, type PlaceContentPart, type ThreadAccessMode } from "@opensteer/core";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -56,10 +53,14 @@ import { useGutter, useReadingColumn } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
-import { AttachmentStrip } from "./attachment-views.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
 import { ComposerDockLayout, DockScrollView } from "./composer-dock.js";
-import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
+import { NativeMenu, type NativeMenuSection } from "./composer-menu.js";
+import { ComposerShelf } from "./shelf/composer-shelf.js";
+import { PlaceSheet } from "./shelf/place-sheet.js";
+import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
+import { askAbout } from "./shelf/shelf-lane.js";
+import { useComposerShelf, type DraftPlaces } from "./shelf/use-composer-shelf.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -229,8 +230,8 @@ export function firstMessageBlocker(input: {
  * files it carries leave the strip: they are the message's now.
  */
 export async function claimFirstMessage(input: {
-  /** The page the message includes, when Ask handed one over and it was kept. */
-  readonly browserPage?: BrowserPageContentPart | null;
+  /** The places the message includes: what Ask, `+`, `@` or the places sheet put on it. */
+  readonly places?: readonly PlaceContentPart[];
   readonly deploymentId: string;
   readonly draftKey: string;
   readonly draftRevision: string | null;
@@ -259,7 +260,7 @@ export async function claimFirstMessage(input: {
       ...(attachments.length > 0
         ? { attachments, localUris: carried.map((item) => item.localUri) }
         : {}),
-      ...(input.browserPage == null ? {} : { browserPage: input.browserPage }),
+      ...(input.places?.length ? { places: [...input.places] } : {}),
       idempotencyKey: input.idempotencyKey,
       ownerScope: input.ownerScope,
       // Only the source id travels: the Host resolves the quoted update under
@@ -334,7 +335,7 @@ export async function handOverFirstMessage(input: {
         idempotencyKey: claimed.idempotencyKey,
         content: [
           ...(claimed.text ? [{ type: "text" as const, text: claimed.text }] : []),
-          ...(claimed.browserPage ? [claimed.browserPage] : []),
+          ...(claimed.places ?? []),
           ...(claimed.attachments ?? []),
         ],
         ...(claimed.compaction ? { compaction: claimed.compaction } : {}),
@@ -411,8 +412,12 @@ export function FirstMessageComposer(props: {
   readonly onChangeText: (text: string) => void;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
   readonly onSend: (selection: ExecutionSelection | null) => void;
-  /** The page this message includes, which the person can take off it. */
-  readonly page?: { readonly onRemove: () => void; readonly part: BrowserPageContentPart } | null;
+  /**
+   * The places this message includes, and the ones it could: `+`, `@` and the
+   * places sheet put them on it, and each can be taken off. None before the
+   * computer has answered.
+   */
+  readonly places?: DraftPlaces | null;
   readonly placeholder: string;
   readonly quote: ThreadDraftQuote | null;
   readonly onRemoveQuote: () => void;
@@ -441,6 +446,8 @@ export function FirstMessageComposer(props: {
   const insets = useContentInsets();
   const { fontScale } = useWindowDimensions();
   const { blocker, held, sending, staged } = props;
+  const places = props.places ?? null;
+  const [sheetOpen, setSheetOpen] = useState(false);
   const selection = props.execution.selection ?? props.execution.blocked;
   const placement =
     selection === null ? null : placementForSelection(props.execution.placements, selection);
@@ -450,7 +457,7 @@ export function FirstMessageComposer(props: {
         m.providerId === selection?.modelSelection.providerId &&
         m.modelId === selection.modelSelection.modelId,
     ) ?? null;
-  const written = props.text.trim() !== "" || staged.items.length > 0;
+  const written = props.text.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
@@ -475,12 +482,11 @@ export function FirstMessageComposer(props: {
   const [pendingSelection, setPendingSelection] = useState<ExecutionSelection | null>(null);
   const stagedKeys = JSON.stringify(staged.items.map(attachmentKey));
   const savedKeys = JSON.stringify(props.savedAttachmentKeys);
-  const page = props.page ?? null;
   const content = JSON.stringify([
     props.text,
     props.quote?.messageId ?? null,
     stagedKeys,
-    page === null ? null : [page.part.sessionId, page.part.tabId, page.part.url],
+    places?.shown.map((place) => [place.key, place.url]) ?? [],
   ]);
   useEffect(() => {
     if (attemptedContent.current === null) return;
@@ -511,7 +517,8 @@ export function FirstMessageComposer(props: {
     pendingSelection !== null &&
     actionable &&
     (blocker === null || blocker.choose) &&
-    staged.items.every((item) => draftAttachmentPart(item) !== null);
+    staged.items.every((item) => draftAttachmentPart(item) !== null) &&
+    !(places?.reading ?? false);
   const { onSend } = props;
   useEffect(() => {
     const selection = readySelection.current;
@@ -575,27 +582,31 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  const menuOptions: readonly NativeMenuOption[] = [
-    ...(props.attach === false
+  // Media first, then the places the message can carry, then which AI it starts on.
+  const menuSections: readonly NativeMenuSection[] = [
+    props.attach === false
       ? []
-      : ([
-          {
-            disabled: held,
-            icon: "paperclip",
-            id: "attach-file",
-            label: "Attach file…",
-            onPress: () => void staged.pick("file"),
-          },
+      : [
           {
             disabled: held,
             icon: "photo",
             id: "attach-photo",
-            label: "Attach photo…",
+            label: "Photo Library…",
             onPress: () => void staged.pick("photo"),
           },
-        ] as const)),
-    { icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually },
+          {
+            disabled: held,
+            icon: "paperclip",
+            id: "attach-file",
+            label: "Choose File…",
+            onPress: () => void staged.pick("file"),
+          },
+        ],
+    placeMenuOptions(places, () => setSheetOpen(true), held),
+    [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
   ];
+  const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
+  const firstPlace = places?.shown[0];
   const fieldMaxHeight =
     type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
   const [caret, setCaret] = useState(props.text.length);
@@ -607,60 +618,6 @@ export function FirstMessageComposer(props: {
       avoidKeyboard={props.underHeader}
       dock={
         <>
-          {page === null ? null : (
-            <View
-              accessibilityLabel={`${page.part.title || "This page"}. This page is included with your message`}
-              style={styles.quote}
-            >
-              <Symbol name="globe" size={14} tint={color.muted} />
-              <AppText numberOfLines={1} role="secondaryMedium" style={styles.grow}>
-                {page.part.title || "This page"}
-              </AppText>
-              <Pressable
-                accessibilityLabel="Remove page"
-                accessibilityRole="button"
-                disabled={held}
-                hitSlop={space[8]}
-                onPress={page.onRemove}
-                style={styles.quoteRemove}
-              >
-                <AppText role="secondaryMedium" tone="muted">
-                  Remove
-                </AppText>
-              </Pressable>
-            </View>
-          )}
-          {props.quote === null ? null : (
-            <View accessibilityLabel="Quoted update" style={styles.quote}>
-              <View style={styles.grow}>
-                <AppText numberOfLines={1} role="secondaryMedium">
-                  {props.quote.attribution}
-                </AppText>
-                <AppText numberOfLines={2} role="secondary" tone="muted">
-                  {props.quote.excerpt}
-                </AppText>
-              </View>
-              <Pressable
-                accessibilityLabel="Remove quote"
-                accessibilityRole="button"
-                hitSlop={space[8]}
-                onPress={props.onRemoveQuote}
-                style={styles.quoteRemove}
-              >
-                <AppText role="secondaryMedium" tone="muted">
-                  Remove
-                </AppText>
-              </Pressable>
-            </View>
-          )}
-          <AttachmentStrip
-            disabled={held}
-            items={staged.items}
-            notice={staged.notice}
-            onRemove={staged.remove}
-            onRetry={staged.retry}
-            waiting={staged.waiting}
-          />
           {blocker === null ? null : (
             <AppText role="caption" style={styles.reason} tone="muted">
               {blocker.reason}
@@ -668,18 +625,45 @@ export function FirstMessageComposer(props: {
           )}
           {referenceQuery === null || props.hostClient === null ? null : (
             <ComposerReferencePicker
-              onPick={(row) =>
-                insertReference(props.inputRef.current, referenceQuery, caret, row.markdown)
-              }
-              sections={personalReferenceSections(
-                props.hostClient.getSnapshot(),
-                referenceQuery.query,
-                null,
-              )}
+              hostClient={props.hostClient}
+              onPick={(row) => {
+                if (row.kind === "place") {
+                  clearReference(props.inputRef.current, referenceQuery, caret);
+                  places?.add([row.place]);
+                } else insertReference(props.inputRef.current, referenceQuery, caret, row.markdown);
+              }}
+              sections={[
+                placeReferenceSection(places, referenceQuery.query),
+                ...personalReferenceSections(
+                  props.hostClient.getSnapshot(),
+                  referenceQuery.query,
+                  null,
+                ),
+              ]}
             />
           )}
+          {sheetOpen && places !== null ? (
+            <PlaceSheet onClose={() => setSheetOpen(false)} places={places} />
+          ) : null}
           <VoiceDock />
           <ComposerBar
+            shelf={
+              <ComposerShelf
+                disabled={held}
+                hostClient={props.hostClient}
+                onDismissNotice={() => {
+                  staged.dismissNotice();
+                  places?.dismissError();
+                }}
+                onRemoveFile={staged.remove}
+                onRemovePlace={(key) => places?.remove(key)}
+                onRemoveReply={props.onRemoveQuote}
+                onRetry={(keys) => {
+                  for (const key of keys) staged.retry(key);
+                }}
+                shelf={shelf}
+              />
+            }
             accessory={
               <ComposerPills
                 accessMode={props.execution.accessMode}
@@ -741,7 +725,9 @@ export function FirstMessageComposer(props: {
                   draftPasteTarget={staged.pasteTarget}
                   onSelectionChange={(next) => setCaret(next.start)}
                   paddingVertical={space[6]}
-                  placeholder={page === null ? props.placeholder : "Ask about this page…"}
+                  placeholder={
+                    firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
+                  }
                   ref={props.inputRef}
                   value={props.text}
                 />
@@ -750,11 +736,11 @@ export function FirstMessageComposer(props: {
             leading={
               <View style={styles.leading}>
                 <NativeMenu
-                  accessibilityHint="Attach files or choose which AI this starts on"
+                  accessibilityHint="Attach photos, files, tabs or apps, or choose which AI this starts on"
                   accessibilityLabel="Message actions"
                   onPresent={noop}
                   onSettle={noop}
-                  options={menuOptions}
+                  options={menuSections}
                 >
                   <ComposerGlyph icon="plus" />
                 </NativeMenu>
@@ -884,17 +870,5 @@ const styles = StyleSheet.create({
   invitation: { gap: space[10], paddingTop: space[32] },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
   pressed: { backgroundColor: color.surfacePressed },
-  quote: {
-    alignItems: "center",
-    backgroundColor: color.surface,
-    borderLeftColor: color.ember,
-    borderLeftWidth: 2,
-    borderRadius: radius.md,
-    flexDirection: "row",
-    gap: space[8],
-    paddingHorizontal: space[12],
-    paddingVertical: space[8],
-  },
-  quoteRemove: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
   reason: { paddingHorizontal: space[12] },
 });

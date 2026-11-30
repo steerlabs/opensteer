@@ -9,12 +9,7 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import {
-  emptyExecutionPreferences,
-  provisionalThreadTitle,
-  type BrowserPageContentPart,
-  type UserId,
-} from "@opensteer/core";
+import { emptyExecutionPreferences, provisionalThreadTitle, type UserId } from "@opensteer/core";
 import {
   accessModeConflict,
   hostMessageOutbox,
@@ -70,6 +65,7 @@ import {
   handOverFirstMessage,
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
+import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs, exit } from "../ui/motion.js";
@@ -181,8 +177,9 @@ function NewTask(props: {
     [],
   );
   const staged = useDraftAttachments({ client: hostClient, draftKey, drafts, files });
-  // The page Ask put on this draft, kept with the words until it is sent or removed.
-  const includedPage = draft?.page ?? null;
+  // The places Ask, `+`, `@` or the places sheet put on this draft, kept with
+  // the words until they are sent or removed.
+  const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
   const execution = useMemo(
     () => firstMessageExecution(snapshot),
@@ -190,7 +187,8 @@ function NewTask(props: {
   );
   const { placements, selection } = execution;
   const blocker = firstMessageBlocker({
-    attachmentsReady: staged.items.every((item) => draftAttachmentPart(item) !== null),
+    attachmentsReady:
+      staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
     accountsKnown: snapshot.loadedResources.includes("harness"),
     execution,
   });
@@ -199,9 +197,6 @@ function NewTask(props: {
     setLine(null);
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next).catch(noop);
-  };
-  const changePage = (next: BrowserPageContentPart | null): void => {
-    void drafts.writeDraftPage(deploymentId, userId, draftKey, next).catch(noop);
   };
 
   /**
@@ -241,12 +236,13 @@ function NewTask(props: {
         if (flushed === null || flushed.composing) return;
         words = flushed.text.trim();
       }
+      const carriedPlaces = places.carried();
       const source =
         existing === null ? await drafts.readSavedDraft(deploymentId, userId, draftKey) : null;
       if (
         existing === null &&
         ((source?.text.trim() ?? "") !== words ||
-          JSON.stringify(source?.page ?? null) !== JSON.stringify(includedPage) ||
+          JSON.stringify(source?.places ?? []) !== JSON.stringify(carriedPlaces) ||
           !sameDraftAttachmentKeys(source?.attachments ?? [], staged.items))
       ) {
         setLine(issueLine({ code: "draft-changed" }, `start:${Date.now()}`));
@@ -290,7 +286,7 @@ function NewTask(props: {
           // it starts while the phone writes it down and the Host makes it.
           setStarting({
             ...(attachments.length > 0 ? { attachments } : {}),
-            ...(includedPage === null ? {} : { browserPage: includedPage }),
+            ...(carriedPlaces.length > 0 ? { places: [...carriedPlaces] } : {}),
             idempotencyKey,
             text: words,
           });
@@ -308,7 +304,7 @@ function NewTask(props: {
             text: "",
           });
           claimed = await claimFirstMessage({
-            browserPage: includedPage,
+            places: carriedPlaces,
             deploymentId,
             draftKey,
             draftRevision,
@@ -324,7 +320,9 @@ function NewTask(props: {
               modelSelection: chosen.modelSelection,
               idempotencyKey: mutationIdempotencyKey("thread"),
               generateTitle: true,
-              title: provisionalThreadTitle(words || (staged.items[0]?.name ?? "")),
+              title: provisionalThreadTitle(
+                words || (staged.items[0]?.name ?? "") || (places.shown[0]?.title ?? ""),
+              ),
             },
             text: words,
             userId,
@@ -475,8 +473,8 @@ function NewTask(props: {
       drafts,
       files,
       hostClient,
-      includedPage,
       onStarted,
+      places,
       reduceMotion,
       staged,
       text,
@@ -561,7 +559,8 @@ function NewTask(props: {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  const empty = text.trim() === "" && sent === null && staged.items.length === 0;
+  const empty =
+    text.trim() === "" && sent === null && staged.items.length === 0 && places.chosen === 0;
 
   return (
     <FirstMessageComposer
@@ -583,7 +582,7 @@ function NewTask(props: {
       }
       onRemoveQuote={noop}
       onSend={(selection) => void send(null, selection)}
-      page={includedPage === null ? null : { onRemove: () => changePage(null), part: includedPage }}
+      places={places}
       placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
       quote={null}
@@ -746,6 +745,7 @@ const heldExecution = firstMessageExecution({
   harnesses: [],
 });
 const noAttachments: DraftAttachments = {
+  dismissNotice: noop,
   items: [],
   notice: null,
   waiting: false,

@@ -693,12 +693,14 @@ vi.mock("./composer-bar.js", () => ({
   ComposerBar: (props: {
     readonly accessory?: ReactNode;
     readonly action?: ReactNode;
-    readonly caption?: ReactNode;
     readonly field: ReactNode;
     readonly leading?: ReactNode;
+    readonly restLeading?: ReactNode;
+    readonly shape: "capsule" | "rounded";
+    readonly shelf?: ReactNode;
   }) => (
-    <div aria-label="Composer">
-      {props.caption}
+    <div aria-label="Composer" data-shape={props.shape}>
+      {props.shape === "rounded" ? props.shelf : props.restLeading}
       {props.leading}
       {props.field}
       {props.action}
@@ -1636,7 +1638,7 @@ async function mount(
   });
   await drafts.load();
   if (options.draftPage !== undefined)
-    await drafts.writeDraftPage(deploymentId, userId, threadId, options.draftPage);
+    await drafts.writeDraftPlaces(deploymentId, userId, threadId, [options.draftPage]);
   harness.drafts = drafts;
   connectFixtureOutbox(host.client, drafts);
   const container = document.createElement("div");
@@ -1791,7 +1793,8 @@ describe("a conversation with a page", () => {
   // The page the composer includes: at rest a chip naming its site, open its title above the words.
   const pageChip = (container: HTMLElement) =>
     container.querySelector(
-      '[aria-label="Research page. This page is included with your message"]',
+      // The shelf's piece, named by its title and where it is.
+      '[aria-label^="Research page, "]',
     );
 
   // Failure: the person is left on a page for a tab the Host never made.
@@ -1918,7 +1921,11 @@ describe("a conversation with a page", () => {
     expect(pageChip(container)).toBeNull();
     expect(text(container)).not.toContain("Research page");
     await focus(container);
-    expect(pageChip(container)?.textContent).toBe("Research page");
+    // Picked up by itself, it says so, quietly: this tab, on its site.
+    expect(pageChip(container)?.getAttribute("aria-label")).toBe(
+      "Research page, This tab · example.com",
+    );
+    expect(pageChip(container)?.textContent).toContain("Research page");
     await type(container, "Message", "Explain this");
     // The field holds a reference React has not heard about yet; Send reads it first.
     const words = `Explain this [Fix login](opensteer:${otherWorkId})`;
@@ -2002,7 +2009,7 @@ describe("a conversation with a page", () => {
     expect(activate).toHaveBeenCalledWith(workId);
     await vi.waitFor(() => expect(markRead).toHaveBeenCalled());
     await type(container, "Message", "Half a thought");
-    await press(container, "Remove page");
+    await press(container, "Remove Research page");
 
     // The window narrows: the pane stays mounted, out of view.
     activate.mockClear();
@@ -2177,7 +2184,7 @@ describe("a conversation with a page", () => {
     const first = await mount(host, workId, { draftPage: included, files });
     await focus(first.container);
     expect(pageChip(first.container)).not.toBeNull();
-    await press(first.container, "Remove page");
+    await press(first.container, "Remove Research page");
     expect(pageChip(first.container)).toBeNull();
     await act(async () => first.root.render(<div />));
     const { container } = await mount(host, workId, { files });
@@ -3691,7 +3698,7 @@ describe("a phone carrying a steering decision from the previous release", () =>
     expect(
       container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
     ).toBe(held.draftText);
-    expect(container.querySelector('[aria-label="Quoted update"]')?.textContent).toContain(
+    expect(container.querySelector('[aria-label^="Replying to "]')?.textContent).toContain(
       quote.attribution,
     );
     expect(drafts.readDraft(deploymentId, userId, conversationId)?.attachments).toEqual([file]);
@@ -5869,7 +5876,7 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
   await drafts.load();
   const draftKey = newTaskDraftKey(newDraftId);
   await drafts.writeDraft(deploymentId, userId, draftKey, "Research this question");
-  await drafts.writeDraftPage(deploymentId, userId, draftKey, page);
+  await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [page]);
   harness.drafts = drafts;
   connectFixtureOutbox(host.client, drafts);
   harness.activeHost = host.client;
@@ -6026,7 +6033,7 @@ it("resumes New task creation under the same keys when Ask is opened again after
   const { container, drafts, root } = await mount(host, workId);
   await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Research this page");
   const included = includedPage();
-  await drafts.writeDraftPage(deploymentId, userId, newTaskDraftKey(newDraftId), included);
+  await drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [included]);
   const draw = () => (
     <NewTaskPane
       autoFocus={false}
@@ -6298,7 +6305,9 @@ describe("a new task Ask started", () => {
     const files = new MemoryPrivateFilesystem();
     const first = await open(files);
     await act(() =>
-      first.drafts.writeDraftPage(deploymentId, userId, newTaskDraftKey(newDraftId), included()),
+      first.drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [
+        included(),
+      ]),
     );
     await type(first.container, "Message", "Compare these");
     expect(text(first.container)).toContain("Research page");
@@ -6307,7 +6316,7 @@ describe("a new task Ask started", () => {
     const again = await open(files);
     expect(field(again.container)).toBe("Compare these");
     expect(text(again.container)).toContain("Research page");
-    await press(again.container, "Remove page");
+    await press(again.container, "Remove Research page");
     await act(async () => again.root.render(<div />));
 
     // Removed, it stays removed; the words stay.
@@ -6346,11 +6355,11 @@ describe("a new task Ask started", () => {
       privateFiles: files,
     });
     // The reader before asked about this page and signed out without sending.
-    await seeded.writeDraftPage(
+    await seeded.writeDraftPlaces(
       deploymentId,
       "usr_previous-reader",
       newTaskDraftKey(newDraftId),
-      page,
+      [page],
     );
     const { container } = await open(files);
     expect(text(container)).toContain("What do you want to get done?");

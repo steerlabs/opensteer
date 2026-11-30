@@ -1815,9 +1815,9 @@ describe("the page's bar", () => {
     expect(ask.tagName).toBe("BUTTON");
     await choose(opened, { kind: "ask" });
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP_TO_TOP" });
-    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page).toMatchObject({
-      tabId: "page-1",
-    });
+    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { tabId: "page-1", type: "browser-page" },
+    ]);
   });
 
   it("updates live occupants while keeping the companion after its agent departs", async () => {
@@ -1909,9 +1909,40 @@ describe("the page's bar", () => {
     const drafts = state.drafts!;
     act(() => askMenu().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
-    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)).toMatchObject({ page });
+    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)).toMatchObject({
+      places: [page],
+    });
     // Whoever signs in next on this Deployment has drafts of their own.
     expect(drafts.readDraft("deployment-a", "user-b", homeDraft)).toBeNull();
+  });
+
+  it("puts the asked-about page first on Home's draft, beside the places already on it", async () => {
+    await openPage([]);
+    const drafts = state.drafts!;
+    const picked = BrowserPageContentPartSchema.parse({
+      auto: false,
+      sessionId,
+      tabId: "page-picked",
+      title: "Picked from a list",
+      type: "browser-page",
+      url: "https://picked.example.com",
+    });
+    const stale = BrowserPageContentPartSchema.parse({
+      sessionId,
+      tabId: "page-1",
+      title: "Page, as it was",
+      type: "browser-page",
+      url: "https://example.com/before",
+    });
+    await act(async () => {
+      await drafts.writeDraftPlaces("deployment-a", "user-a", homeDraft, [picked, stale]);
+    });
+    act(() => askMenu().click());
+    // The same tab asked about again is the one place, now as it is; a pick stays.
+    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { tabId: "page-1", title: "Page", url: "https://example.com" },
+      { tabId: "page-picked" },
+    ]);
   });
 
   it.each([false, true])(
@@ -1951,14 +1982,14 @@ describe("the page's bar", () => {
       });
       await act(async () => {
         await state.drafts!.writeDraft("deployment-a", "user-a", homeDraft, "Earlier words");
-        await state.drafts!.writeDraftPage("deployment-a", "user-a", homeDraft, earlier);
+        await state.drafts!.writeDraftPlaces("deployment-a", "user-a", homeDraft, [earlier]);
       });
       act(() => askMenu().click());
       expect(state.dispatch).toHaveBeenCalledWith({ type: "POP_TO_TOP" });
       await vi.waitFor(
         () =>
           expect(
-            state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page,
+            state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places,
             "the earlier page never came off Home's draft",
           ).toBeUndefined(),
         { timeout: 2_000 },
@@ -2594,7 +2625,9 @@ describe("a page beside its agent's thread", () => {
     act(() => askMenu().click());
     expect(second(container)).toContain("New task beside");
     // Beside the page is Home's own draft, not another one.
-    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page?.title).toBe("Page");
+    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { title: "Page" },
+    ]);
     press(container, "Start the task");
     expect(second(container)).toContain("Thread thread-started beside with Page");
     expect(state.dispatch).not.toHaveBeenCalled();

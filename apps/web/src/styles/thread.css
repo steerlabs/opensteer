@@ -855,8 +855,6 @@ label.action-row input {
 }
 
 .composer {
-  /* What a chip set into it follows to keep its corners concentric. */
-  --composer-radius: var(--radius-lg);
   max-width: var(--composer-max-width);
   margin: 0 auto;
   border: 1px solid var(--rim-plate);
@@ -1588,45 +1586,6 @@ fieldset.action-panel {
 }
 
 /* ---- Home: quoting, review, reading position, find ---- */
-
-/* An update the next message answers, named and removable. The excerpt is
-   there so the reader knows what they are asking about; only the source id
-   travels with the send. */
-.composer-quote {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  margin: var(--space-10) var(--space-10) 0;
-  padding: var(--space-8) var(--space-10);
-  border-left: 2px solid var(--ember-line);
-  border-radius: var(--radius-sm);
-  background: var(--fill-quiet);
-}
-
-.composer-quote__mark {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-
-.composer-quote__text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-
-.composer-quote__attribution {
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-strong);
-}
-
-.composer-quote__excerpt {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
 
 /* The review step, in the place the picker was. */
 .switch-review {

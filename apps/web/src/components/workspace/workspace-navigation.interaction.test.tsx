@@ -427,7 +427,7 @@ describe("breakpoints change layout, never the conversation", () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     await until("The shown page never became the chip", () =>
-      expect(element(".context-chip__title").textContent).toBe(place.title),
+      expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title),
     );
     const field = element<HTMLElement>("[data-composer-input]");
     field.focus();
@@ -440,7 +440,7 @@ describe("breakpoints change layout, never the conversation", () => {
       expect(element("[data-composer-input]")).toBe(field);
       expect(composerText(field)).toBe("Still here");
       expect(document.activeElement).toBe(field);
-      expect(element(".context-chip__title").textContent).toBe(place.title);
+      expect(element(".shelf-piece--place .shelf-piece__title").textContent).toBe(place.title);
       expect(element(".place").getAttribute("data-place-key")).toBe(place.key);
     }
     expect(history.length).toBe(before);

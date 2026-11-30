@@ -195,7 +195,6 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
-vi.mock("../thread/attachment-views.js", () => ({ AttachmentStrip: () => null }));
 vi.mock("../platform/attachment-draft-files.js", () => ({
   copyFirstMessageDraftFileToThread: vi.fn(),
 }));

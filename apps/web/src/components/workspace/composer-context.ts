@@ -14,13 +14,16 @@ import {
   useTabsRevision,
 } from "@opensteer/client/react";
 import {
-  DeviceIdSchema,
-  PlaceContentPartSchema,
-  placeContentLabel,
-  type PlaceContentPart,
-} from "@opensteer/core";
+  attachablePlaces,
+  namedPlacePart,
+  placePartKey,
+  readPlacePart,
+  shownPage,
+  withPlace,
+} from "@opensteer/client/composer-shelf";
+import { placeContentLabel, type PlaceContentPart } from "@opensteer/core";
 import { act, failureWords } from "../use-action.js";
-import { addComposerPlace, composerDrafts, composerPlaceKey } from "../composer-drafts.js";
+import { composerDrafts } from "../composer-drafts.js";
 import { destinationPlaceKey } from "./navigation.js";
 import { placeEnded, samePlaceEndSource } from "./place-succession.js";
 import { useOptionalWorkspace } from "./workspace-context.js";
@@ -44,12 +47,14 @@ export interface ContextChip {
   readonly destination: PlaceItem["destination"] | null;
   readonly title: string;
   readonly site: string | null;
+  /** The computer an app or phone is on, as it was listed; null for a page or one handed back. */
+  readonly computer: string | null;
   /**
    * The place's own mark. A page's icon is read live while its tab shows that
    * page and remembered after it moves on; a neutral mark until an icon is available.
    */
   readonly icon: PlaceItem["icon"];
-  /** The place's newest picture when the chip was made, captured once. */
+  /** The place's newest picture when the chip was made, captured once, for its hover preview. */
   readonly thumbnail: string | null;
   /** An explicit pick gone from the catalog since: greyed, still removable, never substituted. */
   readonly gone: boolean;
@@ -151,7 +156,7 @@ export function useComposerContext({
   const shown = shownKey ? (places.find((place) => place.key === shownKey) ?? null) : null;
   const target = useHostSelector(
     hostClient,
-    () => (shown ? pageTarget(hostClient, shown) : null),
+    () => (shown ? shownPage(hostClient, shown) : null),
     samePageTarget,
   );
   const documentId =
@@ -159,7 +164,7 @@ export function useComposerContext({
   const candidateKey =
     frozen === null && shown?.availability === "ready"
       ? shown.kind !== "page"
-        ? `${shown.key}:${JSON.stringify(nativePart(shown))}`
+        ? `${shown.key}:${JSON.stringify(namedPlacePart(shown))}`
         : documentId
           ? `${shown.key}:${documentId}`
           : null
@@ -196,10 +201,12 @@ export function useComposerContext({
     }
     // A Mac app or phone is named by the place itself; only a page is read.
     if (place.kind !== "page") {
-      setFollowed({
-        chip: { ...chipFor(place, nativePart(place), null), auto: true },
-        key: candidateKey,
-      });
+      const part = namedPlacePart(place);
+      setFollowed(
+        part === null
+          ? null
+          : { chip: { ...chipFor(place, part, null), auto: true }, key: candidateKey },
+      );
       return;
     }
     if (sessionId === null || tabId === null) {
@@ -336,7 +343,7 @@ export function useComposerContext({
         setError(failureWords(cause));
       };
       void act(hostClient, { label: "add this", done: "added", happened: "this was added" }, () =>
-        placePart(hostClient, place),
+        readPlacePart(hostClient, place),
       )
         .then(async (part) => {
           if (draftKey && held) {
@@ -353,7 +360,7 @@ export function useComposerContext({
               const places = (frozenRef.current ?? []).flatMap((chip) =>
                 chip.part ? [chip.part] : [],
               );
-              return store.update(draftKey, { places: addComposerPlace(places, part) }, editId);
+              return store.update(draftKey, { places: withPlace(places, part) }, editId);
             });
             if (!saved) {
               failed(null);
@@ -439,28 +446,6 @@ export function useComposerContext({
   );
 }
 
-/** What a draft can name: a published app has no place reference an agent could read. */
-export function attachablePlaces(places: readonly PlaceItem[]): readonly PlaceItem[] {
-  return places.filter((place) => place.kind !== "app");
-}
-
-/** The page session this device's view of a page tab is bound to, once it has been shown here. */
-function pageTarget(
-  hostClient: HostClient,
-  place: PlaceItem,
-): { readonly sessionId: string; readonly tabId: string } | null {
-  if (place.kind !== "page") return null;
-  const viewer = hostClient.tabViewer(place.key);
-  return viewer?.kind === "page" ? { sessionId: viewer.sessionId, tabId: place.key } : null;
-}
-async function boundPage(
-  hostClient: HostClient,
-  place: PlaceItem,
-): Promise<{ readonly sessionId: string; readonly tabId: string }> {
-  const viewer = await hostClient.activateTab(place.tab.tabId);
-  if (viewer.kind !== "page") throw new Error("This page is unavailable.");
-  return { sessionId: viewer.sessionId, tabId: place.key };
-}
 function samePageTarget(
   left: { readonly sessionId: string; readonly tabId: string } | null,
   right: { readonly sessionId: string; readonly tabId: string } | null,
@@ -487,65 +472,12 @@ export async function autoPlacePart(
   place: PlaceItem | null,
 ): Promise<PlacePart | null> {
   if (place?.availability !== "ready" || place.kind === "app") return null;
-  if (place.kind !== "page") return nativePart(place);
-  const target = pageTarget(hostClient, place);
+  if (place.kind !== "page") return namedPlacePart(place);
+  const target = shownPage(hostClient, place);
   if (!target) return null;
   const candidate = await hostClient.readBrowserContextCandidate(target.sessionId, target.tabId);
   if (!/^https?:\/\//iu.test(candidate.url)) return null;
   return browserPagePart({ auto: true, ...candidate });
-}
-
-/** A part built here is still parsed by the one place schema the Host reads. */
-function parsePlacePart(value: unknown): PlacePart {
-  return PlaceContentPartSchema.parse(value);
-}
-
-/**
- * The exact reference a picked place sends. A browser tab is read through the
- * authorized candidate read — its full address and document — never assembled
- * from the origin-only catalog, and never by opening a view of it.
- */
-async function placePart(hostClient: HostClient, place: PlaceItem): Promise<PlacePart> {
-  if (place.kind === "page") {
-    // A page not shown here yet is bound to this device's view first, so it can be read.
-    const target = pageTarget(hostClient, place) ?? (await boundPage(hostClient, place));
-    const candidate = await hostClient.readBrowserContextCandidate(target.sessionId, target.tabId);
-    return browserPagePart({
-      auto: false,
-      documentId: candidate.documentId,
-      sessionId: candidate.sessionId,
-      tabId: candidate.tabId,
-      title: candidate.title,
-      url: candidate.url,
-    });
-  }
-  return nativePart(place);
-}
-
-/** A Mac app's or phone's exact reference: the place names it, with its computer. */
-function nativePart(place: PlaceItem): PlacePart {
-  if (place.kind === "app") throw new Error("App tabs cannot be attached.");
-  if (place.kind === "page") throw new Error("A page is read, not named.");
-  const machineId = DeviceIdSchema.parse(place.device.machineId);
-  if (place.kind === "phone") {
-    return parsePlacePart({
-      display: "main",
-      machineId,
-      name: place.title,
-      type: "phone",
-    });
-  }
-  if (!place.tab.bundleId) throw new Error("This app is unavailable.");
-  return parsePlacePart({
-    app: {
-      bundleId: place.tab.bundleId,
-      displayName: place.tab.appName ?? place.title,
-      teamId: null,
-    },
-    machineId,
-    name: place.title,
-    type: "computer-app",
-  });
 }
 
 type SiteIcon = Extract<PlaceItem["icon"], { readonly kind: "site" }>;
@@ -624,6 +556,7 @@ export function chipFor(
 ): ContextChip {
   return {
     auto: false,
+    computer: place.kind === "page" ? null : place.device.name,
     destination: place.destination,
     gone: false,
     // A read part names its own page; the read may have found a newer one than was picked.
@@ -661,10 +594,11 @@ function restoredChip(part: PlacePart): ContextChip {
   const page = part.type === "browser-page" ? part : null;
   return {
     auto: page?.auto === true,
+    computer: null,
     destination: page ? { kind: "tab", tabId: page.tabId } : null,
     gone: false,
     icon: partMark(part),
-    key: composerPlaceKey(part),
+    key: placePartKey(part),
     part,
     pending: false,
     site: page ? siteOf(page.url) : null,
@@ -681,7 +615,10 @@ function siteOf(url: string): string | null {
   }
 }
 
-/** The newest picture of a place, once, as a 44×28 thumbnail (88×56 for crisp screens). */
+/**
+ * The newest picture of a place, once, sized for its hover preview: 248 points
+ * wide, cropped from the top, at twice that for crisp screens.
+ */
 async function frameThumbnail(frame: BrowserFrameView | null): Promise<string | null> {
   if (!frame || typeof document === "undefined") return null;
   const url = URL.createObjectURL(
@@ -695,8 +632,8 @@ async function frameThumbnail(frame: BrowserFrameView | null): Promise<string | 
       image.src = url;
     });
     const canvas = document.createElement("canvas");
-    canvas.width = 88;
-    canvas.height = 56;
+    canvas.width = 496;
+    canvas.height = 300;
     const context = canvas.getContext("2d");
     if (!context) return null;
     // Fit to width from the top: the part of a page a person recognises.

@@ -1,7 +1,9 @@
 import {
   composerReferenceCandidates,
   type ComposerLinkCandidate,
+  type HostClient,
   type HostSnapshot,
+  type PlaceItem,
 } from "@opensteer/client/host";
 import {
   collectComposerTokens,
@@ -12,16 +14,29 @@ import { classifyHref } from "@opensteer/core";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
+import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { AppText } from "./primitives.js";
 import { referenceSymbols } from "./reference-symbols.js";
 import { Symbol, type SFSymbolName } from "./symbol.js";
 
-export interface ReferenceRow {
-  readonly key: string;
-  readonly label: string;
-  readonly markdown: string;
-  readonly icon: SFSymbolName;
-}
+/**
+ * One row an `@` offers: a link it writes into the words, or a place it puts
+ * on the message beside them.
+ */
+export type ReferenceRow =
+  | {
+      readonly kind: "link";
+      readonly key: string;
+      readonly label: string;
+      readonly markdown: string;
+      readonly icon: SFSymbolName;
+    }
+  | {
+      readonly kind: "place";
+      readonly key: string;
+      readonly label: string;
+      readonly place: PlaceItem;
+    };
 
 export interface ReferenceSection {
   readonly title: string;
@@ -49,6 +64,15 @@ export function insertReference(
   markdown: string,
 ): void {
   editor?.replace({ start: open.start, end: caret }, `${markdown} `);
+}
+
+/** Takes the open `@query` out of the words: what it found went beside them. */
+export function clearReference(
+  editor: ComposerEditorHandle | null,
+  open: { readonly start: number },
+  caret: number,
+): void {
+  editor?.replace({ start: open.start, end: caret }, "");
 }
 
 /** Starts a reference at the caret, for a keyboard without an easy `@`. */
@@ -80,6 +104,7 @@ export function personalReferenceSections(
     groups[kind].push({
       icon: referenceSymbols[referenceIcon(kind)],
       key: candidate.key,
+      kind: "link",
       label: candidate.label,
       markdown: candidate.markdown,
     });
@@ -97,10 +122,13 @@ function candidateHref(candidate: ComposerLinkCandidate): string {
 }
 
 /**
- * What an `@` offers to put in the words, right above the composer and so above
- * the keyboard: a few rows in named groups, narrowed by what is typed after it.
+ * What an `@` offers, right above the composer and so above the keyboard: a few
+ * rows in named groups, narrowed by what is typed after it. A place goes on the
+ * message; anything else is written into the words as its link.
  */
 export function ComposerReferencePicker(props: {
+  /** Reads a place's own icon; without it a place shows its kind's glyph. */
+  readonly hostClient?: HostClient | null;
   readonly sections: readonly ReferenceSection[];
   readonly onPick: (row: ReferenceRow) => void;
 }): ReactNode {
@@ -125,7 +153,11 @@ export function ComposerReferencePicker(props: {
           </AppText>
           {section.rows.map((row) => (
             <Pressable
-              accessibilityHint="Puts a link to it in your message"
+              accessibilityHint={
+                row.kind === "place"
+                  ? "Includes it with your message"
+                  : "Puts a link to it in your message"
+              }
               accessibilityLabel={row.label}
               accessibilityRole="menuitem"
               key={row.key}
@@ -133,7 +165,15 @@ export function ComposerReferencePicker(props: {
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
             >
               <View style={styles.mark}>
-                <Symbol name={row.icon} size={15} tint={color.textSoft} />
+                {row.kind === "place" ? (
+                  <PlaceMark
+                    hostClient={props.hostClient ?? null}
+                    icon={row.place.icon}
+                    size={16}
+                  />
+                ) : (
+                  <Symbol name={row.icon} size={15} tint={color.textSoft} />
+                )}
               </View>
               <AppText
                 maxFontSizeMultiplier={controlFontScaleLimit}

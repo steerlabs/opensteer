@@ -1,3 +1,4 @@
+import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
@@ -508,9 +509,12 @@ function Focused(
   /**
    * Ask's page goes on Home's new task draft, and is this reader's, so it is
    * shown, removed and sent from that draft like the words with it, and
-   * survives leaving it unsent. A page Ask cannot name, such as a Mac app's,
-   * takes any earlier one off rather than leaving it to stand for what was
-   * asked about. Answers whether there is such a draft.
+   * survives leaving it unsent. It goes first, ahead of anything put there
+   * before, since it is what is being asked about; the same tab asked about
+   * again is the one place. A page Ask cannot name, such as a Mac app's, takes
+   * any page an earlier Ask left off rather than leaving it to stand for what
+   * was asked about; places picked from a list stay. Answers whether there is
+   * such a draft.
    */
   const putPageOnDraft = useCallback(
     (target: AskTarget): boolean => {
@@ -518,7 +522,12 @@ function Focused(
       const userId = hostClient.getSnapshot().user?.id;
       const draftKey = target === "thread" ? origin : newTaskDraftKey(homeDraftId);
       if (userId === undefined || draftKey === null) return false;
-      void drafts.writeDraftPage(deploymentId, userId, draftKey, included).catch(() => undefined);
+      const held = drafts.readDraft(deploymentId, userId, draftKey)?.places ?? [];
+      const next =
+        included === null
+          ? held.filter((part) => part.type !== "browser-page" || part.auto === false)
+          : [included, ...withoutPlace(held, placePartKey(included))];
+      void drafts.writeDraftPlaces(deploymentId, userId, draftKey, next).catch(() => undefined);
       return true;
     },
     [deploymentId, drafts, hostClient],

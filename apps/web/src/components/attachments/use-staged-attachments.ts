@@ -16,7 +16,8 @@ import {
 import { mutationIdempotencyKey, stageAttachment, type HostClient } from "@opensteer/client/host";
 import { formatBytes } from "../../app-model.js";
 import { composerDrafts, type DraftFile } from "../composer-drafts.js";
-import { artifactPart, isInlineImage } from "./attachment-parts.js";
+import { isInlineImageType } from "@opensteer/client/composer-shelf";
+import { artifactPart } from "./attachment-parts.js";
 import { prepareUploadFile, UploadPreparationError } from "./upload-file.js";
 
 /** Where staged files go: one Deployment, reached through one signed-in client. */
@@ -300,7 +301,7 @@ class StagedFiles {
     record.name = prepared.name;
     record.sizeBytes = prepared.file.size;
     record.prepared = true;
-    if (!record.previewUrl && isInlineImage(record.mediaType))
+    if (!record.previewUrl && isInlineImageType(record.mediaType))
       record.previewUrl = URL.createObjectURL(prepared.file);
     this.#patch(localId, {
       mediaType: record.mediaType,
@@ -454,7 +455,7 @@ class StagedFiles {
           sizeBytes: file.size,
           source: file,
         };
-        if (isInlineImage(record.mediaType)) record.previewUrl = URL.createObjectURL(file);
+        if (isInlineImageType(record.mediaType)) record.previewUrl = URL.createObjectURL(file);
         const localId = globalThis.crypto.randomUUID();
         this.#records.set(localId, record);
         added.push({
@@ -628,7 +629,7 @@ async function recheck(
 ): Promise<{ readonly attachment: Attachment; readonly previewUrl: string | null }> {
   const attachment = await client.getAttachment(attachmentId);
   if (attachment.state !== "ready") throw new UploadPreparationError("Attachment is not ready.");
-  if (!isInlineImage(mediaType)) return { attachment, previewUrl: null };
+  if (!isInlineImageType(mediaType)) return { attachment, previewUrl: null };
   const bytes = await client.readAttachment(attachmentId, signal).catch(() => null);
   return {
     attachment,
