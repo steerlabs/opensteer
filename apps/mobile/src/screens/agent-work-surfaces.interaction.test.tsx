@@ -7,7 +7,11 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ client: null as unknown, navigate: vi.fn() }));
+const state = vi.hoisted(() => ({
+  client: null as unknown,
+  dispatch: vi.fn(),
+  navigate: vi.fn(),
+}));
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
@@ -45,7 +49,10 @@ vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: { children?: ReactNode }) => props.children,
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: state.navigate }),
+  StackActions: {
+    push: (name: string, params?: object) => ({ payload: { name, params }, type: "PUSH" }),
+  },
+  useNavigation: () => ({ dispatch: state.dispatch, navigate: state.navigate }),
 }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
@@ -157,10 +164,13 @@ describe("Needs you on the phone", () => {
       button.textContent?.includes("Run a script in Shopping?"),
     )!;
     await act(async () => open.click());
-    expect(state.navigate).toHaveBeenCalledWith("Thread", {
-      deploymentId: "dep",
-      requestId: request.id,
-      threadId,
+    // A row of the list pushes its task, so Back returns to the list.
+    expect(state.dispatch).toHaveBeenCalledWith({
+      payload: {
+        name: "Thread",
+        params: { deploymentId: "dep", requestId: request.id, threadId },
+      },
+      type: "PUSH",
     });
     const dispatch = vi.spyOn(client, "dispatch");
     await act(async () =>
@@ -196,14 +206,20 @@ describe("Needs you on the phone", () => {
     expect(question?.querySelector("[data-mark]")).not.toBeNull();
     expect(page.querySelector('button[aria-label="Stop Claude"]')).not.toBeNull();
     await act(async () => question!.click());
-    expect(state.navigate).toHaveBeenLastCalledWith("Thread", {
-      deploymentId: "dep",
-      requestId: client
-        .getSnapshot()
-        .waitingRequests.find(
-          ({ request }) => request.originatingThreadId === mockAgentWorkThreads.working,
-        )!.request.id,
-      threadId: mockAgentWorkThreads.working,
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      payload: {
+        name: "Thread",
+        params: {
+          deploymentId: "dep",
+          requestId: client
+            .getSnapshot()
+            .waitingRequests.find(
+              ({ request }) => request.originatingThreadId === mockAgentWorkThreads.working,
+            )!.request.id,
+          threadId: mockAgentWorkThreads.working,
+        },
+      },
+      type: "PUSH",
     });
   });
 
