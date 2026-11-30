@@ -317,12 +317,12 @@ const RootStack = createNativeStackNavigator({
     // and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
-    // The one tab list, from the Tabs button in a tab's bar, with that tab
-    // marked. It opens at half height and grows for many; its bar is the list's
-    // held first item.
+    // The one tab grid, from the Tabs button in a tab's bar, with that tab
+    // marked. A grid needs the room, so it opens tall, as a phone browser's tab
+    // overview does; its bar is the grid's held first item.
     BrowserTabs: {
       screen: BrowserTabsScreen,
-      options: sheet("BrowserTabs", "Tabs"),
+      options: sheet("BrowserTabs", "Tabs", "full"),
     },
     // Who is in a tab, from Ask on its bar: each agent with its Stop, and Ask
     // about this page. As tall as who is there; a choice closes it and the tab

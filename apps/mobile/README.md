@@ -24,5 +24,8 @@ One stack, with the sidebar around it ([src/navigation.tsx](src/navigation.tsx),
   in it closes it before leading anywhere.
 - **A flow** (`flow()`) is a task with an end, with one way out: Cancel or Done. A flow with steps
   is one modal with its own stack inside it, as adding a Home is.
+- **Tabs** are one grid of cards ([src/tabs/tab-list.tsx](src/tabs/tab-list.tsx)), on the Tabs
+  screen and in a tab's own sheet. A card's picture is a still the Home already holds
+  (`useTabStill`): never start a stream for a card.
 - A task and a tab point at each other the same way everywhere: a task lists the tabs it holds in
   its strip, and a tab names the agents in it in its address and its "In this tab" sheet.

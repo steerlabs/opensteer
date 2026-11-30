@@ -283,6 +283,14 @@ Watch is passive: it may manage picture subscriptions and raster demand, but nev
 resize, input, touch the clipboard or CDP, or move state. Profile owners can always view their
 sessions, whatever the grants; Guest follows personal owner authority.
 
+A tab's still (`browser.tabStill.get`, `apps/host/src/browser/tab-stills.ts`) is for a grid of the
+person's own tabs, where a stream per card would cost too much. It is the last picture the Home
+already carried of that tab's document, a viewer's frame or the whole viewport an agent looked at,
+kept in memory only and downscaled when asked for. Nothing is captured for it, and reading it
+reaches no runtime, never wakes a tab or marks it used. A tab nobody has watched and no agent has
+looked at has none; one that navigates loses its still until it is seen again. It is the person's
+own read, never a connected agent's tool, and a tab that is not theirs reads as one with no still.
+
 A popup is another tab in its session. Only the viewer whose input opened a foreground popup
 follows it; everyone else stays put. `Page.windowOpen` cannot prove an opening, since it fires for
 blocked attempts and cross-site frame events arrive elsewhere. Attribution shares Chromium's

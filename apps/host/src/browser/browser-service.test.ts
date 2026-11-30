@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { BrowserPoolGate } from "./browser-pool-gate.js";
 import type { BrowserPoolCoordinator } from "./browser-pool-coordinator.js";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
@@ -2687,6 +2688,83 @@ describe("BrowserService", () => {
     await select("page-1", "page-2");
     expect(peer.binaryFrames).toHaveLength(2);
     viewer.close();
+  });
+
+  it("serves the person a still of a page from a frame it already carried, without a runtime command", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+    const ownerId = createId("user");
+    const tabs = memoryTabs();
+    const service = freshService({
+      keys,
+      runtime,
+      repository: new MemoryBrowserRepository(ownerId),
+      tabs: tabs.store,
+    });
+    const opened = await service.openAgentSession({
+      ownerId,
+
+      fresh: true,
+      agentBindingId: "still",
+    });
+    const page = { id: "page-1", title: "Own", documentId: "document-1", geometryRevision: 0 };
+    runtime.publishTabs({ surfaces: [page] });
+    await vi.waitFor(() =>
+      expect(service.pageInventory(opened.session.id)?.records.has("page-1")).toBe(true),
+    );
+    await tabs.add({
+      id: "page-1",
+      kind: "page",
+      ownerId,
+      pageBinding: {
+        lineageId: opened.session.id,
+        sessionId: opened.session.id,
+        surfaceId: "page-1",
+      },
+      title: "Own",
+    } as never);
+    const read = (tabId: string, have?: string) =>
+      service.readTabStill(ownerId, {
+        tabId: BrowserSurfaceIdSchema.parse(tabId),
+        ...(have === undefined ? {} : { have }),
+      });
+    // Nothing has carried a picture of it yet: there is no still, and none is captured for it.
+    expect(await read("page-1")).toEqual({ still: null });
+    const peer = new RecordingPeer("still");
+    const viewer = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
+    await viewer.handle(
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
+      false,
+    );
+    expect(await runtime.nextCommand()).toMatchObject({ type: "stream.subscribe" });
+    runtime.sendFrame(
+      pictureFrame(
+        await sharp({ create: { background: "#369", channels: 3, height: 800, width: 1280 } })
+          .jpeg()
+          .toBuffer(),
+      ),
+    );
+    await vi.waitFor(() => expect(peer.binaryFrames).toHaveLength(1));
+    viewer.close();
+    expect(await runtime.nextCommand()).toMatchObject({ type: "stream.unsubscribe" });
+    const commands = runtime.receivedCommands().length;
+    const first = await read("page-1");
+    expect(first.still).toMatchObject({ height: 320, width: 512 });
+    expect(first.still?.image).toMatch(/^data:image\/jpeg;base64,/u);
+    // What the reader holds is not sent again, and a tab that is not theirs has no still.
+    expect(await read("page-1", first.still!.revision)).toEqual({ still: null, unchanged: true });
+    expect(await read("page-2")).toEqual({ still: null });
+    // The page navigates: the picture was of another document, so it is gone.
+    runtime.publishTabs({ surfaces: [{ ...page, documentId: "document-2" }] });
+    await vi.waitFor(() =>
+      expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
+        "document-2",
+      ),
+    );
+    expect(await read("page-1")).toEqual({ still: null });
+    expect(runtime.receivedCommands().length, "Reading a still reached the runtime.").toBe(
+      commands,
+    );
   });
 
   it("coalesces a slow viewer's surface updates", async () => {
@@ -6728,6 +6806,27 @@ function verifyTicket(
   return BrowserAttachTicketClaimsSchema.parse(
     JSON.parse(Buffer.from(payloadSegment, "base64url").toString()),
   );
+}
+
+/** A frame of `surfaceId` carrying a real picture, as a runtime sends one. */
+function pictureFrame(image: Buffer, surfaceId = "page-1"): Buffer {
+  const header = Buffer.from(
+    JSON.stringify({
+      encoding: "jpeg",
+      geometryRevision: 0,
+      frameId: 1,
+      rasterHeight: 800,
+      rasterWidth: 1_280,
+      surfaceId,
+      viewportHeight: 800,
+      viewportWidth: 1_280,
+    }),
+  );
+  const frame = Buffer.alloc(4 + header.byteLength + image.byteLength);
+  frame.writeUInt32BE(header.byteLength, 0);
+  header.copy(frame, 4);
+  image.copy(frame, 4 + header.byteLength);
+  return frame;
 }
 
 function browserFrame(frameId: number, surfaceId = "page-1"): Buffer {

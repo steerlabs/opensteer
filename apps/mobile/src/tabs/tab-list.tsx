@@ -804,8 +804,8 @@ export function RowActions(props: {
 
 /** Agents' marks a card has room for; the rest are in the tab's own sheet. */
 const shownMarks = 3;
-/** A card's picture, wider than tall as most pages agents work in are; a tall page shows its top. */
-const pictureShape = 4 / 3;
+/** A card's picture, the shape of a page on a computer; a phone's taller page shows its top. */
+const pictureShape = 16 / 10;
 /** A picture's edge: wide enough for its colour to say an agent works there or waits. */
 const pictureEdge = 2;
 
@@ -841,8 +841,15 @@ const styles = StyleSheet.create({
   groupDot: { borderRadius: 5, height: 10, width: 10 },
   groupHead: { gap: space[8], paddingBottom: space[4], paddingTop: space[4] },
   groupLine: { alignItems: "center", flexDirection: "row" },
-  // Beside a group's cards, the group's own colour down their side.
-  groupRail: { alignSelf: "stretch", borderRadius: 2, marginRight: -space[6], width: 3 },
+  // Down the side of a group's cards, in the grid's own gutter so they line up with the rest.
+  groupRail: {
+    borderRadius: 2,
+    bottom: space[12],
+    left: -space[10],
+    position: "absolute",
+    top: 0,
+    width: 3,
+  },
   groupToggle: {
     alignItems: "center",
     flex: 1,
