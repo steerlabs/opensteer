@@ -17,7 +17,6 @@ import {
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
-import { phoneMembership } from "../phone-setup/phone-setup.js";
 import { headerActions } from "../navigation-header.js";
 import {
   notDone,
@@ -28,10 +27,15 @@ import {
   failureWords,
 } from "../ui/client-feedback.js";
 import { useMobileClient, useHostValue, useMobileState } from "../ui/mobile-client-context.js";
-import { useLeaveSheets } from "./leave-sheets.js";
+import { useOpenTask } from "./open-task.js";
 import { confirmDestructive } from "./confirm.js";
 import { phoneLeaves } from "./device-page-model.js";
-import { deviceListSections, type DeviceListRow, type PhoneHere } from "./devices-model.js";
+import {
+  deviceListSections,
+  phoneHere,
+  type DeviceListRow,
+  type PhoneHere,
+} from "./devices-model.js";
 import type { NativeSettingsSection } from "./native-settings-page.types.js";
 import { otherDevicesSettingsRows } from "./settings-model.js";
 import { useSettingsHost } from "./use-settings-host.js";
@@ -47,7 +51,7 @@ export function DevicesSettingsController(): ReactNode {
   const { rows, selection } = useMobileState();
   const snapshot = useSettingsHost(selection.hostClient);
   const iphone = useIphoneAppsState(useIphoneApps());
-  const leave = useLeaveSheets(selection.deploymentId, selection.hostClient);
+  const tasks = useOpenTask(selection.deploymentId, selection.hostClient);
   const host = selection.hostClient;
   const machinesRead = useUnreadableResources(host, machineKinds);
   const deploymentId = selection.deploymentId;
@@ -106,28 +110,18 @@ export function DevicesSettingsController(): ReactNode {
     );
   }, [navigation]);
 
-  const here = useMemo((): PhoneHere => {
-    if (deploymentId === null) return { state: "none" };
-    const membership = phoneMembership({
-      deploymentId,
-      host: { iphoneAppsAvailable },
-      iphone,
-    });
-    const enrollment = iphone.snapshot.enrollment;
-    if (membership.state === "elsewhere" && enrollment !== null)
-      return {
-        state: "elsewhere",
-        deploymentId: enrollment.deploymentId,
-        deploymentName:
-          rows.find((row) => row.deploymentId === enrollment.deploymentId)?.name ??
-          membership.deploymentName,
-      };
-    if (membership.state === "needs-setup" || membership.state === "finish-setup")
-      return { state: "needs-setup", deviceName: iphone.snapshot.deviceName };
-    if (membership.state === "ready" && enrollment?.state === "enrolled")
-      return { state: "member", runnerId: enrollment.runnerId };
-    return { state: "none" };
-  }, [deploymentId, iphone, iphoneAppsAvailable, rows]);
+  const here = useMemo(
+    (): PhoneHere =>
+      deploymentId === null
+        ? { state: "none" }
+        : phoneHere({
+            deploymentId,
+            iphoneAppsAvailable,
+            iphone,
+            deploymentName: (id) => rows.find((row) => row.deploymentId === id)?.name,
+          }),
+    [deploymentId, iphone, iphoneAppsAvailable, rows],
+  );
 
   const sections = useMemo(
     () =>
@@ -286,7 +280,7 @@ export function DevicesSettingsController(): ReactNode {
               onPress: () => {
                 const opens = device.opens;
                 if (opens.kind === "task") {
-                  leave.openThread(opens.threadId);
+                  tasks.openThread(opens.threadId);
                   return;
                 }
                 if (deploymentId === null) return;
@@ -319,7 +313,7 @@ export function DevicesSettingsController(): ReactNode {
             },
             onConnectSomethingElse: () => {
               setAdding(false);
-              void leave.openNewTask(connectDeviceDraftText);
+              void tasks.openNewTask(connectDeviceDraftText);
             },
           })}
         />

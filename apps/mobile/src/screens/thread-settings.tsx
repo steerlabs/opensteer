@@ -65,7 +65,7 @@ import {
 } from "../thread/settings/settings-controller.js";
 import { useThreadMutation } from "../thread/thread-mutation-registry.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
-import { SheetBarButton } from "../ui/sheet-bar.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { ActionLine } from "../ui/action-line.js";
 import { unreadyIssue } from "../ui/client-feedback.js";
 import {
@@ -604,6 +604,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     return (
       <ExecutionSwitchReviewPanel
         onCancel={() => setReview(null)}
+        onClose={close}
         onConfirm={(accessMode) => {
           const confirmed = { ...review, accessMode };
           setReview(null);
@@ -708,6 +709,7 @@ function runningHere(client: HostClient, threadId: string): boolean {
  */
 function ExecutionSwitchReviewPanel(props: {
   readonly onCancel: () => void;
+  readonly onClose: () => void;
   readonly onConfirm: (accessMode: ThreadAccessMode) => void;
   readonly review: ExecutionSwitchReview;
 }): ReactNode {
@@ -715,58 +717,63 @@ function ExecutionSwitchReviewPanel(props: {
   const fresh = review.kind === "fresh";
   const [accessMode, setAccessMode] = useState(review.accessMode);
   return (
-    <View style={styles.review}>
-      <DisplayTitle size="small">
-        {fresh
-          ? `Start fresh with ${review.engineName}?`
-          : `Use ${review.engineName} for this conversation?`}
-      </DisplayTitle>
-      {review.startsFresh ? (
-        <AppText role="secondary" tone="muted">
-          Your messages stay here. {review.engineName} starts fresh, with recent messages, your
-          shared notes, and access to earlier conversation.
-        </AppText>
-      ) : null}
-      <AppText role="secondary" tone="muted">
-        {review.accountName}
-      </AppText>
-      {review.accessReason === null ? null : (
-        <>
-          <AppText role="secondary" tone="danger">
-            {review.accessReason}. Choose an access mode.
+    <ScrollView stickyHeaderIndices={[0]}>
+      <SheetBar onClose={props.onClose} title="AI" />
+      <View style={styles.review}>
+        <DisplayTitle size="small">
+          {fresh
+            ? `Start fresh with ${review.engineName}?`
+            : `Use ${review.engineName} for this conversation?`}
+        </DisplayTitle>
+        {review.startsFresh ? (
+          <AppText role="secondary" tone="muted">
+            Your messages stay here. {review.engineName} starts fresh, with recent messages, your
+            shared notes, and access to earlier conversation.
           </AppText>
-          {accessModeOptions
-            .filter(
-              (option) =>
-                accessModeUnavailableReason(option.mode, review.requested.placement) === null,
-            )
-            .map((option) => (
-              <Pressable
-                accessibilityRole="radio"
-                accessibilityState={{ selected: accessMode === option.mode }}
-                key={option.mode}
-                onPress={() => setAccessMode(option.mode)}
-                style={styles.control}
-              >
-                <AppText role="body">{option.label}</AppText>
-                {accessMode === option.mode ? <Symbol name="checkmark" tint={color.ember} /> : null}
-              </Pressable>
-            ))}
-        </>
-      )}
-      <PrimaryButton
-        disabled={accessMode === null}
-        label={fresh ? "Start fresh" : `Use ${review.engineName}`}
-        onPress={() => {
-          if (accessMode !== null) props.onConfirm(accessMode);
-        }}
-      />
-      <Pressable accessibilityRole="button" onPress={props.onCancel} style={styles.reviewCancel}>
-        <AppText role="secondaryMedium" tone="ember">
-          {fresh ? "Keep this session" : `Keep ${review.currentEngineName}`}
+        ) : null}
+        <AppText role="secondary" tone="muted">
+          {review.accountName}
         </AppText>
-      </Pressable>
-    </View>
+        {review.accessReason === null ? null : (
+          <>
+            <AppText role="secondary" tone="danger">
+              {review.accessReason}. Choose an access mode.
+            </AppText>
+            {accessModeOptions
+              .filter(
+                (option) =>
+                  accessModeUnavailableReason(option.mode, review.requested.placement) === null,
+              )
+              .map((option) => (
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: accessMode === option.mode }}
+                  key={option.mode}
+                  onPress={() => setAccessMode(option.mode)}
+                  style={styles.control}
+                >
+                  <AppText role="body">{option.label}</AppText>
+                  {accessMode === option.mode ? (
+                    <Symbol name="checkmark" tint={color.ember} />
+                  ) : null}
+                </Pressable>
+              ))}
+          </>
+        )}
+        <PrimaryButton
+          disabled={accessMode === null}
+          label={fresh ? "Start fresh" : `Use ${review.engineName}`}
+          onPress={() => {
+            if (accessMode !== null) props.onConfirm(accessMode);
+          }}
+        />
+        <Pressable accessibilityRole="button" onPress={props.onCancel} style={styles.reviewCancel}>
+          <AppText role="secondaryMedium" tone="ember">
+            {fresh ? "Keep this session" : `Keep ${review.currentEngineName}`}
+          </AppText>
+        </Pressable>
+      </View>
+    </ScrollView>
   );
 }
 
@@ -858,7 +865,6 @@ function ModelPickerList(
         if (mounted.current) setRefreshingKey(null);
       });
   };
-  const [searching, setSearching] = useState(false);
   const column = useReadingColumn();
   const insets = useListContentInsets(space[24]);
   const { picker } = props;
@@ -877,231 +883,224 @@ function ModelPickerList(
   // The list is the sheet's direct child, as navigation.tsx requires: iOS sizes
   // that list to each detent, so anything pinned beside it would stay where
   // the smaller detent left it while the list ran on underneath. What this
-  // conversation runs with is therefore a row in the list, not a footer.
+  // conversation runs with is therefore a row in the list, not a footer, and
+  // the bar is the list's held first child.
   return (
-    <ScrollView
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.content, column, insets]}
-    >
+    <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
       <SheetBar
-        title={conversation ? "This conversation" : "AI"}
-        {...(conversation
+        {...(props.onBack === null
           ? {}
-          : {
-              onSearch: () => {
-                if (searching) props.onChangeQuery("");
-                setSearching((v) => !v);
-              },
-            })}
-        subtitle={null}
-        onBack={props.onBack}
+          : { back: { hint: "Shows every AI", onPress: props.onBack } })}
         onClose={props.onClose}
+        title={conversation ? "This conversation" : "AI"}
       />
-      {props.disabledReason ? <AppText tone="muted">{props.disabledReason}</AppText> : null}
-      {props.failure ? (
-        <ActionLine
-          line={{ key: props.failure, text: props.failure, tone: "muted", haptic: "warning" }}
-          onDismiss={props.onDismissFailure}
-        />
-      ) : null}
-      {signedIn === null ? null : (
-        <AppText role="caption" tone="muted">
-          {signedIn}
-        </AppText>
-      )}
-      {conversation ? (
-        <>
-          <AppText role="title">Access</AppText>
-          {accessModeOptions.map((option) => {
-            const reason = accessModeUnavailableReason(
-              option.mode,
-              props.accessPlacement ?? { accessModes: null, engineName: "This agent" },
-            );
-            return (
+      <View style={[styles.content, column, insets]}>
+        {props.disabledReason ? <AppText tone="muted">{props.disabledReason}</AppText> : null}
+        {props.failure ? (
+          <ActionLine
+            line={{ key: props.failure, text: props.failure, tone: "muted", haptic: "warning" }}
+            onDismiss={props.onDismissFailure}
+          />
+        ) : null}
+        {signedIn === null ? null : (
+          <AppText role="caption" tone="muted">
+            {signedIn}
+          </AppText>
+        )}
+        {conversation ? (
+          <>
+            <AppText role="title">Access</AppText>
+            {accessModeOptions.map((option) => {
+              const reason = accessModeUnavailableReason(
+                option.mode,
+                props.accessPlacement ?? { accessModes: null, engineName: "This agent" },
+              );
+              return (
+                <Pressable
+                  key={option.mode}
+                  accessibilityRole="radio"
+                  accessibilityState={{
+                    selected: option.mode === props.accessMode,
+                    disabled: disabled || reason !== null,
+                  }}
+                  disabled={disabled || reason !== null}
+                  onPress={() => props.onChangeAccess(option.mode)}
+                  style={styles.row}
+                >
+                  <View style={styles.rowCopy}>
+                    <AppText>{option.label}</AppText>
+                    <AppText role="caption" tone="muted">
+                      {reason ??
+                        (props.startedByOther
+                          ? connectionModeDescriptions[option.mode]
+                          : option.description)}
+                    </AppText>
+                  </View>
+                  {option.mode === props.accessMode ? <Symbol name="checkmark" /> : null}
+                </Pressable>
+              );
+            })}
+            <AppText role="title">Account</AppText>
+            {picker.accounts.map((row) => (
               <Pressable
-                key={option.mode}
+                key={row.key}
                 accessibilityRole="radio"
-                accessibilityState={{
-                  selected: option.mode === props.accessMode,
-                  disabled: disabled || reason !== null,
-                }}
-                disabled={disabled || reason !== null}
-                onPress={() => props.onChangeAccess(option.mode)}
+                accessibilityState={{ selected: row.selected, disabled }}
+                disabled={disabled}
+                onPress={() => chooseAccount(row)}
                 style={styles.row}
               >
                 <View style={styles.rowCopy}>
-                  <AppText>{option.label}</AppText>
-                  <AppText role="caption" tone="muted">
-                    {reason ??
-                      (props.startedByOther
-                        ? connectionModeDescriptions[option.mode]
-                        : option.description)}
-                  </AppText>
-                </View>
-                {option.mode === props.accessMode ? <Symbol name="checkmark" /> : null}
-              </Pressable>
-            );
-          })}
-          <AppText role="title">Account</AppText>
-          {picker.accounts.map((row) => (
-            <Pressable
-              key={row.key}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: row.selected, disabled }}
-              disabled={disabled}
-              onPress={() => chooseAccount(row)}
-              style={styles.row}
-            >
-              <View style={styles.rowCopy}>
-                <AppText>{row.title}</AppText>
-                <AppText role="caption" tone={row.exhausted ? "danger" : "muted"}>
-                  {row.detail}
-                </AppText>
-              </View>
-              {row.selected ? <Symbol name="checkmark" /> : null}
-            </Pressable>
-          ))}
-          {props.footer}
-        </>
-      ) : (
-        <>
-          {searching ? (
-            <TextInput
-              accessibilityLabel="Search models"
-              placeholder="Search models"
-              value={props.query}
-              onChangeText={props.onChangeQuery}
-              style={styles.searchField}
-              maxFontSizeMultiplier={controlFontScaleLimit}
-            />
-          ) : null}
-          {props.engineFixed === true ? null : (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={bleed}
-              contentContainerStyle={bleedContent}
-            >
-              {[...picker.menu.ready, ...picker.menu.unavailable].map((engine) => {
-                const selected = picker.menu.browsed?.driverKind === engine.driverKind;
-                return (
-                  <Pressable
-                    key={engine.driverKind}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={`Agent: ${engine.name}${engine.note ? `, ${engine.note}` : ""}`}
-                    onPress={() => props.onEngine(engine.driverKind)}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      selected && styles.chipSelected,
-                      pressed && styles.chipPressed,
-                      engine.status !== "ready" && styles.dimmed,
-                    ]}
-                  >
-                    <EngineMark
-                      driverKind={engine.driverKind}
-                      tint={selected ? color.text : color.textSoft}
-                    />
-                    <AppText role="secondaryMedium" tone={selected ? "default" : "soft"}>
-                      {engine.name}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          )}
-          {picker.unavailableCurrent ? (
-            <Notice
-              title={picker.unavailableCurrent.title}
-              detail={picker.unavailableCurrent.detail}
-              tone="neutral"
-            />
-          ) : null}
-          {picker.menu.blocked ? (
-            <View style={styles.review}>
-              <AppText tone="muted">{picker.menu.blocked.detail}</AppText>
-              <SecondaryButton
-                label={
-                  accountRecovery(picker.menu.blocked) === "sign-in" ? "Sign in" : "Check again"
-                }
-                disabled={disabled}
-                onPress={() => {
-                  const placement = picker.menu.blocked!;
-                  chooseAccount({
-                    key: placement.harnessInstanceId,
-                    placement,
-                    title: placement.accountName,
-                    detail: placement.detail,
-                    selected: false,
-                    exhausted: false,
-                    action: { kind: accountRecovery(placement), reason: placement.detail },
-                  });
-                }}
-              />
-            </View>
-          ) : null}
-          {picker.models.map((row) => (
-            <Pressable
-              key={row.key}
-              accessibilityRole="radio"
-              accessibilityState={{
-                selected: row.selected,
-                disabled: disabled || row.blockedReason !== null,
-              }}
-              disabled={disabled || row.blockedReason !== null}
-              onPress={() => props.onModel(row)}
-              style={({ pressed }) => [
-                styles.row,
-                row.selected && styles.rowSelected,
-                pressed && styles.rowPressed,
-              ]}
-            >
-              <View style={styles.rowCopy}>
-                <AppText role="secondaryMedium">{row.title}</AppText>
-                {row.detail ? (
-                  <AppText numberOfLines={1} role="caption" tone="muted">
+                  <AppText>{row.title}</AppText>
+                  <AppText role="caption" tone={row.exhausted ? "danger" : "muted"}>
                     {row.detail}
                   </AppText>
-                ) : null}
-              </View>
-              {row.selected ? (
-                <Symbol name="checkmark" size={15} tint={color.ember} weight="semibold" />
-              ) : null}
-            </Pressable>
-          ))}
-          {picker.options.length ? (
-            <View style={styles.settingsCard}>
-              {picker.options.map((option, index) => (
-                <View key={option.id} style={index > 0 ? styles.settingDivider : null}>
-                  <OptionField
-                    option={option}
-                    busy={props.applyingKey === `option:${option.id}`}
-                    disabledReason={props.disabledReason}
-                    onChange={props.onChangeOption}
-                  />
                 </View>
-              ))}
-            </View>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="This conversation"
-            onPress={props.onConversation}
-            style={({ pressed }) => [styles.conversationRow, pressed && styles.rowPressed]}
-          >
-            <Symbol
-              name={props.accessMode === "full-access" ? "lock.open" : "lock"}
-              size={15}
-              tint={color.muted}
+                {row.selected ? <Symbol name="checkmark" /> : null}
+              </Pressable>
+            ))}
+            {props.footer}
+          </>
+        ) : (
+          <>
+            <TextInput
+              accessibilityHint="Narrows the models of every AI to those that match"
+              accessibilityLabel="Search all AIs"
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              onChangeText={props.onChangeQuery}
+              placeholder="Search all AIs"
+              placeholderTextColor={color.muted}
+              style={styles.searchField}
+              value={props.query}
             />
-            <AppText numberOfLines={1} role="secondary" style={styles.rowCopy} tone="muted">
-              {access?.label ?? props.accessMode} ·{" "}
-              {picker.accounts.find((a) => a.selected)?.title ?? "Choose account"}
-            </AppText>
-            <Symbol name="chevron.right" size={13} tint={color.muted} />
-          </Pressable>
-        </>
-      )}
+            {props.engineFixed === true ? null : (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={bleed}
+                contentContainerStyle={bleedContent}
+              >
+                {[...picker.menu.ready, ...picker.menu.unavailable].map((engine) => {
+                  const selected = picker.menu.browsed?.driverKind === engine.driverKind;
+                  return (
+                    <Pressable
+                      key={engine.driverKind}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={`Agent: ${engine.name}${engine.note ? `, ${engine.note}` : ""}`}
+                      onPress={() => props.onEngine(engine.driverKind)}
+                      style={({ pressed }) => [
+                        styles.chip,
+                        selected && styles.chipSelected,
+                        pressed && styles.chipPressed,
+                        engine.status !== "ready" && styles.dimmed,
+                      ]}
+                    >
+                      <EngineMark
+                        driverKind={engine.driverKind}
+                        tint={selected ? color.text : color.textSoft}
+                      />
+                      <AppText role="secondaryMedium" tone={selected ? "default" : "soft"}>
+                        {engine.name}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+            {picker.unavailableCurrent ? (
+              <Notice
+                title={picker.unavailableCurrent.title}
+                detail={picker.unavailableCurrent.detail}
+                tone="neutral"
+              />
+            ) : null}
+            {picker.menu.blocked ? (
+              <View style={styles.review}>
+                <AppText tone="muted">{picker.menu.blocked.detail}</AppText>
+                <SecondaryButton
+                  label={
+                    accountRecovery(picker.menu.blocked) === "sign-in" ? "Sign in" : "Check again"
+                  }
+                  disabled={disabled}
+                  onPress={() => {
+                    const placement = picker.menu.blocked!;
+                    chooseAccount({
+                      key: placement.harnessInstanceId,
+                      placement,
+                      title: placement.accountName,
+                      detail: placement.detail,
+                      selected: false,
+                      exhausted: false,
+                      action: { kind: accountRecovery(placement), reason: placement.detail },
+                    });
+                  }}
+                />
+              </View>
+            ) : null}
+            {picker.models.map((row) => (
+              <Pressable
+                key={row.key}
+                accessibilityRole="radio"
+                accessibilityState={{
+                  selected: row.selected,
+                  disabled: disabled || row.blockedReason !== null,
+                }}
+                disabled={disabled || row.blockedReason !== null}
+                onPress={() => props.onModel(row)}
+                style={({ pressed }) => [
+                  styles.row,
+                  row.selected && styles.rowSelected,
+                  pressed && styles.rowPressed,
+                ]}
+              >
+                <View style={styles.rowCopy}>
+                  <AppText role="secondaryMedium">{row.title}</AppText>
+                  {row.detail ? (
+                    <AppText numberOfLines={1} role="caption" tone="muted">
+                      {row.detail}
+                    </AppText>
+                  ) : null}
+                </View>
+                {row.selected ? (
+                  <Symbol name="checkmark" size={15} tint={color.ember} weight="semibold" />
+                ) : null}
+              </Pressable>
+            ))}
+            {picker.options.length ? (
+              <View style={styles.settingsCard}>
+                {picker.options.map((option, index) => (
+                  <View key={option.id} style={index > 0 ? styles.settingDivider : null}>
+                    <OptionField
+                      option={option}
+                      busy={props.applyingKey === `option:${option.id}`}
+                      disabledReason={props.disabledReason}
+                      onChange={props.onChangeOption}
+                    />
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="This conversation"
+              onPress={props.onConversation}
+              style={({ pressed }) => [styles.conversationRow, pressed && styles.rowPressed]}
+            >
+              <Symbol
+                name={props.accessMode === "full-access" ? "lock.open" : "lock"}
+                size={15}
+                tint={color.muted}
+              />
+              <AppText numberOfLines={1} role="secondary" style={styles.rowCopy} tone="muted">
+                {access?.label ?? props.accessMode} ·{" "}
+                {picker.accounts.find((a) => a.selected)?.title ?? "Choose account"}
+              </AppText>
+              <Symbol name="chevron.right" size={13} tint={color.muted} />
+            </Pressable>
+          </>
+        )}
+      </View>
       {accountSignIn.sheet}
     </ScrollView>
   );
@@ -1506,46 +1505,18 @@ function UnavailableSheet(props: {
   readonly onDone: () => void;
 }): ReactNode {
   return (
-    <ScrollView contentContainerStyle={[styles.unavailable, styles.content]}>
-      <SheetBar onBack={null} onClose={props.onDone} subtitle={null} title="Model" />
-      {props.detail === undefined ? (
-        <AppText role="secondary" tone="muted">
-          Opening this thread…
-        </AppText>
-      ) : (
-        <Notice detail={props.detail} title="The model picker is unavailable" tone="neutral" />
-      )}
-    </ScrollView>
-  );
-}
-
-function SheetBar(props: {
-  readonly onSearch?: () => void;
-  readonly onBack: (() => void) | null;
-  readonly onClose: () => void;
-  readonly subtitle: string | null;
-  readonly title: string;
-}): ReactNode {
-  return (
-    <View style={styles.bar}>
-      {props.onBack === null ? (
-        <View style={styles.barButtonSpace} />
-      ) : (
-        <SheetBarButton icon="chevron.left" label="Back" onPress={props.onBack} />
-      )}
-      <View accessibilityRole="header" style={styles.barTitle}>
-        <AppText role="title">{props.title}</AppText>
-        {props.subtitle === null ? null : (
-          <AppText role="caption" tone="muted">
-            {props.subtitle}
+    <ScrollView stickyHeaderIndices={[0]}>
+      <SheetBar onClose={props.onDone} title="Model" />
+      <View style={styles.unavailable}>
+        {props.detail === undefined ? (
+          <AppText role="secondary" tone="muted">
+            Opening this thread…
           </AppText>
+        ) : (
+          <Notice detail={props.detail} title="The model picker is unavailable" tone="neutral" />
         )}
       </View>
-      {props.onSearch ? (
-        <SheetBarButton icon="magnifyingglass" label="Search all AIs" onPress={props.onSearch} />
-      ) : null}
-      <SheetBarButton icon="xmark" label="Close model picker" onPress={props.onClose} />
-    </View>
+    </ScrollView>
   );
 }
 
@@ -1727,16 +1698,8 @@ const styles = StyleSheet.create({
   },
   review: { gap: space[12], padding: space[16] },
   reviewCancel: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
-  bar: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-  },
-  barButtonSpace: { width: touchTarget },
-  barTitle: { alignItems: "center", flex: 1, minWidth: 0, paddingHorizontal: space[4] },
-  // The sheet owns the grabber; the list owns its clearance on every subpage.
-  content: { paddingTop: space[24] },
+  // The bar stands below the grabber; the list keeps its own room under the bar.
+  content: { paddingTop: space[8] },
   controlValue: { flexShrink: 1, textAlign: "right" },
   control: {
     alignItems: "center",

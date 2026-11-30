@@ -87,18 +87,7 @@ vi.mock("../ui/symbol.js", async () => {
     ),
   };
 });
-vi.mock("../ui/sheet-bar.js", async () => {
-  const { Pressable } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
-  return {
-    SheetBarButton: (props: { label: string; onPress: () => void }) => (
-      <Pressable
-        accessibilityLabel={props.label}
-        onPress={props.onPress}
-        style={{ height: 44, width: 44 }}
-      />
-    ),
-  };
-});
+vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
 vi.mock("../markdown/markdown.js", () => ({ Markdown: () => null }));
 vi.mock("./waiting-questions.js", () => ({ QuestionCard: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
@@ -294,6 +283,19 @@ describe("the saved login and card sheets", () => {
           expect(reachable(frames, decline, phone.window), "Don't Allow can't be reached").toBe(
             true,
           );
+          // The sheets' one bar: its name whole, one Close at full size, clear of the vertical
+          // bar and of the heading under it.
+          const closes = container.querySelectorAll('[aria-label="Close"]');
+          expect(closes).toHaveLength(1);
+          const close = frames.frame(closes[0]!);
+          expect(Math.min(close.width, close.height)).toBeGreaterThanOrEqual(44);
+          if (phone.insets.right > 0)
+            expect(overlaps(close, bar), "the vertical bar covers Close").toBe(false);
+          expect(frames.cut(textElement(container, "Request"))).toBe(false);
+          expect(
+            overlaps(close, frames.frame(textElement(container, sheet.heading))),
+            "Close covers the heading",
+          ).toBe(false);
         });
 });
 

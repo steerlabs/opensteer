@@ -45,14 +45,7 @@ vi.mock(
   "../ui/primitives.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).primitives,
 );
-vi.mock("../ui/sheet-bar.js", () => ({
-  SheetBar: (props: { closeLabel: string; onClose: () => void; title: string }) => (
-    <header>
-      <h1>{props.title}</h1>
-      <button aria-label={props.closeLabel} onClick={props.onClose} />
-    </header>
-  ),
-}));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("./place-agents.js", () => ({ useRankedPlaceAgents: () => state.ranked }));
 // Each row's own Stop and words are the row's to test; here a row is its press.
 vi.mock("./place-agent-row.js", () => ({

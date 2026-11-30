@@ -56,7 +56,6 @@ export function AgentAuthorizationScreen({ route }: Props): ReactNode {
   return host ? (
     <AgentAuthorization
       key={route.params.requestId}
-      deploymentId={route.params.deploymentId}
       host={host}
       requestId={route.params.requestId}
     />
@@ -77,11 +76,7 @@ const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectIdentity = (snapshot: HostSnapshot) => snapshot.identityConfig;
 
-function AgentAuthorization(props: {
-  readonly deploymentId: string;
-  readonly host: HostClient;
-  readonly requestId: string;
-}) {
+function AgentAuthorization(props: { readonly host: HostClient; readonly requestId: string }) {
   const navigation = useNavigation();
   const { host, requestId } = props;
   const profiles = useHostSelector(host, selectProfiles);
@@ -282,10 +277,6 @@ function AgentAuthorization(props: {
     plugins,
     disabled,
   };
-  const openDevices = () => {
-    setSheet(null);
-    navigation.navigate("SettingsDevices", { deploymentId: props.deploymentId });
-  };
   return (
     <>
       <AgentAuthorizationForm
@@ -355,7 +346,8 @@ function AgentAuthorization(props: {
           draft={chosen}
           onChange={setDraft}
           onClose={() => setSheet(null)}
-          onOpenDevices={openDevices}
+          // A flow pushes no page: an empty list says what to change on a device instead.
+          onOpenDevices={null}
           sheet={sheet}
         />
       )}

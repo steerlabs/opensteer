@@ -26,7 +26,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ActivityIndicator, Pressable, SectionList, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { MacAppIcon } from "../computers/app-mark.js";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -38,6 +38,7 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine, useScreenAction, useScreenRead } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
 
@@ -61,12 +62,6 @@ export function OpenAppScreen(props: OpenAppScreenProps): ReactNode {
 
 /** An app's windows as its Mac last said, or null while unknown or unreadable. */
 type Windows = ReadonlyMap<string, readonly OwnerWindowInfo[] | null>;
-
-interface Section {
-  readonly key: string;
-  readonly group: StartPageGroup;
-  readonly data: readonly ApprovedComputerApp[];
-}
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
@@ -235,108 +230,89 @@ function OpenApp(props: { readonly deploymentId: string; readonly hostClient: Ho
     [browserProfileHomes, hereId, machines, openTarget],
   );
 
-  const sections = useMemo(
-    (): readonly Section[] =>
-      groups.map((group) => ({
-        key: `${group.kind}:${group.machineId}`,
-        group,
-        data: group.items,
-      })),
-    [groups],
-  );
-
   const open = useCallback(
     (app: ApprovedComputerApp, target: TabTarget, key: string) =>
       void openTarget(target, key, app.name, app.target.kind === "phone"),
     [openTarget],
   );
 
-  const renderItem = useCallback(
-    ({ index, item, section }: { index: number; item: ApprovedComputerApp; section: Section }) => (
-      <AppRow
-        app={item}
-        disabled={section.group.readiness !== null || openingKey !== null}
-        first={index === 0}
-        hostClient={hostClient}
-        last={index === section.data.length - 1}
-        onOpen={open}
-        open={openKeys.has(openKey(item))}
-        opening={openingKey}
-        windows={windows.get(item.connectionId)}
-      />
-    ),
-    [hostClient, open, openKeys, openingKey, windows],
-  );
-
+  // The list is the sheet's own child, as iOS sizes it to each detent; the bar is its held first
+  // child, and what opens scrolls beneath it.
   return (
-    <View style={styles.sheet}>
-      <View accessibilityRole="header" style={styles.head}>
-        <AppText role="title">Open</AppText>
-      </View>
-      <SectionList<ApprovedComputerApp, Section>
-        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + space[16] }]}
-        keyExtractor={(app) => app.connectionId}
-        ListEmptyComponent={
-          approvedApps === null ? (
-            approved.status === "failed" ? (
-              <View style={styles.notice}>
-                <ActionLine line={readLine(approved, approved.refresh)!} />
-              </View>
-            ) : (
-              <PlaceholderRows />
-            )
-          ) : (
-            <View style={styles.empty}>
-              <View style={styles.emptyGlyph}>
-                <Symbol name="laptopcomputer" size={22} tint={color.muted} />
-              </View>
-              <AppText role="bodyMedium">No apps to open yet</AppText>
-              <AppText role="secondary" style={styles.centred} tone="muted">
-                On your Mac, choose the apps Opensteer may use. They appear here to open from your
-                phone.
+    <ScrollView stickyHeaderIndices={[0]} style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title="Open" />
+      <View style={[styles.list, { paddingBottom: insets.bottom + space[16] }]}>
+        {line === null ? null : (
+          <View style={styles.notice}>
+            <ActionLine line={line} onDismiss={opener.dismiss} />
+          </View>
+        )}
+        {profiles.length === 0 ? null : (
+          <View>
+            <View accessibilityRole="header" style={styles.groupHead}>
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                numberOfLines={1}
+                role="caption"
+                style={styles.groupTitle}
+                tone="muted"
+              >
+                New tab
               </AppText>
             </View>
+            {profiles.map((profile, index) => (
+              <ProfileRow
+                first={index === 0}
+                key={profile.identity.kind === "guest" ? "guest" : profile.identity.profileId}
+                last={index === profiles.length - 1}
+                onOpen={openTab}
+                profile={profile}
+              />
+            ))}
+          </View>
+        )}
+        {approvedApps === null ? (
+          approved.status === "failed" ? (
+            <View style={styles.notice}>
+              <ActionLine line={readLine(approved, approved.refresh)!} />
+            </View>
+          ) : (
+            <PlaceholderRows />
           )
-        }
-        ListHeaderComponent={
-          <>
-            {line === null ? null : (
-              <View style={styles.notice}>
-                <ActionLine line={line} onDismiss={opener.dismiss} />
-              </View>
-            )}
-            {profiles.length === 0 ? null : (
-              <View>
-                <View accessibilityRole="header" style={styles.groupHead}>
-                  <AppText
-                    maxFontSizeMultiplier={controlFontScaleLimit}
-                    numberOfLines={1}
-                    role="caption"
-                    style={styles.groupTitle}
-                    tone="muted"
-                  >
-                    New tab
-                  </AppText>
-                </View>
-                {profiles.map((profile, index) => (
-                  <ProfileRow
-                    first={index === 0}
-                    key={profile.identity.kind === "guest" ? "guest" : profile.identity.profileId}
-                    last={index === profiles.length - 1}
-                    onOpen={openTab}
-                    profile={profile}
-                  />
-                ))}
-              </View>
-            )}
-          </>
-        }
-        renderItem={renderItem}
-        renderSectionHeader={({ section }) => <GroupHead group={section.group} />}
-        sections={sections}
-        stickySectionHeadersEnabled={false}
-      />
-    </View>
+        ) : groups.length === 0 ? (
+          <View style={styles.empty}>
+            <View style={styles.emptyGlyph}>
+              <Symbol name="laptopcomputer" size={22} tint={color.muted} />
+            </View>
+            <AppText role="bodyMedium">No apps to open yet</AppText>
+            <AppText role="secondary" style={styles.centred} tone="muted">
+              On your Mac, choose the apps Opensteer may use. They appear here to open from your
+              phone.
+            </AppText>
+          </View>
+        ) : (
+          groups.map((group) => (
+            <View key={`${group.kind}:${group.machineId}`}>
+              <GroupHead group={group} />
+              {group.items.map((app, index) => (
+                <AppRow
+                  app={app}
+                  disabled={group.readiness !== null || openingKey !== null}
+                  first={index === 0}
+                  hostClient={hostClient}
+                  key={app.connectionId}
+                  last={index === group.items.length - 1}
+                  onOpen={open}
+                  open={openKeys.has(openKey(app))}
+                  opening={openingKey}
+                  windows={windows.get(app.connectionId)}
+                />
+              ))}
+            </View>
+          ))
+        )}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -637,7 +613,6 @@ const styles = StyleSheet.create({
     width: 32,
   },
   groupTitle: { flexShrink: 1, fontWeight: "600" },
-  head: { paddingBottom: space[4], paddingHorizontal: space[20], paddingTop: space[20] },
   list: { paddingHorizontal: space[16] },
   menu: { alignSelf: "stretch" },
   notice: { paddingTop: space[8] },

@@ -1,12 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, test } from "vitest";
-import {
-  layoutRoute,
-  presentedFrom,
-  pushedInPresentation,
-  routesAbove,
-  routeShown,
-} from "./navigation-presentations.js";
+import { layoutRoute, presentedFrom, routesAbove, routeShown } from "./navigation-presentations.js";
 
 const stack = (...names: string[]) => ({
   index: names.length - 1,
@@ -19,14 +13,14 @@ test("a page stays drawn under sheets, and under modals only where a modal is a 
   expect(routeShown(underTabs, "WorkspaceBrowser-1", "android")).toBe(true);
   expect(routeShown(underTabs, "Home-0", "ios")).toBe(false);
 
-  const underComputer = stack("WorkspaceBrowser", "Computer");
-  expect(routeShown(underComputer, "WorkspaceBrowser-0", "ios")).toBe(true);
-  expect(routeShown(underComputer, "WorkspaceBrowser-0", "android")).toBe(false);
+  const underFlow = stack("WorkspaceBrowser", "PluginConnect");
+  expect(routeShown(underFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
+  expect(routeShown(underFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
-  // A phone opened from Computer is presented as a modal too, as the native stack does.
-  const phoneFromComputer = stack("WorkspaceBrowser", "Computer", "WorkspaceBrowser");
-  expect(routeShown(phoneFromComputer, "WorkspaceBrowser-0", "ios")).toBe(true);
-  expect(routeShown(phoneFromComputer, "WorkspaceBrowser-0", "android")).toBe(false);
+  // A screen pushed inside a flow is presented as a modal too, as the native stack does.
+  const insideFlow = stack("WorkspaceBrowser", "AddDeployment", "Thread");
+  expect(routeShown(insideFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
+  expect(routeShown(insideFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
   // A page pushed over another, as a popup is, covers it; a sheet over that one does not uncover it.
   const underPopup = stack("WorkspaceBrowser", "WorkspaceBrowser", "BrowserTabs");
@@ -49,13 +43,16 @@ test("every screen's presentation is named in the presentation map", () => {
  * shell does not hold.
  */
 describe("the presented flow", () => {
-  it("starts at the first sheet or modal, and takes in every page pushed inside it", () => {
+  it("starts at the first sheet or modal, and takes in every screen over it", () => {
     expect(presentedFrom(stack("Home", "Thread"))).toBe(-1);
-    expect(presentedFrom(stack("Home", "Thread", "AgentAuthorization", "SettingsDevices"))).toBe(2);
-    // Settings and every page under it are pushed, never presented.
+    expect(presentedFrom(stack("Home", "Thread", "AgentAuthorization"))).toBe(2);
+    // Settings, every page under it and a device's page are pushed, never presented.
     expect(
       presentedFrom(stack("Home", "Deployment", "SettingsPlugins", "PluginDetail", "Chrome")),
     ).toBe(-1);
+    expect(presentedFrom(stack("Home", "Thread", "SettingsDeviceDetail", "WorkspaceBrowser"))).toBe(
+      -1,
+    );
     expect(presentedFrom(stack("Deployments", "Settings", "SettingsAiSharing"))).toBe(-1);
     expect(presentedFrom(stack("Home", "QuietlyMoved"))).toBe(1);
     expect(presentedFrom(stack("Home", "AddDeployment", "AddServer"))).toBe(1);
@@ -63,29 +60,8 @@ describe("the presented flow", () => {
 
   it("leaves the screen beneath it in charge of the layout", () => {
     expect(layoutRoute(stack("Home", "Thread"))?.name).toBe("Thread");
-    expect(
-      layoutRoute(stack("Home", "Thread", "AgentAuthorization", "SettingsDevices"))?.name,
-    ).toBe("Thread");
+    expect(layoutRoute(stack("Home", "Thread", "AgentAuthorization"))?.name).toBe("Thread");
+    expect(layoutRoute(stack("Home", "AddDeployment", "AddServer"))?.name).toBe("Home");
     expect(layoutRoute(stack("Home", "Thread", "RunningNow"))?.name).toBe("Thread");
   });
-});
-
-test("a page pushed inside a sheet needs its own way back; the sheet and a page beneath it do not", () => {
-  const authorizing = stack(
-    "Home",
-    "AgentAuthorization",
-    "SettingsDevices",
-    "SettingsDeviceDetail",
-  );
-  expect(pushedInPresentation(authorizing, "Home-0")).toBe(false);
-  expect(pushedInPresentation(authorizing, "AgentAuthorization-1")).toBe(false);
-  expect(pushedInPresentation(authorizing, "SettingsDevices-2")).toBe(true);
-  expect(pushedInPresentation(authorizing, "SettingsDeviceDetail-3")).toBe(true);
-  expect(pushedInPresentation(authorizing, "Gone")).toBe(false);
-  // A Home's pages are pushed onto the stack, with its own Back; the flow over one has its control.
-  const home = stack("Home", "Deployment", "SettingsPlugins", "PluginDetail", "PluginConnect");
-  expect(pushedInPresentation(home, "SettingsPlugins-2")).toBe(false);
-  expect(pushedInPresentation(home, "PluginDetail-3")).toBe(false);
-  expect(pushedInPresentation(home, "PluginConnect-4")).toBe(false);
-  expect(pushedInPresentation(stack("Home", "Deployment", "Chrome"), "Chrome-2")).toBe(false);
 });

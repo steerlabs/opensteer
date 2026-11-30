@@ -35,7 +35,6 @@ import {
 import { BrowserTabsScreen } from "./screens/browser-tabs.js";
 import { PlaceAgentsScreen } from "./browser/place-agents-sheet.js";
 import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
-import { ComputerScreen } from "./screens/computer.js";
 import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
 import { DeploymentScreen } from "./screens/deployment.js";
@@ -115,7 +114,7 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * How a screen arrives, in three ways and no others.
  *
  * A page is pushed and needs nothing here. A sheet is a short look or choice over the screen it
- * came from: it draws its own bar (`SheetHeader`), opens part-way and grows, and nothing is ever
+ * came from: it draws its own bar (`SheetBar`), opens part-way and grows, and nothing is ever
  * presented over it. A flow is a task with an end, presented apart from the stack with exactly
  * one way out: Cancel while it can still be abandoned, Done once what it changes is already kept.
  */
@@ -343,15 +342,16 @@ const RootStack = createNativeStackNavigator({
         title: "File",
       },
     },
-    // One step of an agent's work. Its own content names it, so the sheet has
-    // no bar; it opens part-way so the transcript it came from stays in view.
+    // One step of an agent's work, named whole under the sheet's bar. It opens
+    // part-way so the transcript it came from stays in view.
     ThreadStep: {
       screen: ThreadStepScreen,
       options: sheet("ThreadStep", "Step"),
     },
     // Run details: what one of Opensteer's replies did on the way to it,
-    // opened from the reply's menu or the reply under way. Like a step it names
-    // itself and opens part-way, so the conversation it belongs to stays in view.
+    // opened from the reply's menu or the reply under way. Like a step it opens
+    // part-way, so the conversation it belongs to stays in view; a step in it
+    // opens over that conversation once this sheet has closed.
     ConversationActivity: {
       screen: ConversationActivityScreen,
       options: sheet("ConversationActivity", "Run details"),
@@ -409,6 +409,8 @@ const RootStack = createNativeStackNavigator({
       screen: PluginConnectScreen,
       options: flow("PluginConnect", "Connect an account", "done"),
     },
+    // One device, titled with its name once it loads, wherever it is opened from: the Home's
+    // page, Devices, a tab on it, a reference in a conversation.
     SettingsDeviceDetail: { screen: DevicePageScreen, options: { title: "Device" } },
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
@@ -422,19 +424,6 @@ const RootStack = createNativeStackNavigator({
       options: { title: "Browsing history" },
     },
     BrowserProfiles: { screen: BrowserProfilesScreen, options: { title: "Browser profiles" } },
-    // One computer, titled with its name once it loads. It is a modal because it is reached from
-    // over other work — a device's page, or a Thread using the Mac — and closing it puts that
-    // work back as it was.
-    Computer: {
-      screen: ComputerScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Computer,
-        title: "Computer",
-      }),
-    },
     // An agent's connection request, from the link its sign-in page opens on
     // this phone. Leaving it answers nothing; the request expires on its own.
     AgentAuthorization: {
@@ -516,7 +505,6 @@ type OpensteerRootParamList = {
   readonly Chrome: ChromeDestination;
   readonly BrowserProfiles: BrowserProfilesDestination;
   readonly BrowserHistory: BrowserHistoryDestination;
-  readonly Computer: { readonly deploymentId: string; readonly machineId: string };
   readonly ConversationActivity: {
     readonly deploymentId: string;
     readonly threadId: string;

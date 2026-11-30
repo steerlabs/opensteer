@@ -268,7 +268,8 @@ export function agentGrantSheetSections(
   context: AgentGrantContext & {
     readonly draft: AgentGrantDraft;
     readonly onChange: (draft: AgentGrantDraft) => void;
-    readonly onOpenDevices: () => void;
+    /** The Devices page, where the person can change what the empty lists lack; null in a flow. */
+    readonly onOpenDevices: (() => void) | null;
   },
 ): readonly NativeSettingsSection[] {
   if (sheet === "browser") return browserSections(context);
@@ -323,7 +324,7 @@ function browserSections(
   context: AgentGrantContext & {
     readonly draft: AgentGrantDraft;
     readonly onChange: (draft: AgentGrantDraft) => void;
-    readonly onOpenDevices: () => void;
+    readonly onOpenDevices: (() => void) | null;
   },
 ): readonly NativeSettingsSection[] {
   const { browser, draft, disabled, agent } = context;
@@ -363,12 +364,7 @@ function browserSections(
       ]
     : [
         { key: "no-browser", kind: "text", label: agentWords("consent.edge.noBrowser.title") },
-        {
-          key: "devices",
-          kind: "button",
-          label: agentWords("consent.edge.openDevices"),
-          onPress: context.onOpenDevices,
-        },
+        ...openDevicesRows(context.onOpenDevices),
       ];
   return [
     { key: "new", title: "", rows: newRows },
@@ -470,17 +466,22 @@ function emptySections(
       title: "",
       rows: [
         { key: "empty", kind: "text", label: title, ...(detail ? { detail } : {}) },
-        ...(onOpenDevices
-          ? [
-              {
-                key: "devices",
-                kind: "button" as const,
-                label: agentWords("consent.edge.openDevices"),
-                onPress: onOpenDevices,
-              },
-            ]
-          : []),
+        ...openDevicesRows(onOpenDevices),
       ],
     },
   ];
+}
+
+/** The way to Devices under an empty list, where the page may leave for it. */
+function openDevicesRows(onOpenDevices: (() => void) | null): readonly NativeSettingsRow[] {
+  return onOpenDevices === null
+    ? []
+    : [
+        {
+          key: "devices",
+          kind: "button",
+          label: agentWords("consent.edge.openDevices"),
+          onPress: onOpenDevices,
+        },
+      ];
 }

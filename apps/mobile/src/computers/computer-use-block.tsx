@@ -1,13 +1,5 @@
 import { ActivityIndicator, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
-import {
-  AppText,
-  Notice,
-  ChoiceRow,
-  RowGroup,
-  SecondaryButton,
-  SectionLabel,
-  StatusDot,
-} from "../ui/primitives.js";
+import { AppText, Notice, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { MacAppIcon } from "./app-mark.js";
 import { FailureText } from "./block-actions.js";
@@ -30,18 +22,10 @@ import {
   computerUseStops,
   computerUseStopSentence,
   computerUseTakeBack,
-  phoneUseIntroduction,
-  phoneScreenSetupLine,
-  phoneScreenStatus,
-  phoneUseStatusLine,
-  setPhoneUseAccess,
-  phoneUseTone,
   takeBackComputerUseApp,
   type ComputerUseAppRow,
-  type ComputerUseTone,
   type ComputerUseView,
   type ComputerUseViewer,
-  type PhoneUseView,
 } from "@opensteer/client/integrations";
 import { useComputerUseStop } from "@opensteer/client/react";
 import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
@@ -49,15 +33,19 @@ import { type ReactNode } from "react";
 import { StyleSheet } from "react-native";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 
+import { useStackedLayout } from "../ui/stacked-layout.js";
 import { useBlockActions } from "./block-actions.js";
 
-/** Owner approvals work here; macOS grants still require the target Mac. */
+/**
+ * A Mac's apps for computer use: why it can't use them, where that is so, then App approvals, the
+ * apps approved and the apps asked for. Owner approvals work here; macOS grants still require the
+ * target Mac. What is using the Mac now is the device page's, above this.
+ */
 export function ComputerUseBlock(props: {
   readonly canRespond: boolean;
   readonly hostClient: HostClient;
   readonly machine: MachineSummary;
   readonly onChanged: () => Promise<void>;
-  readonly onOpenThread: (threadId: string) => void;
   readonly view: ComputerUseView;
 }): ReactNode {
   const { hostClient, machine, view } = props;
@@ -108,7 +96,10 @@ export function ComputerUseBlock(props: {
   return (
     <View style={styles.block}>
       {approval.dialog}
-      <AppText role="secondary">{computerUseStatusLine(view, viewer)}</AppText>
+      {/* Offline is the device's own status; ready is what the lists below show. */}
+      {view.state.kind === "unavailable" || view.state.kind === "permission-required" ? (
+        <AppText role="secondary">{computerUseStatusLine(view, viewer)}</AppText>
+      ) : null}
       {view.state.kind === "permission-required" ? (
         <Notice title="macOS permissions needed" detail={computerUseSetUpFromSteps(machine.name)} />
       ) : null}
@@ -118,16 +109,6 @@ export function ComputerUseBlock(props: {
         onPress={() => run("list", () => listApps(""))}
       />
       <FailureText detail={failureFor("add-app")} />
-      {view.sessions.map((session) => (
-        <SessionRow
-          key={session.sessionId}
-          canRespond={props.canRespond}
-          hostClient={hostClient}
-          machineName={machine.name}
-          onOpenThread={props.onOpenThread}
-          session={session}
-        />
-      ))}
       <SectionLabel>App approvals</SectionLabel>
       {(["ask", "automatic"] as const).map((choice) => (
         <PolicyOption
@@ -229,6 +210,8 @@ export function ComputerUseBlock(props: {
       <FailureText
         detail={failureFor("list") ?? failureFor("policy:automatic") ?? failureFor("policy:ask")}
       />
+      {/* Choosing the app to add is a short choice over the device's page: it closes on the
+          choice, before its approval opens. */}
       {apps !== null ? (
         <Modal visible presentationStyle="pageSheet" onRequestClose={() => setApps(null)}>
           <View
@@ -272,117 +255,16 @@ export function ComputerUseBlock(props: {
   );
 }
 
-/** A phone's owner sets access from any client; a Mac-driven phone says where its setup is. */
-export function PhoneUseBlock(props: {
-  /** False while the Host is unreachable: nothing is changed on a guess. */
-  readonly canRespond: boolean;
-  readonly hostClient: HostClient;
-  readonly machine: MachineSummary;
-  readonly onChanged: () => Promise<void>;
-  readonly onOpenThread: (threadId: string) => void;
-  readonly view: PhoneUseView;
-}): ReactNode {
-  const { hostClient, machine, view } = props;
-  const { busy, failureFor, run } = useBlockActions(
-    props.canRespond,
-    props.onChanged,
-    props.hostClient,
-  );
-  const disabled = busy !== null;
-
-  const setAccess = (access: "read" | "read-write" | null): void => {
-    run("access", async () => {
-      if (access === null) {
-        if (view.connectionId === null) return;
-        const result = await hostClient.dispatch({
-          connectionId: view.connectionId,
-          idempotencyKey: mutationIdempotencyKey(`agent-phone-access:${machine.id}`),
-          type: "integration.disconnect",
-        });
-        if (result.type !== "integration.disconnect")
-          throw new Error("Phone access did not change.");
-        return;
-      }
-      await setPhoneUseAccess(hostClient, machine, access);
-    });
-  };
-  const screen = phoneScreenStatus(machine);
-  const setup = screen?.needsSetup ? phoneScreenSetupLine(machine) : null;
-
-  return (
-    <View style={styles.block}>
-      <View accessibilityRole="summary" style={styles.status}>
-        <ToneDot tone={phoneUseTone(view)} />
-        <AppText role="secondary" style={styles.statusText} tone="soft">
-          {screen && screen.tone !== "online"
-            ? [screen.label, screen.fix].filter(Boolean).join(". ")
-            : phoneUseStatusLine(view, machine.name)}
-        </AppText>
-      </View>
-      {setup ? (
-        <AppText role="secondary" tone="muted">{`${setup.label}. ${setup.detail}`}</AppText>
-      ) : null}
-      {view.access === null ? (
-        <AppText role="secondary" tone="muted">
-          {phoneUseIntroduction}
-        </AppText>
-      ) : null}
-      {view.session === null ? null : (
-        <View style={styles.section}>
-          <SessionRow
-            canRespond={props.canRespond}
-            hostClient={hostClient}
-            machineName={machine.name}
-            onOpenThread={props.onOpenThread}
-            session={view.session}
-          />
-        </View>
-      )}
-      {view.driver?.attached === false ? null : (
-        <View style={styles.section}>
-          <SectionLabel>Access</SectionLabel>
-          <RowGroup>
-            {([null, "read", "read-write"] as const).map((access) => (
-              <ChoiceRow
-                description={view.access === access ? "Current access" : "Set access"}
-                disabled={disabled || view.access === access}
-                key={access ?? "off"}
-                onPress={() => setAccess(access)}
-                title={access === null ? "Off" : computerUseAccessLabel[access]}
-              />
-            ))}
-          </RowGroup>
-          <FailureText detail={failureFor("access")} />
-        </View>
-      )}
-    </View>
-  );
-}
-
 function appKey(connectionId: string): string {
   return `app:${connectionId}`;
 }
 
-/** The block's tone as a dot; the agent at work is its own ember, as everywhere. */
-function ToneDot(props: { readonly tone: ComputerUseTone }): ReactNode {
-  switch (props.tone) {
-    case "live":
-      return <StatusDot live tone="ember" />;
-    case "ready":
-      return <StatusDot tone="green" />;
-    case "attention":
-      return <StatusDot tone="amber" />;
-    case "idle":
-      return <StatusDot tone="muted" />;
-  }
-}
-
 /**
- * One live session: the agent's ember, what it holds, the task that holds it
+ * One live session on a device: the agent's ember, what it holds, the task that holds it
  * — which opens that Thread — and Stop. The Stop is the same one the task's
  * own line and Watch show, so pressing it here is seen there too.
  */
-function SessionRow(props: {
+export function ComputerUseSessionRow(props: {
   readonly canRespond: boolean;
   readonly hostClient: HostClient;
   readonly machineName: string;
@@ -393,20 +275,27 @@ function SessionRow(props: {
   const title = session.threadTitle ?? "Untitled thread";
   const stop = useComputerUseStop(hostClient, session.sessionId);
   const stopping = stop?.phase === "stopping" || stop?.phase === "stopped";
+  // At an accessibility size the dot, the words and Stop each take a line, the words the full
+  // width and the task's whole title, so no word is squeezed beside Stop and broken inside.
+  const stacked = useStackedLayout();
   return (
     <View style={styles.session}>
       <View pointerEvents="none" style={styles.sessionTint} />
-      <View style={styles.sessionRow}>
+      <View style={[styles.sessionRow, stacked && styles.sessionStacked]}>
         <StatusDot live tone="ember" />
         <Pressable
           accessibilityHint="Opens the thread"
           accessibilityLabel={`${computerUseSessionTitle(session)}, ${title}`}
           accessibilityRole="link"
           onPress={() => props.onOpenThread(session.threadId)}
-          style={({ pressed }) => [styles.sessionText, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.sessionText,
+            stacked && styles.sessionTextStacked,
+            pressed && styles.pressed,
+          ]}
         >
           <AppText role="secondaryMedium">{computerUseSessionTitle(session)}</AppText>
-          <AppText numberOfLines={1} role="secondary" tone="ember">
+          <AppText {...(stacked ? {} : { numberOfLines: 1 })} role="secondary" tone="ember">
             {title}
           </AppText>
         </Pressable>
@@ -566,7 +455,6 @@ const styles = StyleSheet.create({
     paddingVertical: space[10],
   },
   rowText: { flex: 1, gap: space[2], minWidth: 0 },
-  section: { gap: space[8] },
   session: {
     ...material.plate,
     borderRadius: radius.md,
@@ -580,7 +468,9 @@ const styles = StyleSheet.create({
     paddingRight: space[6],
     paddingVertical: space[6],
   },
+  sessionStacked: { alignItems: "flex-start", flexDirection: "column" },
   sessionText: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },
+  sessionTextStacked: { alignSelf: "stretch", flex: 0 },
   sessionTint: {
     backgroundColor: color.emberWash,
     bottom: 0,
@@ -589,8 +479,5 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
-  status: { alignItems: "center", flexDirection: "row", gap: space[10] },
-  statusText: { flex: 1 },
   trailing: { alignItems: "center", justifyContent: "center", minWidth: 24 },
-  where: { maxWidth: 120, textAlign: "right" },
 });

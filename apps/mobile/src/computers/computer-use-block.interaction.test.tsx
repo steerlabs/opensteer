@@ -44,6 +44,7 @@ vi.mock("react-native", () => ({
     </button>
   ),
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
+  useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
   View: ({
     accessibilityLabel,
     children,
@@ -102,7 +103,7 @@ vi.mock("../ui/primitives.js", () => ({
   ),
 }));
 
-const { ComputerUseBlock } = await import("./computer-use-block.js");
+const { ComputerUseBlock, ComputerUseSessionRow } = await import("./computer-use-block.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const mac = "rnr_11111111-1111-4111-8111-111111111111";
@@ -195,17 +196,26 @@ describe("ComputerUseBlock on the phone", () => {
     expect(button("Remove Notes").disabled).toBe(false);
   });
 
-  it("lists each live session in the agent's ember with its thread and Stop", async () => {
+  it("marks an app a live session holds, and leaves the session itself to the device's page", async () => {
+    await mount({ view: view({ apps: [{ ...row(notes), inUse: true }], sessions: [session()] }) });
+    expect(text()).toContain("In use");
+    expect(maybeButton("Stop Using Notes on Studio")).toBeNull();
+    expect(text()).not.toContain("Using Notes now.");
+  });
+
+  it("says why the Mac can't use its apps, and nothing while it can", async () => {
+    await mount({ view: view({ state: { kind: "unavailable", detail: "Needs the app." } }) });
+    expect(text()).toContain("Needs the app.");
+    document.body.replaceChildren();
+    await mount({ view: view({ apps: [row(notes)] }) });
+    expect(text()).not.toContain("approved.");
+  });
+
+  it("shows a live session in the agent's ember with its thread and Stop", async () => {
     const stop = vi.fn(async (command: { type: string }) => ({ type: command.type }));
     const onOpenThread = vi.fn();
-    await mount({
-      onOpenThread,
-      dispatch: stop,
-      view: view({ apps: [{ ...row(notes), inUse: true }], sessions: [session()] }),
-    });
+    await mount({ dispatch: stop, onOpenThread, session: session(), view: view({}) });
     expect(document.querySelector('[data-tone="ember"][data-live="true"]')).not.toBeNull();
-    expect(text()).toContain("Using Notes now.");
-    expect(text()).toContain("In use");
 
     await click(button("Using Notes, Plan the week"));
     expect(onOpenThread).toHaveBeenCalledWith("thr_00000000-0000-4000-8000-000000000001");
@@ -292,6 +302,8 @@ interface MountInput {
   readonly onOpenThread?: (threadId: string) => void;
   readonly refresh?: () => Promise<void>;
   readonly rpc?: Record<string, (input: unknown) => Promise<unknown>>;
+  /** Mounts this one live session's row instead of the block. */
+  readonly session?: ComputerUseView["sessions"][number];
   readonly view: ComputerUseView;
 }
 
@@ -319,16 +331,26 @@ async function mount(input: MountInput): Promise<void> {
     subscribe: () => () => undefined,
   } as unknown as HostClient;
   Object.assign(hostClient, { connection: testHostConnection(hostClient) });
+  const machine = { id: mac, name: "Studio", status: "online" } as MachineSummary;
   await act(async () =>
     root.render(
-      <ComputerUseBlock
-        canRespond={input.canRespond ?? true}
-        hostClient={hostClient}
-        machine={{ id: mac, name: "Studio", status: "online" } as MachineSummary}
-        onChanged={input.onChanged ?? (async () => undefined)}
-        onOpenThread={input.onOpenThread ?? (() => undefined)}
-        view={input.view}
-      />,
+      input.session === undefined ? (
+        <ComputerUseBlock
+          canRespond={input.canRespond ?? true}
+          hostClient={hostClient}
+          machine={machine}
+          onChanged={input.onChanged ?? (async () => undefined)}
+          view={input.view}
+        />
+      ) : (
+        <ComputerUseSessionRow
+          canRespond={input.canRespond ?? true}
+          hostClient={hostClient}
+          machineName={machine.name}
+          onOpenThread={input.onOpenThread ?? (() => undefined)}
+          session={input.session}
+        />
+      ),
     ),
   );
 }

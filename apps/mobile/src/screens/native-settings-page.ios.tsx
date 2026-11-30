@@ -28,6 +28,7 @@ import {
 import {
   accessibilityAddTraits,
   accessibilityHidden,
+  accessibilityHint,
   accessibilityLabel,
   buttonBorderShape,
   buttonStyle,
@@ -37,6 +38,7 @@ import {
   font,
   foregroundStyle,
   frame,
+  labelStyle,
   listStyle,
   onSubmit,
   searchable,
@@ -77,6 +79,9 @@ const toneColor: Record<NativeSettingsTone, string> = {
   attention: color.amber,
   bad: color.red,
 };
+/** The page a searching page returns to, which its back control names. */
+const searchReturnsTo = "Plugins";
+
 export function NativeSettingsPage(props: NativeSettingsPageProps) {
   const query = useNativeState("");
   const navigation = useNavigation();
@@ -118,12 +123,23 @@ export function NativeSettingsPage(props: NativeSettingsPageProps) {
           </NavigationStack>
         </BottomSheet>
       ) : props.search ? (
+        // Search brings its own SwiftUI bar, which stands in for the stack's: that bar's root has
+        // no back control of its own, so it draws the stack's, a chevron that names where it
+        // returns. The one page that searches, the catalog, is pushed from Plugins.
         <NavigationStack>
           <Toolbar modifiers={[navigationTitle(props.search.title ?? "Plugins")]}>
             {content}
             <Toolbar.Content>
               <ToolbarItem placement="topBarLeading">
-                <Button label="Settings" onPress={() => navigation.goBack()} />
+                <Button
+                  label={searchReturnsTo}
+                  modifiers={[
+                    labelStyle("iconOnly"),
+                    accessibilityHint(`Returns to ${searchReturnsTo}`),
+                  ]}
+                  onPress={() => navigation.goBack()}
+                  systemImage="chevron.left"
+                />
               </ToolbarItem>
             </Toolbar.Content>
           </Toolbar>

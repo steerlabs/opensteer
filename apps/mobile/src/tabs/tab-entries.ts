@@ -38,8 +38,11 @@ export const tabKindNoun: Record<TabKind, string> = {
   window: "Window",
 };
 
-/** What a tab is, under its title: its site, its Mac app, a phone or an app. */
-export function tabWhat(tab: Tab): string {
+/**
+ * What a tab is: its site, its Mac app, a phone or an app. It leads the line under a tab's title
+ * and stands for a title the tab does not have.
+ */
+function tabWhat(tab: Tab): string {
   if (tab.kind === "page") return tabSiteLabel(tab.url ?? null) ?? "Page";
   if (tab.kind === "window") return tab.appName ?? "Window";
   return tabKindNoun[tab.kind];

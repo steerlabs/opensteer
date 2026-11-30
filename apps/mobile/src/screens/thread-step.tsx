@@ -25,6 +25,7 @@ import { AppText, Notice, monoFontFamily } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 export type ThreadStepScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -76,13 +77,11 @@ function SubagentStep(props: {
   if (entry?.kind === "reasoning") return <ThoughtDetail reasoning={entry} />;
   if (!unreachable && (snapshot === null || snapshot.status === "loading"))
     return (
-      <View
-        accessibilityLabel="Loading this step"
-        accessible
-        style={[styles.sheet, styles.missing]}
-      >
-        <ActivityIndicator color={color.muted} />
-      </View>
+      <Bare>
+        <View accessibilityLabel="Loading this step" accessible style={styles.missing}>
+          <ActivityIndicator color={color.muted} />
+        </View>
+      </Bare>
     );
   return <Missing detail="This step is no longer loaded. Open the subagent again to see it." />;
 }
@@ -170,33 +169,39 @@ function Frame(props: {
   readonly status: string;
   readonly tone: "amber" | "muted";
 }): ReactNode {
+  const navigation = useNavigation();
   const insets = useContentInsets();
   const gutter = useGutter();
+  // The bar is the list's held first child, so the step scrolls beneath it and the list stays
+  // the sheet's own child, which iOS sizes to each detent. The step's own name, whole and
+  // selectable, heads what it holds.
   return (
-    <ScrollView
-      contentContainerStyle={[
-        styles.content,
-        {
-          paddingBottom: insets.bottom + space[24],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
-        },
-      ]}
-      style={styles.sheet}
-    >
-      <View style={styles.head}>
-        <AppText role="title" selectable>
-          {props.label}
-        </AppText>
-        <AppText
-          role="caption"
-          style={props.tone === "amber" ? styles.amber : undefined}
-          tone="muted"
-        >
-          {props.status}
-        </AppText>
+    <ScrollView stickyHeaderIndices={[0]} style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title={stepSheetTitle} />
+      <View
+        style={[
+          styles.content,
+          {
+            paddingBottom: insets.bottom + space[24],
+            paddingLeft: gutter + insets.left,
+            paddingRight: gutter + insets.right,
+          },
+        ]}
+      >
+        <View style={styles.head}>
+          <AppText role="title" selectable>
+            {props.label}
+          </AppText>
+          <AppText
+            role="caption"
+            style={props.tone === "amber" ? styles.amber : undefined}
+            tone="muted"
+          >
+            {props.status}
+          </AppText>
+        </View>
+        {props.children}
       </View>
-      {props.children}
     </ScrollView>
   );
 }
@@ -260,25 +265,35 @@ function Verbatim(props: {
 }
 
 function Missing(props: { readonly detail: string }): ReactNode {
+  return (
+    <Bare>
+      <View style={styles.missing}>
+        <Notice detail={props.detail} title="This step can't be shown" tone="neutral" />
+      </View>
+    </Bare>
+  );
+}
+
+/** The sheet's bar over a state with no step to show. */
+function Bare(props: { readonly children: ReactNode }): ReactNode {
   const navigation = useNavigation();
   return (
-    <View style={[styles.sheet, styles.missing]}>
-      <Notice
-        action={{ label: "Close", onPress: () => navigation.goBack() }}
-        detail={props.detail}
-        title="This step can't be shown"
-        tone="neutral"
-      />
+    <View style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title={stepSheetTitle} />
+      {props.children}
     </View>
   );
 }
 
+/** The sheet's name in its bar, whatever the step: the step names itself under it. */
+const stepSheetTitle = "Step";
+
 const styles = StyleSheet.create({
   amber: { color: color.amber },
-  content: { gap: space[16], paddingTop: space[24] },
+  content: { gap: space[16], paddingTop: space[8] },
   copy: { justifyContent: "center", minHeight: touchTarget / 2 },
   head: { gap: space[4] },
-  missing: { justifyContent: "center", padding: space[24] },
+  missing: { flex: 1, justifyContent: "center", padding: space[24] },
   section: { gap: space[6] },
   sectionHead: { alignItems: "center", flexDirection: "row" },
   sectionLabel: { flex: 1 },

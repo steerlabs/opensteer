@@ -58,10 +58,12 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
   return (
     <ScrollView
       contentContainerStyle={{ paddingBottom: insets.bottom + space[16] }}
+      // The bar is held over the rows as they scroll, and measured with them.
+      stickyHeaderIndices={[0]}
       // As tall as who is here, so a long list stops short of the screen's top and scrolls.
       style={[styles.sheet, { maxHeight: tallest }]}
     >
-      <SheetBar closeLabel="Close" onClose={close} title="In this tab" />
+      <SheetBar onClose={close} title="In this tab" />
       <View style={styles.rows}>
         {ranked.agents.map((agent) => (
           <PlaceAgentRow

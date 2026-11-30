@@ -31,6 +31,8 @@ const harness = vi.hoisted(() => ({
   client: null as import("@opensteer/client/host").HostClient | null,
   dispatch: [] as { type: string; payload?: unknown; source?: string }[],
   goBack: 0,
+  /** What the screen did to the stack, in order, while a test reads it. */
+  order: null as string[] | null,
   options: {} as { headerRight?: () => ReactNode },
   state: { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] } as {
     index: number;
@@ -67,6 +69,7 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../browser/acting-dot.js", () => ({
   ActingDot: () => null,
   agentWorkingLabel: "Agent working",
@@ -111,9 +114,15 @@ vi.mock("@react-navigation/native", () => ({
   },
   useIsFocused: () => true,
   useNavigation: () => ({
-    dispatch: (action: { type: string; payload?: unknown }) => harness.dispatch.push(action),
+    dispatch: (action: { type: string; payload?: { name?: string } }) => {
+      harness.order?.push(`${action.type}${action.payload?.name ? ` ${action.payload.name}` : ""}`);
+      harness.dispatch.push(action);
+    },
     getState: () => harness.state,
-    goBack: () => (harness.goBack += 1),
+    goBack: () => {
+      harness.order?.push("goBack");
+      harness.goBack += 1;
+    },
     setOptions: (options: typeof harness.options) => Object.assign(harness.options, options),
   }),
 }));
@@ -129,6 +138,7 @@ afterEach(() => {
   for (const host of hosts.splice(0)) host.dispose();
   harness.dispatch = [];
   harness.goBack = 0;
+  harness.order = null;
   harness.options = {};
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
@@ -580,6 +590,26 @@ describe("the tab sheet over a tab", () => {
     expect(button(container, "This task's tabs")).toBeDefined();
     await press(button(container, "This task's tabs"));
     expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+  });
+
+  it("draws the sheets' one bar, titled with its count, and closes from it", async () => {
+    const { container, host } = await mount("sheet");
+    const bar = container.querySelector('[data-testid="sheet-bar"]')!;
+    expect(bar.querySelector("h1")?.textContent).toBe(`${host.getSnapshot().tabs.rows.size} tabs`);
+    expect(
+      [...bar.querySelectorAll("button")].map((each) => each.getAttribute("aria-label")),
+    ).toEqual(["Close"]);
+    await press(bar.querySelector<HTMLElement>('[aria-label="Close"]')!);
+    expect(harness.goBack).toBe(1);
+    expect(harness.dispatch).toEqual([]);
+  });
+
+  it("closes before it shows every tab, never presenting the Tabs screen over itself", async () => {
+    const { container } = await mount("sheet");
+    const order: string[] = [];
+    harness.order = order;
+    await press(button(container, "All tabs"));
+    expect(order).toEqual(["goBack", "PUSH Tabs"]);
   });
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {

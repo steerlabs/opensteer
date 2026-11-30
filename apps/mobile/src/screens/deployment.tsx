@@ -15,13 +15,12 @@ import {
 } from "../computers/home-kind.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
-import { phoneMembership } from "../phone-setup/phone-setup.js";
 import { useHostValue, useMobileState } from "../ui/mobile-client-context.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { statusTone } from "./deployment-row.js";
 import { deploymentsTitle } from "./deployments-title.js";
-import { deviceListSections, type DeviceListRow, type PhoneHere } from "./devices-model.js";
+import { deviceListSections, phoneHere, type DeviceListRow } from "./devices-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type {
   NativeSettingsRow,
@@ -225,17 +224,10 @@ function useDeviceRows(
   const iphoneAppsAvailable = snapshot?.iphoneAppsAvailable ?? false;
   const machines = snapshot?.machines;
   return useMemo(() => {
-    const enrollment = iphone.snapshot.enrollment;
-    // Only a phone that is one of this Home's devices is listed as this phone here.
-    const here: PhoneHere =
-      enrollment?.state === "enrolled" &&
-      phoneMembership({ deploymentId, host: { iphoneAppsAvailable }, iphone }).state === "ready"
-        ? { state: "member", runnerId: enrollment.runnerId }
-        : { state: "none" };
     return deviceListSections({
       machines: machines ?? [],
       sessions: [],
-      here,
+      here: phoneHere({ deploymentId, iphoneAppsAvailable, iphone }),
       noun: thisPhoneNoun,
       home,
       deploymentName,

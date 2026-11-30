@@ -14,7 +14,8 @@ export function AgentGrantSheetPage(props: {
   readonly draft: AgentGrantDraft;
   readonly onChange: (draft: AgentGrantDraft) => void;
   readonly onClose: () => void;
-  readonly onOpenDevices: () => void;
+  /** Null where the sheet is over a flow, which no page is pushed from. */
+  readonly onOpenDevices: (() => void) | null;
   readonly sheet: AgentGrantSheet;
 }): ReactNode {
   return (

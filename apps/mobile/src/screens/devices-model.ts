@@ -8,6 +8,8 @@ import {
   type HomeKindFact,
 } from "@opensteer/client/computers";
 import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { IphoneAppsState } from "../iphone-apps/controller.js";
+import { phoneMembership } from "../phone-setup/phone-setup.js";
 import type { SFSymbolName } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
 
@@ -40,6 +42,37 @@ export type PhoneHere =
   | { readonly state: "elsewhere"; readonly deploymentId: string; readonly deploymentName: string }
   | { readonly state: "needs-setup"; readonly deviceName: string }
   | { readonly state: "none" };
+
+/**
+ * Where this phone stands with the Home `deploymentId`: one of its devices, set up with another
+ * Home (named as this phone lists it, else as it was set up), still being set up, or none of these.
+ * Only a phone the Home lists as ready is one of its devices.
+ */
+export function phoneHere(input: {
+  readonly deploymentId: string;
+  readonly iphoneAppsAvailable: boolean;
+  readonly iphone: IphoneAppsState;
+  /** How this phone lists another Home, where it does. */
+  readonly deploymentName?: (deploymentId: string) => string | undefined;
+}): PhoneHere {
+  const membership = phoneMembership({
+    deploymentId: input.deploymentId,
+    host: { iphoneAppsAvailable: input.iphoneAppsAvailable },
+    iphone: input.iphone,
+  });
+  const enrollment = input.iphone.snapshot.enrollment;
+  if (membership.state === "elsewhere" && enrollment !== null)
+    return {
+      state: "elsewhere",
+      deploymentId: enrollment.deploymentId,
+      deploymentName: input.deploymentName?.(enrollment.deploymentId) ?? membership.deploymentName,
+    };
+  if (membership.state === "needs-setup" || membership.state === "finish-setup")
+    return { state: "needs-setup", deviceName: input.iphone.snapshot.deviceName };
+  if (membership.state === "ready" && enrollment?.state === "enrolled")
+    return { state: "member", runnerId: enrollment.runnerId };
+  return { state: "none" };
+}
 
 const homeSymbols = { server: "server.rack", cloud: "cloud" } as const;
 

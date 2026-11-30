@@ -10,6 +10,7 @@ import {
 import {
   inside,
   layout,
+  overlaps,
   layoutWindow,
   reachable,
   readingColumn,
@@ -78,6 +79,7 @@ vi.mock("../ui/notifications-context.js", () => ({
   usePushRegistration: () => ({ status: "unknown" }),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => geometry.insets }));
 vi.mock("../ui/screen.js", () => ({ useGutter: () => 16 }));
 
@@ -170,7 +172,7 @@ describe("the notifications sheet", () => {
           // word fits the narrowest phone.
           expect(frames.broken(textElement(container, "Know when"))).toEqual([]);
           const sheet = frames.frame(container.querySelector('[data-testid="sheet"]')!);
-          const answers = os === "ios" ? ["Continue"] : ["Enable notifications", "Not now"];
+          const answers = [os === "ios" ? "Continue" : "Enable notifications"];
           // The answers stay in view, inside the sheet's edge, whatever the words above them.
           for (const answer of answers) {
             const button = textElement(container, answer);
@@ -184,5 +186,13 @@ describe("the notifications sheet", () => {
           // The words have room to be read: never a peephole above the answers.
           const words = frames.frame(container.querySelector('[data-rn="ScrollView"]')!);
           expect(words.height, "the words' window").toBeGreaterThanOrEqual(sheet.height * 0.4);
+          // Not now is the sheets' one bar's Close: whole, in view, and clear of the words.
+          const closes = container.querySelectorAll('[aria-label="Close"]');
+          expect(closes).toHaveLength(1);
+          const close = frames.frame(closes[0]!);
+          expect(close.width).toBeGreaterThanOrEqual(44);
+          expect(close.height).toBeGreaterThanOrEqual(44);
+          expect(inside(close, sheet), "Close is past the sheet's edge").toBe(true);
+          expect(overlaps(close, words), "Close covers the words").toBe(false);
         });
 });

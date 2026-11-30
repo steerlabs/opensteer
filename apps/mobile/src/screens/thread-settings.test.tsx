@@ -238,6 +238,30 @@ describe("Expo engine/account/model journeys", () => {
     }
   });
 
+  it("draws the sheets' one bar: Back only on a step inside it, and one Close that only closes", async () => {
+    await mount();
+    const closes = () => [...document.querySelectorAll<HTMLElement>('[aria-label="Close"]')];
+    const back = () => document.querySelector<HTMLElement>('[aria-label="Back"]');
+    // Search is the list's own field, never a second control in the bar.
+    expect(
+      document.querySelector('input[aria-label="Search all AIs"], [aria-label="Search all AIs"]'),
+    ).not.toBeNull();
+    expect(closes()).toHaveLength(1);
+    expect(back()).toBeNull();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    expect(back()).not.toBeNull();
+    expect(closes()).toHaveLength(1);
+    await act(async () => back()!.click());
+    expect(back()).toBeNull();
+    expect(navigation.goBack).not.toHaveBeenCalled();
+    await act(async () => closes()[0]!.click());
+    expect(navigation.goBack).toHaveBeenCalledOnce();
+    expect(access).not.toHaveBeenCalled();
+    expect(execution).not.toHaveBeenCalled();
+  });
+
   it("browses engines and accounts without committing and reviews incompatible accounts", async () => {
     await mount();
     await browseSecond();

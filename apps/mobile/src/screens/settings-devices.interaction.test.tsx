@@ -45,7 +45,7 @@ vi.mock("../iphone-apps/context.js", () => ({
 }));
 vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => ({ state: "none" }) }));
 vi.mock("../phone-setup/move-phone-here.js", () => ({ movePhoneHere: async () => undefined }));
-vi.mock("./leave-sheets.js", () => ({ useLeaveSheets: () => ({}) }));
+vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 // The sheet draws nothing here, so neither does what it holds.
 vi.mock("./add-device-guide.js", () => ({

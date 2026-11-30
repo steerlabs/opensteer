@@ -428,16 +428,35 @@ describe("Run details", () => {
     expect(sheet.textContent).not.toContain("Now");
   });
 
-  it("opens one step in full over it", () => {
+  it("opens one step in full over the conversation, closing itself first", () => {
     fakeHost(snapshotWith(answered));
     const sheet = activity(`turn:run:${runA}`);
 
     press(sheet, "calendar thursday");
-    expect(harness.navigate).toHaveBeenCalledWith("ThreadStep", {
-      deploymentId,
-      entryId: lookupA.id,
-      threadId: taskId,
+    // Never a sheet over this sheet: it closes, then the step opens where it was.
+    expect(harness.navigate).not.toHaveBeenCalled();
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "ThreadStep",
+      params: { deploymentId, entryId: lookupA.id, threadId: taskId },
+      type: "PUSH",
     });
+    expect(harness.goBack.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.dispatch.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("draws the sheets' one bar, with when the reply was, and closes from it", () => {
+    fakeHost(snapshotWith(answered));
+    const sheet = activity(`turn:run:${runA}`);
+    const close = [...sheet.querySelectorAll("button")].filter(
+      (each) => each.getAttribute("aria-label") === "Close",
+    );
+    expect(close).toHaveLength(1);
+    expect(sheet.textContent).toContain("Run details");
+    press(sheet, "Close");
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
   it("says so, with a way out, when that reply is no longer loaded", () => {

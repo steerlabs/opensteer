@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
  * The sheet of tasks just moved to Done is reached from the sidebar's "+N",
  * so a task opened from it is top-level, as one chosen in the sidebar: it
  * replaces what was over Home, never stacks behind the sheet with a Back.
+ * Its bar is every sheet's: its title, how long the tasks lay still, and one Close.
  */
 
 const harness = vi.hoisted(() => ({
@@ -68,6 +69,7 @@ vi.mock("../ui/primitives.js", () => ({
   PrimaryButton: () => null,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("./use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("./task-row.js", () => ({ runTaskDone: vi.fn(), TaskDoneLine: () => null }));
@@ -96,12 +98,33 @@ it("opens a task top-level over Home, in place of what was there", () => {
   );
   if (!row) throw new Error(`No row: ${container.innerHTML}`);
   act(() => row.click());
-  expect(harness.dispatch).toHaveBeenCalledWith({
+  // The reset leaves the sheet out: the task is never presented over it.
+  expect(harness.goBack).not.toHaveBeenCalled();
+  expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
     payload: {
       index: 1,
       routes: [home, { name: "Thread", params: { deploymentId: "dep_1", threadId: "thr_quiet" } }],
     },
     type: "RESET",
   });
+  act(() => root.unmount());
+});
+
+it("draws the sheets' one bar and closes from it, moving nothing", () => {
+  harness.dispatch.mockReset();
+  harness.goBack.mockReset();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const route = { key: "sheet", name: "QuietlyMoved", params: { deploymentId: "dep_1" } } as never;
+  act(() => root.render(<QuietlyMovedScreen route={route} />));
+  const bar = container.querySelector('[data-testid="sheet-bar"]')!;
+  expect(bar.querySelector("h1")?.textContent).toBe("Moved to Done for you");
+  expect(bar.querySelector("p")?.textContent).toBe("No activity in 7 days");
+  const closes = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]');
+  expect(closes).toHaveLength(1);
+  act(() => closes[0]!.click());
+  expect(harness.goBack).toHaveBeenCalledOnce();
+  expect(harness.dispatch).not.toHaveBeenCalled();
   act(() => root.unmount());
 });

@@ -82,7 +82,7 @@ import { UnavailableState } from "../ui/unavailable-state.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine, useScreenRead } from "../ui/client-feedback.js";
-import { SheetBarButton } from "../ui/sheet-bar.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AnsweredQuestionView } from "./answered-question.js";
@@ -120,6 +120,9 @@ import { AddressSentence, AddressText } from "../ui/address-text.js";
 import { plainSentence, sentence } from "../ui/sentence-parts.js";
 import { isAddress } from "../ui/address-words.js";
 
+/** The sheet's name in its bar; a Request's own title is said whole in its content. */
+const requestSheetTitle = "Request";
+
 /** A native answer in English: the same word for a refusal on every kind of Request. */
 const declineLabel = "Don’t Allow";
 
@@ -143,9 +146,11 @@ export function RequestSheetScreen(props: RequestSheetScreenProps): ReactNode {
   // The same computer, still attaching: its content arrives in this place.
   if (selection.deploymentId === deploymentId && selection.hostClient === null)
     return (
-      <View style={styles.gone}>
-        <PlaceholderRows count={2} />
-      </View>
+      <Framed onClose={() => navigation.goBack()}>
+        <View style={styles.gone}>
+          <PlaceholderRows count={2} />
+        </View>
+      </Framed>
     );
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return <Gone onClose={() => navigation.goBack()} />;
@@ -218,9 +223,11 @@ function SubscribedRequestSheet(props: {
   }, [reviewing, pending === null]);
   if (pending === null || snapshot.user === null)
     return reviewing ? (
-      <View style={styles.gone}>
-        <ActivityIndicator color={color.muted} />
-      </View>
+      <Framed onClose={() => close.current()}>
+        <View style={styles.gone}>
+          <ActivityIndicator color={color.muted} />
+        </View>
+      </Framed>
     ) : null;
   return (
     <SheetForRequest
@@ -286,24 +293,23 @@ function ReferencedRequest(props: {
   if (read.status === "failed") {
     const line = readLine(read, read.refresh);
     return (
-      <View style={[styles.gone, styles.referenced]}>
-        {line === null ? null : <ActionLine line={line} />}
-        <AnswerRow>
-          <AnswerPill label="Back" onPress={() => navigation.goBack()} tone="secondary" />
-        </AnswerRow>
-      </View>
+      <Framed onClose={() => navigation.goBack()}>
+        <View style={styles.gone}>{line === null ? null : <ActionLine line={line} />}</View>
+      </Framed>
     );
   }
   if (read.status !== "ready")
     return (
-      <View style={[styles.gone, styles.referenced]}>
-        <PlaceholderRows count={2} />
-      </View>
+      <Framed onClose={() => navigation.goBack()}>
+        <View style={styles.gone}>
+          <PlaceholderRows count={2} />
+        </View>
+      </Framed>
     );
   return (
-    <View style={styles.referenced}>
+    <Framed onClose={() => navigation.goBack()}>
       <UnavailableState onBack={() => navigation.goBack()} />
-    </View>
+    </Framed>
   );
 }
 
@@ -325,30 +331,32 @@ function SettledRequest(props: {
   const question = answeredQuestion(request);
   const [open, setOpen] = useState(false);
   return (
-    <ScrollView contentContainerStyle={styles.settled} style={styles.referenced}>
-      {question && request.resolvedAt ? (
-        <AnsweredQuestionView
-          answeredAt={request.resolvedAt}
-          onToggle={() => setOpen(!open)}
-          open={open}
-          question={question}
-          title={requestTitleLine(request)}
-        />
-      ) : (
-        <>
-          <View style={styles.settledHead}>
-            <Symbol name="hand.raised" size={18} tint={color.muted} />
-            <AppText role="caption" tone="muted">
-              {settledWords[request.status]}
-            </AppText>
-          </View>
-          <AppText role="title">{requestTitleLine(request)}</AppText>
-        </>
-      )}
-      <AnswerRow>
-        <AnswerPill label="Open task" onPress={props.onOpenTask} tone="secondary" />
-        <AnswerPill label="Close" onPress={props.onClose} tone="secondary" />
-      </AnswerRow>
+    <ScrollView stickyHeaderIndices={[0]} style={styles.referenced}>
+      <SheetBar onClose={props.onClose} title={requestSheetTitle} />
+      <View style={styles.settled}>
+        {question && request.resolvedAt ? (
+          <AnsweredQuestionView
+            answeredAt={request.resolvedAt}
+            onToggle={() => setOpen(!open)}
+            open={open}
+            question={question}
+            title={requestTitleLine(request)}
+          />
+        ) : (
+          <>
+            <View style={styles.settledHead}>
+              <Symbol name="hand.raised" size={18} tint={color.muted} />
+              <AppText role="caption" tone="muted">
+                {settledWords[request.status]}
+              </AppText>
+            </View>
+            <AppText role="title">{requestTitleLine(request)}</AppText>
+          </>
+        )}
+        <AnswerRow>
+          <AnswerPill label="Open task" onPress={props.onOpenTask} tone="secondary" />
+        </AnswerRow>
+      </View>
     </ScrollView>
   );
 }
@@ -384,16 +392,19 @@ function SheetForRequest(props: {
   // was given there, and its own field because no composer stands below.
   if (isQuestionRequest(surface.request) && surface.denied === null)
     return (
-      <ScrollView contentContainerStyle={styles.questionSheet} keyboardShouldPersistTaps="handled">
-        <RequestPageLink hostClient={hostClient} onOpen={openPage} request={surface.request} />
-        <QuestionCard
-          canRespond={props.canRespond}
-          deploymentId={deploymentId}
-          drafts={drafts}
-          hostClient={hostClient}
-          surface={surface}
-          userId={userId}
-        />
+      <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
+        <SheetBar onClose={props.onClose} title={requestSheetTitle} />
+        <View style={styles.questionSheet}>
+          <RequestPageLink hostClient={hostClient} onOpen={openPage} request={surface.request} />
+          <QuestionCard
+            canRespond={props.canRespond}
+            deploymentId={deploymentId}
+            drafts={drafts}
+            hostClient={hostClient}
+            surface={surface}
+            userId={userId}
+          />
+        </View>
       </ScrollView>
     );
   const pendingMessage = owner === "message";
@@ -433,15 +444,24 @@ function SheetForRequest(props: {
 
 function Gone(props: { readonly onClose: () => void }): ReactNode {
   return (
-    <View style={styles.gone}>
-      <Notice
-        detail="It belongs to a computer that isn't open here now."
-        title="Can’t answer this here"
-        tone="neutral"
-      />
-      <AnswerRow>
-        <AnswerPill label="Close" onPress={props.onClose} tone="secondary" />
-      </AnswerRow>
+    <Framed onClose={props.onClose}>
+      <View style={styles.gone}>
+        <Notice
+          detail="It belongs to a computer that isn't open here now."
+          title="Can’t answer this here"
+          tone="neutral"
+        />
+      </View>
+    </Framed>
+  );
+}
+
+/** The sheet's bar, as every sheet's, over a state of it that is not a list. */
+function Framed(props: { readonly children: ReactNode; readonly onClose: () => void }): ReactNode {
+  return (
+    <View style={styles.referenced}>
+      <SheetBar onClose={props.onClose} title={requestSheetTitle} />
+      {props.children}
     </View>
   );
 }
@@ -449,9 +469,10 @@ function Gone(props: { readonly onClose: () => void }): ReactNode {
 /**
  * Everything too large to answer on the card, in the form every sheet in the app
  * takes. The list is the sheet's direct child, because iOS sizes that list to
- * each detent; its bar is a sticky row in it rather than a sibling, which keeps
- * Send in reach above the keyboard at either height. Only a long request pins
- * answers under the list, and the route gives that one a single height.
+ * each detent; its bar is a sticky row in it rather than a sibling. Send, where
+ * the sheet takes words or a form, is its own button under them, and the list
+ * keeps it above the keyboard. Only a long request pins answers under the list,
+ * and the route gives that one a single height.
  */
 export function RequestSheetContent(props: {
   readonly canRespond: boolean;
@@ -562,19 +583,9 @@ export function RequestSheetContent(props: {
       stickyHeaderIndices={[0]}
       style={styles.sheet}
     >
-      <View style={[styles.bar, sides]}>
-        <SheetBarButton icon="xmark" label={`Close ${title}`} onPress={close} />
-        <View accessibilityRole="header" style={styles.barTitle}>
-          {/* The bar holds one line, which a title can outgrow at any text size: the title
-              is said once, whole, under it. */}
-          {askingWhy ? (
-            <AppText maxFontSizeMultiplier={controlFontScaleLimit} numberOfLines={1} role="title">
-              Tell the agent why
-            </AppText>
-          ) : null}
-        </View>
-        {send ?? <View style={styles.barSpace} />}
-      </View>
+      {/* The bar holds one line, which a Request's title can outgrow at any text size: the
+          title is said once, whole, under it. */}
+      <SheetBar onClose={close} title={askingWhy ? "Tell the agent why" : requestSheetTitle} />
       <View style={[styles.body, sides]}>
         {presentation.kind === "choice" && presentation.risk === "high" ? <HighRisk /> : null}
         {askingWhy ? null : (
@@ -647,6 +658,8 @@ export function RequestSheetContent(props: {
             />
           )))
         )}
+        {/* What the sheet commits is its own button under what it asks, never a bar button. */}
+        {send === null ? null : <AnswerRow>{send}</AnswerRow>}
       </View>
     </ScrollView>
   );
@@ -1800,17 +1813,6 @@ function FormChoiceRow(props: {
 const styles = StyleSheet.create({
   questionSheet: { padding: space[16] },
   accounts: { gap: space[6] },
-  bar: {
-    alignItems: "center",
-    backgroundColor: color.surfaceElevated,
-    flexDirection: "row",
-    gap: space[4],
-    minHeight: touchTarget + space[8],
-    paddingHorizontal: space[8],
-    paddingTop: space[8],
-  },
-  barSpace: { width: touchTarget },
-  barTitle: { alignItems: "center", flex: 1, minWidth: 0, paddingHorizontal: space[4] },
   body: { gap: space[12], paddingHorizontal: space[16], paddingTop: space[4] },
   content: { gap: space[4] },
   disabled: { opacity: 0.45 },

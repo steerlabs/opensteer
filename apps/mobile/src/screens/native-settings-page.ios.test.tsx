@@ -16,17 +16,20 @@ vi.mock("@expo/ui/swift-ui", () => {
       modifiers,
       onPress,
       allowsFullSwipe,
+      systemImage,
     }: {
       children?: ReactNode;
       label?: string;
       modifiers?: readonly unknown[];
       onPress?: () => void;
       allowsFullSwipe?: boolean;
+      systemImage?: string;
     }) => (
       <div
         data-native={name}
         data-full-swipe={allowsFullSwipe}
         data-modifiers={JSON.stringify(modifiers ?? [])}
+        data-system-image={systemImage}
       >
         {onPress ? <button onClick={onPress}>{label}</button> : label}
         {children}
@@ -70,6 +73,7 @@ vi.mock("../theme.js", () => ({
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   accessibilityAddTraits: () => ({}),
   accessibilityHidden: () => ({}),
+  accessibilityHint: (hint: string) => ({ accessibilityHint: hint }),
   accessibilityLabel: (label: string) => ({ accessibilityLabel: label }),
   background: () => ({}),
   buttonBorderShape: () => ({}),
@@ -78,6 +82,7 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   controlSize: () => ({}),
   font: () => ({}),
   foregroundStyle: () => ({}),
+  labelStyle: (style: string) => ({ labelStyle: style }),
   listStyle: () => ({}),
   shapes: { rectangle: () => ({}), roundedRectangle: () => ({}), circle: () => ({}) },
   textSelection: (value: boolean) => ({ textSelection: value }),
@@ -134,7 +139,17 @@ it("hosts native search in one SwiftUI navigation environment and returns throug
     expect(container.querySelectorAll('[data-native="List"]')).toHaveLength(1);
     await act(async () => state.search!.onChange("Gmail"));
     expect(container.textContent).toContain("Gmail");
-    await act(async () => container.querySelector("button")!.click());
+    // Its bar's leading control is the stack's back control: a chevron alone, named for the
+    // page it returns to, never Settings, which the catalog no longer comes from.
+    const back = container.querySelector('[data-native="ToolbarItem"] [data-native="Button"]')!;
+    expect(back.getAttribute("data-system-image")).toBe("chevron.left");
+    expect(JSON.parse(back.getAttribute("data-modifiers")!)).toEqual([
+      { labelStyle: "iconOnly" },
+      { accessibilityHint: "Returns to Plugins" },
+    ]);
+    expect(back.textContent).toBe("Plugins");
+    expect(container.textContent).not.toContain("Settings");
+    await act(async () => back.querySelector("button")!.click());
     expect(state.back).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());

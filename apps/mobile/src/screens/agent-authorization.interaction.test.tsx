@@ -48,7 +48,9 @@ vi.mock("./agent-grant-sheet.js", async () => {
   const sections = await import("./agent-grant-sections.js");
   const { useEffect } = await import("react");
   return {
-    AgentGrantSheetPage: (props: SheetProps & { context: never; onOpenDevices: () => void }) => {
+    AgentGrantSheetPage: (
+      props: SheetProps & { context: never; onOpenDevices: (() => void) | null },
+    ) => {
       useEffect(
         () => () => {
           state.sheet = null;
@@ -368,10 +370,12 @@ describe("agent consent on the phone", () => {
       }),
     );
     expect(approved).toHaveBeenCalledOnce();
-    await press(row("apps", "devices", sheetSections()));
-    expect(state.navigate).toHaveBeenCalledWith("SettingsDevices", {
-      deploymentId: "deployment-a",
+    // The flow opens no page over itself: the list says where an app is approved instead.
+    expect(row("apps", "empty", sheetSections())).toMatchObject({
+      detail: "Approve an app on a device, then add it here.",
     });
+    expect(sheetSections().flatMap(({ rows }) => rows.map(({ key }) => key))).toEqual(["empty"]);
+    expect(state.navigate).not.toHaveBeenCalled();
   });
 
   it("says when a list could not be read, with Try again", async () => {
@@ -489,6 +493,8 @@ describe("agent consent on the phone", () => {
     expect(row("new", "no-browser", sheetSections())).toMatchObject({
       label: "Turn on Browser on a device first",
     });
+    // Leaving for Devices would leave the consent: the line is all it says.
+    expect(section("new", sheetSections()).rows.map(({ key }) => key)).toEqual(["no-browser"]);
   });
 
   it("says the new profile waits for its Device when that Device is offline", async () => {

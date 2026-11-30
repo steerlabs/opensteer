@@ -3,17 +3,15 @@ import { StackActions, useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo } from "react";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
-import { presentedFrom } from "../navigation-presentations.js";
 import { threadReturn } from "../navigation-state.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 
 /**
- * Leaving the sheets stacked over a Deployment's work, such as Settings, for
- * one of its Threads, back to the screen the sheets were opened over and then
- * forward, so its Back returns there and nothing is pushed over a sheet; or
- * for a new task, which is Home's.
+ * A Deployment's task, from a page about something it works on. One of its Threads is pushed,
+ * or popped back to when it is already beneath, so Back never leads into the same task twice. A
+ * new task is Home's: its words become Home's one draft and the stack returns to Home.
  */
-export function useLeaveSheets(
+export function useOpenTask(
   deploymentId: string | null,
   hostClient: HostClient | null,
 ): {
@@ -23,30 +21,22 @@ export function useLeaveSheets(
 } {
   const navigation = useNavigation();
   const drafts = useMobileClient().drafts;
-  const popSheets = useCallback(() => {
-    const state = navigation.getState();
-    const from = state === undefined ? -1 : presentedFrom(state);
-    if (state !== undefined && from > 0)
-      navigation.dispatch(StackActions.pop(state.index - from + 1));
-  }, [navigation]);
   const openThread = useCallback(
     (threadId: string) => {
-      if (deploymentId === null || hostClient === null) return;
+      if (deploymentId === null) return;
       const destination = { deploymentId, threadId };
-      if (threadReturn(navigation.getState()?.routes ?? [], destination) === "pop-to") {
-        navigation.dispatch(StackActions.popTo("Thread", destination));
-        return;
-      }
-      popSheets();
-      navigation.dispatch(StackActions.push("Thread", destination));
+      navigation.dispatch(
+        threadReturn(navigation.getState()?.routes ?? [], destination) === "pop-to"
+          ? StackActions.popTo("Thread", destination)
+          : StackActions.push("Thread", destination),
+      );
     },
-    [deploymentId, hostClient, navigation, popSheets],
+    [deploymentId, navigation],
   );
   const openNewTask = useCallback(
     async (text: string) => {
       if (deploymentId === null || hostClient === null) return;
-      const snapshot = hostClient.getSnapshot();
-      const userId = snapshot.user?.id;
+      const userId = hostClient.getSnapshot().user?.id;
       if (userId === undefined) return;
       await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(homeDraftId), text);
       navigation.dispatch(StackActions.popToTop());

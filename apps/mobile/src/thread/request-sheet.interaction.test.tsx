@@ -175,11 +175,7 @@ vi.mock("../markdown/markdown.js", () => ({
 // A question opens as its card, which question.interaction.test.tsx covers.
 vi.mock("./waiting-questions.js", () => ({ QuestionCard: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
-vi.mock("../ui/sheet-bar.js", () => ({
-  SheetBarButton: ({ onPress }: { onPress: () => void }) => (
-    <button onClick={onPress}>Close sheet</button>
-  ),
-}));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
@@ -187,7 +183,13 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: vi.fn(),
   useMobileState: vi.fn(),
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true, useNavigation: vi.fn() }));
+vi.mock("@react-navigation/native", () => ({
+  StackActions: {
+    push: (name: string, params: object) => ({ payload: { name, params }, type: "PUSH" }),
+  },
+  useIsFocused: () => true,
+  useNavigation: vi.fn(),
+}));
 vi.mock("./integration-connect-sheet.js", () => ({
   IntegrationConnectCard: () => <span>Inline Connect card</span>,
 }));
@@ -1187,7 +1189,11 @@ async function render(
 let latest: () => Promise<void> = async () => undefined;
 
 async function closeAndReopen(): Promise<void> {
-  await click("Close sheet");
+  // The request sheet's own bar, never the review sheet's.
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="sheet-bar"] [aria-label="Close"]')!.click();
+    await Promise.resolve();
+  });
   await latest();
 }
 
@@ -1588,11 +1594,8 @@ describe("RequestSheetScreen opened from a link", () => {
     vi.mocked(useMobileClient).mockReturnValue({
       drafts: { readPending: () => null },
     } as unknown as ReturnType<typeof useMobileClient>);
-    vi.mocked(useNavigation).mockReturnValue({
-      dispatch: vi.fn(),
-      goBack,
-      isFocused: () => true,
-    } as never);
+    const dispatch = vi.fn();
+    vi.mocked(useNavigation).mockReturnValue({ dispatch, goBack, isFocused: () => true } as never);
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -1604,8 +1607,48 @@ describe("RequestSheetScreen opened from a link", () => {
         />,
       ),
     );
-    return { container, goBack };
+    return { container, dispatch, goBack };
   }
+
+  async function settledSheet() {
+    const opened = await open(settled);
+    await act(() =>
+      vi.waitFor(() => expect(opened.container.textContent).toContain("Send the launch email"), {
+        timeout: 2_000,
+      }),
+    );
+    return opened;
+  }
+
+  it("draws the sheets' one bar over a settled Request, and closes from it", async () => {
+    const { container, dispatch, goBack } = await settledSheet();
+    const bar = container.querySelector('[data-testid="sheet-bar"]')!;
+    expect(bar.querySelector("h1")?.textContent).toBe("Request");
+    // One way to close: the bar's, never a second Close among the answers.
+    expect(
+      [...container.querySelectorAll("button")].filter((each) =>
+        /Close/u.test(each.getAttribute("aria-label") ?? each.textContent ?? ""),
+      ),
+    ).toHaveLength(1);
+    await act(async () => bar.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+    expect(goBack).toHaveBeenCalledOnce();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("closes before it opens the task, never presenting it over itself", async () => {
+    const { container, dispatch, goBack } = await settledSheet();
+    expect(container.textContent).toContain("Open task");
+    await click("Open task");
+    expect(goBack).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: {
+        name: "Thread",
+        params: expect.objectContaining({ requestId: settled, threadId }),
+      },
+      type: "PUSH",
+    });
+    expect(goBack.mock.invocationCallOrder[0]).toBeLessThan(dispatch.mock.invocationCallOrder[0]!);
+  });
 
   it("shows a settled Request as it ended, read only, rather than closing", async () => {
     const { container, goBack } = await open(settled);
@@ -1631,7 +1674,10 @@ describe("RequestSheetScreen opened from a link", () => {
   it("withholds the globally listed answer while the scoped Request review refreshes", async () => {
     const { container, goBack } = await open(settled, true);
     expect(container.textContent).toContain("Sending…");
-    expect(container.querySelector("button")).toBeNull();
+    // No answer to give: the bar's Close is all there is.
+    expect(
+      [...container.querySelectorAll("button")].map((each) => each.getAttribute("aria-label")),
+    ).toEqual(["Close"]);
     expect(goBack).not.toHaveBeenCalled();
   });
 });

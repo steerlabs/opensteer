@@ -21,6 +21,7 @@ import {
   subagentFooter,
   subagentLineage,
   subagentSiblings,
+  summarizeRunningNow,
 } from "./subagent-now.js";
 
 const clients: MockHostClient[] = [];
@@ -331,6 +332,27 @@ describe("running now", () => {
     const now = runningNow({ ...snapshot, network: "offline" }, threadId)!;
     expect(now).toMatchObject({ count: "2 subagents", newest: null });
     expect(words(now.detail)).toBe("last known");
+  });
+  // A list made elsewhere, such as the phone's with every open task it handed out, is said in
+  // the same words, and a task the person paused is never counted as working.
+  it("says a list with a paused task as paused, beside who works and who needs the person", () => {
+    const { snapshot, threadId } = scene("needs");
+    const rows = runningNow(snapshot, threadId)!.rows;
+    const pause = (row: (typeof rows)[number]) =>
+      row.card.tone === "working"
+        ? { ...row, card: { ...row.card, tone: "stopped" as const } }
+        : row;
+    const now = summarizeRunningNow(rows.map(pause), [])!;
+    expect(now.count).toBe("3 subagents");
+    expect(words(now.detail)).toBe("2 need you · 1 paused");
+    expect(now.name).toBe("Running now: 3 subagents, 2 need you, 1 paused");
+    expect(
+      summarizeRunningNow(
+        rows.map(pause).filter((row) => row.card.tone === "stopped"),
+        [],
+      )!.name,
+    ).toBe("Running now: 1 subagent, 1 paused");
+    expect(summarizeRunningNow([], [])).toBeNull();
   });
 });
 

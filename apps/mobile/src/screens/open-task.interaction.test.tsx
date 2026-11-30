@@ -15,9 +15,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@react-navigation/native", () => ({
-  CommonActions: { reset: (payload: object) => ({ payload, type: "RESET" }) },
   StackActions: {
-    pop: (count: number) => ({ count, type: "POP" }),
     popTo: (name: string, params: object) => ({ name, params, type: "POP_TO" }),
     popToTop: () => ({ type: "POP_TO_TOP" }),
     push: (name: string, params: object) => ({ name, params, type: "PUSH" }),
@@ -31,7 +29,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({ drafts: state.drafts }),
 }));
 
-const { useLeaveSheets } = await import("./leave-sheets.js");
+const { useOpenTask } = await import("./open-task.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -42,13 +40,61 @@ afterEach(() => {
 });
 
 const host = {
-  getSnapshot: () => ({
-    personalSettings: { agentHome: { computerId: "rnr_a", path: "/Users/alex/Opensteer" } },
-    user: { id: "user-a" },
-  }),
+  getSnapshot: () => ({ user: { id: "user-a" } }),
 } as unknown as HostClient;
 
-describe("a new task started from Settings", () => {
+async function mount(): Promise<ReturnType<typeof useOpenTask>> {
+  let tasks: ReturnType<typeof useOpenTask> | null = null;
+  function Probe(): ReactNode {
+    tasks = useOpenTask("deployment-a", host);
+    return null;
+  }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<Probe />));
+  return tasks!;
+}
+
+/*
+ * A task opened from a device's page or the Devices page. What can go wrong: the task already
+ * beneath is pushed again, so Back walks through it twice; or a new task's words replace
+ * nothing and are lost.
+ */
+describe("a task opened from a device's page", () => {
+  it("is pushed over the page it was opened from", async () => {
+    state.routes = [{ name: "Home" }, { name: "Deployment" }, { name: "SettingsDeviceDetail" }];
+    const tasks = await mount();
+
+    act(() => tasks.openThread("thread-b"));
+
+    expect(state.dispatch.mock.calls).toEqual([
+      [
+        {
+          name: "Thread",
+          params: { deploymentId: "deployment-a", threadId: "thread-b" },
+          type: "PUSH",
+        },
+      ],
+    ]);
+  });
+
+  it("returns to that task where the page was opened from it", async () => {
+    const destination = { deploymentId: "deployment-a", threadId: "thread-b" };
+    state.routes = [
+      { name: "Home" },
+      { name: "Thread", params: destination },
+      { name: "SettingsDeviceDetail" },
+    ];
+    const tasks = await mount();
+
+    act(() => tasks.openThread("thread-b"));
+
+    expect(state.dispatch.mock.calls).toEqual([
+      [{ name: "Thread", params: destination, type: "POP_TO" }],
+    ]);
+  });
+});
+
+describe("a new task started from the Devices page", () => {
   it("lands its words in Home's one draft and returns to Home", async () => {
     const drafts = createThreadDraftStore({
       filePath: "/private/drafts.json",
@@ -59,51 +105,12 @@ describe("a new task started from Settings", () => {
     state.drafts = drafts;
     const home = newTaskDraftKey(homeDraftId);
     await drafts.writeDraft("deployment-a", "user-a", home, "Something half written");
-    state.routes = [{ name: "Home" }, { name: "Thread" }, { name: "Settings" }];
-    let leave: ReturnType<typeof useLeaveSheets> | null = null;
-    function Probe(): ReactNode {
-      leave = useLeaveSheets("deployment-a", host);
-      return null;
-    }
-    root = createRoot(document.body.appendChild(document.createElement("div")));
-    await act(async () => root!.render(<Probe />));
+    state.routes = [{ name: "Home" }, { name: "Deployment" }, { name: "SettingsDevices" }];
+    const tasks = await mount();
 
-    await act(() => leave!.openNewTask("Fix my Kitchen speaker"));
+    await act(() => tasks.openNewTask("Fix my Kitchen speaker"));
 
     expect(drafts.readDraft("deployment-a", "user-a", home)?.text).toBe("Fix my Kitchen speaker");
     expect(state.dispatch.mock.calls).toEqual([[{ type: "POP_TO_TOP" }]]);
-  });
-});
-
-describe("a task opened from Settings", () => {
-  it("closes Settings and everything opened inside it, back to the screen it was opened over", async () => {
-    // Settings opened over one automation, with a page of its own pushed inside it.
-    state.routes = [
-      { name: "Home" },
-      { name: "Schedules" },
-      { name: "Schedule" },
-      { name: "Settings" },
-      { name: "SettingsDevices" },
-    ];
-    let leave: ReturnType<typeof useLeaveSheets> | null = null;
-    function Probe(): ReactNode {
-      leave = useLeaveSheets("deployment-a", host);
-      return null;
-    }
-    root = createRoot(document.body.appendChild(document.createElement("div")));
-    await act(async () => root!.render(<Probe />));
-
-    act(() => leave!.openThread("thread-b"));
-
-    expect(state.dispatch.mock.calls).toEqual([
-      [{ count: 2, type: "POP" }],
-      [
-        {
-          name: "Thread",
-          params: { deploymentId: "deployment-a", threadId: "thread-b" },
-          type: "PUSH",
-        },
-      ],
-    ]);
   });
 });

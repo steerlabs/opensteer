@@ -3,7 +3,7 @@ import { useNavigation, useNavigationState, useRoute } from "@react-navigation/n
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type HostInstance } from "react-native";
-import { presentedFrom, pushedInPresentation } from "./navigation-presentations.js";
+import { presentedFrom } from "./navigation-presentations.js";
 import {
   isTopLevel,
   showsSidebarMenu,
@@ -129,18 +129,15 @@ export function menuHeaderOptions(options: {
 /**
  * Recomputed as the stack changes, so a top-level screen's transition and Menu
  * are in force on its first frame rather than waiting on a post-mount effect.
- * A page pushed inside a sheet, as every Settings page is, carries its own Back:
- * iOS shows it as another sheet with no chevron. Screens outside a Home (such as
- * Your Opensteers) keep their own leading action.
+ * A page below the top level keeps the native Back, with the Menu beside it
+ * inside a Home; a presented flow and screens outside a Home (such as Your
+ * Opensteers) keep their own leading action.
  */
 export function rootScreenOptions({
   navigation,
   route,
 }: {
-  readonly navigation: {
-    readonly getState: () => StackView;
-    readonly goBack: () => void;
-  };
+  readonly navigation: { readonly getState: () => StackView };
   readonly route: { readonly key: string };
 }): NativeStackNavigationOptions {
   const state = navigation.getState();
@@ -148,12 +145,6 @@ export function rootScreenOptions({
   const options = topLevel
     ? { ...stackScreenOptions, ...topLevelScreenOptions }
     : stackScreenOptions;
-  if (Platform.OS === "ios" && pushedInPresentation(state, route.key)) {
-    return {
-      ...options,
-      ...headerActions({ left: { label: "Back", onPress: () => navigation.goBack() } }),
-    };
-  }
   return showsSidebarMenu(state, route.key)
     ? {
         ...options,

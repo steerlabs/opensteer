@@ -1,9 +1,16 @@
 import type { AuthSessionSummary } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mockDeviceMachine, mockIphoneScreenDevice } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
-import { deviceListSections } from "./devices-model.js";
+import type { IphoneAppsState } from "../iphone-apps/controller.js";
+import { deviceListSections, phoneHere } from "./devices-model.js";
+
+// Where this phone stands with a Home, as setup decides it: each case names it.
+const membership = vi.hoisted(() => ({
+  current: { state: "none" } as { state: string; deploymentName?: string },
+}));
+vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => membership.current }));
 
 const macHome: HomeKindFact = { kind: "mac", from: "exposure" };
 const common = { home: macHome, deploymentName: "Opensteer", devicesAvailable: true };
@@ -285,5 +292,44 @@ describe("Devices on the phone", () => {
       ["Update Opensteer on Air", "attention"],
       ["Offline", undefined],
     ]);
+  });
+});
+
+/*
+ * Whether this phone is itself one of a Home's devices, decided once for the Devices page and the
+ * Home's own page. What can go wrong: a phone still being set up, or set up with another Home,
+ * is listed as this Home's device; or the other Home is named as it was rather than as this
+ * phone lists it now.
+ */
+describe("this phone, with a Home", () => {
+  const iphone = (enrollment: object | null) =>
+    ({ snapshot: { deviceName: "Alex's iPhone", enrollment } }) as unknown as IphoneAppsState;
+  const enrolled = { state: "enrolled", runnerId: phone, deploymentId: "dep_home" };
+
+  it("is one of its devices only once setup is ready and it is enrolled", () => {
+    membership.current = { state: "ready" };
+    expect(
+      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(enrolled) }),
+    ).toEqual({ state: "member", runnerId: phone });
+    membership.current = { state: "finish-setup" };
+    expect(
+      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(enrolled) }),
+    ).toEqual({ state: "needs-setup", deviceName: "Alex's iPhone" });
+    membership.current = { state: "none" };
+    expect(
+      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(null) }),
+    ).toEqual({ state: "none" });
+  });
+
+  it("names the other Home it was set up with as this phone lists it, else as it was set up", () => {
+    membership.current = { state: "elsewhere", deploymentName: "Old name" };
+    const other = { ...enrolled, deploymentId: "dep_other" };
+    const input = { deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(other) };
+    expect(phoneHere({ ...input, deploymentName: () => "Studio" })).toEqual({
+      state: "elsewhere",
+      deploymentId: "dep_other",
+      deploymentName: "Studio",
+    });
+    expect(phoneHere(input)).toMatchObject({ deploymentName: "Old name" });
   });
 });

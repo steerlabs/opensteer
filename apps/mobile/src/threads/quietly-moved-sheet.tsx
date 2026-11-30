@@ -28,7 +28,7 @@ import { openTopLevel } from "../top-level.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText, Notice, PrimaryButton } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useTaskOrigins } from "./use-task-origins.js";
 import { runTaskDone, TaskDoneLine } from "./task-row.js";
@@ -137,33 +137,21 @@ function QuietlyMoved(props: {
     [deploymentId, navigation],
   );
 
+  // The list is the sheet's own child, as iOS sizes it to each detent; the bar is its held
+  // first child, and the tasks scroll beneath it.
   return (
-    <View style={styles.sheet}>
-      <View style={[styles.header, { paddingLeft: insets.left + sheetInset }]}>
-        <View accessibilityRole="header" style={styles.heading}>
-          <AppText role="title">Moved to Done for you</AppText>
-          <AppText role="secondary" tone="muted">
-            {days === null || days === 0
-              ? "No recent activity"
-              : `No activity in ${days} ${days === 1 ? "day" : "days"}`}
-          </AppText>
-        </View>
-        <Pressable
-          accessibilityLabel="Close"
-          accessibilityRole="button"
-          hitSlop={space[8]}
-          onPress={() => navigation.goBack()}
-          style={({ pressed }) => [
-            styles.close,
-            { marginRight: insets.right + sheetInset },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Symbol name="xmark" size={13} tint={color.textSoft} weight="semibold" />
-        </Pressable>
-      </View>
-      <ScrollView
-        contentContainerStyle={[
+    <ScrollView stickyHeaderIndices={[0]} style={styles.sheet}>
+      <SheetBar
+        detail={
+          days === null || days === 0
+            ? "No recent activity"
+            : `No activity in ${days} ${days === 1 ? "day" : "days"}`
+        }
+        onClose={() => navigation.goBack()}
+        title="Moved to Done for you"
+      />
+      <View
+        style={[
           styles.content,
           {
             paddingBottom: insets.bottom + space[24],
@@ -244,21 +232,23 @@ function QuietlyMoved(props: {
             />
           </>
         )}
-      </ScrollView>
-    </View>
+      </View>
+    </ScrollView>
   );
 }
 
 function Unavailable(): ReactNode {
   const navigation = useNavigation();
   return (
-    <View style={[styles.sheet, styles.unavailable]}>
-      <Notice
-        action={{ label: "Close", onPress: () => navigation.goBack() }}
-        detail="It may have been deleted, or you don't have access."
-        title="This isn't available"
-        tone="neutral"
-      />
+    <View style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title="Moved to Done for you" />
+      <View style={styles.unavailable}>
+        <Notice
+          detail="It may have been deleted, or you don't have access."
+          title="This isn't available"
+          tone="neutral"
+        />
+      </View>
     </View>
   );
 }
@@ -274,19 +264,9 @@ const styles = StyleSheet.create({
     minWidth: touchTarget,
     paddingHorizontal: space[12],
   },
-  close: {
-    alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.full,
-    height: 30,
-    justifyContent: "center",
-    width: 30,
-  },
-  content: { gap: space[16], paddingTop: space[16] },
+  content: { gap: space[16], paddingTop: space[8] },
   empty: { paddingHorizontal: space[4] },
   group: { backgroundColor: color.surfaceRaised, borderRadius: radius.md, overflow: "hidden" },
-  header: { alignItems: "flex-start", flexDirection: "row", gap: space[8] },
-  heading: { flex: 1, gap: space[2], paddingLeft: space[4] },
   open: {
     alignItems: "center",
     alignSelf: "stretch",
@@ -303,8 +283,8 @@ const styles = StyleSheet.create({
     minHeight: Platform.OS === "android" ? 52 : 48,
   },
   separated: { borderTopColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
-  sheet: { backgroundColor: color.surfaceElevated, flex: 1, paddingTop: space[20] },
+  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
   title: { color: color.textSoft },
   words: { flex: 1, minWidth: 0 },
-  unavailable: { justifyContent: "center", padding: space[24] },
+  unavailable: { flex: 1, justifyContent: "center", padding: space[24] },
 });

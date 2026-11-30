@@ -393,6 +393,24 @@ describe("References on a phone", () => {
     expect(stack.routes).toEqual([]);
   });
 
+  it("pushes the page of a device a link names", async () => {
+    const owner = await host();
+    selection(deploymentId, owner);
+    const machine = owner.getSnapshot().machines[0]!;
+    const container = draw(
+      <PersonalReferenceProvider client={owner} deploymentId={deploymentId} threadId={null}>
+        <Markdown text={`Ask [it](opensteer:${machine.id}) first.`} />
+        <Destination />
+      </PersonalReferenceProvider>,
+    );
+    await act(async () => chip(container, machine.name).click());
+    await until(() =>
+      expect(shown(container)).toBe(
+        `SettingsDeviceDetail ${JSON.stringify({ deploymentId, machineId: machine.id })}`,
+      ),
+    );
+  });
+
   it("lets only the Deployment that wrote the words answer for them", async () => {
     const owner = await host();
     const other = new MockHostClient({ latencyMs: 0 });

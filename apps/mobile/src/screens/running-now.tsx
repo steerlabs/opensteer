@@ -39,7 +39,7 @@ export function RunningNowScreen(props: RunningNowScreenProps): ReactNode {
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return (
       <View style={styles.sheet}>
-        <SheetBar closeLabel="Close" onClose={() => navigation.goBack()} title="Running now" />
+        <SheetBar onClose={() => navigation.goBack()} title="Running now" />
         <View style={styles.gone}>
           <AppText role="secondary" tone="muted">
             This deployment is no longer open.
@@ -116,30 +116,38 @@ function RunningList(props: {
     <AgentsLive value={reachable}>
       <AgentEngine value={engine}>
         <AgentGround value={color.surfaceElevated}>
-          <View style={styles.sheet}>
-            <SheetBar closeLabel="Close" onClose={() => navigation.goBack()} title="Running now" />
-            <FlatList
-              contentContainerStyle={{
-                paddingBottom: insets.bottom + space[16],
-                paddingLeft: gutter + insets.left,
-                paddingRight: gutter + insets.right - space[8],
-              }}
-              data={items}
-              keyExtractor={(item) => (item.kind === "row" ? item.row.card.key : item.command.key)}
-              renderItem={({ item }) =>
-                item.kind === "row" ? (
-                  <RunningRowView
-                    hostClient={hostClient}
-                    onOpen={() => open(item.row)}
-                    row={item.row}
-                  />
-                ) : (
-                  <RunningCommandView command={item.command} />
-                )
-              }
-              style={styles.list}
-            />
-          </View>
+          {/* The list is the sheet's own child, as iOS sizes it to each detent; the bar is its
+              held first row, and it scrolls beneath. */}
+          <FlatList
+            contentContainerStyle={{
+              paddingBottom: insets.bottom + space[16],
+              paddingLeft: gutter + insets.left,
+              paddingRight: gutter + insets.right - space[8],
+            }}
+            data={items}
+            keyExtractor={(item) => (item.kind === "row" ? item.row.card.key : item.command.key)}
+            ListHeaderComponent={
+              <SheetBar onClose={() => navigation.goBack()} title="Running now" />
+            }
+            // The bar runs to the sheet's edges, outside the rows' gutter.
+            ListHeaderComponentStyle={{
+              marginLeft: -(gutter + insets.left),
+              marginRight: -(gutter + insets.right - space[8]),
+            }}
+            renderItem={({ item }) =>
+              item.kind === "row" ? (
+                <RunningRowView
+                  hostClient={hostClient}
+                  onOpen={() => open(item.row)}
+                  row={item.row}
+                />
+              ) : (
+                <RunningCommandView command={item.command} />
+              )
+            }
+            stickyHeaderIndices={[0]}
+            style={styles.sheet}
+          />
         </AgentGround>
       </AgentEngine>
     </AgentsLive>
@@ -148,6 +156,5 @@ function RunningList(props: {
 
 const styles = StyleSheet.create({
   gone: { alignItems: "center", flex: 1, justifyContent: "center", padding: space[24] },
-  list: { flex: 1 },
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

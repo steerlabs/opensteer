@@ -12,10 +12,11 @@ import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
 import { useTaskTabs } from "../tabs/use-tabs.js";
 import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
-import { space, touchTarget } from "../theme.js";
+import { color, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 export type BrowserTabsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -97,40 +98,11 @@ function BrowserTabs(props: {
     navigation.dispatch(StackActions.push("Tabs", { deploymentId }));
   }, [deploymentId, navigation]);
 
+  // The bar stays put over the list; the list's own first row holds what it shows and where else
+  // to look.
   return (
     <View style={styles.sheet}>
-      <View style={styles.head}>
-        <View style={styles.headWords}>
-          <AppText role="title">{syncing ? "Tabs" : tabCount(count)}</AppText>
-          {threadId === null ? null : (
-            <Pressable
-              accessibilityHint={
-                taskOnly ? "Shows every tab" : "Shows only the tabs this task uses"
-              }
-              accessibilityLabel={taskOnly ? "This task's tabs" : "Every tab"}
-              accessibilityRole="button"
-              onPress={() => setTaskOnly((value) => !value)}
-              style={styles.scope}
-            >
-              <AppText role="caption" tone="ember">
-                {taskOnly ? "This task's tabs · Show all" : "Every tab · Only this task's"}
-              </AppText>
-            </Pressable>
-          )}
-        </View>
-        <Pressable
-          accessibilityHint="Shows the Tabs screen"
-          accessibilityLabel="All tabs"
-          accessibilityRole="button"
-          hitSlop={space[6]}
-          onPress={allTabs}
-          style={({ pressed }) => [styles.all, pressed && styles.dim]}
-        >
-          <AppText role="secondaryMedium" tone="ember">
-            All tabs
-          </AppText>
-        </Pressable>
-      </View>
+      <SheetBar onClose={() => navigation.goBack()} title={syncing ? "Tabs" : tabCount(count)} />
       <TabList
         contentStyle={[styles.list, { paddingBottom: insets.bottom + space[16] }]}
         empty={
@@ -139,6 +111,39 @@ function BrowserTabs(props: {
               Finding tabs…
             </AppText>
           ) : null
+        }
+        header={
+          <View style={styles.scopes}>
+            {threadId === null ? (
+              <View style={styles.scope} />
+            ) : (
+              <Pressable
+                accessibilityHint={
+                  taskOnly ? "Shows every tab" : "Shows only the tabs this task uses"
+                }
+                accessibilityLabel={taskOnly ? "This task's tabs" : "Every tab"}
+                accessibilityRole="button"
+                onPress={() => setTaskOnly((value) => !value)}
+                style={styles.scope}
+              >
+                <AppText role="caption" tone="ember">
+                  {taskOnly ? "This task's tabs · Show all" : "Every tab · Only this task's"}
+                </AppText>
+              </Pressable>
+            )}
+            <Pressable
+              accessibilityHint="Closes this sheet and shows the Tabs screen"
+              accessibilityLabel="All tabs"
+              accessibilityRole="button"
+              hitSlop={space[6]}
+              onPress={allTabs}
+              style={({ pressed }) => [styles.all, pressed && styles.dim]}
+            >
+              <AppText role="secondaryMedium" tone="ember">
+                All tabs
+              </AppText>
+            </Pressable>
+          </View>
         }
         hostClient={hostClient}
         matches={matches}
@@ -154,16 +159,13 @@ const styles = StyleSheet.create({
   all: { justifyContent: "center", minHeight: touchTarget },
   dim: { opacity: 0.6 },
   finding: { paddingHorizontal: space[14], paddingTop: space[12] },
-  head: {
+  list: { paddingHorizontal: space[16] },
+  scope: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },
+  scopes: {
     alignItems: "center",
     flexDirection: "row",
     gap: space[12],
-    paddingBottom: space[8],
-    paddingHorizontal: space[20],
-    paddingTop: space[20],
+    paddingHorizontal: space[4],
   },
-  headWords: { flex: 1, minWidth: 0 },
-  list: { paddingHorizontal: space[16], paddingTop: space[8] },
-  scope: { justifyContent: "center", minHeight: touchTarget },
-  sheet: { flex: 1 },
+  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

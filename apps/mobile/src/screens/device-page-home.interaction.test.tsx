@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   Linking: {},
+  StyleSheet: { create: <T,>(styles: T) => styles },
+  View: () => null,
   Alert: {
     alert: (title: string, _message: string, buttons: readonly AlertButton[]) =>
       state.alerts.push({ title, buttons }),
@@ -49,7 +51,17 @@ vi.mock("../iphone-apps/context.js", () => ({
   useIphoneApps: () => ({}),
   useIphoneAppsState: () => ({ snapshot: { enrollment: null } }),
 }));
-vi.mock("../computers/use-computer-use-data.js", () => ({ useComputerUseData: () => ({}) }));
+vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
+vi.mock("../computers/computer-use-block.js", () => ({
+  ComputerUseBlock: () => null,
+  ComputerUseSessionRow: () => null,
+}));
+vi.mock("../computers/computer-app-approval.js", () => ({ ComputerSetupApprovals: () => null }));
+vi.mock("../iphone-apps/iphone-apps-block.js", () => ({ IphoneAppsBlock: () => null }));
+vi.mock("../iphone-apps/remote-iphone-apps-block.js", () => ({
+  RemoteIphoneAppsBlock: () => null,
+}));
+vi.mock("./settings-device-capabilities.js", () => ({ SettingsDeviceCapabilities: () => null }));
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: () => undefined }));
 vi.mock("../ui/notifications-context.js", () => ({
   useMobileNotifications: () => ({}),

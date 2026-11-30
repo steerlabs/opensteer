@@ -1021,7 +1021,7 @@ function BrowserTab(props: {
           online: elsewhere.online,
           onOpen: () =>
             navigation.dispatch(
-              StackActions.push("Computer", { deploymentId, machineId: elsewhere.id }),
+              StackActions.push("SettingsDeviceDetail", { deploymentId, machineId: elsewhere.id }),
             ),
         };
   // Which way the page came from the tab before it, by the browser's own order.

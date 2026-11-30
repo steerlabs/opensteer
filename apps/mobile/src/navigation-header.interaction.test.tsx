@@ -21,7 +21,6 @@ const harness = vi.hoisted(() => ({
   options: {} as Record<string, unknown>,
   open: vi.fn(),
   routeKey: "thread-a",
-  presented: false,
   routes: null as readonly { key: string; name: string }[] | null,
 }));
 
@@ -71,12 +70,7 @@ vi.mock("@react-navigation/native", () => {
       select(
         harness.routes !== null
           ? { index: harness.routes.length - 1, routes: [...harness.routes] }
-          : harness.presented
-            ? {
-                ...state,
-                routes: [state.routes[0]!, { key: "settings", name: "Settings" }, state.routes[2]!],
-              }
-            : state,
+          : state,
       ),
     useRoute: () => ({ key: harness.routeKey }),
   };
@@ -105,7 +99,6 @@ afterEach(() => {
   harness.options = {};
   harness.open.mockReset();
   harness.routeKey = "thread-a";
-  harness.presented = false;
   harness.routes = null;
 });
 
@@ -176,8 +169,12 @@ describe("the Menu in a top-level screen's bar", () => {
   });
 
   it("leaves a presented flow's own controls in charge", () => {
-    harness.presented = true;
-    harness.routeKey = "subagent";
+    harness.routes = [
+      { key: "home", name: "Home" },
+      { key: "thread-a", name: "Thread" },
+      { key: "authorize", name: "AgentAuthorization" },
+    ];
+    harness.routeKey = "authorize";
     mount(false);
     expect(harness.options).toEqual({});
   });

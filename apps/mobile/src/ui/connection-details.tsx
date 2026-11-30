@@ -19,9 +19,12 @@ export interface ConnectionDetailsSession {
  * What the pill opens: which connection, what is going on, whether messages
  * are safe, and the one thing to do. Other sessions with trouble are rows, not
  * second pills. Its words change in place; it never shows a "Connected" screen.
- * The sheet is as tall as what it says, up to `useFitSheetHeight`; past that it scrolls.
+ * The sheet is as tall as its bar and what it says, up to `useFitSheetHeight`; past that the
+ * words scroll between the bar and the one thing to do.
  */
 export const ConnectionDetails = memo(function ConnectionDetails(props: {
+  /** The sheet's bar (`SheetBar`), held over the words. */
+  readonly bar?: ReactNode;
   /** The Deployment's mark, drawn beside its name. */
   readonly mark: ReactNode;
   readonly name: string;
@@ -45,9 +48,11 @@ export const ConnectionDetails = memo(function ConnectionDetails(props: {
   const sides = { paddingLeft: space[20] + insets.left, paddingRight: space[20] + insets.right };
   return (
     <View style={{ maxHeight: tallest }}>
+      {props.bar}
       <ScrollView
         contentContainerStyle={[
           styles.details,
+          props.bar !== undefined && styles.detailsUnderBar,
           sides,
           props.action === null && { paddingBottom: insets.bottom + space[24] },
         ]}
@@ -132,6 +137,7 @@ const markColumn = 28 + space[10];
 const styles = StyleSheet.create({
   action: { alignItems: "flex-start", paddingTop: space[14] },
   details: { paddingBottom: space[24], paddingTop: space[24] },
+  detailsUnderBar: { paddingTop: space[8] },
   head: { alignItems: "center", flexDirection: "row", gap: space[10] },
   headStacked: { alignItems: "flex-start", flexDirection: "column" },
   meta: { marginTop: space[14] },

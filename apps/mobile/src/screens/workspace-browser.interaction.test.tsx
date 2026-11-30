@@ -1784,6 +1784,22 @@ describe("the page's bar", () => {
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
+  it("pushes the page of the device a tab runs on from the glyph at the address's end", async () => {
+    const opened = await setup({ sessionId, tabId: "page-1" } as Partial<TestRoute>);
+    state.snapshot = {
+      ...withAgents([occupied(sessionId, [])]),
+      machines: [{ id: "runner-a", kind: "computer", name: "Studio", status: "online" }],
+    } as unknown as HostSnapshot;
+    await opened.render();
+    const menu = opened.container.querySelector<HTMLElement>('[aria-label="Runs on Studio"]');
+    act(() => menu!.querySelector("button")!.click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "SettingsDeviceDetail",
+      params: { deploymentId: "deployment-a", machineId: "runner-a" },
+      type: "PUSH",
+    });
+  });
+
   it("names everyone in Ask's own words, and Ask about this page from the sheet asks in a new task", async () => {
     const opened = await openPage([
       { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-trip" },

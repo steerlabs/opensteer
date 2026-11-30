@@ -130,7 +130,12 @@ export function PersonalReferenceProvider(props: {
             );
             return;
           case "computer":
-            navigation.navigate("Computer", { deploymentId, machineId: destination.runnerId });
+            navigation.dispatch(
+              StackActions.push("SettingsDeviceDetail", {
+                deploymentId,
+                machineId: destination.runnerId,
+              }),
+            );
             return;
           case "tab":
             navigation.dispatch(
