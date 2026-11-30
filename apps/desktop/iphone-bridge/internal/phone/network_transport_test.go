@@ -495,3 +495,84 @@ func TestWifiPairingFailuresStayRetryable(t *testing.T) {
 		t.Fatalf("unrecognised network error became %s", got)
 	}
 }
+
+func TestUsbmuxNetworkNativeServiceFailureAndLockedWithPairFallBackToDirectWifi(t *testing.T) {
+	id := "wifi-fallback-fixture"
+	record := &tunnel.RemotePairRecord{
+		UDID:           id,
+		HostIdentifier: "test-host",
+		HostSeed:       make([]byte, 32),
+		HostIRK:        make([]byte, 16),
+		PeerIdentifier: "test-peer",
+		PeerPublicKey:  make([]byte, 32),
+		PeerIRK:        make([]byte, 16),
+	}
+	for _, probeErr := range []wire.Reason{wire.NativeServiceFailed, wire.PhoneLocked, wire.DeadlineExceeded} {
+		m := newTestManager(t)
+		usb := &routeUSB{err: wire.Fail(probeErr)}
+		m.usb = usb
+		m.wifi[id] = wirelessState{Enabled: true, Pair: record}
+		d := ios.DeviceEntry{DeviceID: 24, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "Network"}}
+		m.inventory.Replace([]ios.DeviceEntry{d})
+		if err := m.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		browsed := false
+		m.browse = func(context.Context) ([]NetworkCandidate, error) {
+			browsed = true
+			return nil, nil
+		}
+		_, err := m.openTransport(context.Background(), context.Background(), m.phones[m.identities[id]])
+		if !browsed {
+			t.Fatalf("usbmux Network error %q failed to fall back to direct Wi-Fi browse (err=%v)", probeErr, err)
+		}
+		if networkFailure(err).Code != wire.WifiPhoneNotFound {
+			t.Fatalf("expected wifi-phone-not-found after empty direct browse for %q, got %v", probeErr, err)
+		}
+	}
+
+	// Without a Remote Pairing record, PhoneLocked remains authoritative rather than reporting missing pair.
+	m := newTestManager(t)
+	m.usb = &routeUSB{err: wire.Fail(wire.PhoneLocked)}
+	m.wifi[id] = wirelessState{Enabled: true}
+	m.inventory.Replace([]ios.DeviceEntry{{DeviceID: 24, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "Network"}}})
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.openTransport(context.Background(), context.Background(), m.phones[m.identities[id]]); networkFailure(err).Code != wire.PhoneLocked {
+		t.Fatalf("expected phone-locked without RemotePairRecord, got %v", err)
+	}
+}
+
+func TestUsbmuxNetworkFlapDoesNotTearDownDirectWifiSession(t *testing.T) {
+	m := newTestManager(t)
+	id := "wifi-flap-fixture"
+	m.wifi[id] = wirelessState{Enabled: true}
+	d := ios.DeviceEntry{DeviceID: 14, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "Network"}}
+	m.inventory.Replace([]ios.DeviceEntry{d})
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	p := m.phones[m.identities[id]]
+	direct := &Session{identity: id, directWifi: true}
+	p.session = direct
+	epoch := p.epoch
+
+	// usbmuxd drops its Network entry -> synthetic DeviceID -1 must not kill the live direct Wi-Fi tunnel.
+	m.inventory.Replace(nil)
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if p.epoch != epoch || p.session != direct || p.entry.DeviceID != -1 {
+		t.Fatalf("usbmuxd Network detach disrupted live direct Wi-Fi session: epoch=%d (want %d) session=%p entry=%d", p.epoch, epoch, p.session, p.entry.DeviceID)
+	}
+
+	// usbmuxd re-attaches with a new Network DeviceID -> still must not disrupt the live direct Wi-Fi tunnel.
+	m.inventory.Replace([]ios.DeviceEntry{{DeviceID: 19, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "Network"}}})
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if p.epoch != epoch || p.session != direct || p.entry.DeviceID != 19 {
+		t.Fatalf("usbmuxd Network reattach disrupted live direct Wi-Fi session: epoch=%d (want %d) session=%p entry=%d", p.epoch, epoch, p.session, p.entry.DeviceID)
+	}
+}

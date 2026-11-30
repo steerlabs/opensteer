@@ -83,7 +83,7 @@ type Manager struct {
 func NewManager(parent context.Context, usb USB, publish func(wire.Roster)) *Manager {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	workCtx, stopWork := context.WithCancel(ctx)
-	return &Manager{ctx: ctx, cancel: cancel, workCtx: workCtx, stopWork: stopWork, usb: usb, wifi: make(map[string]wirelessState), restoring: make(map[string]bool), browse: browseRemote, interfaces: lanInterfaces, dial: dialLAN, publish: publish, phones: make(map[string]*localPhone), mountImage: MountDeveloperImage, identities: make(map[string]string), inspectionWake: make(chan struct{}, 1)}
+	return &Manager{ctx: ctx, cancel: cancel, workCtx: workCtx, stopWork: stopWork, usb: usb, wifi: make(map[string]wirelessState), restoring: make(map[string]bool), interfaces: lanInterfaces, dial: dialLAN, publish: publish, phones: make(map[string]*localPhone), mountImage: MountDeveloperImage, identities: make(map[string]string), inspectionWake: make(chan struct{}, 1)}
 }
 func (m *Manager) Call(ctx context.Context, r wire.Request) (interface{}, error) {
 	m.mu.Lock()
@@ -426,7 +426,12 @@ func (m *Manager) reconcile() error {
 		if phone.sessionID != "" && (phone.entry.DeviceID == -1 || m.inventory.Has(phone.entry)) {
 			d = phone.entry
 		}
-		changedRoute := phone.entry.DeviceID != d.DeviceID || phone.entry.Properties.ConnectionType != d.Properties.ConnectionType
+		// Direct Remote Pairing Wi-Fi sessions (and idle Network entries) do not depend on
+		// usbmuxd's ephemeral Network DeviceID, so usbmuxd flapping must not tear them down.
+		bothNetwork := phone.entry.Properties.ConnectionType == "Network" && d.Properties.ConnectionType == "Network"
+		changedRoute := phone.entry.Properties.ConnectionType != d.Properties.ConnectionType ||
+			(!bothNetwork && phone.entry.DeviceID != d.DeviceID) ||
+			(bothNetwork && phone.session != nil && !phone.session.directWifi && phone.entry.DeviceID != d.DeviceID)
 		if changedRoute {
 			m.bumpEpochLocked(phone)
 			phone.inspection = Inspection{}

@@ -177,7 +177,7 @@ func (c *mdnsCache) candidates(i LANInterface, now time.Time) []NetworkCandidate
 		}
 		for _, srvRecord := range records {
 			srv, ok := srvRecord.resource.Body.(*dnsmessage.SRVResource)
-			if !ok || srvRecord.resource.Header.Name != ptr.PTR {
+			if !ok || !strings.EqualFold(srvRecord.resource.Header.Name.String(), ptr.PTR.String()) {
 				continue
 			}
 			identifier, tag := "", ""
@@ -185,7 +185,7 @@ func (c *mdnsCache) candidates(i LANInterface, now time.Time) []NetworkCandidate
 			expiry := minTime(r.expires, srvRecord.expires)
 			for _, txtRecord := range records {
 				txt, ok := txtRecord.resource.Body.(*dnsmessage.TXTResource)
-				if !ok || txtRecord.resource.Header.Name != ptr.PTR {
+				if !ok || !strings.EqualFold(txtRecord.resource.Header.Name.String(), ptr.PTR.String()) {
 					continue
 				}
 				expiry = minTime(expiry, txtRecord.expires)
@@ -212,7 +212,7 @@ func (c *mdnsCache) candidates(i LANInterface, now time.Time) []NetworkCandidate
 				continue
 			}
 			for _, aRecord := range records {
-				if aRecord.resource.Header.Name != srv.Target {
+				if !strings.EqualFold(aRecord.resource.Header.Name.String(), srv.Target.String()) {
 					continue
 				}
 				var addr netip.Addr
@@ -246,8 +246,31 @@ type mdnsPacket struct {
 	err    error
 }
 
+type mdnsSocket struct {
+	conn   net.PacketConn
+	iface  LANInterface
+	family string
+}
+
+func (s mdnsSocket) send(query []byte) error {
+	if s.family == "udp4" {
+		p := ipv4.NewPacketConn(s.conn)
+		_ = p.SetMulticastInterface(&net.Interface{Index: s.iface.Index})
+		_, err := p.WriteTo(query, nil, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+		return err
+	}
+	p := ipv6.NewPacketConn(s.conn)
+	_ = p.SetMulticastInterface(&net.Interface{Index: s.iface.Index})
+	_, err := p.WriteTo(query, nil, &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353, Zone: s.iface.Name})
+	return err
+}
+
 // Discovery is a bounded, on-demand contingency probe. It never runs beside a usable system route.
 func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
+	return browseRemoteFor(ctx, nil)
+}
+
+func browseRemoteFor(ctx context.Context, targetIRK []byte) ([]NetworkCandidate, error) {
 	interfaces, err := lanInterfaces()
 	if err != nil {
 		return nil, networkFailure(err)
@@ -256,10 +279,10 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 	var readers sync.WaitGroup
 	defer func() { cancel(); readers.Wait() }()
 	packets := make(chan mdnsPacket, 32)
-	connections := []net.PacketConn{}
+	sockets := []mdnsSocket{}
 	defer func() {
-		for _, c := range connections {
-			_ = c.Close()
+		for _, s := range sockets {
+			_ = s.conn.Close()
 		}
 	}()
 	service, _ := dnsmessage.NewName(remotePairingService)
@@ -273,17 +296,10 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 				}
 				continue
 			}
-			connections = append(connections, c)
-			if family == "udp4" {
-				p := ipv4.NewPacketConn(c)
-				_ = p.SetMulticastInterface(&net.Interface{Index: i.Index})
-				_, err = p.WriteTo(query, nil, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
-			} else {
-				p := ipv6.NewPacketConn(c)
-				_ = p.SetMulticastInterface(&net.Interface{Index: i.Index})
-				_, err = p.WriteTo(query, nil, &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353, Zone: i.Name})
-			}
+			sock := mdnsSocket{conn: c, iface: i, family: family}
+			err = sock.send(query)
 			if err != nil {
+				_ = c.Close()
 				if errors.Is(err, net.ErrClosed) {
 					continue
 				}
@@ -292,6 +308,7 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 				}
 				continue
 			}
+			sockets = append(sockets, sock)
 			readers.Add(1)
 			go func(c net.PacketConn, i LANInterface) {
 				defer readers.Done()
@@ -320,12 +337,33 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 			}(c, i)
 		}
 	}
-	if len(connections) == 0 {
+	if len(sockets) == 0 {
 		return nil, wire.Fail(wire.WifiPhoneNotFound)
 	}
 	caches := map[int]*mdnsCache{}
 	var quiet *time.Timer
 	var quietC <-chan time.Time
+	// Resend mDNS queries over lossy Wi-Fi multicast until the target phone answers.
+	retryDelays := []time.Duration{1 * time.Second, 1500 * time.Millisecond}
+	retryTimer := time.NewTimer(retryDelays[0])
+	defer retryTimer.Stop()
+	retryIndex := 0
+	retryC := retryTimer.C
+
+	matchedTarget := func(candidates []NetworkCandidate, now time.Time) bool {
+		if len(candidates) == 0 {
+			return false
+		}
+		if len(targetIRK) == 0 {
+			return true
+		}
+		for _, c := range candidates {
+			if matchRemoteCandidate(c, targetIRK, now) {
+				return true
+			}
+		}
+		return false
+	}
 
 	for {
 		select {
@@ -339,6 +377,20 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 			return gatherCandidates(caches, interfaces), nil
 		case <-quietC:
 			return gatherCandidates(caches, interfaces), nil
+		case <-retryC:
+			if quiet == nil {
+				for _, sock := range sockets {
+					if err := sock.send(query); err != nil && networkFailure(err).Code == wire.LocalNetworkPermissionRequired {
+						return nil, networkFailure(err)
+					}
+				}
+			}
+			retryIndex++
+			if retryIndex < len(retryDelays) && quiet == nil {
+				retryTimer.Reset(retryDelays[retryIndex])
+			} else {
+				retryC = nil
+			}
 		case p := <-packets:
 			if p.err != nil {
 				if networkFailure(p.err).Code == wire.LocalNetworkPermissionRequired {
@@ -351,13 +403,15 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 				cache = &mdnsCache{}
 				caches[p.iface.Index] = cache
 			}
-			if cache.ingest(p.packet, time.Now()) != nil {
+			now := time.Now()
+			if cache.ingest(p.packet, now) != nil {
 				continue
 			}
-			if len(cache.candidates(p.iface, time.Now())) > 0 && quiet == nil {
+			if quiet == nil && matchedTarget(cache.candidates(p.iface, now), now) {
 				quiet = time.NewTimer(200 * time.Millisecond)
 				defer quiet.Stop()
 				quietC = quiet.C
+				retryC = nil
 			}
 		}
 	}

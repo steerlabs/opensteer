@@ -44,6 +44,7 @@ type Session struct {
 	screen         *screenSession
 	mediaAvailable bool
 	visionOCR      VisionOCRFunc
+	directWifi     bool
 	closed         bool
 	ddiReason      wire.Reason
 }
