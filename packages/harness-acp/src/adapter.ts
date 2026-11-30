@@ -978,6 +978,23 @@ class AcpHarnessSession implements HarnessSession {
           this.#options.policy.resume,
           this.#lifetime.signal,
         );
+      } catch (error) {
+        if (isBrokenAcpResumeRpcError(error, this.#lifetime.signal)) {
+          const classified = this.#classifyError(error, {
+            operation: "resume",
+            stderrTail: this.#stderrTail(),
+          });
+          if (classified.code === "harness_error") {
+            throw new OpensteerError({
+              cause: error,
+              code: harnessSessionBrokenFailureCode,
+              message: classified.message,
+              retryable: true,
+            });
+          }
+          throw classified;
+        }
+        throw error;
       } finally {
         this.#replaying = false;
       }
@@ -1708,6 +1725,9 @@ class AcpHarnessSession implements HarnessSession {
   }
 
   #classifyError(error: unknown, context: AcpErrorContext): OpensteerError {
+    if (error instanceof OpensteerError && error.code === harnessSessionBrokenFailureCode) {
+      return this.#sanitizer.sanitizeError(error);
+    }
     return this.#sanitizer.sanitizeError(this.#options.hooks.classifyError(error, context));
   }
 
@@ -2213,4 +2233,22 @@ function invalidRequestResponse(): OpensteerError {
     code: "bad_request",
     message: "Response does not match the pending ACP Request",
   });
+}
+
+/**
+ * When a live, initialized & authenticated ACP agent explicitly rejects
+ * `session/load` or `session/resume` with a JSON-RPC error (excluding auth
+ * required `-32000`, timeouts, in-use/busy, and quota errors), classify it as
+ * `harness_session_broken` so the Host can transparently recover into a fresh
+ * session with portable Thread context.
+ */
+const nonBrokenAcpResumeRpcErrorPattern =
+  /\b(?:timed?\s*out|timeout|in\s+use|already\s+(?:running|loaded|active)|busy|locked|unauth(?:orized|enticated)|auth(?:entication|orization)?|login|credential|api[\s_-]?key|rate[\s_-]?limit|quota|usage[\s_-]?limit|resource.?exhausted|billing)\b/iu;
+
+function isBrokenAcpResumeRpcError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return false;
+  if (!isRecord(error) || typeof error.code !== "number") return false;
+  if (error.code === -32000) return false;
+  const message = typeof error.message === "string" ? error.message : "";
+  return !nonBrokenAcpResumeRpcErrorPattern.test(message);
 }

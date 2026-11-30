@@ -24,6 +24,7 @@ import {
   heldToolCallTimeoutMs,
   ModelSelectionSchema,
   createId,
+  harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
   requestOptionDeclines,
   toolOutputTextMaxBytes,
@@ -2594,23 +2595,28 @@ describe("Codex app-server harness", () => {
   });
 
   it.each([
-    ["resume-missing", "no rollout found"],
-    ["resume-wrong-thread", "while Opensteer requested"],
-  ])("rejects %s without creating a replacement conversation", async (scenario, message) => {
-    const fixture = await setup(scenario);
-    try {
-      await expect(
-        fixture.adapter.resumeSession("saved-thread", fixture.context),
-      ).rejects.toMatchObject({
-        message: expect.stringContaining(message),
-      });
-      const captured = await fixture.capture();
-      expect(captured.some((entry) => entry.method === "thread/start")).toBe(false);
-      expect(captured.some((entry) => entry.method === "turn/start")).toBe(false);
-    } finally {
-      await fixture.adapter.close();
-    }
-  });
+    ["resume-missing", "no rollout found", harnessSessionBrokenFailureCode, true],
+    ["resume-wrong-thread", "while Opensteer requested", "harness_error", false],
+  ])(
+    "rejects %s without creating a replacement conversation",
+    async (scenario, message, expectedCode, expectedRetryable) => {
+      const fixture = await setup(scenario);
+      try {
+        await expect(
+          fixture.adapter.resumeSession("saved-thread", fixture.context),
+        ).rejects.toMatchObject({
+          code: expectedCode,
+          message: expect.stringContaining(message),
+          retryable: expectedRetryable,
+        });
+        const captured = await fixture.capture();
+        expect(captured.some((entry) => entry.method === "thread/start")).toBe(false);
+        expect(captured.some((entry) => entry.method === "turn/start")).toBe(false);
+      } finally {
+        await fixture.adapter.close();
+      }
+    },
+  );
 
   it("reuses local Codex state while disabling ambient MCP servers and skills per thread", async () => {
     const fixture = await setup("ambient-extensions");

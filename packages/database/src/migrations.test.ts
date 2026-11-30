@@ -104,6 +104,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0128_app_access",
     browserSourceHealthMigrationName,
     shellTaskMarksMigrationName,
+    "0131_retire_pre_overhaul_stripped_personal_sessions",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

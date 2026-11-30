@@ -2,7 +2,7 @@ import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-m
 export { deviceDriversMigrationName } from "./device-model-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
-import { localMachineOwnerEmail } from "@opensteer/core";
+import { createId, localMachineOwnerEmail } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { Migrator, type MigrationProvider, type MigrationResultSet } from "kysely/migration";
 import { migrateTeamAgentAsks } from "./team-agent-asks-migration.js";
@@ -1108,6 +1108,98 @@ export function migrationProvider(options?: {
                 },
               },
               [shellTaskMarksMigrationName]: { up: applyShellTaskMarks },
+              // Pre-overhaul active provider sessions with (personal_context = true,
+              // person_lineage = false) were created in "stripped" engine homes (e.g.
+              // codex-others-home, isolated pi-agent/GEMINI_HOME). Now that engineConfiguration
+              // depends solely on personalContext ("own" when personalContext is true), rotate
+              // those idle pre-overhaul sessions into fresh active sessions so their next turn
+              // starts cleanly with portable context instead of failing resume across homes.
+              "0131_retire_pre_overhaul_stripped_personal_sessions": {
+                async up(database: Kysely<unknown>) {
+                  const retired = await sql<{
+                    thread_id?: string;
+                    threadId?: string;
+                    harness_instance_id?: string;
+                    harnessInstanceId?: string;
+                    continuation_identity?: unknown;
+                    continuationIdentity?: unknown;
+                  }>`
+                    update provider_sessions
+                    set active = false,
+                        status = 'stopped',
+                        lease_token_hash = null,
+                        lease_expires_at = null,
+                        runner_id = null,
+                        runner_boot_id = null,
+                        updated_at = now()
+                    where active = true
+                      and personal_context = true
+                      and person_lineage = false
+                      and provider_session_reference is not null
+                      and not exists (
+                        select 1
+                        from runs
+                        where runs.provider_session_id = provider_sessions.id
+                          and runs.status in ('queued', 'starting', 'running', 'waiting')
+                      )
+                    returning
+                      thread_id,
+                      harness_instance_id,
+                      continuation_identity
+                  `.execute(database);
+                  for (const row of retired.rows) {
+                    const id = createId("providerSession");
+                    const threadId = row.threadId ?? row.thread_id;
+                    const harnessInstanceId = row.harnessInstanceId ?? row.harness_instance_id;
+                    const continuationIdentity =
+                      row.continuationIdentity !== undefined
+                        ? row.continuationIdentity
+                        : row.continuation_identity;
+                    const continuation =
+                      continuationIdentity == null ? null : JSON.stringify(continuationIdentity);
+                    await sql`
+                      insert into provider_sessions (
+                        id,
+                        thread_id,
+                        harness_instance_id,
+                        continuation_identity,
+                        provider_session_reference,
+                        runner_id,
+                        runner_boot_id,
+                        binding_generation,
+                        lease_token_hash,
+                        lease_expires_at,
+                        status,
+                        state_layout,
+                        active,
+                        personal_context,
+                        person_lineage,
+                        created_at,
+                        updated_at
+                      )
+                      values (
+                        ${id},
+                        ${threadId},
+                        ${harnessInstanceId},
+                        ${continuation}::jsonb,
+                        null,
+                        null,
+                        null,
+                        0,
+                        null,
+                        null,
+                        'starting',
+                        'session',
+                        true,
+                        true,
+                        false,
+                        now(),
+                        now()
+                      )
+                    `.execute(database);
+                  }
+                },
+              },
             }
           : {}),
       };

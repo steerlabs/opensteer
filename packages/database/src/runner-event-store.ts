@@ -30,11 +30,16 @@ import {
   transcriptIdentity,
   transcriptPreview,
 } from "./transcript-store.js";
-import { completeRunReplacement, recoverLostRunTransaction } from "./run-recovery.js";
+import {
+  completeRunReplacement,
+  recoverLostRunTransaction,
+  recoverPreStartBrokenSessionTransaction,
+} from "./run-recovery.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { clearThreadStartHold } from "./execution-recovery.js";
 import {
   contentSaysSomething,
+  harnessSessionBrokenFailureCode,
   isPlaceContentPart,
   runTerminationUnprovenCode,
 } from "@opensteer/core";
@@ -1192,6 +1197,20 @@ export async function commitRunnerEvent(
           }
           assertRunnerEventTransition(run, event);
           if (terminal) {
+            if (
+              event.type === "run.failed" &&
+              event.data.code === harnessSessionBrokenFailureCode &&
+              run.status === "starting" &&
+              (await recoverPreStartBrokenSessionTransaction(tx, mutation, {
+                attempt,
+                bindingGeneration: event.bindingGeneration,
+                failure: event.data,
+                now: mutation.state.now,
+                run,
+              }))
+            ) {
+              return "applied";
+            }
             await finalizeRunTransaction(tx, {
               completedAt: mutation.state.now,
               links,

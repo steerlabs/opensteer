@@ -428,17 +428,32 @@ export async function loadRunDispatchContext(
       .where("id", "=", command.threadId)
       .executeTakeFirstOrThrow(),
     recovery
-      ? database
-          .selectFrom("messages")
-          .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
-          .selectAll("messages")
-          .where("threadInputs.runId", "=", command.runId)
-          .where("threadInputs.state", "=", "claimed")
-          .where(sql<string>`messages.author->>'kind'`, "=", "platform")
-          .where(sql<string>`messages.author->>'cause'`, "=", "run-recovery")
-          .orderBy("messages.sequence", "desc")
-          .limit(1)
-          .execute()
+      ? (async () => {
+          const incident = await database
+            .selectFrom("messages")
+            .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+            .selectAll("messages")
+            .where("threadInputs.runId", "=", command.runId)
+            .where("threadInputs.state", "=", "claimed")
+            .where(sql<string>`messages.author->>'kind'`, "=", "platform")
+            .where(sql<string>`messages.author->>'cause'`, "=", "run-recovery")
+            .orderBy("messages.sequence", "desc")
+            .limit(1)
+            .execute();
+          // Pre-start broken-session recovery rotates onto a fresh session before
+          // any prompt is sent, so there is no incident message—deliver the
+          // original claimed inputs verbatim alongside the fresh initialContext.
+          if (incident.length > 0 || runRow.startedAt !== null) return incident;
+          return database
+            .selectFrom("messages")
+            .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+            .selectAll("messages")
+            .where("messages.runId", "=", command.runId)
+            .where("threadInputs.policy", "!=", "report")
+            .where("messages.kind", "in", ["input", "run-result", "continuation"])
+            .orderBy("sequence", "asc")
+            .execute();
+        })()
       : restart
         ? database
             .selectFrom("messages")
@@ -861,26 +876,28 @@ export async function acquireExecutionBinding(
     if (replacement?.reason === "recovery") {
       const lost = await transaction
         .selectFrom("runAttempts")
-        .select("runnerBootId")
+        .select(["outcome", "runnerBootId"])
         .where("runId", "=", input.runId)
         .where("bindingGeneration", "is not", null)
         .orderBy("ordinal", "desc")
         .limit(1)
         .executeTakeFirst();
-      const runner = await transaction
-        .selectFrom("runners")
-        .select("capabilities")
-        .where("id", "=", input.runnerId)
-        .executeTakeFirstOrThrow();
-      if (
-        lost?.runnerBootId !== input.runnerBootId &&
-        !runner.capabilities.includes("earlier-boots-contained-v1")
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The Runner restarted before the Run reached a terminal event",
-          reason: "earlier-boots-not-contained",
-        });
+      if (lost?.outcome !== "failed") {
+        const runner = await transaction
+          .selectFrom("runners")
+          .select("capabilities")
+          .where("id", "=", input.runnerId)
+          .executeTakeFirstOrThrow();
+        if (
+          lost?.runnerBootId !== input.runnerBootId &&
+          !runner.capabilities.includes("earlier-boots-contained-v1")
+        ) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "The Runner restarted before the Run reached a terminal event",
+            reason: "earlier-boots-not-contained",
+          });
+        }
       }
     }
     if (!session.continuationIdentity) {

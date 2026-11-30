@@ -1,5 +1,6 @@
 import { createId, harnessSessionBrokenFailureCode } from "@opensteer/core";
 import { expect } from "vitest";
+import { migrationProvider } from "./migrations.js";
 import {
   describeStore,
   pendingEvent,
@@ -407,5 +408,358 @@ describeStore("Broken provider session recovery", (it) => {
       personLineage: false,
       status: "starting",
     });
+  });
+
+  it("transparently recovers a pre-start harness_session_broken failure on a fresh session with portable context, capped at one recovery", async ({
+    storeFixture,
+  }) => {
+    const { store, database, createRunFixture, enqueueHumanTrigger } = storeFixture;
+    const { userId, thread, runnerId, environmentId } = await createRunFixture(
+      "prestart-session-recovery",
+    );
+
+    // Turn 1 establishes a native provider session and completes cleanly.
+    const turn1 = await enqueueHumanTrigger({
+      threadId: thread.id,
+      requestedBy: userId,
+      content: [{ type: "text", text: "Analyze the LinkedIn monitor" }],
+      idempotencyKey: "prestart-recovery-turn-1",
+    });
+    await store.claimCommand(turn1.command.id, "dispatcher-1");
+    const binding1 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: thread.harnessInstanceId,
+      leaseTokenHash: "prestart-lease-1",
+      runnerBootId: "prestart-boot-1",
+      runnerId,
+      runId: turn1.run.id,
+      threadId: thread.id,
+    });
+    await store.bindProviderSession({
+      bindingGeneration: binding1.bindingGeneration,
+      harnessInstanceId: thread.harnessInstanceId,
+      providerSessionId: binding1.providerSessionId,
+      providerSessionReference: "codex-thread-missing-rollout",
+      runId: turn1.run.id,
+      runnerBootId: "prestart-boot-1",
+      runnerId,
+      threadId: thread.id,
+    });
+    const base1 = {
+      bindingGeneration: binding1.bindingGeneration,
+      environmentId,
+      runId: turn1.run.id,
+      threadId: thread.id,
+    };
+    await store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: "prestart-boot-1",
+      event: pendingEvent({ ...base1, ordinal: 0, type: "run.started", data: { status: "running" } }),
+    });
+    await store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: "prestart-boot-1",
+      event: pendingEvent({
+        ...base1,
+        ordinal: 1,
+        type: "assistant.message",
+        data: { content: [{ text: "Monitor looks healthy.", type: "text" }], messageId: createId("message") },
+      }),
+    });
+    await store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: "prestart-boot-1",
+      event: pendingEvent({ ...base1, ordinal: 2, type: "run.completed", data: { status: "completed" } }),
+    });
+
+    // Turn 2 tries to resume the old session, but fails BEFORE run.started with harness_session_broken.
+    const turn2 = await enqueueHumanTrigger({
+      threadId: thread.id,
+      requestedBy: userId,
+      content: [{ type: "text", text: "continue please" }],
+      idempotencyKey: "prestart-recovery-turn-2",
+    });
+    await store.claimCommand(turn2.command.id, "dispatcher-1");
+    const binding2Attempt1 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: thread.harnessInstanceId,
+      leaseTokenHash: "prestart-lease-2a",
+      runnerBootId: "prestart-boot-1",
+      runnerId,
+      runId: turn2.run.id,
+      threadId: thread.id,
+    });
+    expect(binding2Attempt1.providerSessionReference).toBe("codex-thread-missing-rollout");
+
+    await store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: "prestart-boot-1",
+      event: pendingEvent({
+        bindingGeneration: binding2Attempt1.bindingGeneration,
+        environmentId,
+        ordinal: 0,
+        runId: turn2.run.id,
+        threadId: thread.id,
+        type: "run.failed",
+        data: {
+          code: harnessSessionBrokenFailureCode,
+          message: "Codex app-server thread/resume failed: no rollout found",
+          retryable: true,
+          status: "failed",
+        },
+      }),
+    });
+
+    // The Run stayed alive (re-queued on a fresh session), user input was NOT cancelled,
+    // and portable initialContext was attached for Attempt 2.
+    const sessions = await database
+      .selectFrom("providerSessions")
+      .selectAll()
+      .where("threadId", "=", thread.id)
+      .orderBy("createdAt", "asc")
+      .execute();
+    expect(sessions).toHaveLength(2);
+    const [retired, replacement] = sessions;
+    expect(retired).toMatchObject({
+      active: false,
+      id: binding1.providerSessionId,
+      providerSessionReference: "codex-thread-missing-rollout",
+      status: "broken",
+    });
+    expect(replacement).toMatchObject({
+      active: true,
+      harnessInstanceId: retired!.harnessInstanceId,
+      providerSessionReference: null,
+      status: "starting",
+    });
+
+    const recoveredRun = await database
+      .selectFrom("runs")
+      .select(["status", "providerSessionId", "initialContext", "bindingGeneration"])
+      .where("id", "=", turn2.run.id)
+      .executeTakeFirstOrThrow();
+    expect(recoveredRun).toMatchObject({
+      bindingGeneration: null,
+      providerSessionId: replacement!.id,
+      status: "queued",
+    });
+    expect(recoveredRun.initialContext).toMatchObject({
+      messageIds: expect.arrayContaining([turn1.message.id]),
+    });
+
+    const turn2Input = await database
+      .selectFrom("threadInputs")
+      .select(["state", "cancelReason", "runId"])
+      .where("messageId", "=", turn2.message.id)
+      .executeTakeFirstOrThrow();
+    expect(turn2Input).toEqual({
+      cancelReason: null,
+      runId: turn2.run.id,
+      state: "claimed",
+    });
+
+    const attempts = await database
+      .selectFrom("runAttempts")
+      .select(["ordinal", "reason", "status", "outcome"])
+      .where("runId", "=", turn2.run.id)
+      .orderBy("ordinal", "asc")
+      .execute();
+    expect(attempts).toEqual([
+      { ordinal: 1, outcome: "failed", reason: "initial", status: "superseded" },
+      { ordinal: 2, outcome: null, reason: "recovery", status: "current" },
+    ]);
+
+    // Dispatcher claims Attempt 2's replacement execute command and acquires a strictly higher generation.
+    const recoveryCommand = await database
+      .selectFrom("commands")
+      .selectAll()
+      .where("runId", "=", turn2.run.id)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(recoveryCommand.id, "dispatcher-2");
+    const dispatchContext = await store.loadRunDispatchContext(recoveryCommand.id);
+    expect(dispatchContext.firstOrdinal).toBe(1);
+    expect(dispatchContext.initialContext?.messages.map((m) => m.id)).toContain(turn1.message.id);
+    expect(dispatchContext.inputs.map((m) => m.id)).toContain(turn2.message.id);
+
+    const binding2Attempt2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: thread.harnessInstanceId,
+      leaseTokenHash: "prestart-lease-2b",
+      runnerBootId: "prestart-boot-2",
+      runnerId,
+      runId: turn2.run.id,
+      threadId: thread.id,
+    });
+    expect(binding2Attempt2.providerSessionId).toBe(replacement!.id);
+    expect(binding2Attempt2.providerSessionReference).toBeNull();
+    expect(binding2Attempt2.bindingGeneration).toBeGreaterThan(binding2Attempt1.bindingGeneration);
+
+    // If Attempt 2 ALSO fails pre-start with harness_session_broken, it must NOT loop.
+    await store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: "prestart-boot-2",
+      event: pendingEvent({
+        bindingGeneration: binding2Attempt2.bindingGeneration,
+        environmentId,
+        ordinal: 1,
+        runId: turn2.run.id,
+        threadId: thread.id,
+        type: "run.failed",
+        data: {
+          code: harnessSessionBrokenFailureCode,
+          message: "Fresh session also failed",
+          retryable: true,
+          status: "failed",
+        },
+      }),
+    });
+
+    const terminalRun = await database
+      .selectFrom("runs")
+      .select(["status"])
+      .where("id", "=", turn2.run.id)
+      .executeTakeFirstOrThrow();
+    expect(terminalRun.status).toBe("failed");
+  });
+
+  it("0131 migration rotates idle pre-overhaul (personal_context=true, person_lineage=false) sessions while preserving own and non-personal sessions", async ({
+    storeFixture,
+  }) => {
+    const { store, database, createRunFixture, enqueueHumanTrigger } = storeFixture;
+    const preOverhaul = await createRunFixture("mig-0131-pre-overhaul");
+    const ownTask = await createRunFixture("mig-0131-own");
+    const nonPersonal = await createRunFixture("mig-0131-non-personal");
+
+    const seedCompletedSession = async (
+      fixture: typeof preOverhaul,
+      flags: { personalContext: boolean; personLineage: boolean; reference: string },
+    ) => {
+      const turn = await enqueueHumanTrigger({
+        threadId: fixture.thread.id,
+        requestedBy: fixture.userId,
+        content: [{ type: "text", text: "seed" }],
+        idempotencyKey: `mig-0131-${flags.reference}`,
+      });
+      await store.claimCommand(turn.command.id, "mig-dispatcher");
+      const binding = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: fixture.thread.harnessInstanceId,
+        leaseTokenHash: `lease-${flags.reference}`,
+        runnerBootId: "mig-boot-1",
+        runnerId: fixture.runnerId,
+        runId: turn.run.id,
+        threadId: fixture.thread.id,
+      });
+      await store.bindProviderSession({
+        bindingGeneration: binding.bindingGeneration,
+        harnessInstanceId: fixture.thread.harnessInstanceId,
+        providerSessionId: binding.providerSessionId,
+        providerSessionReference: flags.reference,
+        runId: turn.run.id,
+        runnerBootId: "mig-boot-1",
+        runnerId: fixture.runnerId,
+        threadId: fixture.thread.id,
+      });
+      const base = {
+        bindingGeneration: binding.bindingGeneration,
+        environmentId: fixture.environmentId,
+        runId: turn.run.id,
+        threadId: fixture.thread.id,
+      };
+      await store.commitRunnerEvent({
+        environmentId: fixture.environmentId,
+        runnerId: fixture.runnerId,
+        runnerBootId: "mig-boot-1",
+        event: pendingEvent({ ...base, ordinal: 0, type: "run.started", data: { status: "running" } }),
+      });
+      await store.commitRunnerEvent({
+        environmentId: fixture.environmentId,
+        runnerId: fixture.runnerId,
+        runnerBootId: "mig-boot-1",
+        event: pendingEvent({
+          ...base,
+          ordinal: 1,
+          type: "run.completed",
+          data: { status: "completed" },
+        }),
+      });
+      await database
+        .updateTable("providerSessions")
+        .set({ personalContext: flags.personalContext, personLineage: flags.personLineage })
+        .where("id", "=", binding.providerSessionId)
+        .execute();
+      return binding.providerSessionId;
+    };
+
+    const preId = await seedCompletedSession(preOverhaul, {
+      personalContext: true,
+      personLineage: false,
+      reference: "codex-others-rollout-1",
+    });
+    const ownId = await seedCompletedSession(ownTask, {
+      personalContext: true,
+      personLineage: true,
+      reference: "codex-own-rollout-1",
+    });
+    const nonPersonalId = await seedCompletedSession(nonPersonal, {
+      personalContext: false,
+      personLineage: false,
+      reference: "codex-anyone-rollout-1",
+    });
+
+    const migrations = await migrationProvider().getMigrations();
+    const m0131 = migrations["0131_retire_pre_overhaul_stripped_personal_sessions"];
+    expect(m0131).toBeDefined();
+    await m0131!.up(database);
+
+    const preSessions = await database
+      .selectFrom("providerSessions")
+      .select(["id", "active", "status", "providerSessionReference", "personalContext", "personLineage"])
+      .where("threadId", "=", preOverhaul.thread.id)
+      .orderBy("createdAt", "asc")
+      .execute();
+    expect(preSessions).toHaveLength(2);
+    expect(preSessions[0]).toMatchObject({
+      active: false,
+      id: preId,
+      providerSessionReference: "codex-others-rollout-1",
+      status: "stopped",
+    });
+    expect(preSessions[1]).toMatchObject({
+      active: true,
+      personalContext: true,
+      personLineage: false,
+      providerSessionReference: null,
+      status: "starting",
+    });
+
+    const ownSessions = await database
+      .selectFrom("providerSessions")
+      .select(["id", "active", "providerSessionReference"])
+      .where("threadId", "=", ownTask.thread.id)
+      .execute();
+    expect(ownSessions).toEqual([
+      { active: true, id: ownId, providerSessionReference: "codex-own-rollout-1" },
+    ]);
+
+    const nonPersonalSessions = await database
+      .selectFrom("providerSessions")
+      .select(["id", "active", "providerSessionReference"])
+      .where("threadId", "=", nonPersonal.thread.id)
+      .execute();
+    expect(nonPersonalSessions).toEqual([
+      { active: true, id: nonPersonalId, providerSessionReference: "codex-anyone-rollout-1" },
+    ]);
   });
 });

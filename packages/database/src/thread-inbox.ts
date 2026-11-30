@@ -26,7 +26,7 @@ import {
   clearInputLease,
 } from "./waiting-inputs.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
-import { freshContextBoundary } from "./fresh-context.js";
+import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
 import {
   connectionIsWaiting,
   lineagePersonalContext,
@@ -113,11 +113,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import {
-  runExecuteInputsMax,
-  runHistoryMaxMessages,
-  runHistoryMaxSerializedBytes,
-} from "@opensteer/protocol";
+import { runExecuteInputsMax } from "@opensteer/protocol";
 import type {
   CommandRow,
   DatabaseSchema,
@@ -1710,45 +1706,11 @@ export async function claimRunInputBatch(
       .limit(1)
       .executeTakeFirst();
     if (!priorAccepted) {
-      const history = transaction
-        .selectFrom("messages")
-        .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
-        .where("messages.threadId", "=", run.threadId)
-        .where("messages.sequence", "<", seedMessage.sequence)
-        .$if(boundary !== null, (query) => query.where("messages.sequence", ">=", boundary!))
-        .where((expression) =>
-          expression.or([
-            expression("threadInputs.messageId", "is", null),
-            expression("threadInputs.state", "=", "delivered"),
-          ]),
-        );
-      const total = await history
-        .select(({ fn }) => fn.countAll<string>().as("count"))
-        .executeTakeFirstOrThrow();
-      const candidates = await history
-        .selectAll("messages")
-        .orderBy("messages.sequence", "desc")
-        .limit(runHistoryMaxMessages)
-        .execute();
-      const messageIds: MessageId[] = [];
-      let bytes = 2;
-      for (const candidate of candidates) {
-        const size = Buffer.byteLength(JSON.stringify(messageFromRow(candidate)), "utf8") + 1;
-        if (bytes + size > runHistoryMaxSerializedBytes) break;
-        messageIds.push(candidate.id);
-        bytes += size;
-      }
-      messageIds.reverse();
-      if (safeCount(total.count) > 0) {
-        initialContext = {
-          messageIds,
-          omittedCount: safeCount(total.count) - messageIds.length,
-          throughSequence:
-            BigInt(seedMessage.sequence) > 0n
-              ? (BigInt(seedMessage.sequence) - 1n).toString()
-              : null,
-        };
-      }
+      initialContext = await computeFreshSessionInitialContext(transaction, {
+        threadId: run.threadId,
+        seedSequence: seedMessage.sequence,
+        boundary,
+      });
     }
   }
   await transaction

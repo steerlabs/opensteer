@@ -1935,6 +1935,113 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     });
   });
 
+  it("classifies definite ACP session/load JSON-RPC rejections as harness_session_broken while keeping auth and transport errors as harness_error", async () => {
+    const f = await setup("replay");
+    const makeAdapter = (resumeError: unknown) =>
+      new AcpHarnessAdapter(
+        f.context.harnessInstanceId,
+        {
+          capabilities: {
+            approvals: true,
+            attachments: true,
+            interruption: true,
+            mcpImageContent: false,
+            resume: true,
+            steering: false,
+            toolCalls: true,
+            userInput: true,
+          },
+          engineLabel: "Resume ACP",
+          hooks: {
+            classifyError: (error) =>
+              error instanceof OpensteerError
+                ? error
+                : new OpensteerError({
+                    code: "harness_error",
+                    message:
+                      error && typeof error === "object" && "message" in error
+                        ? String((error as { message: unknown }).message)
+                        : String(error),
+                  }),
+            permissionChoices: () => [],
+          },
+          launch: ({ context }) => ({
+            args: ["-e", "process.stdin.resume()"],
+            cwd: context.workspacePath,
+            environment: context.environment,
+            executable: process.execPath,
+          }),
+          maxEventBytes: 1_000_000,
+          maxEventItems: 1_000,
+          policy: {
+            accessModeIds: {
+              "approval-required": "default",
+              "auto-accept-edits": "default",
+              auto: "auto",
+              "full-access": "default",
+            },
+            cancel: { behavior: "wait-for-prompt" },
+            clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+            clientInfo: { name: "opensteer_test", version: "0.0.0" },
+            eagerAuthentication: false,
+            initializeDeadlineMs: 100,
+            model: { type: "set-model" },
+            protocolVersion: 1,
+            resume: { method: "load", suppressReplay: true },
+          },
+        },
+        {
+          createClient: ((input: { readonly handlers: AcpProtocolHandlers }) => {
+            const base = fakeClient(
+              "replay",
+              input.handlers,
+              () => undefined,
+              {
+                child: {} as SupervisedProcess["child"],
+                exited: new Promise(() => undefined),
+                stderr: (async function* () {})(),
+                stdout: (async function* () {})(),
+                terminate: async () => undefined,
+              },
+              () => undefined,
+              [],
+            );
+            return {
+              ...base,
+              resumeSession: async () => {
+                throw resumeError;
+              },
+            };
+          }) as typeof import("./protocol.js").createAcpProtocolClient,
+        },
+      );
+
+    const missingAdapter = makeAdapter({ code: -32602, message: "session not found" });
+    await expect(missingAdapter.resumeSession("missing-session", f.context)).rejects.toMatchObject({
+      code: harnessSessionBrokenFailureCode,
+      message: "session not found",
+      retryable: true,
+    });
+    await missingAdapter.close();
+
+    const authAdapter = makeAdapter({ code: -32000, message: "Authentication required" });
+    await expect(authAdapter.resumeSession("missing-session", f.context)).rejects.toMatchObject({
+      code: "harness_error",
+      message: "Authentication required",
+    });
+    await authAdapter.close();
+
+    const transportAdapter = makeAdapter(new Error("ACP process exited unexpectedly"));
+    await expect(
+      transportAdapter.resumeSession("missing-session", f.context),
+    ).rejects.toMatchObject({
+      code: "harness_error",
+      message: "ACP process exited unexpectedly",
+    });
+    await transportAdapter.close();
+    await f.adapter.close();
+  });
+
   it("auto-answers permission prompts via permissionDisposition without opening a user request", async () => {
     const f = await setup("permission");
     const chosen: (string | null)[] = [];

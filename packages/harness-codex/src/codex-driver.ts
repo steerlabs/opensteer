@@ -48,6 +48,7 @@ import {
   RequestFormAnswersSchema,
   canonicalModelReference,
   createId,
+  harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
@@ -2108,7 +2109,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (prior) server.claim(prior, this);
     // A stopped session waited for its conversation to close, or ended the
     // process: this load takes this Run's configuration.
-    const result = requireObject(await client.request(method, params), `${method} result`);
+    let rawResult: unknown;
+    try {
+      rawResult = await client.request(method, params);
+    } catch (error) {
+      if (resume && isBrokenCodexResumeRpcError(error)) {
+        throw new OpensteerError({
+          cause: error,
+          code: harnessSessionBrokenFailureCode,
+          ...(error.details ? { details: error.details } : {}),
+          message: error.message,
+          retryable: true,
+        });
+      }
+      throw error;
+    }
+    const result = requireObject(rawResult, `${method} result`);
     const thread = requireObject(result.thread, `${method} result.thread`);
     const reference = validateProviderReference(
       requireString(thread.id, `${method} result.thread.id`),
@@ -6101,4 +6117,26 @@ function codexCatalogModels(
       },
     ];
   });
+}
+
+/**
+ * When a live, initialized `codex app-server` explicitly rejects `thread/resume`
+ * with a JSON-RPC error (e.g. `no rollout found`, missing/corrupt rollout),
+ * classify it as `harness_session_broken` so the Host can transparently recover
+ * into a fresh session with portable Thread context.
+ *
+ * Timeouts (`code === "timeout"`), process crashes / transport EOF (no
+ * `rpcCode`), and in-use/auth/quota rejections are excluded so a transient
+ * fault or active external client never discards a healthy native session.
+ */
+const nonBrokenResumeRpcErrorPattern =
+  /\b(?:in\s+use|already\s+(?:running|loaded|active)|busy|locked|unauth(?:orized|enticated)|auth(?:entication|orization)?|login|credential|api[\s_-]?key|rate[\s_-]?limit|quota|usage[\s_-]?limit|billing)\b/iu;
+
+function isBrokenCodexResumeRpcError(error: unknown): error is OpensteerError {
+  if (!(error instanceof OpensteerError) || error.code !== "harness_error") return false;
+  if (!isRecord(error.details)) return false;
+  if (error.details.method !== "thread/resume" || typeof error.details.rpcCode !== "number") {
+    return false;
+  }
+  return !nonBrokenResumeRpcErrorPattern.test(error.message);
 }
