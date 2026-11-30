@@ -70,6 +70,12 @@ const directoryLogos: Readonly<Record<string, string>> = {
   claude: "anthropic",
 };
 
+/** Maps a verified directory entry id (e.g. `chatgpt`, `claude`) to its logo key. */
+export function directoryLogoFor(directoryId: string | null | undefined): string | null {
+  if (!directoryId) return null;
+  return directoryLogos[directoryId] ?? null;
+}
+
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 export function agentWho(input: {

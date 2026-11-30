@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentOperationIdSchema,
+  ThreadIdSchema,
   type AgentLiveWork,
   type AgentOperationTarget,
+  type ConnectedAgentActivity,
 } from "@opensteer/core";
 import { mockAgentWork, mockAgentWorkThreads } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
@@ -10,6 +12,7 @@ import type { ThreadSummary, WaitingRequestView } from "./client.js";
 import {
   connectedAgentNowRow,
   connectedAgentsNow,
+  connectedAgentsSidebar,
   distinctAgentPlaces,
 } from "./connected-agents-now.js";
 import { plainSentence } from "./sentence-parts.js";
@@ -319,5 +322,174 @@ describe("headline counts distinct connections", () => {
     );
     expect(result.headline).toBe("ChatGPT is working in Shopping");
     expect(result.agents.map(({ state }) => state)).toEqual(["working", "quiet"]);
+  });
+});
+
+describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
+  it("groups needs-you, live holds, and witnessed MCP activity per connection and suppresses duplicates", () => {
+    const t3Id = "mcn_00000000-0000-4000-8000-000000000099";
+    const chatgptThreadId = ThreadIdSchema.parse(chatgpt.id);
+    const grokThreadId = ThreadIdSchema.parse(grok.id);
+    const work = view([chatgpt, claude], [request], byTask(live(chatgpt)));
+    const sidebar = connectedAgentsSidebar({
+      work,
+      activity: {
+        // Duplicate activity on chatgpt's active direct-work thread is suppressed while hold is live.
+        [chatgpt.externalWork!.connection.id]: {
+          connectionId: chatgpt.externalWork!.connection.id,
+          agent: { id: chatgpt.externalWork!.connection.id, label: "ChatGPT", clientName: "ChatGPT" },
+          items: [
+            {
+              key: `direct:${chatgptThreadId}`,
+              tool: "browser_use",
+              summary: "Used browser",
+              inFlight: true,
+              lastActivityAt: at,
+              destination: { kind: "task", threadId: chatgptThreadId },
+            },
+          ],
+        },
+        // External orchestrator steering a task without any direct-work session.
+        [t3Id]: {
+          connectionId: t3Id,
+          agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+          items: [
+            {
+              key: `task:${grokThreadId}`,
+              tool: "opensteer_task_send",
+              summary: "Steered “Send 50 NYC LinkedIn invites”",
+              liveSummary: "Steering “Send 50 NYC LinkedIn invites”",
+              inFlight: true,
+              lastActivityAt: at,
+              destination: { kind: "task", threadId: grokThreadId },
+            },
+          ],
+        },
+      },
+    });
+
+    // Claude (needs-you) first, then live agents (ChatGPT + T3 Code).
+    expect(sidebar.groups.map((g) => g.agent.name)).toEqual(["Claude", "ChatGPT", "T3 Code"]);
+    expect(sidebar.needsYouCount).toBe(1);
+    expect(sidebar.liveCount).toBe(2);
+    expect(sidebar.hasStoppable).toBe(true);
+    expect(sidebar.onlyRecent).toBe(false);
+    // ChatGPT has only its live hold row (duplicate direct activity suppressed).
+    expect(sidebar.groups[1]?.rows.map((r) => r.kind)).toEqual(["hold"]);
+    // T3 Code has its live steering activity row.
+    expect(sidebar.groups[2]?.rows[0]).toMatchObject({
+      kind: "activity",
+      live: true,
+      text: "Steering “Send 50 NYC LinkedIn invites”",
+      destination: { kind: "task", threadId: grokThreadId },
+    });
+  });
+
+  it("hides dismissed calm recent items until newer activity arrives", () => {
+    const t3Id = "mcn_00000000-0000-4000-8000-000000000099";
+    const grokThreadId = ThreadIdSchema.parse(grok.id);
+    const emptyWork = view([]);
+    const calmNotice: ConnectedAgentActivity = {
+      connectionId: t3Id,
+      agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+      items: [
+        {
+          key: `task:${grokThreadId}`,
+          tool: "opensteer_task_read",
+          summary: "Read “Sync YC CRM lead notes”",
+          inFlight: false,
+          lastActivityAt: "2026-11-20T11:55:00.000Z",
+          destination: { kind: "task", threadId: grokThreadId },
+        },
+      ],
+    };
+    const beforeDismiss = connectedAgentsSidebar({
+      work: emptyWork,
+      activity: { [t3Id]: calmNotice },
+    });
+    expect(beforeDismiss.onlyRecent).toBe(true);
+    expect(beforeDismiss.hasStoppable).toBe(false);
+    expect(beforeDismiss.groups).toHaveLength(1);
+
+    const dismissed = connectedAgentsSidebar({
+      work: emptyWork,
+      activity: { [t3Id]: calmNotice },
+      dismissedBefore: { [t3Id]: "2026-11-20T11:55:00.000Z" },
+    });
+    expect(dismissed.groups).toEqual([]);
+
+    const newer = connectedAgentsSidebar({
+      work: emptyWork,
+      activity: {
+        [t3Id]: {
+          ...calmNotice,
+          items: [{ ...calmNotice.items[0]!, lastActivityAt: "2026-11-20T11:56:00.000Z" }],
+        },
+      },
+      dismissedBefore: { [t3Id]: "2026-11-20T11:55:00.000Z" },
+    });
+    expect(newer.groups).toHaveLength(1);
+  });
+
+  it("maps verified directory ids to provider logos, suppresses first-call direct duplicates, and formats relative timestamps", () => {
+    const t3Id = "mcn_00000000-0000-4000-8000-000000000077";
+    const grokThreadId = ThreadIdSchema.parse(grok.id);
+    const work = view([chatgpt], [], byTask(live(chatgpt)));
+    const sidebar = connectedAgentsSidebar({
+      work,
+      now: new Date("2026-11-20T11:57:00.000Z"),
+      activity: {
+        // First-ever browser_use before taskId is known (destination.kind === "agent"): suppressed while hold is live.
+        [chatgpt.externalWork!.connection.id]: {
+          connectionId: chatgpt.externalWork!.connection.id,
+          agent: {
+            id: chatgpt.externalWork!.connection.id,
+            label: "ChatGPT",
+            clientName: "ChatGPT",
+            verificationStatus: "verified",
+            verifiedProviderId: "chatgpt",
+          },
+          items: [
+            {
+              key: "direct:browser",
+              tool: "browser_use",
+              summary: "Used browser",
+              liveSummary: "Using browser",
+              inFlight: true,
+              lastActivityAt: "2026-11-20T11:57:00.000Z",
+              destination: { kind: "agent", connectionId: chatgpt.externalWork!.connection.id },
+            },
+          ],
+        },
+        // Verified agent with only witnessed MCP activity resolves directory id ("chatgpt") to logo key ("openai").
+        [t3Id]: {
+          connectionId: t3Id,
+          agent: {
+            id: t3Id,
+            label: "ChatGPT",
+            clientName: "ChatGPT",
+            verificationStatus: "verified",
+            verifiedProviderId: "chatgpt",
+          },
+          items: [
+            {
+              key: `task:${grokThreadId}`,
+              tool: "opensteer_task_read",
+              summary: "Read “Sync YC CRM lead notes”",
+              inFlight: false,
+              lastActivityAt: "2026-11-20T11:55:00.000Z",
+              destination: { kind: "task", threadId: grokThreadId },
+            },
+          ],
+        },
+      },
+    });
+    expect(sidebar.groups[0]?.rows.map((r) => r.kind)).toEqual(["hold"]);
+    expect(sidebar.groups[1]?.agent.providerId).toBe("openai");
+    expect(sidebar.groups[1]?.rows[0]).toMatchObject({
+      kind: "activity",
+      live: false,
+      timeLabel: "2m",
+    });
   });
 });

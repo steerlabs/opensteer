@@ -173,6 +173,7 @@ export class PersonalSyncSocket {
   #selectedThreadId: string | undefined;
   #attached = false;
   #notificationsOnly = false;
+  #acceptConnectedAgentActivity = false;
   #nextHandle = 0;
 
   constructor(port: PersonalSyncPort) {
@@ -187,9 +188,14 @@ export class PersonalSyncSocket {
     return this.#notificationsOnly;
   }
 
+  get acceptConnectedAgentActivity() {
+    return this.#acceptConnectedAgentActivity;
+  }
+
   attach(request: Extract<ScopedClientMessage, { type: "client.attach" }>) {
     if (this.#attached || this.#closed) return;
     this.#attached = true;
+    this.#acceptConnectedAgentActivity = request.acceptConnectedAgentActivity === true;
     if (request.notificationsOnly) {
       this.#notificationsOnly = true;
       this.#initialShellReady = true;

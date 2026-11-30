@@ -99,11 +99,8 @@ it("lands Watch in On your computer now on the live picture of the app the agent
     },
   });
   const { session, machine } = sessionOf(client, mockAgentWorkThreads.shopping)!;
-  const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-  vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-  await act(async () => opener.click());
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel')!;
-  await act(async () => button("Watch ChatGPT", dialog)!.click());
+  const section = document.querySelector<HTMLElement>("section.agents-section")!;
+  await act(async () => button("Watch ChatGPT", section)!.click());
   expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   expect(launcher()).toBeNull();
@@ -132,11 +129,8 @@ it("lands Watch on the picture again after the person opened New tab in the same
     },
   });
   const watchAgain = async () => {
-    const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-    vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-    await act(async () => opener.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel')!;
-    await act(async () => button("Watch ChatGPT", dialog)!.click());
+    const section = document.querySelector<HTMLElement>("section.agents-section")!;
+    await act(async () => button("Watch ChatGPT", section)!.click());
   };
   await watchAgain();
   await vi.waitFor(() => expect(pane()).not.toBeNull());
@@ -164,11 +158,8 @@ it("stops a connected agent's task from its Watch pane with the task's own Stop,
     },
   });
   const dispatch = vi.spyOn(client, "dispatch");
-  const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-  vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-  await act(async () => opener.click());
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel')!;
-  await act(async () => button("Watch ChatGPT", dialog)!.click());
+  const section = document.querySelector<HTMLElement>("section.agents-section")!;
+  await act(async () => button("Watch ChatGPT", section)!.click());
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   dispatch.mockClear();
   // One Stop in the pane, and it is the task's.

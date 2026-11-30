@@ -700,7 +700,7 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("reserves internal capacity and bounds each connection including detached calls", async () => {
+  it("holds no idle connected-agent sessions and keeps serving beyond 32 sequential initializations", async () => {
     const f = await httpFixture();
     const initialize = () =>
       fetch(f.url, {
@@ -722,22 +722,27 @@ describe("Opensteer MCP spine", () => {
         }),
       });
     try {
-      for (let i = 0; i < 8; i++) expect((await initialize()).status).toBe(200);
-      expect((await initialize()).status).toBe(503);
-      const client = await connect(f.url, "run");
-      await client.close();
-      const detached = await fetch(f.url, {
+      let lastSessionId: string | null = null;
+      for (let i = 0; i < 40; i++) {
+        const res = await initialize();
+        expect(res.status).toBe(200);
+        lastSessionId = res.headers.get("mcp-session-id");
+      }
+      expect(lastSessionId).toBeTruthy();
+      const listed = await fetch(f.url, {
         method: "POST",
         headers: {
           authorization: "Bearer connection",
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
-          "mcp-session-id": "forgotten",
+          "mcp-session-id": lastSessionId!,
           "mcp-protocol-version": "2025-11-25",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       });
-      expect(detached.status).toBe(503);
+      expect(listed.status).toBe(200);
+      const client = await connect(f.url, "run");
+      await client.close();
     } finally {
       await f.service.close();
     }
@@ -823,10 +828,13 @@ describe("Opensteer MCP spine", () => {
           params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
         }),
       });
-    const pending = Array.from({ length: 8 }, () => send());
+    const pending = Array.from({ length: 32 }, () => send());
     try {
-      await vi.waitFor(() => expect(finish.size).toBe(8), { timeout: 2000 });
+      await vi.waitFor(() => expect(finish.size).toBe(32), { timeout: 2000 });
       expect((await send()).status).toBe(503);
+      // Internal runs keep reserved capacity even while a connection saturates its in-flight limit.
+      const runClient = await connect(f.url, "run");
+      await runClient.close();
       const caller = f.callers.get("connection")!;
       f.callers.delete("connection");
       const ended = Promise.all(pending);

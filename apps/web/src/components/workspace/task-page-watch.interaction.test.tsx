@@ -39,13 +39,10 @@ async function watch(
       return source;
     },
   });
-  const opener = document.querySelector<HTMLButtonElement>(".agents-now__trigger")!;
-  vi.spyOn(opener, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
-  await act(async () => opener.click());
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"].agents-now-panel')!;
+  const section = document.querySelector<HTMLElement>("section.agents-section")!;
   const watching =
-    (name && button(name, dialog)) ||
-    [...dialog.querySelectorAll("button")].find((entry) =>
+    (name && button(name, section)) ||
+    [...section.querySelectorAll("button")].find((entry) =>
       (entry.getAttribute("aria-label") ?? "").startsWith("Watch "),
     )!;
   beforeClick?.();

@@ -9,10 +9,12 @@ const output = process.argv[2] ?? path.join(tmpdir(), "opensteer-connected-agent
 await mkdir(output, { recursive: true });
 const web = await openMockWeb("opensteer-connected-agents-now");
 
-const trigger = (page: Page) => page.locator(".agents-now__trigger");
-const panel = (page: Page) => page.getByRole("dialog", { name: "On your computer now" });
-async function showPanel(page: Page) {
-  await trigger(page).click();
+const section = (page: Page) => page.locator("section.agents-section");
+const compactTrigger = (page: Page) => page.locator(".agents-now--compact .agents-now__trigger");
+const panel = (page: Page) => page.getByRole("dialog", { name: "Connected agents" });
+
+async function showCompactPanel(page: Page) {
+  await compactTrigger(page).click();
   await panel(page).waitFor();
   const fits = await panel(page).evaluate((element) => {
     const { left, right, top, bottom } = element.getBoundingClientRect();
@@ -27,36 +29,18 @@ async function showPanel(page: Page) {
   if (!fits) throw new Error("The connected agent panel exceeds the viewport.");
 }
 
-async function checkSoloLine(
-  page: Page,
-  expected: { nameClipped: boolean; detailClipped: boolean },
-) {
-  const layout = await trigger(page).evaluate((button) => {
-    const name = button.querySelector<HTMLElement>(".agents-now__headline-name")!;
-    const detail = button.querySelector<HTMLElement>(".agents-now__headline-detail")!;
-    const stop = button.parentElement!.querySelector<HTMLElement>(".agents-now__quick-stop")!;
-    const line = button.getBoundingClientRect();
-    const action = stop.getBoundingClientRect();
+async function checkSectionFits(page: Page) {
+  const layout = await section(page).evaluate((element) => {
+    const rect = element.getBoundingClientRect();
     return {
-      title: button.getAttribute("title"),
-      label: button.getAttribute("aria-label"),
-      nameClipped: name.scrollWidth > name.clientWidth,
-      detailClipped: detail.scrollWidth > detail.clientWidth,
-      separate: name.getBoundingClientRect().bottom <= detail.getBoundingClientRect().top,
-      detailText: detail.textContent?.trim(),
-      centreOffset: Math.abs((line.top + line.bottom - action.top - action.bottom) / 2),
+      overflow: element.scrollWidth > element.clientWidth,
+      width: rect.width,
+      height: rect.height,
     };
   });
-  if (
-    !layout.title ||
-    layout.title !== layout.label ||
-    !layout.separate ||
-    !layout.detailText?.startsWith("is working in ") ||
-    layout.nameClipped !== expected.nameClipped ||
-    layout.detailClipped !== expected.detailClipped ||
-    layout.centreOffset > 1
-  )
-    throw new Error(`The single-agent line did not fit: ${JSON.stringify(layout)}`);
+  if (layout.overflow || layout.width <= 0 || layout.height <= 0) {
+    throw new Error(`The inline Connected agents section did not fit: ${JSON.stringify(layout)}`);
+  }
 }
 
 async function save(page: Page, name: string) {
@@ -81,72 +65,112 @@ try {
     await page.locator("#app-sidebar").waitFor({ state: "attached" });
   };
   await open("one");
-  await page.getByRole("button", { name: "ChatGPT is working in Shopping" }).waitFor();
+  await section(page).getByText("Running a script on Shopping").waitFor();
   await page.evaluate(() => document.fonts.ready);
-  await checkSoloLine(page, { nameClipped: false, detailClipped: false });
+  await checkSectionFits(page);
   await save(page, "one-dark");
 
   await open("three");
-  await page.getByRole("button", { name: "3 agents working" }).waitFor();
+  await section(page).getByText("3 live").waitFor();
+  await section(page).getByText("In Work").waitFor();
+  await checkSectionFits(page);
   await save(page, "three-dark");
-  await showPanel(page);
-  await panel(page).getByText("Opened a tab in Work").waitFor();
-  await save(page, "panel-dark");
+
+  // Inline collapse and expand.
+  await section(page).getByRole("button", { name: "Connected agents" }).click();
+  await section(page).locator(".agents-section__collapsed").waitFor();
+  await save(page, "collapsed-inline-dark");
+  await section(page).locator(".agents-section__collapsed").click();
+  await section(page).getByText("In Work").waitFor();
 
   await open("needs-you");
-  await page.getByRole("button", { name: "Claude needs you · 2 working" }).waitFor();
-  await showPanel(page);
-  await panel(page).getByText("Run a script in Travel?").waitFor();
+  await section(page).getByText("1 needs you").waitFor();
+  await section(page).getByText("Run a script in Travel?").waitFor();
+  // Also publish witnessed MCP steering & calm recent activity from an external orchestrator
+  // so all three primitives (needs-you, hold, activity) are verified together.
+  await page.evaluate(() => {
+    const mock = (
+      window as unknown as {
+        opensteerMock?: {
+          mockConnectedAgentActivity?: (notices: unknown[]) => void;
+        };
+      }
+    ).opensteerMock;
+    const now = new Date().toISOString();
+    mock?.mockConnectedAgentActivity?.([
+      {
+        connectionId: "mcn_00000000-0000-4000-8000-000000000088",
+        agent: {
+          id: "mcn_00000000-0000-4000-8000-000000000088",
+          label: "T3 Code",
+          clientName: "T3 Code",
+        },
+        items: [
+          {
+            key: "task:thr_00000000-0000-4000-8000-0000000000a1",
+            tool: "opensteer_task_send",
+            summary: "Steered “Send 50 NYC LinkedIn invites”",
+            liveSummary: "Steering “Send 50 NYC LinkedIn invites”",
+            inFlight: true,
+            lastActivityAt: now,
+            destination: { kind: "task", threadId: "thr_00000000-0000-4000-8000-0000000000a1" },
+          },
+          {
+            key: "task:thr_00000000-0000-4000-8000-0000000000a5",
+            tool: "opensteer_task_read",
+            summary: "Read “Sync YC CRM lead notes”",
+            inFlight: false,
+            lastActivityAt: new Date(Date.now() - 120_000).toISOString(),
+            destination: { kind: "task", threadId: "thr_00000000-0000-4000-8000-0000000000a5" },
+          },
+        ],
+      },
+    ]);
+  });
+  await section(page).getByText("Steering “Send 50 NYC LinkedIn invites”").waitFor();
+  await checkSectionFits(page);
   await save(page, "needs-you-dark");
 
   await open("three");
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await page.locator("header .agents-now--compact").waitFor();
-  await showPanel(page);
-  await panel(page).getByText("Opened a tab in Work").waitFor();
+  await showCompactPanel(page);
+  await panel(page).getByText("In Work").waitFor();
   await save(page, "closed-dark");
 
   await page.keyboard.press("Escape");
   await panel(page).waitFor({ state: "detached" });
   await page.getByRole("button", { name: /Show sidebar/ }).click();
-  await showPanel(page);
-  await panel(page).getByRole("button", { name: "Stop all" }).click();
-  await trigger(page).waitFor({ state: "detached" });
+  await section(page).getByRole("button", { name: "Stop all" }).click();
+  await section(page).waitFor({ state: "detached" });
   await save(page, "idle-dark");
 
   await open("long-one");
-  await page
-    .getByRole("button", {
-      name: /Grok research assistant.*is working in Shopping/,
-    })
-    .waitFor();
-  await checkSoloLine(page, { nameClipped: true, detailClipped: false });
+  await section(page).getByText(/Grok research assistant/).waitFor();
+  await checkSectionFits(page);
   const resize = page.getByRole("separator", { name: "Resize navigation sidebar" });
   await resize.press("Home");
   if ((await resize.getAttribute("aria-valuenow")) !== (await resize.getAttribute("aria-valuemin")))
     throw new Error("The sidebar did not reach its minimum width.");
-  await checkSoloLine(page, { nameClipped: true, detailClipped: false });
+  await checkSectionFits(page);
   await save(page, "one-long-dark");
 
   await open("long-place");
-  await page
-    .getByRole("button", {
-      name: "ChatGPT is working in Household shopping and weekly groceries shared with family",
-    })
+  await section(page)
+    .getByText(/Household shopping and weekly groceries shared with family/)
+    .first()
     .waitFor();
-  await checkSoloLine(page, { nameClipped: false, detailClipped: true });
+  await checkSectionFits(page);
   await save(page, "one-long-place-dark");
 
   await page.setViewportSize({ width: 728, height: 820 });
   await page.goto(`${web.origin}/?mock-agents&mock-agent-work=long-panel`);
   await page.getByRole("button", { name: /Open sidebar/ }).click();
-  await showPanel(page);
-  // The panel names the place on its place line and again in its activity line: this looks
-  // for it on the place line, where it is once.
-  await panel(page)
-    .locator(".agents-now-panel__where")
-    .getByText("Household shopping and weekly groceries shared with family", { exact: true })
+  await section(page)
+    .getByText(/Household shopping and weekly groceries shared with family/)
+    .first()
     .waitFor();
+  await checkSectionFits(page);
   await save(page, "panel-728");
 
   const settings = "/settings/external-agents";
@@ -285,7 +309,7 @@ try {
   await page.setViewportSize({ width: 1360, height: 820 });
   await page.evaluate(() => localStorage.removeItem("opensteer.sidebar-width"));
   await open("three");
-  await page.getByRole("button", { name: "3 agents working" }).waitFor();
+  await section(page).getByText("3 live").waitFor();
   const tasks = page.locator(".side-section--tasks");
   const ownTitles = [
     "Find a desk chair",
@@ -305,7 +329,7 @@ try {
   await save(page, "tasks-three-agents-dark");
 
   await open("needs-you");
-  await page.getByRole("button", { name: "Claude needs you · 2 working" }).waitFor();
+  await section(page).getByText("1 needs you").waitFor();
   await checkPersonTasks();
   await page.getByRole("button", { name: /Open Needs you/ }).click();
   const needsYou = page.getByRole("dialog", { name: "Needs you" });
@@ -318,9 +342,8 @@ try {
     throw new Error("The connected agent's task selected a row in Tasks.");
 
   await open("three");
-  await showPanel(page);
-  await panel(page).getByRole("button", { name: "Stop all" }).click();
-  await trigger(page).waitFor({ state: "detached" });
+  await section(page).getByRole("button", { name: "Stop all" }).click();
+  await section(page).waitFor({ state: "detached" });
   await checkPersonTasks();
   await page.mouse.move(650, 640);
   await save(page, "tasks-idle-dark");

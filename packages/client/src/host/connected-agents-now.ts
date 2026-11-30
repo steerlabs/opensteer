@@ -4,6 +4,9 @@ import {
   type AgentLiveWork,
   type AgentOperationTarget,
   type AgentOperationView,
+  type ConnectedAgentActivity,
+  type ConnectedAgentActivityAgent,
+  type ConnectedAgentActivityDestination,
 } from "@opensteer/core";
 import {
   agentPlaceParts,
@@ -17,6 +20,7 @@ import {
   type SessionAgent,
 } from "./agent-work.js";
 import { liveTargets, sessionActing, sessionLiveWork } from "./agent-live.js";
+import { agentWho, directoryLogoFor } from "./agent-identity.js";
 import { workSentence, workWords, type SafeWorkCopyValues } from "./agent-work-copy.js";
 import type { ThreadSummary, WaitingRequestView } from "./client.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
@@ -390,4 +394,298 @@ export function connectedAgentRowDistinctions(
     );
   }
   return labels;
+}
+
+export type ConnectedAgentSidebarRow =
+  | {
+      readonly kind: "needs-you";
+      readonly key: string;
+      readonly entry: ConnectedAgentNow;
+      readonly threadId: string;
+      readonly sessionId: string;
+      readonly text: string;
+      readonly actionParts: readonly SentencePart[];
+      readonly placeLines: readonly (readonly SentencePart[])[];
+      readonly waiting: WaitingRequestView | null;
+    }
+  | {
+      readonly kind: "hold";
+      readonly key: string;
+      readonly entry: ConnectedAgentNow;
+      readonly threadId: string;
+      readonly sessionId: string;
+      readonly visual: boolean;
+      readonly text: string;
+      readonly actionParts: readonly SentencePart[];
+      readonly places: readonly AgentOperationTarget[];
+      readonly placeLines: readonly (readonly SentencePart[])[];
+      readonly watchUnavailable: boolean;
+    }
+  | {
+      readonly kind: "activity";
+      readonly key: string;
+      readonly tool: string;
+      readonly live: boolean;
+      readonly text: string;
+      readonly timeLabel: string;
+      readonly lastActivityAt: string;
+      readonly destination: ConnectedAgentActivityDestination;
+    };
+
+export interface ConnectedAgentSidebarGroup {
+  readonly connectionId: string;
+  readonly agent: SessionAgent;
+  readonly needsYouCount: number;
+  readonly liveCount: number;
+  readonly recentCount: number;
+  readonly latestActivityAt: string | null;
+  readonly rows: readonly ConnectedAgentSidebarRow[];
+}
+
+export interface ConnectedAgentsSidebarModel {
+  readonly groups: readonly ConnectedAgentSidebarGroup[];
+  readonly needsYouCount: number;
+  readonly liveCount: number;
+  readonly totalRowCount: number;
+  readonly hasStoppable: boolean;
+  readonly onlyRecent: boolean;
+  readonly stoppableSessions: readonly ConnectedAgentNow[];
+  readonly headline: string | null;
+  readonly headlineParts: readonly SentencePart[];
+}
+
+function activityAgentToSessionAgent(agent: ConnectedAgentActivityAgent): SessionAgent {
+  const name = agent.label.trim() || agent.clientName.trim() || "Connected agent";
+  const verified = agent.verificationStatus === "verified";
+  const who = agentWho({
+    clientName: agent.clientName,
+    redirect: null,
+    ...(verified
+      ? {
+          identity: {
+            evidenceKind: "verified",
+            heading: name,
+            detail: "",
+            verified: true,
+            selfAsserted: false,
+            warning: "",
+            origins: [],
+          },
+        }
+      : {}),
+    withdrawnAt: agent.verificationStatus === "withdrawn" ? "withdrawn" : null,
+  });
+  const providerId = verified ? (directoryLogoFor(agent.verifiedProviderId) ?? who.providerId) : null;
+  return {
+    name,
+    initial: Array.from(name)[0]?.toUpperCase() ?? "A",
+    providerId,
+    who: providerId === who.providerId ? who : { ...who, providerId },
+  };
+}
+
+/**
+ * Unified 3-primitive sidebar model for connected agents:
+ * 1. `needs-you` (human gate: Review / Stop)
+ * 2. `hold` (live execution or held browser/device/plugin session: Watch if visual / Stop)
+ * 3. `activity` (all other MCP calls & settled work: click row to open, no fake Stop)
+ */
+export function connectedAgentsSidebar(input: {
+  readonly work: ReturnType<typeof connectedAgentsNow>;
+  readonly activity?: Readonly<Record<string, ConnectedAgentActivity>> | undefined;
+  readonly dismissedBefore?: Readonly<Record<string, string>> | undefined;
+  readonly now?: Date | undefined;
+}): ConnectedAgentsSidebarModel {
+  const buckets = new Map<
+    string,
+    {
+      agent: SessionAgent;
+      needs: Extract<ConnectedAgentSidebarRow, { kind: "needs-you" }>[];
+      holds: Extract<ConnectedAgentSidebarRow, { kind: "hold" }>[];
+      activities: Extract<ConnectedAgentSidebarRow, { kind: "activity" }>[];
+      activeTaskIds: Set<string>;
+      latestActivityAt: string | null;
+    }
+  >();
+
+  const ensure = (connectionId: string, agent: SessionAgent) => {
+    let bucket = buckets.get(connectionId);
+    if (!bucket) {
+      bucket = {
+        agent,
+        needs: [],
+        holds: [],
+        activities: [],
+        activeTaskIds: new Set(),
+        latestActivityAt: null,
+      };
+      buckets.set(connectionId, bucket);
+    }
+    return bucket;
+  };
+  const bumpTime = (bucket: { latestActivityAt: string | null }, at: string | null) => {
+    if (at && (!bucket.latestActivityAt || at > bucket.latestActivityAt)) {
+      bucket.latestActivityAt = at;
+    }
+  };
+
+  const stoppableSessions: ConnectedAgentNow[] = [];
+  for (const entry of input.work.agents) {
+    if (entry.state === "quiet") continue;
+    const bucket = ensure(entry.connectionId, entry.agent);
+    bucket.activeTaskIds.add(entry.threadId);
+    bumpTime(bucket, entry.lastActivityAt);
+    stoppableSessions.push(entry);
+    const placeLines = entry.places.map((place) => agentPlaceParts(place));
+    if (entry.state === "needs-you") {
+      bucket.needs.push({
+        kind: "needs-you",
+        key: `session:${entry.sessionId}`,
+        entry,
+        threadId: entry.threadId,
+        sessionId: entry.sessionId,
+        text: entry.action ?? workWords("now.row.needsYou"),
+        actionParts: entry.actionParts.length ? entry.actionParts : [workWords("now.row.needsYou")],
+        placeLines,
+        waiting: entry.waiting,
+      });
+    } else {
+      const place = entry.places[0];
+      const text =
+        entry.action ??
+        (place ? plainSentence(workSentence("now.in", { place: named(place.name) })) : workWords("now.row.working"));
+      const actionParts = entry.actionParts.length
+        ? entry.actionParts
+        : place
+          ? workSentence("now.in", { place: named(place.name) })
+          : [workWords("now.row.working")];
+      const visual =
+        !entry.watchUnavailable &&
+        (entry.places.length === 0 || entry.places.some(({ grant }) => grant.kind !== "plugin"));
+      bucket.holds.push({
+        kind: "hold",
+        key: `session:${entry.sessionId}`,
+        entry,
+        threadId: entry.threadId,
+        sessionId: entry.sessionId,
+        visual,
+        text,
+        actionParts,
+        places: entry.places,
+        placeLines,
+        watchUnavailable: entry.watchUnavailable === true,
+      });
+    }
+  }
+
+  for (const notice of Object.values(input.activity ?? {})) {
+    if (notice.cleared || !notice.items.length) continue;
+    const dismissedAt = input.dismissedBefore?.[notice.connectionId];
+    const existingBucket = buckets.get(notice.connectionId);
+    const agent = existingBucket?.agent ?? activityAgentToSessionAgent(notice.agent);
+    for (const item of notice.items) {
+      if (
+        item.destination.kind === "task" &&
+        existingBucket?.activeTaskIds.has(item.destination.threadId)
+      ) {
+        continue;
+      }
+      // Before a brand-new direct-work call returns its taskId, its live hold already represents it.
+      if (
+        item.inFlight &&
+        item.key.startsWith("direct:") &&
+        item.destination.kind === "agent" &&
+        existingBucket &&
+        (existingBucket.holds.length > 0 || existingBucket.needs.length > 0)
+      ) {
+        continue;
+      }
+      if (!item.inFlight && dismissedAt && item.lastActivityAt <= dismissedAt) {
+        continue;
+      }
+      const bucket = ensure(notice.connectionId, agent);
+      bumpTime(bucket, item.lastActivityAt);
+      const formatted = formatRelativeTime(item.lastActivityAt, input.now ?? new Date());
+      const timeLabel = item.inFlight
+        ? "now"
+        : formatted === "now" || !formatted
+          ? "just now"
+          : formatted;
+      bucket.activities.push({
+        kind: "activity",
+        key: `act:${item.key}`,
+        tool: item.tool,
+        live: item.inFlight,
+        text: item.inFlight && item.liveSummary ? item.liveSummary : item.summary,
+        timeLabel,
+        lastActivityAt: item.lastActivityAt,
+        destination: item.destination,
+      });
+    }
+  }
+
+  const groups: ConnectedAgentSidebarGroup[] = [];
+  for (const [connectionId, bucket] of buckets) {
+    bucket.activities.sort((a, b) => {
+      if (a.live !== b.live) return a.live ? -1 : 1;
+      return b.lastActivityAt.localeCompare(a.lastActivityAt);
+    });
+    const rows: ConnectedAgentSidebarRow[] = [
+      ...bucket.needs,
+      ...bucket.holds,
+      ...bucket.activities,
+    ];
+    if (!rows.length) continue;
+    const liveActivityCount = bucket.activities.filter((item) => item.live).length;
+    groups.push({
+      connectionId,
+      agent: bucket.agent,
+      needsYouCount: bucket.needs.length,
+      liveCount: bucket.holds.length + liveActivityCount,
+      recentCount: bucket.activities.length - liveActivityCount,
+      latestActivityAt: bucket.latestActivityAt,
+      rows,
+    });
+  }
+
+  groups.sort((a, b) => {
+    if ((a.needsYouCount > 0) !== (b.needsYouCount > 0)) return a.needsYouCount > 0 ? -1 : 1;
+    if ((a.liveCount > 0) !== (b.liveCount > 0)) return a.liveCount > 0 ? -1 : 1;
+    return (b.latestActivityAt ?? "").localeCompare(a.latestActivityAt ?? "");
+  });
+
+  const needsYouCount = groups.reduce((sum, g) => sum + g.needsYouCount, 0);
+  const liveCount = groups.reduce((sum, g) => sum + g.liveCount, 0);
+  const totalRowCount = groups.reduce((sum, g) => sum + g.rows.length, 0);
+  const hasStoppable = stoppableSessions.length > 0;
+  const onlyRecent = groups.length > 0 && needsYouCount === 0 && liveCount === 0;
+
+  let headlineParts: readonly SentencePart[] = input.work.headlineParts;
+  if (!headlineParts.length && groups.length > 0) {
+    if (groups.length === 1) {
+      const only = groups[0]!;
+      const firstRow = only.rows[0]!;
+      headlineParts = [
+        connectedAgentNamePart(only.agent),
+        " · ",
+        only.rows.length > 1 ? `Active in ${only.rows.length} places` : firstRow.text,
+      ];
+    } else {
+      headlineParts = [
+        liveCount > 0 ? `${groups.length} agents active` : `${groups.length} recent agents`,
+      ];
+    }
+  }
+
+  return {
+    groups,
+    needsYouCount,
+    liveCount,
+    totalRowCount,
+    hasStoppable,
+    onlyRecent,
+    stoppableSessions,
+    headline: headlineParts.length ? plainSentence(headlineParts) : null,
+    headlineParts,
+  };
 }

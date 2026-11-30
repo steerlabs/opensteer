@@ -42,6 +42,7 @@ export function attachPersonalSocket(options: {
   /** What this person is told on this socket alone as it attaches: current in-memory facts. */
   attachedNotices?: (
     userId: AuthenticatedHostSession["session"]["user"]["id"],
+    options?: { readonly acceptConnectedAgentActivity?: boolean },
   ) => readonly HostToClientMessage[];
   liveText?: import("../runtime/personal-live-text.js").PersonalLiveText;
   /**
@@ -239,7 +240,9 @@ export function attachPersonalSocket(options: {
             ...(message.selected ? { selected: { ...message.selected, cursor: undefined } } : {}),
           });
         } else sync.attach(message);
-        for (const notice of options.attachedNotices?.(session.user.id) ?? [])
+        for (const notice of options.attachedNotices?.(session.user.id, {
+          acceptConnectedAgentActivity: message.acceptConnectedAgentActivity === true,
+        }) ?? [])
           void sink.send(notice).catch(() => undefined);
         return;
       }

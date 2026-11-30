@@ -432,6 +432,11 @@ export interface HostServerDependencies {
     /** A session's raw browser connection attached; returns its release. */
     connectionOpened?(bindingId: string, browser: string | null): (() => void) | undefined;
   };
+  /** Witnessed MCP activity across all connected-agent tools, for the Home's owner only. */
+  readonly connectedAgentActivity?: Pick<
+    import("./mcp/connected-agent-activity.js").ConnectedAgentActivityTracker,
+    "current"
+  >;
   readonly notificationPreviews?: import("./notifications/notification-preview-service.js").NotificationPreviewService;
   readonly passkeys?: boolean;
   readonly fetch?: typeof globalThis.fetch;
@@ -3163,11 +3168,18 @@ export async function createHostServer(
         refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
         probeMachines: () => dependencies.runners.probeFullDiskAccess(),
         // What each of the owner's connected agents is doing now, as this socket attaches.
-        attachedNotices: (userId) =>
-          (dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
+        attachedNotices: (userId, attachOptions) => [
+          ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
             type: "host.agent-working-in" as const,
             ...notice,
           })),
+          ...(attachOptions?.acceptConnectedAgentActivity
+            ? (dependencies.connectedAgentActivity?.current(userId) ?? []).map((notice) => ({
+                type: "host.connected-agent-activity" as const,
+                ...notice,
+              }))
+            : []),
+        ],
         reauthenticate: async () =>
           (
             await dependencies.authenticator.authenticateSessionContext(request.headers, {
@@ -3311,6 +3323,7 @@ export function advertisedCapabilities(
     "automatic-models-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",
+    "connected-agent-activity-v1",
     "thread-titles-v1",
     "message-origin-v1",
     "task-marks-v1",
