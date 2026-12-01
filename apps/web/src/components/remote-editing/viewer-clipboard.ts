@@ -20,7 +20,7 @@ export class ViewerClipboard {
     this.#onError = onError;
     this.#native = native;
   }
-  arm(_reason: "copy" | "cut" | "activation"): ClipboardArm {
+  arm(_reason: "copy" | "cut" | "activation", html = true): ClipboardArm {
     let resolve!: (items: readonly EditingClipboardPayloadItem[]) => void;
     let reject!: (reason: Error) => void;
     let canceled = false;
@@ -42,16 +42,18 @@ export class ViewerClipboard {
     if (this.#native) write = payload.then((items) => this.#native!(items));
     else {
       const plain = payload.then((items) => this.#blob(items, "text/plain"));
-      const html = payload.then((items) => this.#blob(items, "text/html"));
+      const representations: Record<string, Promise<Blob>> = { "text/plain": plain };
       // Some browsers throw before consuming a ClipboardItem's promises.
       void plain.catch(() => false);
-      void html.catch(() => false);
+      if (html) {
+        const rich = payload.then((items) => this.#blob(items, "text/html"));
+        void rich.catch(() => false);
+        representations["text/html"] = rich;
+      }
       try {
         if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write)
           throw new UnsupportedClipboard();
-        write = navigator.clipboard.write([
-          new ClipboardItem({ "text/plain": plain, "text/html": html }),
-        ]);
+        write = navigator.clipboard.write([new ClipboardItem(representations)]);
       } catch (error) {
         write = Promise.reject(error);
       }

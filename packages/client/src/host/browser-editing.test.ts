@@ -117,6 +117,14 @@ describe("browser editing transport", () => {
           contextId,
         }),
       ).rejects.toThrow("rich");
+      const firstEmpty = target.send({ kind: "copy" });
+      const secondCopy = target.send({ kind: "copy" });
+      expect(await firstEmpty).toEqual({ outcome: "empty", items: [] });
+      store.receive(sessionId, { type: "clipboard.data", surfaceId, text: "second" });
+      expect(await secondCopy).toEqual({
+        outcome: "copied",
+        items: [{ type: "text/plain", bytes: encoder.encode("second") }],
+      });
       store.dispose();
     },
   );

@@ -598,4 +598,41 @@ describe("real shared proxy element", () => {
     expect(container.querySelector("[data-remote-preedit]")?.textContent).toBe("かな");
     expect(operations).toEqual([]);
   });
+  it("dispatches copy and cut on web keydown even with an empty proxy field and ignores auto-repeat", () => {
+    const { element, operations } = setup({
+      abilities: { ...abilities, clipboard: "text" },
+    });
+    const field = element();
+    const copyEvent = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const repeatEvent = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      metaKey: true,
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const cutEvent = new KeyboardEvent("keydown", {
+      key: "x",
+      code: "KeyX",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      field.dispatchEvent(copyEvent);
+      field.dispatchEvent(repeatEvent);
+      field.dispatchEvent(cutEvent);
+    });
+    expect(copyEvent.defaultPrevented).toBe(true);
+    expect(repeatEvent.defaultPrevented).toBe(true);
+    expect(cutEvent.defaultPrevented).toBe(true);
+    expect(operations).toMatchObject([{ kind: "copy" }, { kind: "cut" }]);
+  });
 });

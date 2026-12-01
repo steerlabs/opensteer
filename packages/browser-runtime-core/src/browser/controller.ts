@@ -2330,9 +2330,8 @@ export class BrowserController {
         this.ledger.recordViewerInput(message.surfaceId, message.producerId);
       }
       // Cut mutates the page as the key lands, so the selection is captured
-      // before dispatch and published after — the page always sees the chord.
-      const selection =
-        !this.clipboard && isCopyChord(message) ? await this.readSelection(cdp) : null;
+      // before dispatch and reconciled with any page copy/cut handler after.
+      const copyKind = !this.clipboard ? copyChordKind(message, this.platform, this.editing) : null;
       const resolved = keyEventParameters(message);
       const modifiers = editingModifiers(message.modifiers, this.platform, !this.editing);
       const commands =
@@ -2369,7 +2368,20 @@ export class BrowserController {
           ...resolved,
         });
       };
-      if (this.editing)
+      let selection: string | null = null;
+      if (copyKind && this.editing) {
+        const observer = await this.editingObserver(active.surface.id);
+        const captured = await observer.captureCopy(copyKind, dispatch, message.producerId);
+        if (captured.handled) {
+          selection = captured.sensitive ? null : captured.text;
+        } else {
+          selection = await this.readSelection(cdp);
+          await observer.input(dispatch, message.producerId);
+        }
+      } else if (copyKind) {
+        selection = await this.readSelection(cdp);
+        await dispatch();
+      } else if (this.editing)
         await (await this.editingObserver(active.surface.id)).input(dispatch, message.producerId);
       else await dispatch();
       if (message.action === "up") {
@@ -4621,8 +4633,28 @@ function normalizeControllerError(error: unknown, cdpRequest = false): BrowserRu
 }
 
 const selectedTextExpression = `(() => {
-  const active = document.activeElement;
+  let doc = document, active = doc.activeElement;
+  while (active) {
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.tagName === "IFRAME") {
+      try {
+        const nextDoc = active.contentDocument;
+        if (nextDoc && nextDoc !== doc) {
+          doc = nextDoc;
+          active = doc.activeElement;
+          continue;
+        }
+      } catch {}
+    }
+    break;
+  }
   if (active?.type === "password" || /(?:current-password|new-password|one-time-code|cc-number|cc-csc)/.test(active?.autocomplete ?? "")) return "";
+  if (active?.editContext) {
+    const ec = active.editContext;
+    const start = Math.min(ec.selectionStart, ec.selectionEnd);
+    const end = Math.max(ec.selectionStart, ec.selectionEnd);
+    if (end > start) return ec.text.slice(start, end);
+  }
   if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
     const start = active.selectionStart;
     const end = active.selectionEnd;
@@ -4630,19 +4662,55 @@ const selectedTextExpression = `(() => {
       return active.value.slice(start, end);
     }
   }
-  const selection = document.getSelection();
-  return selection ? String(selection) : "";
+  const roots = [];
+  for (let node = active; node; ) {
+    const rootNode = node.getRootNode?.();
+    if (rootNode && rootNode !== doc && typeof rootNode.getSelection === "function") {
+      roots.push(rootNode);
+      node = rootNode.host;
+    } else break;
+  }
+  for (const rootNode of roots) {
+    const s = rootNode.getSelection();
+    const text = s ? String(s) : "";
+    if (text) return text;
+  }
+  const selection = doc.getSelection();
+  const text = selection ? String(selection) : "";
+  if (text) return text;
+  if (selection && typeof selection.getComposedRanges === "function" && roots.length) {
+    try {
+      const ranges = selection.getComposedRanges({ shadowRoots: roots });
+      if (ranges.length && !ranges[0].collapsed) {
+        const range = doc.createRange();
+        range.setStart(ranges[0].startContainer, ranges[0].startOffset);
+        range.setEnd(ranges[0].endContainer, ranges[0].endOffset);
+        return range.toString();
+      }
+    } catch {}
+  }
+  return "";
 })()`;
 
-function isCopyChord(message: Extract<BrowserClientMessage, { type: "input.key" }>): boolean {
-  if (message.action !== "down") return false;
+function copyChordKind(
+  message: Extract<BrowserClientMessage, { type: "input.key" }>,
+  platform: NodeJS.Platform,
+  editing: boolean,
+): "copy" | "cut" | null {
+  if (message.action !== "down") return null;
   const key = message.key.toLowerCase();
-  if (key !== "c" && key !== "x") return false;
-  const primary =
-    message.modifiers.includes("primary") ||
-    message.modifiers.includes("meta") ||
-    message.modifiers.includes("control");
-  return primary && !message.modifiers.includes("alt") && !message.modifiers.includes("shift");
+  if (key !== "c" && key !== "x") return null;
+  if (message.modifiers.includes("alt") || message.modifiers.includes("shift")) return null;
+  const primary = editing
+    ? message.modifiers.includes("primary") ||
+      (platform === "darwin"
+        ? message.modifiers.includes("meta") && !message.modifiers.includes("control")
+        : message.modifiers.includes("control") && !message.modifiers.includes("meta"))
+    : message.modifiers.includes("primary") ||
+      message.modifiers.includes("meta") ||
+      message.modifiers.includes("control");
+  if (!primary) return null;
+  return key === "c" ? "copy" : "cut";
 }
 
 const noButtons: ReadonlySet<PointerButton> = new Set();

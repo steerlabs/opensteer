@@ -482,17 +482,24 @@ export class BrowserEditingStore {
       }
     }
   }
-  #await(id: string, target: Target, kind: Pending["kind"]): Promise<ViewerClipboardResult> {
+  #await(
+    id: string,
+    target: Target,
+    kind: Pending["kind"],
+    options: { readonly timeoutMs?: number; readonly onTimeout?: "carrier-ended" | "empty" } = {},
+  ): Promise<ViewerClipboardResult> {
     if (this.#pending.size >= 16) {
       const oldestLate = [...this.#pending.entries()].find(([, pending]) => pending.late)?.[0];
       if (oldestLate) this.#take(oldestLate);
       else throw new Error("Too many pending clipboard operations.");
     }
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    const onTimeout = options.onTimeout ?? "carrier-ended";
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => this.#carrierEnded(id, "The remote clipboard operation timed out.", true),
-        10_000,
-      );
+      const timer = setTimeout(() => {
+        if (onTimeout === "empty") this.#take(id)?.resolve({ outcome: "empty", items: [] });
+        else this.#carrierEnded(id, "The remote clipboard operation timed out.", true);
+      }, timeoutMs);
       this.#pending.set(id, {
         target,
         kind,
@@ -906,17 +913,21 @@ export class BrowserEditingStore {
       case "cut": {
         if (!target.state.negotiated && !platform)
           throw new Error("Update this browser to translate clipboard shortcuts safely.");
-        if (
-          [...this.#pending.values()].some(
-            (pending) =>
-              !pending.late &&
-              pending.target.sessionId === target.sessionId &&
-              (pending.kind === "copy" || pending.kind === "cut"),
+        // Baseline/text-clipboard engines only send clipboard.data when non-empty;
+        // a newer copy supersedes any earlier unanswered one cleanly.
+        for (const [pendingId, pending] of this.#pending) {
+          if (
+            !pending.late &&
+            pending.target.sessionId === target.sessionId &&
+            (pending.kind === "copy" || pending.kind === "cut")
           )
-        )
-          throw new Error("Wait for the previous legacy clipboard operation to finish.");
+            this.#take(pendingId)?.resolve({ outcome: "empty", items: [] });
+        }
         const id = crypto.randomUUID();
-        const result = this.#await(id, target, operation.kind);
+        const result = this.#await(id, target, operation.kind, {
+          timeoutMs: 1_500,
+          onTimeout: "empty",
+        });
         try {
           chord(
             operation.kind === "copy" ? "c" : "x",

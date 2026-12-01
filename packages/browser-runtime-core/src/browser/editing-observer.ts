@@ -43,6 +43,28 @@ const prepared = z.object({
   replacementStart: z.number().optional(),
   replacementEnd: z.number().optional(),
 });
+const copyStartReport = z.object({
+  sensitive: z.boolean(),
+  text: z.string(),
+  hasFocus: z.boolean(),
+  isLeafFocus: z.boolean(),
+});
+const copyEndReport = z
+  .object({
+    sensitive: z.boolean(),
+    defaultPrevented: z.boolean(),
+    hasPlainText: z.boolean(),
+    text: z.string(),
+  })
+  .nullable();
+
+type CopyStart = z.infer<typeof copyStartReport>;
+type CopyEnd = z.infer<typeof copyEndReport>;
+interface ArmedCopyContext {
+  readonly observer: PageEditingObserver;
+  readonly contextId: number;
+  readonly initial: CopyStart;
+}
 
 type MenuFacts = {
   x: number;
@@ -814,6 +836,126 @@ export class PageEditingObserver {
     } finally {
       await this.#finishInput(context, false);
     }
+  }
+
+  /**
+   * Captures a copy or cut across the full frame tree, Shadow DOM, EditContext
+   * and custom page copy/cut handlers without touching the machine clipboard.
+   */
+  async captureCopy(
+    kind: "copy" | "cut",
+    dispatch: () => Promise<unknown>,
+    producer?: string,
+  ): Promise<{ handled: boolean; sensitive: boolean; text: string | null }> {
+    await this.#closeActiveComposition(producer);
+    const armed: ArmedCopyContext[] = [];
+    const armedKeys = new Set<string>();
+    const keyFor = (observer: PageEditingObserver, contextId: number) =>
+      `${observer.#world}:${contextId}`;
+    const armOne = async (
+      observer: PageEditingObserver,
+      contextId: number,
+    ): Promise<ArmedCopyContext | null> => {
+      const key = keyFor(observer, contextId);
+      if (armedKeys.has(key)) return null;
+      armedKeys.add(key);
+      const initial = await observer.#beginCopyContext(contextId, kind);
+      if (!initial) return null;
+      const entry: ArmedCopyContext = { observer, contextId, initial };
+      armed.push(entry);
+      return entry;
+    };
+    const disarmAll = async (): Promise<readonly CopyEnd[]> =>
+      Promise.all(armed.map((entry) => entry.observer.#finishCopyContext(entry.contextId)));
+
+    // Fast path: when a single known focused frame holds leaf focus, arm only it.
+    let fastFocused: ArmedCopyContext | null = null;
+    const activeTarget = this.#focusedTarget();
+    if (activeTarget) fastFocused = await armOne(activeTarget.observer, activeTarget.contextId);
+
+    if (!fastFocused || !fastFocused.initial.isLeafFocus) {
+      const targets = this.#allContextTargets();
+      await Promise.all(targets.map((target) => armOne(target.observer, target.contextId)));
+    }
+
+    if (armed.length === 0) return { handled: false, sensitive: false, text: null };
+    if (armed.some((entry) => entry.initial.sensitive)) {
+      await disarmAll();
+      return { handled: true, sensitive: true, text: null };
+    }
+
+    let capturedResults: readonly CopyEnd[] = [];
+    try {
+      await dispatch();
+    } finally {
+      capturedResults = await disarmAll();
+    }
+
+    if (capturedResults.some((result) => result?.sensitive))
+      return { handled: true, sensitive: true, text: null };
+
+    const custom = capturedResults.find((result) => result?.defaultPrevented);
+    if (custom) {
+      if (!custom.hasPlainText || custom.text.length === 0)
+        return { handled: true, sensitive: false, text: null };
+      return { handled: true, sensitive: false, text: custom.text.slice(0, 1_000_000) };
+    }
+
+    const leafFocused = armed.filter((entry) => entry.initial.isLeafFocus);
+    const pool =
+      leafFocused.length > 0 ? leafFocused : armed.filter((entry) => entry.initial.hasFocus);
+    const candidates = pool.length > 0 ? pool : armed;
+    const selected = candidates.find((entry) => entry.initial.text.length > 0)?.initial.text ?? "";
+    return {
+      handled: true,
+      sensitive: false,
+      text: selected.length > 0 ? selected.slice(0, 1_000_000) : null,
+    };
+  }
+
+  async #closeActiveComposition(producer?: string): Promise<void> {
+    if (this.#activeChild) return this.#activeChild.#closeActiveComposition(producer);
+    const focus = this.#focused;
+    if (focus) await this.#close(focus, this.#context.contextId, producer);
+  }
+
+  #focusedTarget(): { observer: PageEditingObserver; contextId: number } | null {
+    if (this.#activeChild) return this.#activeChild.#focusedTarget();
+    if (this.#focused) return { observer: this, contextId: this.#focused.context };
+    return null;
+  }
+
+  #allContextTargets(): { observer: PageEditingObserver; contextId: number }[] {
+    const targets: { observer: PageEditingObserver; contextId: number }[] = [];
+    for (const contextId of this.#contexts.keys()) targets.push({ observer: this, contextId });
+    for (const child of this.#children.values()) targets.push(...child.#allContextTargets());
+    return targets;
+  }
+
+  async #beginCopyContext(contextId: number, kind: "copy" | "cut"): Promise<CopyStart | null> {
+    const response = await this.#cdp
+      .send<{ result?: { value?: unknown } }>("Runtime.evaluate", {
+        contextId,
+        expression: `globalThis.editingOwner?.beginCopy(${JSON.stringify(kind)})`,
+        returnByValue: true,
+        silent: true,
+      })
+      .catch(() => null);
+    const parsed = copyStartReport.safeParse(response?.result?.value);
+    return parsed.success ? parsed.data : null;
+  }
+
+  async #finishCopyContext(contextId: number): Promise<CopyEnd> {
+    const response = await this.#cdp
+      .send<{ result?: { value?: unknown } }>("Runtime.evaluate", {
+        contextId,
+        expression: "globalThis.editingOwner?.finishCopy()",
+        returnByValue: true,
+        silent: true,
+      })
+      .catch(() => null);
+    const parsed = copyEndReport.safeParse(response?.result?.value ?? null);
+    return parsed.success ? parsed.data : null;
   }
 
   async #finishInput(contextId: number, immediate = true): Promise<void> {
@@ -1939,7 +2081,130 @@ function editingObserverSource(
     /(?:current-password|new-password|one-time-code|cc-number|cc-csc)/.test(
       element?.autocomplete ?? "",
     );
-  const sensitive = () => document.hasFocus() && isSensitive(active());
+  const deepActive = (rootDoc = document) => {
+    let doc = rootDoc,
+      element = doc.activeElement;
+    while (element) {
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      if (element?.tagName === "IFRAME") {
+        try {
+          const nextDoc = element.contentDocument;
+          if (nextDoc && nextDoc !== doc) {
+            doc = nextDoc;
+            element = doc.activeElement;
+            continue;
+          }
+        } catch {}
+      }
+      break;
+    }
+    return { doc, element };
+  };
+  const sensitive = () => {
+    const { doc, element } = deepActive(document);
+    return doc.hasFocus() && isSensitive(element);
+  };
+  const readSelection = (hintElement) => {
+    const { doc, element: focused } = deepActive(document);
+    const element = hintElement ?? focused;
+    const hasFocus = doc.hasFocus();
+    const isLeafFocus = hasFocus && focused?.tagName !== "IFRAME";
+    if (isSensitive(focused) || (hintElement && isSensitive(hintElement)))
+      return { sensitive: true, text: "", hasFocus, isLeafFocus };
+    if (element?.editContext) {
+      const ec = element.editContext;
+      const start = Math.min(ec.selectionStart, ec.selectionEnd);
+      const end = Math.max(ec.selectionStart, ec.selectionEnd);
+      if (end > start)
+        return { sensitive: false, text: ec.text.slice(start, end), hasFocus, isLeafFocus };
+    }
+    if (element && (element.tagName === "INPUT" || element.tagName === "TEXTAREA")) {
+      const start = element.selectionStart,
+        end = element.selectionEnd;
+      if (typeof start === "number" && typeof end === "number" && end > start)
+        return { sensitive: false, text: element.value.slice(start, end), hasFocus, isLeafFocus };
+    }
+    const targetDoc = element?.ownerDocument ?? doc;
+    const roots = [];
+    for (let node = element; node; ) {
+      const rootNode = node.getRootNode?.();
+      if (rootNode && rootNode !== targetDoc && typeof rootNode.getSelection === "function") {
+        roots.push(rootNode);
+        node = rootNode.host;
+      } else break;
+    }
+    for (const rootNode of roots) {
+      const s = rootNode.getSelection();
+      const text = s ? String(s) : "";
+      if (text) return { sensitive: false, text, hasFocus, isLeafFocus };
+    }
+    const s = targetDoc.getSelection();
+    const text = s ? String(s) : "";
+    if (text) return { sensitive: false, text, hasFocus, isLeafFocus };
+    if (s && typeof s.getComposedRanges === "function" && roots.length) {
+      try {
+        const ranges = s.getComposedRanges({ shadowRoots: roots });
+        if (ranges.length && !ranges[0].collapsed) {
+          const range = targetDoc.createRange();
+          range.setStart(ranges[0].startContainer, ranges[0].startOffset);
+          range.setEnd(ranges[0].endContainer, ranges[0].endOffset);
+          const composed = range.toString();
+          if (composed) return { sensitive: false, text: composed, hasFocus, isLeafFocus };
+        }
+      } catch {}
+    }
+    return { sensitive: false, text: "", hasFocus, isLeafFocus };
+  };
+  let stopCopy = null,
+    copyCapture = null;
+  const clearCopy = () => {
+    if (stopCopy) {
+      stopCopy();
+      stopCopy = null;
+    }
+  };
+  const beginCopy = (kind) => {
+    clearCopy();
+    beginInput();
+    const initial = readSelection();
+    if (initial.sensitive) {
+      copyCapture = { sensitive: true, defaultPrevented: false, hasPlainText: false, text: "" };
+      return initial;
+    }
+    copyCapture = null;
+    const { doc } = deepActive(document);
+    const targets =
+      doc.defaultView && doc.defaultView !== window ? [window, doc.defaultView] : [window];
+    const onCopy = (event) => {
+      if (!event.isTrusted) return;
+      const current = deepActive(event.target?.ownerDocument ?? document);
+      if (isSensitive(current.element)) {
+        copyCapture = { sensitive: true, defaultPrevented: true, hasPlainText: false, text: "" };
+        return;
+      }
+      const data = event.clipboardData;
+      const hasPlainText = !!(data && Array.from(data.types ?? []).includes("text/plain"));
+      const text = event.defaultPrevented && hasPlainText ? data.getData("text/plain") : "";
+      copyCapture = {
+        sensitive: false,
+        defaultPrevented: event.defaultPrevented,
+        hasPlainText,
+        text,
+      };
+    };
+    for (const target of targets) target.addEventListener(kind, onCopy, false);
+    stopCopy = () => {
+      for (const target of targets) target.removeEventListener(kind, onCopy, false);
+    };
+    return initial;
+  };
+  const finishCopy = () => {
+    clearCopy();
+    const captured = copyCapture;
+    copyCapture = null;
+    finishInput(false);
+    return captured;
+  };
   on(document, "contextmenu", (event) => {
     if (!event.isTrusted) return;
     const xlinkNs = "http://www.w3.org/1999/xlink";
@@ -1961,17 +2226,13 @@ function editingObserverSource(
         : null;
       if (link && href !== null) linkUrl = new URL(href, link.baseURI).href;
     } catch {}
+    const selected = !isSensitive(element) ? readSelection(element) : null;
     const facts = {
       kind: "menu",
       x: event.clientX,
       y: event.clientY,
       editable: !!mechanism(element) && !element.disabled && !element.readOnly,
-      selection:
-        !isSensitive(element) &&
-        !!(
-          element?.selectionEnd > element?.selectionStart ||
-          String(selection(element ?? document.body))
-        ),
+      selection: Boolean(selected && !selected.sensitive && selected.text),
       ...(linkUrl && linkUrl.length <= 16384 ? { linkUrl } : {}),
     };
     // Chromium checkpoints microtasks between listeners; wait for the whole dispatch.
@@ -2011,6 +2272,8 @@ function editingObserverSource(
     passwordShown,
     beginInput,
     finishInput,
+    beginCopy,
+    finishCopy,
     setRemote: (enabled) => {
       if (remote === enabled) return;
       remote = enabled;
@@ -2043,6 +2306,7 @@ function editingObserverSource(
       return composing.text;
     },
     stop: () => {
+      clearCopy();
       personBindings.clear();
       saveFields = new WeakMap();
       pendingSaves.clear();

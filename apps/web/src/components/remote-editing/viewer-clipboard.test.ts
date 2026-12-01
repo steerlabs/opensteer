@@ -45,6 +45,11 @@ describe("viewer clipboard gesture ownership", () => {
     expect(await armed.done).toBe(true);
     expect(await (await representations["text/plain"]!).text()).toBe("native text");
     expect(errors).toEqual([]);
+    const plainOnly = clipboard.arm("copy", false);
+    expect(Object.keys(representations)).toEqual(["text/plain"]);
+    plainOnly.resolve([text("plain only")]);
+    expect(await plainOnly.done).toBe(true);
+    expect(await (await representations["text/plain"]!).text()).toBe("plain only");
     clipboard.dispose();
   });
   it("rejects an empty result without writing clipboard data and surfaces real permission failures", async () => {

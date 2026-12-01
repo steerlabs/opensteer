@@ -199,7 +199,7 @@ export function RemoteEditingProxy({
       }
       const arm =
         operation.kind === "copy" || operation.kind === "cut"
-          ? clipboard.current!.arm(operation.kind)
+          ? clipboard.current!.arm(operation.kind, current.current.abilities.clipboard === "full")
           : null;
       setError(null);
       try {
@@ -248,6 +248,7 @@ export function RemoteEditingProxy({
       const ownRevision = ++revision.current;
       if (step.instruction.preventDefault) native?.preventDefault();
       if (
+        current.current.abilities.clipboard === "full" &&
         event.type === "keydown" &&
         step.operations.some(
           (operation) =>
@@ -349,7 +350,8 @@ export function RemoteEditingProxy({
         if (composing) element.current?.blur();
       },
       activate: () => {
-        if (current.current.enabled) clipboard.current!.armActivation();
+        if (current.current.enabled && current.current.abilities.clipboard === "full")
+          clipboard.current!.armActivation();
       },
       perform: (operation) => {
         if (operation.kind === "copy" || operation.kind === "cut")
@@ -363,7 +365,7 @@ export function RemoteEditingProxy({
         }
       },
       copyText: (text) => {
-        const arm = clipboard.current!.arm("copy");
+        const arm = clipboard.current!.arm("copy", false);
         arm.resolve([{ type: "text/plain", bytes: new TextEncoder().encode(text) }]);
       },
       pasteFromMenu: (menuContext?: string) => {
@@ -513,9 +515,13 @@ export function RemoteEditingProxy({
                 repeat: event.repeat,
                 composing,
               };
-              if (type === "keydown" && desktopBridge()?.writeViewerClipboard) {
+              if (type === "keydown") {
                 const binding = resolveEditingBinding(keyEvent, state.current.platform);
                 if (binding?.kind === "copy" || binding?.kind === "cut") {
+                  if (event.repeat) {
+                    event.preventDefault();
+                    return;
+                  }
                   feed({ type: binding.kind }, event);
                   return;
                 }
