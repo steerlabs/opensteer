@@ -22,6 +22,8 @@ export interface ProfileOption {
   readonly id: string;
   readonly name: string;
   readonly resource: Extract<AgentGrantResource, { kind: "browser-profile" }>;
+  /** The Runner whose device is its home, where a device-first list shows it; null for none. */
+  readonly homeRunnerId: string | null;
   /** Its Device and whether it is reachable now; null for a profile not opened anywhere yet. */
   readonly device: { readonly name: string; readonly online: boolean } | null;
   readonly detail: string;
@@ -134,6 +136,7 @@ export function agentBrowserOptions(
         id: profile.id,
         name: profile.name,
         resource: resource.data,
+        homeRunnerId: profile.homeRunnerId,
         device,
         detail: device
           ? agentWords(
@@ -172,6 +175,8 @@ export interface AppOption {
   readonly detail: string;
   readonly phone: boolean;
   readonly resource: Extract<AgentGrantResource, { kind: "computer-app" }>;
+  /** The app's icon as its Mac drew it (base64 PNG), when the approval carries one. */
+  readonly iconPng: string | null;
 }
 
 /**
@@ -217,6 +222,7 @@ export function agentAppOptions(
             ? machine.name
             : "",
         resource: parsed.data,
+        iconPng: app.iconPng,
       },
     ];
   });
@@ -229,12 +235,21 @@ export interface PluginOption {
   readonly detail: string | null;
   readonly target: AgentGrantPluginTarget;
   readonly writable: boolean;
+  /** The device a data account or local server is on; null for an installed plugin. */
+  readonly deviceId: string | null;
+  /** An installed plugin's mark (its slug and icon), drawn beside its name. */
+  readonly mark: { readonly id: string; readonly iconRef: string | null } | null;
 }
 
 export interface PluginOptions {
   readonly options: readonly PluginOption[];
   /** More installed plugins exist past the first page this list shows. */
   readonly more: boolean;
+  /**
+   * The plugin engine is still starting, so installed plugins are not listed yet (local tools
+   * are); the Home says when they are (`host.plugins-changed`).
+   */
+  readonly starting?: boolean;
 }
 
 /** What agents may use from Plugins: anything its owner switched off is not offered. */
@@ -249,6 +264,8 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
             detail: null,
             target: { kind: "installed", pluginId: plugin.id },
             writable: plugin.access === "all",
+            deviceId: null,
+            mark: { id: plugin.slug, iconRef: plugin.iconRef ?? null },
           },
         ],
   );
@@ -277,10 +294,16 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
         detail: tool.computer?.name ?? null,
         target: target.data.target,
         writable: tool.access === "all" && tool.readOnlyToolCount < tool.toolCount,
+        deviceId: tool.computer?.id ?? null,
+        mark: null,
       },
     ];
   });
-  return { options: [...plugins, ...local], more: view.cursor !== null };
+  return {
+    options: [...plugins, ...local],
+    more: view.cursor !== null,
+    ...(view.plugins === null && view.engine.status !== "unavailable" ? { starting: true } : {}),
+  };
 }
 
 /** Approved apps, read only when the person opens that list. */

@@ -1,4 +1,5 @@
 import {
+  grantDevices,
   agentHomeName,
   agentSignInRow,
   agentWords,
@@ -73,7 +74,10 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const arrivedUnasked = guide === null ? null : arrivedSignIn(signIns, waitingBefore);
   const connections = agents.connections;
   const arrived = guide === null ? null : arrivedConnection(connections, baseline);
-  const names = { profiles: host?.getSnapshot().browserProfiles ?? [] };
+  const names = {
+    profiles: host?.getSnapshot().browserProfiles ?? [],
+    devices: grantDevices(host?.getSnapshot().machines ?? []),
+  };
   const view = connectedAgentsView(connections ?? [], names, agents.revoked);
   // A list read before whose refresh failed changes nothing until it is read again
   // (`readGateSections`): no setup starts against it, and one open closes.

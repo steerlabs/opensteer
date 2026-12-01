@@ -7,8 +7,8 @@ import { createId } from "@opensteer/core";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { mockConnectedAgents } from "@opensteer/client/mock";
 import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
-import type { MachineSummary } from "@opensteer/protocol";
+import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
+import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAuthorizationFormProps } from "./agent-authorization-form.types.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -95,6 +95,38 @@ const macRunner = "rnr_00000000-0000-4000-8000-0000000000c2";
 const shopping = "bpr_00000000-0000-4000-8000-000000000003";
 const created = "bpr_00000000-0000-4000-8000-0000000000aa";
 const macDevice = "dev_00000000-0000-4000-8000-0000000000d2";
+const cloudDevice = "dev_00000000-0000-4000-8000-0000000000d1";
+
+/** One of the person's devices, as the snapshot lists it. */
+function machine(input: {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "home" | "computer";
+  readonly selfRunnerId: string;
+  readonly online: boolean;
+}): MachineSummary {
+  return mockDeviceMachine({
+    ...MachineSummarySchema.parse({
+      id: input.id,
+      kind: input.kind,
+      name: input.name,
+      ownership: input.kind === "home" ? "deployment" : "mine",
+      allowedModules: input.kind === "home" ? ["agents", "browser", "shell"] : ["browser", "shell"],
+      modules: {
+        browser: { checkedAt: null, detail: null, readiness: "ready" },
+        integrations: { checkedAt: null, detail: null, readiness: "ready" },
+      },
+      access: null,
+      detail: null,
+      enrollmentId: null,
+      expiresAt: null,
+      lastSeenAt: "2026-11-20T11:00:00.000Z",
+      revocable: input.kind !== "home",
+      status: input.online ? "online" : "offline",
+    }),
+    selfRunnerId: input.selfRunnerId,
+  } as MachineSummary);
+}
 
 function consentHost(
   options: {
@@ -120,20 +152,21 @@ function consentHost(
     },
   });
   const machines = [
-    {
-      id: "dev_cloud",
+    machine({
+      id: cloudDevice,
       name: "Cloud Computer",
-      status: "online",
-      selfRunnerId: cloudRunner,
       kind: "home",
-    },
-    {
+      selfRunnerId: cloudRunner,
+      online: true,
+    }),
+    machine({
       id: macDevice,
       name: "MacBook Pro",
-      status: options.macOnline === false ? "offline" : "online",
+      kind: "computer",
       selfRunnerId: macRunner,
-    },
-  ] as unknown as MachineSummary[];
+      online: options.macOnline !== false,
+    }),
+  ];
   const real = client.getSnapshot.bind(client);
   type Snapshot = ReturnType<typeof real>;
   const patched = new WeakMap<HostSnapshot, Snapshot>();
@@ -194,6 +227,10 @@ function press(target: NativeSettingsRow) {
 const detail = (target: NativeSettingsRow) => ("detail" in target ? target.detail : undefined);
 const sheetSections = () =>
   (state.sheet as unknown as { sections: readonly NativeSettingsSection[] }).sections;
+function turn(target: NativeSettingsRow, on: boolean) {
+  if (target.kind !== "toggle") throw new Error(`${target.kind} is not a switch`);
+  return act(async () => target.onChange(on));
+}
 
 describe("agent consent on the phone", () => {
   it.each([390, 1440])(
@@ -219,16 +256,16 @@ describe("agent consent on the phone", () => {
         label: "Grok Verified",
         who: { heading: "It calls itself: “Grok Verified”" },
       });
-      const choice = row("resources", sourceId);
+      const choice = row("chrome", sourceId);
       expect(choice).toMatchObject({
         label: "Tabs you share from Chrome on Work Mac",
         detail: expect.stringContaining("only while you share it from Chrome’s toolbar"),
       });
-      expect(section("chrome-pairing").footer?.text).toBe(
+      expect(section("chrome").footer?.text).toBe(
         "To share tabs from Chrome on Home Mac, pair it again.",
       );
       expect(
-        section("resources").rows.some(
+        section("chrome").rows.some(
           ({ label }) => label === "Tabs you share from Chrome on Home Mac",
         ),
       ).toBe(false);
@@ -273,7 +310,7 @@ describe("agent consent on the phone", () => {
           origins: ["Holds the access: “AgentPay” · https://agentpay.example"],
         },
       });
-      expect(section("chrome-pairing").footer?.text).toBe(
+      expect(section("chrome").footer?.text).toBe(
         "To share tabs with a connected agent, pair Chrome again.",
       );
     },
@@ -294,13 +331,28 @@ describe("agent consent on the phone", () => {
         "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
     });
     expect(form.destination).toBe("Access goes to grok.com. Anyone who runs that service gets it.");
-    expect(form.sections?.map(({ key }) => key)).toEqual(["scope", "resources", "tasks", "mode"]);
+    expect(form.sections?.map(({ key }) => key)).toEqual([
+      "scope",
+      "devices",
+      "unplaced",
+      "accounts",
+      "tasks",
+      "mode",
+    ]);
+    // A local server on a computer this Home doesn't list is offered apart, on no device.
+    expect(section("unplaced").rows.map(({ label }) => label)).toContain("Notes search");
     expect(row("scope", "selected")).toMatchObject({ kind: "choice", selected: true });
-    expect(detail(row("resources", "browser"))).toBe(
-      "New dedicated profile · On Cloud Computer · starts signed out",
-    );
-    expect(detail(row("resources", "apps"))).toBe("None");
-    expect(detail(row("resources", "plugins"))).toBe("None");
+    expect(section("scope").footer?.text).toBe("Shared: New dedicated profile");
+    // Each device opens as a sheet of what is on it, the Home's computer first.
+    expect(section("devices").rows.map(({ key, label }) => [key, label])).toEqual([
+      [cloudDevice, "Cloud Computer"],
+      [macDevice, "MacBook Pro"],
+    ]);
+    expect(row("devices", cloudDevice)).toMatchObject({
+      kind: "button",
+      opens: true,
+      symbol: "desktopcomputer",
+    });
     expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: false });
     expect(section("tasks").footer).toBeUndefined();
     expect(row("mode", "approval-required")).toMatchObject({
@@ -340,31 +392,40 @@ describe("agent consent on the phone", () => {
     expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("decision.grant");
   });
 
-  it("lists profiles in the Browser sheet and warns about shared sign-ins", async () => {
+  it("lists each profile in the sheet of the device it lives on, and warns about shared sign-ins", async () => {
     await open(consentHost());
-    await press(row("resources", "browser"));
-    expect(state.sheet?.sheet).toBe("browser");
-    expect(detail(row("profiles", shopping, sheetSections()))).toBe("MacBook Pro · Online");
-    expect(row("new", "keep-on", sheetSections())).toMatchObject({
-      kind: "chips",
-      value: cloudRunner,
-      menu: true,
+    await press(row("devices", macDevice));
+    expect(state.sheet?.sheet).toBe(`device:${macDevice}`);
+    expect(sheetSections().map(({ key }) => key)).toEqual(["master", "profiles", "apps"]);
+    expect(row("master", `device:${macDevice}`, sheetSections())).toMatchObject({
+      kind: "toggle",
+      label: "Everything on this computer",
+      value: false,
+    });
+    expect(row("profiles", shopping, sheetSections())).toMatchObject({
+      kind: "toggle",
+      label: "Shopping",
+      value: false,
+    });
+    // The new profile is kept on one device: turned on here, it moves from the Home's computer.
+    expect(row("profiles", `new-profile:${macDevice}`, sheetSections())).toMatchObject({
+      label: "New dedicated profile · Recommended",
+      value: false,
     });
     expect(section("profiles", sheetSections()).footer?.text).toBe(
       "This connected agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
     );
-    await press(row("profiles", shopping, sheetSections()));
-    expect(detail(row("resources", "browser"))).toBe(
-      "New dedicated profile · On Cloud Computer · starts signed out, Shopping",
-    );
-    expect(section("resources").footer?.text).toBe(
+    await turn(row("profiles", shopping, sheetSections()), true);
+    expect(section("scope").footer?.text).toBe("Shared: New dedicated profile · Shopping profile");
+    expect(detail(row("devices", macDevice))).toContain("1 thing chosen");
+    expect(section("grant-note").footer?.text).toBe(
       "This connected agent can use every site you’re signed in to in Shopping, as you. A new profile starts signed out.",
     );
     await act(async () => state.sheet!.onClose());
     expect(state.sheet).toBeNull();
   });
 
-  it("reads approved apps only when that sheet opens, and says when there are none", async () => {
+  it("reads approved apps once, and says in a computer's sheet when none are approved", async () => {
     const client = consentHost();
     const approved = vi.fn(async () => ({ ok: true as const, data: { apps: [] } }));
     Object.defineProperty(client.rpc, "integration.computer.apps.approved", {
@@ -372,19 +433,18 @@ describe("agent consent on the phone", () => {
       configurable: true,
     });
     await open(client);
-    expect(approved).not.toHaveBeenCalled();
-    await press(row("resources", "apps"));
+    await press(row("devices", cloudDevice));
     await vi.waitFor(() =>
-      expect(row("apps", "empty", sheetSections())).toMatchObject({
-        label: "No apps approved yet",
+      expect(row("apps", "none", sheetSections())).toMatchObject({
+        label: "No apps are approved for agents on this computer yet.",
       }),
     );
     expect(approved).toHaveBeenCalledOnce();
-    // The flow opens no page over itself: the list says where an app is approved instead.
-    expect(row("apps", "empty", sheetSections())).toMatchObject({
-      detail: "Approve an app on a device, then add it here.",
-    });
-    expect(sheetSections().flatMap(({ rows }) => rows.map(({ key }) => key))).toEqual(["empty"]);
+    // The flow opens no page over itself: All apps, and the line, are all it says.
+    expect(section("apps", sheetSections()).rows.map(({ key }) => key)).toEqual([
+      `device-apps:${cloudDevice}`,
+      "none",
+    ]);
     expect(state.navigate).not.toHaveBeenCalled();
   });
 
@@ -399,10 +459,10 @@ describe("agent consent on the phone", () => {
       configurable: true,
     });
     await open(client);
-    await press(row("resources", "apps"));
+    await press(row("devices", cloudDevice));
     await vi.waitFor(() => expect(section("apps", sheetSections()).footer?.tone).toBe("danger"));
     await act(async () => section("apps", sheetSections()).footer!.link!.onPress());
-    await vi.waitFor(() => expect(row("apps", "empty", sheetSections()).kind).toBe("text"));
+    await vi.waitFor(() => expect(row("apps", "none", sheetSections()).kind).toBe("text"));
   });
 
   it("turns Tasks on with its plain warning", async () => {
@@ -494,27 +554,26 @@ describe("agent consent on the phone", () => {
 
   it("says when nothing is chosen, without blocking Allow", async () => {
     await open(consentHost());
-    await press(row("resources", "browser"));
-    await press(row("new", "new", sheetSections()));
-    expect(section("resources").footer?.text).toBe(
+    await press(row("devices", cloudDevice));
+    await turn(row("profiles", `new-profile:${cloudDevice}`, sheetSections()), false);
+    expect(section("scope").footer?.text).toBe("Nothing is shared yet.");
+    expect(section("grant-note").footer?.text).toBe(
       "This connected agent can connect, but can’t use anything until you choose something.",
     );
   });
 
   it("asks for Browser on a Device first when no Device can keep a profile", async () => {
     await open(consentHost({ homes: [] }));
-    expect(detail(row("resources", "browser"))).toBe("None");
-    await press(row("resources", "browser"));
-    expect(row("new", "no-browser", sheetSections())).toMatchObject({
-      label: "Turn on Browser on a device first",
-    });
+    expect(section("scope").footer?.text).toBe("Nothing is shared yet.");
     // Leaving for Devices would leave the consent: the line is all it says.
-    expect(section("new", sheetSections()).rows.map(({ key }) => key)).toEqual(["no-browser"]);
+    expect(section("devices").footer?.text).toMatch(/^Turn on Browser on a device first\. /u);
+    await press(row("devices", cloudDevice));
+    expect(sheetSections().map(({ key }) => key)).not.toContain("profiles");
   });
 
   it("says the new profile waits for its Device when that Device is offline", async () => {
     await open(consentHost({ homes: [macRunner], macOnline: false }));
-    expect(section("resources").footer?.text).toBe(
+    expect(section("grant-note").footer?.text).toBe(
       "None of your devices are online. This connected agent can use its profile once MacBook Pro is back.",
     );
   });
@@ -591,7 +650,7 @@ describe("agent consent on the phone", () => {
     });
     await act(async () => ready().onLabel("Mine"));
     for (const source of [workMac, homeMac]) {
-      const toggle = row("resources", source);
+      const toggle = row("chrome", source);
       if (toggle.kind !== "toggle") throw new Error("Expected a Chrome toggle");
       await act(async () => toggle.onChange(true));
     }
@@ -613,8 +672,8 @@ describe("agent consent on the phone", () => {
       mode: "auto",
       busy: null,
     });
-    expect(row("resources", workMac)).toMatchObject({ kind: "toggle", value: true });
-    expect(() => row("resources", homeMac)).toThrow();
+    expect(row("chrome", workMac)).toMatchObject({ kind: "toggle", value: true });
+    expect(() => row("chrome", homeMac)).toThrow();
     expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: true });
 
     await allow();

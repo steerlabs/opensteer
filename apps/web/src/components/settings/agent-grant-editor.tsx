@@ -1,47 +1,60 @@
 import { useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router";
 import {
-  chromeTabGrantOptions,
-  type ChromeTabGrantCatalog,
+  agentGrantDevicesView,
   agentWords,
   agentSentence,
   connectionModeDescriptions,
   type ConnectionModeDescription,
   accessModeOptions,
-  draftAppsSummary,
-  draftBrowserSummary,
-  draftHas,
   draftNewProfileHome,
-  draftPluginAccess,
-  draftPluginsSummary,
   draftSharedProfiles,
-  setDraftPluginAccess,
-  toggleDraftResource,
+  profileTint,
   type AgentGrantDraft,
-  type AppOption,
   type BrowserOptions,
+  type ChromeTabGrantCatalog,
+  type GrantAppRow,
+  type GrantDeviceView,
+  type GrantLevel,
+  type GrantLevelRow,
+  type GrantRemovedRow,
+  type GrantSwitchRow,
   type HostClient,
-  type PluginChoice,
-  type PluginOption,
+  type HostSnapshot,
   type SentencePart,
 } from "@opensteer/client/host";
 import {
   useAgentAppOptions,
   useAgentPluginOptions,
+  useHostSelector,
   type AgentOptionsRead,
 } from "@opensteer/client/react";
 import type { ChatGrantShape, ThreadAccessMode } from "@opensteer/core";
-import { Icon } from "../icon.js";
+import { computerIcon } from "../computers/device-art.js";
+import { Icon, type IconName } from "../icon.js";
+import { IntegrationIcon } from "../integration-icon.js";
+import { ProfileAvatar } from "../workspace/identity.js";
 import { SentenceText } from "../../ui/address-text.js";
-import { SettingsSegmented } from "./primitives.js";
 
-type Disclosure = "browser" | "apps" | "plugins" | null;
 const devicesPath = "/settings/devices";
+/** A device lists its apps whole up to this many; past it, a search and Show all. */
+const appsShownAtOnce = 8;
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+
+/** One status word, one dot, as Devices draws it. */
+const toneDots: Readonly<Record<GrantDeviceView["status"]["tone"], string>> = {
+  online: "ok",
+  asleep: "warn",
+  attention: "warn",
+  waiting: "busy",
+  offline: "muted",
+};
 
 /**
- * What a connected agent can use: everything, or the profiles, apps, plugins and Tasks
- * the person picks. Consent and an agent's page draw the same editor; each list opens
- * in place under its row, and apps and plugins are read only when their row opens.
+ * What a connected agent can use: everything, or what the person chooses, device by device,
+ * then their accounts, shared Chrome tabs and Tasks. Consent and an agent's page draw this same
+ * editor; each device opens in place, and turning on everything on a device (or all its apps)
+ * stands one line in for what it covers, which stays chosen underneath.
  */
 export function AgentGrantEditor({
   agent,
@@ -66,22 +79,45 @@ export function AgentGrantEditor({
   /** A chat's grant as the Home says it may be: only that is offered, and Tasks stays on. */
   readonly chat?: ChatGrantShape | undefined;
 }) {
-  const offers = (kind: ChatGrantShape["resources"][number]) =>
-    chat === undefined || chat.resources.includes(kind);
-  const [open, setOpen] = useState<Disclosure>(null);
-  const apps = useAgentAppOptions(client, open === "apps" || hasKind(draft, "computer-app"));
-  const plugins = useAgentPluginOptions(client, open === "plugins" || hasKind(draft, "plugin"));
-  const chrome = chromeTabGrantOptions(chromeTabs);
+  const selected = draft.scope === "selected";
+  const machines = useHostSelector(client, selectMachines);
+  const apps = useAgentAppOptions(
+    client,
+    selected && (chat === undefined || chat.resources.includes("computer-app")),
+  );
+  const plugins = useAgentPluginOptions(
+    client,
+    selected && (chat === undefined || chat.resources.includes("plugin")),
+  );
+  const view = agentGrantDevicesView({
+    draft,
+    machines,
+    browser,
+    apps: apps.status === "ready" ? apps.data : null,
+    plugins: plugins.status === "ready" ? plugins.data : null,
+    chromeTabs,
+    chat,
+  });
+  // The devices the person opened; until they open or close one, the view's own choice.
+  const [opened, setOpened] = useState<ReadonlySet<string> | null>(null);
+  const open = opened ?? new Set(view.defaultOpen);
+  const toggleOpen = (id: string) => {
+    const next = new Set(open);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setOpened(next);
+  };
   const names = { profiles: browser.profiles.map(({ id, name }) => ({ id, name })) };
   const shared = draftSharedProfiles(draft, names);
-  const toggle = (which: Exclude<Disclosure, null>) => setOpen(open === which ? null : which);
+  const newHome = draftNewProfileHome(draft, browser);
+  const set = (next: AgentGrantDraft) => onChange(next);
   return (
     <>
-      <fieldset className="settings-group" disabled={disabled}>
+      <fieldset className="settings-group agent-grant__part" disabled={disabled}>
         <legend className="settings-group__title">{agentWords("consent.scope.title")}</legend>
         <div className="card">
           <Choice
-            checked={draft.scope === "selected"}
+            checked={selected}
             detail={agentWords("consent.scope.selected.detail")}
             label={agentWords("consent.scope.selected.label")}
             name="agent-grant-scope"
@@ -99,196 +135,169 @@ export function AgentGrantEditor({
             />
           )}
         </div>
+        {selected ? <p className="agent-grant__summary">{view.summary}</p> : null}
       </fieldset>
-      {draft.scope === "selected" ? (
-        <section aria-label={agentWords("consent.scope.selected.label")} className="settings-group">
-          <div className="card agent-grant">
-            {offers("browser-profile") ? (
-              <>
-                <DisclosureRow
-                  disabled={disabled}
-                  icon="globe"
-                  id="browser"
-                  onToggle={() => toggle("browser")}
-                  open={open === "browser"}
-                  summary={draftBrowserSummary(draft, browser)}
-                  title={agentWords("consent.browser.title")}
-                />
-                {open === "browser" ? (
-                  <BrowserChoices
-                    agent={agent}
-                    browser={browser}
+      {selected ? (
+        <div
+          aria-label={agentWords("consent.scope.selected.label")}
+          className="agent-grant agent-grant__part"
+          role="group"
+        >
+          {view.devices.length || view.removed.length || view.browserHint ? (
+            <GrantGroup
+              caption={agentWords("grant.devices.caption")}
+              id="agent-grant-devices"
+              note={
+                // What sharing a profile or an app gives, said once for every device.
+                <>
+                  {view.devices.some((device) => device.profiles) ? (
+                    <SentenceText
+                      parts={agentSentence("consent.browser.pickerFooter", { agent })}
+                    />
+                  ) : null}
+                  {view.devices.some((device) => device.apps?.rows?.length) ? (
+                    <>
+                      {" "}
+                      <SentenceText parts={agentSentence("consent.apps.footer", { agent })} />
+                    </>
+                  ) : null}
+                </>
+              }
+              title={agentWords("grant.devices.title")}
+            >
+              {view.browserHint ? <EmptyChoice title={view.browserHint} framed /> : null}
+              <div className="card agent-grant__devices">
+                {view.devices.map((device) => (
+                  <DeviceBlock
+                    apps={apps}
+                    device={device}
                     disabled={disabled}
-                    draft={draft}
-                    onChange={onChange}
+                    key={device.id}
+                    onChange={set}
+                    onToggle={() => toggleOpen(device.id)}
+                    open={open.has(device.id)}
                   />
-                ) : null}
-              </>
-            ) : null}
-            {!offers("chrome-tabs")
-              ? null
-              : chrome.options.map((option) => (
-                  <label className="card__row" key={option.resource.sourceId}>
-                    <span aria-hidden className="card__row-glyph">
-                      <Icon name="browser" />
-                    </span>
-                    <span className="card__row-body">
-                      <span className="card__row-title">{option.name}</span>
-                      <span
-                        className="card__row-detail"
-                        id={`agent-grant-chrome-${option.resource.sourceId}`}
-                      >
-                        {agentWords("consent.chromeTabs.detail")}
-                      </span>
-                    </span>
-                    <span className="card__row-actions">
-                      <input
-                        aria-describedby={`agent-grant-chrome-${option.resource.sourceId}`}
-                        aria-label={option.name}
-                        checked={draftHas(draft, option.resource)}
-                        className="switch"
-                        disabled={disabled}
-                        onChange={(event) =>
-                          onChange(
-                            toggleDraftResource(
-                              draft,
-                              option.resource,
-                              event.currentTarget.checked,
-                            ),
-                          )
-                        }
-                        role="switch"
-                        type="checkbox"
-                      />
-                    </span>
-                  </label>
                 ))}
-            {chrome.repair && offers("chrome-tabs") ? (
-              <p className="settings-footnote">{chrome.repair}</p>
-            ) : null}
-            {offers("computer-app") ? (
-              <>
-                <DisclosureRow
-                  disabled={disabled}
-                  icon="app"
-                  id="apps"
-                  onToggle={() => toggle("apps")}
-                  open={open === "apps"}
-                  summary={draftAppsSummary(draft, apps.status === "ready" ? apps.data : null)}
-                  title={agentWords("consent.apps.title")}
-                />
-                {open === "apps" ? (
-                  <div className="card__form agent-grant__list" id="agent-grant-apps">
-                    <OptionsState read={apps}>
-                      {(options) =>
-                        options.length === 0 ? (
-                          <EmptyChoice
-                            detail={agentWords("consent.edge.noApps.detail")}
-                            title={agentWords("consent.edge.noApps.title")}
-                          />
-                        ) : (
-                          <>
-                            {options.map((option) => (
-                              <AppChoice
-                                disabled={disabled}
-                                key={option.key}
-                                on={draftHas(draft, option.resource)}
-                                onChange={(on) =>
-                                  onChange(toggleDraftResource(draft, option.resource, on))
-                                }
-                                option={option}
-                              />
-                            ))}
-                            <p className="settings-footnote">
-                              <SentenceText
-                                parts={agentSentence("consent.apps.footer", { agent })}
-                              />
-                            </p>
-                          </>
-                        )
-                      }
-                    </OptionsState>
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-            {offers("plugin") ? (
-              <DisclosureRow
-                disabled={disabled}
-                icon="puzzle"
-                id="plugins"
-                onToggle={() => toggle("plugins")}
-                open={open === "plugins"}
-                summary={draftPluginsSummary(
-                  draft,
-                  plugins.status === "ready" ? plugins.data.options : null,
-                )}
-                title={agentWords("consent.plugins.title")}
-              />
-            ) : null}
-            {open === "plugins" && offers("plugin") ? (
-              <div className="card__form agent-grant__list" id="agent-grant-plugins">
-                <OptionsState read={plugins}>
-                  {({ options, more }) =>
-                    options.length === 0 ? (
-                      <EmptyChoice title={agentWords("consent.edge.noPlugins")} />
+                {view.removed.map((row) => (
+                  <RemovedRow disabled={disabled} key={row.key} onChange={set} row={row} />
+                ))}
+              </div>
+            </GrantGroup>
+          ) : null}
+          {view.unplaced ? (
+            <GrantGroup
+              caption={agentWords("grant.unplaced.caption")}
+              id="agent-grant-unplaced"
+              title={agentWords("grant.unplaced.title")}
+            >
+              <div className="card">
+                {view.unplaced.profiles.map((row) => (
+                  <SwitchRow
+                    disabled={disabled}
+                    glyph={<ProfileGlyph id={row.key} name={row.label} />}
+                    key={row.key}
+                    onChange={set}
+                    row={row}
+                  />
+                ))}
+                {view.unplaced.data.map((row) => (
+                  <LevelRow disabled={disabled} key={row.key} onChange={set} row={row} />
+                ))}
+              </div>
+            </GrantGroup>
+          ) : null}
+          {view.offersAccounts ? (
+            <GrantGroup
+              caption={agentWords("grant.accounts.caption")}
+              id="agent-grant-accounts"
+              note={
+                view.accounts?.length
+                  ? `${agentWords("consent.plugins.footer")}${
+                      view.accountsMore ? ` ${agentWords("consent.plugins.more")}` : ""
+                    }`
+                  : null
+              }
+              title={agentWords("grant.accounts.title")}
+            >
+              <div className="card">
+                <ReadState read={plugins}>
+                  {() =>
+                    view.accounts === null ? (
+                      // The plugin engine is starting: its plugins are listed once it says.
+                      <p className="card__row agent-grant__quiet" role="status">
+                        {agentWords("common.loading")}
+                      </p>
+                    ) : view.accounts.length === 0 ? (
+                      <p className="card__row agent-grant__quiet">
+                        {agentWords("grant.accounts.none")}
+                      </p>
                     ) : (
-                      <>
-                        {options.map((option) => (
-                          <PluginChoiceRow
-                            disabled={disabled}
-                            key={option.key}
-                            onChange={(access) =>
-                              onChange(setDraftPluginAccess(draft, option.target, access))
-                            }
-                            option={option}
-                            value={draftPluginAccess(draft, option.target)}
-                          />
-                        ))}
-                        <p className="settings-footnote">
-                          {agentWords("consent.plugins.footer")}
-                          {more ? ` ${agentWords("consent.plugins.more")}` : ""}
-                        </p>
-                      </>
+                      view.accounts.map((row) => (
+                        <LevelRow disabled={disabled} key={row.key} onChange={set} row={row} />
+                      ))
                     )
                   }
-                </OptionsState>
+                </ReadState>
               </div>
-            ) : null}
-            <div className="card__row">
-              <span aria-hidden className="card__row-glyph">
-                <Icon name="list" />
-              </span>
-              <span className="card__row-body">
-                <span className="card__row-title" id="agent-grant-tasks">
-                  {agentWords("consent.tasks.title")}
-                </span>
-                <span className="card__row-detail" id="agent-grant-tasks-detail">
-                  {chat
-                    ? agentWords("chat.grant.tasks")
-                    : agentWords("consent.tasks.detail", { home })}
-                </span>
-              </span>
-              <span className="card__row-actions">
-                <input
-                  aria-describedby="agent-grant-tasks-detail"
-                  aria-labelledby="agent-grant-tasks"
-                  checked={draft.tasks}
-                  className="switch"
-                  disabled={disabled || chat !== undefined}
-                  onChange={(event) => onChange({ ...draft, tasks: event.currentTarget.checked })}
-                  role="switch"
-                  type="checkbox"
-                />
-              </span>
-            </div>
-          </div>
-          {/* The warning belongs to choosing Tasks: a chat holds it always, so it is not said. */}
-          {draft.tasks && chat === undefined ? (
-            <p className="settings-footnote agent-grant__warning" role="note">
-              {agentWords("consent.tasks.warning", { home })}
-            </p>
+            </GrantGroup>
           ) : null}
+          {view.chrome && (view.chrome.rows.length || view.chrome.repair) ? (
+            <GrantGroup
+              caption={agentWords("grant.chromeTabs.caption")}
+              id="agent-grant-chrome"
+              note={view.chrome.repair}
+              title={agentWords("grant.chromeTabs.title")}
+            >
+              {view.chrome.rows.length ? (
+                <div className="card">
+                  {view.chrome.rows.map((row) => (
+                    <SwitchRow
+                      disabled={disabled}
+                      glyph={<Glyph icon="browser" />}
+                      key={row.key}
+                      onChange={set}
+                      row={row}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </GrantGroup>
+          ) : null}
+          <GrantGroup id="agent-grant-tasks-group" title={agentWords("grant.tasks.title")}>
+            <div className="card">
+              <div className="card__row">
+                <Glyph icon="list" />
+                <span className="card__row-body">
+                  <span className="card__row-title" id="agent-grant-tasks">
+                    {agentWords("consent.tasks.title")}
+                  </span>
+                  <span className="card__row-detail" id="agent-grant-tasks-detail">
+                    {chat
+                      ? agentWords("chat.grant.tasks")
+                      : agentWords("consent.tasks.detail", { home })}
+                  </span>
+                </span>
+                <span className="card__row-actions">
+                  <input
+                    aria-describedby="agent-grant-tasks-detail"
+                    aria-labelledby="agent-grant-tasks"
+                    checked={draft.tasks}
+                    className="switch"
+                    disabled={disabled || chat !== undefined}
+                    onChange={(event) => onChange({ ...draft, tasks: event.currentTarget.checked })}
+                    role="switch"
+                    type="checkbox"
+                  />
+                </span>
+              </div>
+            </div>
+            {/* The warning belongs to choosing Tasks: a chat holds it always, so it is not said. */}
+            {draft.tasks && chat === undefined ? (
+              <p className="settings-footnote agent-grant__warning" role="note">
+                {agentWords("consent.tasks.warning", { home })}
+              </p>
+            ) : null}
+          </GrantGroup>
           {shared.length > 0 ? (
             <p className="settings-footnote agent-grant__caution" role="note">
               <SentenceText
@@ -300,13 +309,13 @@ export function AgentGrantEditor({
               />
             </p>
           ) : null}
-          {draft.newProfile !== null && draftNewProfileHome(draft, browser)?.online === false ? (
+          {draft.newProfile !== null && newHome?.online === false ? (
             <p className="settings-footnote">
               <SentenceText
                 parts={agentSentence(
                   "consent.edge.noDeviceOnline",
                   { agent },
-                  { device: draftNewProfileHome(draft, browser)?.name ?? home },
+                  { device: newHome.name },
                 )}
               />
             </p>
@@ -316,9 +325,508 @@ export function AgentGrantEditor({
               <SentenceText parts={agentSentence("consent.scope.nothingChosen", { agent })} />
             </p>
           )}
-        </section>
+        </div>
       ) : null}
     </>
+  );
+}
+
+/** A titled group of the editor: its title, one line on what it is, its card, a note. */
+function GrantGroup({
+  caption,
+  children,
+  id,
+  note = null,
+  title,
+}: {
+  readonly caption?: string;
+  readonly children: ReactNode;
+  readonly id: string;
+  readonly note?: ReactNode;
+  readonly title: string;
+}) {
+  return (
+    <section aria-labelledby={id} className="settings-group agent-grant__group">
+      <h2 className="settings-group__title" id={id}>
+        {title}
+      </h2>
+      {caption ? <p className="settings-group__caption">{caption}</p> : null}
+      {children}
+      {note ? <p className="settings-footnote">{note}</p> : null}
+    </section>
+  );
+}
+
+/** One device: its row, which opens what the agent may use on it in place. */
+function DeviceBlock({
+  apps,
+  device,
+  disabled,
+  onChange,
+  onToggle,
+  open,
+}: {
+  readonly apps: AgentOptionsRead<unknown>;
+  readonly device: GrantDeviceView;
+  readonly disabled: boolean;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+  readonly onToggle: () => void;
+  readonly open: boolean;
+}) {
+  const bodyId = `agent-grant-device-${device.id}`;
+  const away = device.status.tone === "offline";
+  return (
+    <div className="agent-grant__device" data-open={open || undefined}>
+      <button
+        aria-controls={bodyId}
+        aria-expanded={open}
+        aria-label={agentWords("grant.devices.open", { device: device.name })}
+        className={`card__row devices-row agent-grant__device-head${away ? " devices-row--away" : ""}`}
+        onClick={onToggle}
+        type="button"
+      >
+        <span aria-hidden className="devices-row__glyph">
+          <Icon name={computerIcon(device.glyph)} />
+        </span>
+        <span className="card__row-body">
+          <span className="card__row-title devices-row__title">
+            <span className="devices-row__name">{device.name}</span>
+          </span>
+          <span className="card__row-detail devices-row__status">
+            <span
+              aria-hidden
+              className={`status-dot status-dot--${toneDots[device.status.tone]}`}
+            />
+            {device.status.label}
+          </span>
+          {/* On a narrow screen what it shares goes under its status, not beside it. */}
+          {device.line ? (
+            <span className="card__row-detail agent-grant__device-line--under">{device.line}</span>
+          ) : null}
+        </span>
+        {device.line ? <span className="agent-grant__device-line">{device.line}</span> : null}
+        <Icon className="devices-row__chevron agent-grant__chevron" name="chevron-down" />
+      </button>
+      {open ? (
+        <div className="agent-grant__device-body" id={bodyId}>
+          {device.master ? (
+            <div className="card agent-grant__master">
+              <SwitchRow disabled={disabled} onChange={onChange} row={device.master} />
+            </div>
+          ) : null}
+          {device.covered ? (
+            <CoveredLine detail={agentWords("grant.device.stillNeeds")} text={device.covered} />
+          ) : (
+            <DeviceThings apps={apps} device={device} disabled={disabled} onChange={onChange} />
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** What is on a device, one group each: profiles, apps, its screen, its data. */
+function DeviceThings({
+  apps,
+  device,
+  disabled,
+  onChange,
+}: {
+  readonly apps: AgentOptionsRead<unknown>;
+  readonly device: GrantDeviceView;
+  readonly disabled: boolean;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  const appRows = device.apps?.rows ?? null;
+  const searchable = appRows !== null && appRows.length > appsShownAtOnce;
+  const matching =
+    appRows === null
+      ? []
+      : query.trim()
+        ? appRows.filter((row) =>
+            row.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+          )
+        : appRows;
+  // Past the first few, an app shows once it is chosen, searched for, or all are shown.
+  const shownApps =
+    !searchable || showAll || query.trim()
+      ? matching
+      : matching.filter((row, index) => index < appsShownAtOnce || row.on);
+  const hidden = matching.length - shownApps.length;
+  const { profiles } = device;
+  return (
+    <>
+      {profiles ? (
+        <SubGroup
+          caption={agentWords("grant.profiles.caption")}
+          id={`${device.id}-profiles`}
+          title={agentWords("grant.profiles.title")}
+        >
+          <div className="card">
+            {profiles.newProfile ? (
+              <SwitchRow
+                badge={profiles.newProfile.badge}
+                disabled={disabled}
+                glyph={<Glyph icon="plus" />}
+                onChange={onChange}
+                row={profiles.newProfile}
+              />
+            ) : null}
+            {profiles.rows.map((row) => (
+              <SwitchRow
+                disabled={disabled}
+                glyph={<ProfileGlyph id={row.key} name={row.label} />}
+                key={row.key}
+                onChange={onChange}
+                row={row}
+              />
+            ))}
+            {profiles.guest ? (
+              <SwitchRow
+                disabled={disabled}
+                glyph={<ProfileGlyph guest />}
+                onChange={onChange}
+                row={profiles.guest}
+              />
+            ) : null}
+          </div>
+        </SubGroup>
+      ) : null}
+      {device.apps ? (
+        <SubGroup
+          caption={agentWords("grant.apps.caption")}
+          id={`${device.id}-apps`}
+          note={device.apps.automatic}
+          title={agentWords("grant.apps.title")}
+        >
+          {searchable && !device.apps.covered ? (
+            <label className="computer-use__search agent-grant__search">
+              <Icon name="search" />
+              <input
+                aria-label={agentWords("grant.apps.search", { count: appRows.length })}
+                autoComplete="off"
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={agentWords("grant.apps.search", { count: appRows.length })}
+                type="search"
+                value={query}
+              />
+            </label>
+          ) : null}
+          <div className="card">
+            {device.apps.all ? (
+              <SwitchRow
+                disabled={disabled}
+                glyph={<Glyph icon="app" />}
+                onChange={onChange}
+                row={device.apps.all}
+              />
+            ) : null}
+            {device.apps.covered ? (
+              <CoveredLine row text={device.apps.covered} />
+            ) : (
+              <ReadState read={apps}>
+                {() =>
+                  appRows?.length === 0 ? (
+                    <EmptyChoice title={agentWords("grant.apps.none")} />
+                  ) : (
+                    <>
+                      {shownApps.map((row) => (
+                        <AppRow disabled={disabled} key={row.key} onChange={onChange} row={row} />
+                      ))}
+                      {query.trim() && matching.length === 0 ? (
+                        <p className="card__row agent-grant__quiet">
+                          {agentWords("grant.apps.noMatch", { query: query.trim() })}
+                        </p>
+                      ) : null}
+                      {hidden > 0 ? (
+                        <button
+                          className="card__row agent-grant__more"
+                          onClick={() => setShowAll(true)}
+                          type="button"
+                        >
+                          {agentWords("grant.apps.showAll", { count: appRows?.length ?? 0 })}
+                          <Icon name="chevron-down" />
+                        </button>
+                      ) : null}
+                    </>
+                  )
+                }
+              </ReadState>
+            )}
+          </div>
+        </SubGroup>
+      ) : null}
+      {device.screens.length ? (
+        <SubGroup
+          caption={agentWords("grant.screens.caption")}
+          id={`${device.id}-screens`}
+          title={agentWords("grant.screens.title")}
+        >
+          <div className="card">
+            {device.screens.map((row) => (
+              <AppRow disabled={disabled} key={row.key} onChange={onChange} row={row} />
+            ))}
+          </div>
+        </SubGroup>
+      ) : null}
+      {device.data.length ? (
+        <SubGroup
+          caption={agentWords("grant.data.caption")}
+          id={`${device.id}-data`}
+          title={agentWords("grant.data.title")}
+        >
+          <div className="card">
+            {device.data.map((row) => (
+              <LevelRow disabled={disabled} key={row.key} onChange={onChange} row={row} />
+            ))}
+          </div>
+        </SubGroup>
+      ) : null}
+    </>
+  );
+}
+
+function SubGroup({
+  caption,
+  children,
+  id,
+  note = null,
+  title,
+}: {
+  readonly caption: string;
+  readonly children: ReactNode;
+  readonly id: string;
+  readonly note?: ReactNode;
+  readonly title: string;
+}) {
+  const headingId = `agent-grant-${id}`;
+  return (
+    <section aria-labelledby={headingId} className="agent-grant__sub">
+      <h3 className="agent-grant__sub-title" id={headingId}>
+        {title}
+      </h3>
+      <p className="settings-group__caption">{caption}</p>
+      {children}
+      {note ? <p className="settings-footnote">{note}</p> : null}
+    </section>
+  );
+}
+
+/** Everything under a covering choice, said once in place of its rows. */
+function CoveredLine({
+  detail,
+  row = false,
+  text,
+}: {
+  readonly detail?: string;
+  /** Drawn as a row of the card it stands in, rather than under one. */
+  readonly row?: boolean;
+  readonly text: string;
+}) {
+  return (
+    <p className={row ? "card__row agent-grant__covered" : "agent-grant__covered"} role="note">
+      <Icon name="check-circle" />
+      <span>
+        {text}
+        {detail ? <span className="agent-grant__covered-detail"> {detail}</span> : null}
+      </span>
+    </p>
+  );
+}
+
+function Glyph({ icon }: { readonly icon: IconName }) {
+  return (
+    <span aria-hidden className="card__row-glyph">
+      <Icon name={icon} />
+    </span>
+  );
+}
+
+/** A profile drawn as the product draws it everywhere: its initial on its tint, or Guest's ring. */
+function ProfileGlyph(
+  props: { readonly guest: true } | { readonly id: string; readonly name: string },
+) {
+  return (
+    <span aria-hidden className="card__row-glyph browser-profile-settings__avatar">
+      <ProfileAvatar
+        identity={
+          "guest" in props
+            ? { kind: "guest", name: "Guest" }
+            : {
+                kind: "profile",
+                profileId: props.id,
+                name: props.name,
+                initial: Array.from(props.name.trim())[0]?.toLocaleUpperCase() ?? "?",
+                tint: profileTint(props.id),
+                available: true,
+              }
+        }
+        size={26}
+      />
+    </span>
+  );
+}
+
+/** One thing shared or not: its name, what it is, one switch. */
+function SwitchRow({
+  badge = null,
+  disabled,
+  glyph = null,
+  onChange,
+  row,
+}: {
+  /** A word beside its name, such as Recommended. */
+  readonly badge?: string | null;
+  readonly disabled: boolean;
+  readonly glyph?: ReactNode;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+  readonly row: GrantSwitchRow;
+}) {
+  const id = `agent-grant-row-${row.key}`;
+  return (
+    <label className="card__row agent-grant__row">
+      {glyph}
+      <span className="card__row-body">
+        <span className="card__row-title">
+          <span id={id}>{row.label}</span>
+          {badge ? <span className="chip chip--accent">{badge}</span> : null}
+        </span>
+        {row.detail ? (
+          <span className="card__row-detail agent-grant__detail" id={`${id}-detail`}>
+            {row.detail}
+          </span>
+        ) : null}
+      </span>
+      <span className="card__row-actions">
+        <input
+          aria-describedby={row.detail ? `${id}-detail` : undefined}
+          aria-label={row.label}
+          checked={row.on}
+          className="switch"
+          disabled={disabled}
+          onChange={(event) => onChange(row.set(event.currentTarget.checked))}
+          role="switch"
+          type="checkbox"
+        />
+      </span>
+    </label>
+  );
+}
+
+function AppRow({
+  disabled,
+  onChange,
+  row,
+}: {
+  readonly disabled: boolean;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+  readonly row: GrantAppRow;
+}) {
+  return (
+    <SwitchRow
+      disabled={disabled}
+      glyph={
+        row.iconPng ? (
+          <span aria-hidden className="intg-icon intg-icon--mark">
+            <img alt="" decoding="async" src={`data:image/png;base64,${row.iconPng}`} />
+          </span>
+        ) : (
+          <Glyph icon={row.phone ? "phone" : "app"} />
+        )
+      }
+      onChange={onChange}
+      row={row}
+    />
+  );
+}
+
+/**
+ * A plugin, data account or local server: one switch for shared or not (at the widest level its
+ * owner allows), and, while shared, how far as a quiet choice beside it where both levels apply.
+ */
+function LevelRow({
+  disabled,
+  onChange,
+  row,
+}: {
+  readonly disabled: boolean;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+  readonly row: GrantLevelRow;
+}) {
+  const id = `agent-grant-row-${row.key}`;
+  return (
+    <div className="card__row agent-grant__row">
+      {row.mark ? (
+        <IntegrationIcon id={row.mark.id} name={row.label} />
+      ) : (
+        <Glyph icon={row.key.startsWith("app_server_") ? "server" : "table"} />
+      )}
+      <span className="card__row-body">
+        <span className="card__row-title" id={id}>
+          {row.label}
+        </span>
+        {row.detail ? <span className="card__row-detail">{row.detail}</span> : null}
+      </span>
+      <span className="card__row-actions">
+        {row.on && row.levels.length > 1 && row.level ? (
+          <select
+            aria-label={agentWords("grant.level.label", { thing: row.label })}
+            className="agent-grant__level"
+            disabled={disabled}
+            onChange={(event) => onChange(row.setLevel(event.currentTarget.value as GrantLevel))}
+            value={row.level}
+          >
+            <option value="read">{agentWords("consent.plugins.read")}</option>
+            <option value="read-write">{agentWords("consent.plugins.readWrite")}</option>
+          </select>
+        ) : null}
+        <input
+          aria-label={row.label}
+          checked={row.on}
+          className="switch"
+          disabled={disabled}
+          onChange={(event) => onChange(row.set(event.currentTarget.checked))}
+          role="switch"
+          type="checkbox"
+        />
+      </span>
+    </div>
+  );
+}
+
+/** A covering choice on a device that is gone: why it gives nothing, and Take off. */
+function RemovedRow({
+  disabled,
+  onChange,
+  row,
+}: {
+  readonly disabled: boolean;
+  readonly onChange: (draft: AgentGrantDraft) => void;
+  readonly row: GrantRemovedRow;
+}) {
+  return (
+    <div className="card__row devices-row agent-grant__removed">
+      <span aria-hidden className="devices-row__glyph">
+        <Icon name="alert-circle" />
+      </span>
+      <span className="card__row-body">
+        <span className="card__row-title">{row.label}</span>
+        <span className="card__row-detail">{row.detail}</span>
+      </span>
+      <span className="card__row-actions">
+        <button
+          aria-label={`${agentWords("grant.removed.action")}: ${row.label}`}
+          className="btn btn--small"
+          disabled={disabled}
+          onClick={() => onChange(row.remove())}
+          type="button"
+        >
+          {agentWords("grant.removed.action")}
+        </button>
+      </span>
+    </div>
   );
 }
 
@@ -343,7 +851,7 @@ export function ConnectionModeChoices({
   readonly showSettingsNote: boolean;
 }) {
   return (
-    <fieldset className="settings-group" disabled={disabled}>
+    <fieldset className="settings-group agent-grant__part" disabled={disabled}>
       <legend className="settings-group__title">{agentWords("consent.safety.title")}</legend>
       <div className="card">
         {accessModeOptions.map((option) => (
@@ -391,231 +899,23 @@ function Choice({
   );
 }
 
-function DisclosureRow({
-  disabled,
-  icon,
-  id,
-  onToggle,
-  open,
-  summary,
+function EmptyChoice({
+  detail,
+  framed = false,
   title,
 }: {
-  readonly disabled: boolean;
-  readonly icon: "globe" | "app" | "puzzle";
-  readonly id: string;
-  readonly onToggle: () => void;
-  readonly open: boolean;
-  readonly summary: string;
+  readonly detail?: string;
+  /** Standing on its own, as a card, rather than as a row of one. */
+  readonly framed?: boolean;
   readonly title: string;
 }) {
-  return (
-    <div className="card__row">
-      <span aria-hidden className="card__row-glyph">
-        <Icon name={icon} />
-      </span>
-      <span className="card__row-body">
-        <span className="card__row-title">{title}</span>
-        <span className="card__row-detail">{summary}</span>
-      </span>
-      <span className="card__row-actions">
-        <button
-          aria-controls={`agent-grant-${id}`}
-          aria-expanded={open}
-          aria-label={`${open ? agentWords("consent.hide") : agentWords("consent.choose")} ${title}`}
-          className={open ? "btn btn--small btn--ghost" : "btn btn--small"}
-          disabled={disabled}
-          onClick={onToggle}
-          type="button"
-        >
-          {open ? agentWords("consent.hide") : agentWords("consent.choose")}
-        </button>
-      </span>
-    </div>
-  );
-}
-
-function BrowserChoices({
-  agent,
-  browser,
-  disabled,
-  draft,
-  onChange,
-}: {
-  /** Its name (a `{ name }`), or Opensteer's words for an agent with none. */
-  readonly agent: SentencePart;
-  readonly browser: BrowserOptions;
-  readonly disabled: boolean;
-  readonly draft: AgentGrantDraft;
-  readonly onChange: (draft: AgentGrantDraft) => void;
-}) {
-  const homes = browser.homes;
-  const canCreate = homes === null || homes.length > 0;
-  const home = draft.newProfile?.homeRunnerId ?? browser.defaultHome;
-  return (
-    <div className="card__form agent-grant__list" id="agent-grant-browser">
-      {canCreate ? (
-        <div className="agent-grant__option">
-          <label className="agent-grant__check">
-            <input
-              checked={draft.newProfile !== null}
-              disabled={disabled}
-              onChange={(event) =>
-                onChange({
-                  ...draft,
-                  newProfile: event.currentTarget.checked
-                    ? { homeRunnerId: browser.defaultHome }
-                    : null,
-                })
-              }
-              type="checkbox"
-            />
-            <span className="card__row-body">
-              <span className="card__row-title">
-                {agentWords("consent.browser.newProfile")}
-                <span className="chip chip--accent">
-                  {agentWords("consent.browser.newProfile.badge")}
-                </span>
-              </span>
-              <span className="card__row-detail">
-                {agentWords("consent.browser.newProfile.detail")}
-              </span>
-            </span>
-          </label>
-          {draft.newProfile !== null && homes && homes.length > 1 && home ? (
-            homes.length <= 3 ? (
-              <SettingsSegmented
-                disabled={disabled}
-                label={agentWords("consent.browser.keepOn")}
-                onChange={(homeRunnerId) => onChange({ ...draft, newProfile: { homeRunnerId } })}
-                options={homes.map((option) => ({ value: option.runnerId, label: option.name }))}
-                value={home}
-              />
-            ) : (
-              <label className="field agent-grant__keep">
-                <span className="field__label">{agentWords("consent.browser.keepOn")}</span>
-                <select
-                  className="select-input"
-                  disabled={disabled}
-                  onChange={(event) =>
-                    onChange({ ...draft, newProfile: { homeRunnerId: event.target.value } })
-                  }
-                  value={home}
-                >
-                  {homes.map((option) => (
-                    <option key={option.runnerId} value={option.runnerId}>
-                      {option.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )
-          ) : null}
-        </div>
-      ) : (
-        <EmptyChoice title={agentWords("consent.edge.noBrowser.title")} />
-      )}
-      {browser.profiles.map((profile) => (
-        <label className="agent-grant__check" key={profile.id}>
-          <input
-            checked={draftHas(draft, profile.resource)}
-            disabled={disabled}
-            onChange={(event) =>
-              onChange(toggleDraftResource(draft, profile.resource, event.currentTarget.checked))
-            }
-            type="checkbox"
-          />
-          <span className="card__row-body">
-            <span className="card__row-title">{profile.name}</span>
-            <span className="card__row-detail">{profile.detail}</span>
-          </span>
-        </label>
-      ))}
-      <p className="settings-footnote">
-        <SentenceText parts={agentSentence("consent.browser.pickerFooter", { agent })} />
-      </p>
-    </div>
-  );
-}
-
-function AppChoice({
-  disabled,
-  on,
-  onChange,
-  option,
-}: {
-  readonly disabled: boolean;
-  readonly on: boolean;
-  readonly onChange: (on: boolean) => void;
-  readonly option: AppOption;
-}) {
-  const id = `agent-grant-app-${option.key}`;
-  return (
-    <div className="agent-grant__check">
-      <span aria-hidden className="card__row-glyph">
-        <Icon name={option.phone ? "phone" : "app"} />
-      </span>
-      <span className="card__row-body">
-        <span className="card__row-title" id={id}>
-          {option.name}
-        </span>
-        {option.detail ? <span className="card__row-detail">{option.detail}</span> : null}
-      </span>
-      <input
-        aria-labelledby={id}
-        checked={on}
-        className="switch"
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-        role="switch"
-        type="checkbox"
-      />
-    </div>
-  );
-}
-
-function PluginChoiceRow({
-  disabled,
-  onChange,
-  option,
-  value,
-}: {
-  readonly disabled: boolean;
-  readonly onChange: (access: PluginChoice) => void;
-  readonly option: PluginOption;
-  readonly value: PluginChoice;
-}) {
-  const choices: { value: PluginChoice; label: string }[] = [
-    { value: "off", label: agentWords("consent.plugins.off") },
-    { value: "read", label: agentWords("consent.plugins.read") },
-    ...(option.writable
-      ? [{ value: "read-write" as const, label: agentWords("consent.plugins.readWrite") }]
-      : []),
-  ];
-  return (
-    <div className="agent-grant__check agent-grant__plugin">
-      <span className="card__row-body">
-        <span className="card__row-title">{option.name}</span>
-        {option.detail ? <span className="card__row-detail">{option.detail}</span> : null}
-      </span>
-      <SettingsSegmented
-        disabled={disabled}
-        label={option.name}
-        onChange={onChange}
-        options={choices}
-        value={option.writable || value !== "read-write" ? value : "read"}
-      />
-    </div>
-  );
-}
-
-function EmptyChoice({ detail, title }: { readonly detail?: string; readonly title: string }) {
   // Settings edits a grant inside the app's router; the consent page (app.tsx) stands before it,
   // with no router, where a router Link cannot render: there it is a link to the page.
   const inApp = useInRouterContext();
   return (
-    <div className="agent-grant__empty">
+    <div className={`card__row agent-grant__empty${framed ? " card" : ""}`}>
       <span className="card__row-body">
-        <span className="card__row-title">{title}</span>
+        <span className="card__row-detail">{title}</span>
         {detail ? <span className="card__row-detail">{detail}</span> : null}
       </span>
       {inApp ? (
@@ -631,30 +931,29 @@ function EmptyChoice({ detail, title }: { readonly detail?: string; readonly tit
   );
 }
 
-function OptionsState<T>({
+/** A list still being read, or one that could not be: said in its place, with Try again. */
+function ReadState({
   children,
   read,
 }: {
-  readonly children: (data: T) => ReactNode;
-  readonly read: AgentOptionsRead<T>;
+  readonly children: () => ReactNode;
+  readonly read: AgentOptionsRead<unknown>;
 }) {
-  if (read.status === "ready") return <>{children(read.data)}</>;
+  if (read.status === "ready") return <>{children()}</>;
   if (read.status === "failed")
     return (
-      <div className="agent-grant__empty" role="alert">
-        <span className="card__row-detail">{read.error}</span>
+      <div className="card__row agent-grant__empty" role="alert">
+        <span className="card__row-body">
+          <span className="card__row-detail">{read.error}</span>
+        </span>
         <button className="btn btn--small" onClick={read.retry} type="button">
           {agentWords("common.tryAgain")}
         </button>
       </div>
     );
   return (
-    <p className="card__row-detail" role="status">
+    <p className="card__row agent-grant__quiet" role="status">
       {agentWords("common.loading")}
     </p>
   );
-}
-
-function hasKind(draft: AgentGrantDraft, kind: "computer-app" | "plugin"): boolean {
-  return draft.scope === "selected" && draft.resources.some((resource) => resource.kind === kind);
 }

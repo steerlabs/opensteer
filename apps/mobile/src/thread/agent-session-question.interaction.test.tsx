@@ -4,6 +4,7 @@ import {
   mockAgentQuestionRequestId,
   mockConnectedAgents,
 } from "@opensteer/client/mock";
+import type { AgentConnection } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -79,7 +80,11 @@ vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));
-vi.mock("../navigation-ref.js", () => ({ pushSubagent: vi.fn() }));
+const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("../navigation-ref.js", () => ({
+  pushSubagent: vi.fn(),
+  navigationRef: { isReady: () => true, navigate: navigation.navigate },
+}));
 vi.mock("./asker-byline.js", () => ({ AskerByline: () => null, useRequestAsker: () => null }));
 vi.mock("./request-card.js", () => ({
   arrivalGuardMs: 450,
@@ -128,10 +133,16 @@ function Pane(props: { readonly client: MockHostClient; readonly threadId: strin
   );
 }
 
-async function open(choices: readonly string[]) {
+async function open(
+  choices: readonly string[],
+  /** What Claude, who asks, holds: everything in the seeded preview. */
+  grant?: NonNullable<AgentConnection["grant"]>,
+) {
   host = new MockHostClient({
     latencyMs: 0,
-    connections: mockConnectedAgents("seeded").connections,
+    connections: mockConnectedAgents("seeded").connections.map((connection) =>
+      grant && connection.label === "Claude" ? { ...connection, grant } : connection,
+    ),
   });
   host.mockAgentWork({ question: true, questionChoices: choices });
   const threadId = host
@@ -190,5 +201,36 @@ describe("a connected agent's question, answered on the phone", () => {
       expectedRevision: expect.any(String),
       response: { kind: "external", value: { decision: "declined" } },
     });
+  });
+
+  it("offers to share something with an agent that holds chosen things, opening its page", async () => {
+    const share = (container: HTMLElement) =>
+      [...container.querySelectorAll("button")].find((item) =>
+        item.textContent?.startsWith("Share something with"),
+      );
+    const everything = await open(["Done", "Unable to do it"]);
+    // Claude holds everything: there is nothing more to give it.
+    expect(share(everything.container)).toBeUndefined();
+    act(() => root?.unmount());
+    host?.dispose();
+    const { container } = await open(["Done", "Unable to do it"], {
+      scope: "selected",
+      tasks: false,
+      resources: [],
+    });
+    await vi.waitFor(() => expect(share(container)).toBeDefined());
+    expect(share(container)!.textContent).toBe("Share something with Claude");
+    await act(async () => {
+      share(container)!.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(navigation.navigate).toHaveBeenCalledWith("ConnectedAgent", {
+        deploymentId: "dep_mock",
+        connectionId: mockConnectedAgents("seeded").connections.find(
+          ({ label }) => label === "Claude",
+        )!.id,
+      }),
+    );
   });
 });

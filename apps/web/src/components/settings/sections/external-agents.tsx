@@ -2,6 +2,7 @@ import { useActiveConnectedAgentSessions } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useNavigate, useParams } from "react-router";
 import {
+  grantDevices,
   agentSentence,
   agentSignInRow,
   agentText,
@@ -139,7 +140,10 @@ function ConnectedAgentsList({
       ? externalAgentAddresses({ identity, remoteAccess: null }).thisComputer
       : null;
   const [guide, setGuide] = useState<ExternalAgentGuide | null>(null);
-  const names = { profiles: shell.snapshot.browserProfiles };
+  const names = {
+    profiles: shell.snapshot.browserProfiles,
+    devices: grantDevices(shell.snapshot.machines),
+  };
   const list = connectedAgentsView(agents.connections ?? [], names, agents.revoked);
   // Setup takes its baseline from the loaded list, so it waits for the first read.
   // A list read before whose refresh failed changes nothing until it is read again (`ReadGate`):

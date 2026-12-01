@@ -7,6 +7,7 @@ import {
   formatClockTime,
   requestDecision,
   canRespondToRequests,
+  sessionQuestionShare,
   sessionQuestionTitleParts,
   sessionQuestions,
   workWords,
@@ -18,7 +19,11 @@ import {
   type SessionTaskView,
 } from "@opensteer/client/host";
 import { useStackedLayout } from "../ui/stacked-layout.js";
-import { useThreadAgentPlace, useThreadTranscript } from "@opensteer/client/react";
+import {
+  useConnectedAgents,
+  useThreadAgentPlace,
+  useThreadTranscript,
+} from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -197,6 +202,9 @@ export function SessionQuestionCard({
   const canRespond = useHostValue(hostClient, canRespondToRequests, false);
   const { drafts } = useMobileClient();
   const showTab = useShowTab(deploymentId, request.originatingThreadId);
+  // A connected agent may ask for something it was not given: its page is one step away.
+  const agents = useConnectedAgents(hostClient);
+  const share = sessionQuestionShare(request, thread, agents.connections);
   if (user === null) return null;
   const surface = deriveSurface([request], user);
   if (surface === null) return null;
@@ -212,6 +220,27 @@ export function SessionQuestionCard({
         title={titleParts ? phoneSentence(titleParts) : undefined}
         userId={user.id}
       />
+      {share === null ? null : (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() =>
+            // Loaded when used: the card itself needs no navigator to show.
+            void import("../navigation-ref.js").then(({ navigationRef }) => {
+              if (navigationRef.isReady())
+                navigationRef.navigate("ConnectedAgent", {
+                  deploymentId,
+                  connectionId: share.connectionId,
+                });
+            })
+          }
+          style={styles.share}
+          testID={`session-question-share:${request.id}`}
+        >
+          <AppText role="secondaryMedium" tone="ember">
+            {phoneSentence(share.labelParts)}
+          </AppText>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -512,5 +541,6 @@ const styles = StyleSheet.create({
     paddingVertical: space[6],
   },
   question: { gap: space[4] },
+  share: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
   primary: { backgroundColor: color.emberWash, borderColor: color.emberLine },
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
+  grantDevices,
   agentBrowserOptions,
   agentHomeName,
   agentWords,
@@ -124,7 +125,7 @@ export function ConnectedAgentPage({
       </>
     );
   }
-  const names = { profiles: snapshot.browserProfiles };
+  const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
   const detail = connectedAgentDetail(connection, names, {
     revoked: agents.revoked,
     grantsAvailable: agents.grantsAvailable,

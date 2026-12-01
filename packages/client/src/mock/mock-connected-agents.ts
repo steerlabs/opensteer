@@ -11,6 +11,7 @@ import {
 import type { AgentConnectionIdentityAtConsent } from "@opensteer/control-plane-protocol";
 import type { ChromeTabGrantCatalog } from "../host/connected-agent-options.js";
 import type {
+  ApprovedComputerApp,
   AgentConnection,
   AgentConnectionConsent,
   AgentConnectionSignInStatus,
@@ -413,6 +414,8 @@ export function mockConnectedAgents(
   readonly channelTokens?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly connectionConsent?: AgentConnectionConsent;
   readonly chromeTabs?: ChromeTabGrantCatalog;
+  /** Apps approved for agents beyond the mock computers' own. */
+  readonly approvedComputerApps?: readonly ApprovedComputerApp[];
   readonly connectionConsentChange?: AgentConnectionConsent;
   /** The scene's Messaging accounts and connected agents can't be read. */
   readonly unreadable?: boolean;
@@ -513,57 +516,57 @@ export function mockConnectedAgents(
   ];
   if (scene === "expired") return { connections };
   // Agents whose grants cover whole devices, in several modes.
-  if (scene === "covering")
-    return {
-      connections: [
-        ...connections,
-        agent({
-          n: 10,
-          label: "Home helper",
-          origin: "https://helper.example",
-          accessMode: "approval-required",
-          grant: {
-            scope: "selected",
-            tasks: true,
-            resources: [
-              { kind: "browser-profile", profileId: shoppingProfile },
-              { kind: "device", deviceId: mockCoveringDevices.macMini },
-            ],
-          },
-          lastUsedMinutes: 15,
-          now,
-        }),
-        agent({
-          n: 11,
-          label: "Design agent",
-          origin: "https://design.example",
-          accessMode: "auto",
-          grant: {
-            scope: "selected",
-            tasks: false,
-            resources: [
-              { kind: "device-apps", deviceId: mockCoveringDevices.macBook },
-              { kind: "guest-browser", deviceId: mockCoveringDevices.macBook },
-            ],
-          },
-          lastUsedMinutes: 45,
-          now,
-        }),
-        agent({
-          n: 12,
-          label: "Old desk agent",
-          origin: "https://desk.example",
-          accessMode: "full-access",
-          grant: {
-            scope: "selected",
-            tasks: false,
-            resources: [{ kind: "device", deviceId: mockCoveringDevices.removed }],
-          },
-          lastUsedMinutes: 6 * 24 * 60,
-          now,
-        }),
-      ],
-    };
+  const covering =
+    scene !== "covering"
+      ? null
+      : [
+          ...connections,
+          agent({
+            n: 10,
+            label: "Home helper",
+            origin: "https://helper.example",
+            accessMode: "approval-required",
+            grant: {
+              scope: "selected",
+              tasks: true,
+              resources: [
+                { kind: "browser-profile", profileId: shoppingProfile },
+                { kind: "device", deviceId: mockCoveringDevices.macMini },
+              ],
+            },
+            lastUsedMinutes: 15,
+            now,
+          }),
+          agent({
+            n: 11,
+            label: "Design agent",
+            origin: "https://design.example",
+            accessMode: "auto",
+            grant: {
+              scope: "selected",
+              tasks: false,
+              resources: [
+                { kind: "device-apps", deviceId: mockCoveringDevices.macBook },
+                { kind: "guest-browser", deviceId: mockCoveringDevices.macBook },
+              ],
+            },
+            lastUsedMinutes: 45,
+            now,
+          }),
+          agent({
+            n: 12,
+            label: "Old desk agent",
+            origin: "https://desk.example",
+            accessMode: "full-access",
+            grant: {
+              scope: "selected",
+              tasks: false,
+              resources: [{ kind: "device", deviceId: mockCoveringDevices.removed }],
+            },
+            lastUsedMinutes: 6 * 24 * 60,
+            now,
+          }),
+        ];
   // Chats are listed beside an ordinary connected agent, as on a real Home.
   if (scene === "chats")
     return {
@@ -648,8 +651,39 @@ export function mockConnectedAgents(
       },
     };
   }
+  if (covering)
+    return {
+      connections: covering,
+      chromeTabs,
+      connectionConsent: consent,
+      approvedComputerApps: mockCoveringApps,
+    };
   return { connections, chromeTabs, connectionConsent: consent };
 }
+
+/**
+ * The apps a `covering` scene's MacBook Pro has approved for agents: more than its list shows at
+ * once, so it offers a search.
+ */
+const mockCoveringApps: readonly ApprovedComputerApp[] = [
+  ["Xcode", "com.apple.dt.Xcode", "59GAB85EFG"],
+  ["Notes", "com.apple.Notes", null],
+  ["Mail", "com.apple.mail", null],
+  ["Messages", "com.apple.MobileSMS", null],
+  ["Calendar", "com.apple.iCal", null],
+  ["Slack", "com.tinyspeck.slackmacgap", "BQR82RBBHL"],
+  ["Figma", "com.figma.Desktop", "T8RA8NE3B7"],
+  ["Linear", "com.linear", "7VZ7TZSY96"],
+  ["Notion", "notion.id", "LBQJ96FQ8D"],
+  ["Preview", "com.apple.Preview", null],
+  ["Finder", "com.apple.finder", null],
+].map(([name, bundleId, teamId], index): ApprovedComputerApp => ({
+  connectionId: `con_00000000-0000-4000-8000-0000000a${String(index).padStart(4, "0")}`,
+  machineId: mockCoveringDevices.macBook,
+  target: { kind: "app", app: { bundleId: bundleId!, displayName: name!, teamId: teamId ?? null } },
+  name: name!,
+  iconPng: null,
+}));
 
 /**
  * The page that started a sign-in, reading `/oauth/mcp/status` from the preview as from a Home:

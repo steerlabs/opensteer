@@ -31,6 +31,7 @@ import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-
 import { prepareAppHtml } from "@opensteer/shared/appFrame";
 import { HostClientRequestError } from "../host/client.js";
 import { mockNotesServer } from "./mock-integration-fixtures.js";
+import { mockIphoneRunnerId } from "./mock-places.js";
 import type { PluginOAuthMethods, PluginOAuthStatus } from "../plugins/sign-in.js";
 import { pluginWorkflowRunLive } from "../plugins/runs.js";
 
@@ -672,7 +673,7 @@ const studio = { id: "rnr_33333333-3333-4333-8333-333333333333", name: "Alex's M
  */
 const seedLocalTools: Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">[] = [
   {
-    id: "app_device_con_calendar",
+    id: "app_device_con_00000000-0000-4000-8000-0000000ca1e0",
     kind: "device-app",
     name: "local-calendar-alex-s-macbook-pro-8c41d7e2",
     title: "Apple Calendar on Alex's MacBook Pro",
@@ -686,7 +687,7 @@ const seedLocalTools: Omit<PluginLocalToolView, "access" | "toolCount" | "readOn
     ],
   },
   {
-    id: "app_device_con_reminders",
+    id: "app_device_con_00000000-0000-4000-8000-0000000be1d0",
     kind: "device-app",
     name: "local-reminders-alex-s-macbook-pro-1f6e93a0",
     title: "Apple Reminders on Alex's MacBook Pro",
@@ -699,11 +700,11 @@ const seedLocalTools: Omit<PluginLocalToolView, "access" | "toolCount" | "readOn
     ],
   },
   {
-    id: "app_device_con_photos",
+    id: "app_device_con_00000000-0000-4000-8000-0000000f0705",
     kind: "device-app",
     name: "local-photos-alex-s-iphone-5a2c8e1f",
     title: "Photos on Alex's iPhone",
-    computer: { id: "rnr_44444444-4444-4444-8444-444444444444", name: "Alex's iPhone" },
+    computer: { id: mockIphoneRunnerId, name: "Alex's iPhone" },
     unavailable: "Alex's iPhone is offline. Open Opensteer on it to share its apps again.",
     tools: [],
   },

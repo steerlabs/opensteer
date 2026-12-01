@@ -129,6 +129,7 @@ export const agentWorkCopy = {
   "ask.sessionTitle": "Connected agent {agent} asks in {task}",
   "ask.sessionTitleUnnamed": "A connected agent asks in {task}",
   "ask.sessionTitleWithoutTask": "Question from a connected agent",
+  "ask.share": "Share something with {agent}",
   "ask.title": "{agent}: {question}",
   "ask.listTitle": "{agent} · {question}",
   "ask.says": "{agent} says:",

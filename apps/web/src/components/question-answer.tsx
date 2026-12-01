@@ -4,13 +4,18 @@ import {
   questionDraft,
   questionStep,
   questionTakesTyping,
+  sessionQuestionShare,
+  threadInDirectory,
   typeQuestionAnswer,
   withQuestionDraft,
   type RequestView,
 } from "@opensteer/client/host";
 import type { Request, RequestFormField } from "@opensteer/core";
+import { useConnectedAgents } from "@opensteer/client/react";
 import { useEffect, useRef, type KeyboardEvent } from "react";
+import { Link } from "react-router";
 import { useShell } from "./app-shell.js";
+import { SentenceText } from "../ui/address-text.js";
 import { Icon } from "./icon.js";
 import {
   advanceQuestion,
@@ -49,10 +54,21 @@ export function QuestionBody({
   /** The heading the card already shows, so a prompt saying the same isn't repeated. */
   readonly title: string;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
   const inComposer = useAnswersInComposer(threadId, sessionKey);
+  // A connected agent's own question may be about something it was not given: its page is one
+  // step away. Only such a question reads the connected agents.
+  const asksAsAgent = request.kind === "person.question" && !!request.originatingAgentSessionId;
+  const agents = useConnectedAgents(asksAsAgent ? hostClient : null);
+  const share = asksAsAgent
+    ? sessionQuestionShare(
+        request,
+        threadInDirectory(request.originatingThreadId, snapshot),
+        agents.connections,
+      )
+    : null;
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
   const field = fields[index];
@@ -179,6 +195,14 @@ export function QuestionBody({
             >
               Type an answer
             </button>
+          ) : null}
+          {share ? (
+            <Link
+              className="question__link"
+              to={`/settings/external-agents/${encodeURIComponent(share.connectionId)}`}
+            >
+              <SentenceText parts={share.labelParts} />
+            </Link>
           ) : null}
           <span className="question__actions-space" />
           {request.kind === "person.question" ? (

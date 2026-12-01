@@ -695,6 +695,31 @@ export function sessionQuestionTitleParts(
   });
 }
 
+/**
+ * Where a connected agent's question offers to share more with it: its own page, when the
+ * connection that asked holds chosen things (one that holds everything has nothing more to be
+ * given, and a chat's grant is set where it listens). Null for any other request, and while the
+ * connection is not among those listed.
+ */
+export function sessionQuestionShare(
+  request: Pick<Request, "kind" | "originatingAgentSessionId">,
+  thread: Pick<ThreadSummary, "externalWork"> | null,
+  connections: readonly Pick<AgentConnection, "id" | "grant" | "bridge" | "revokedAt">[] | null,
+): { readonly connectionId: string; readonly labelParts: readonly SentencePart[] } | null {
+  if (request.kind !== "person.question" || !request.originatingAgentSessionId) return null;
+  const work = thread?.externalWork;
+  if (!work || work.sessionId !== request.originatingAgentSessionId) return null;
+  const connection = connections?.find(({ id }) => id === work.connection.id);
+  if (!connection || connection.bridge || connection.revokedAt) return null;
+  if ((connection.grant?.scope ?? "selected") !== "selected") return null;
+  return {
+    connectionId: connection.id,
+    labelParts: workSentence("ask.share", {
+      agent: connectedAgentNamePart(sessionAgent(work.connection)),
+    }),
+  };
+}
+
 /** The same Needs you row whether the agent asked a question or needs approval. */
 export function needsYouAgentRequest(
   request: Pick<Request, "kind" | "originatingThreadId" | "presentation"> & RequestLike,

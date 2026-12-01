@@ -1,6 +1,7 @@
 import { whoLines } from "../thread/agent-session-model.js";
 import { failureWords } from "../ui/client-feedback.js";
 import {
+  grantDevices,
   agentBrowserOptions,
   agentHomeName,
   agentSentence,
@@ -25,7 +26,6 @@ import {
   draftFromGrant,
   grantFromDraft,
   phoneSentence,
-  toggleDraftResource,
   sameGrant,
   type AgentGrantDraft,
   type ConnectedAgentDetail,
@@ -116,7 +116,7 @@ export function ConnectedAgentController(props: {
     if (chatTasks.behind !== null) void refreshAgents?.();
   }, [chatTasks.behind, refreshAgents]);
   const snapshot = host.getSnapshot();
-  const names = { profiles: snapshot.browserProfiles };
+  const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
   const detail =
     connection === null
       ? null
@@ -137,11 +137,10 @@ export function ConnectedAgentController(props: {
   useEffect(() => {
     if (agents.readFailed) setSheet(null);
   }, [agents.readFailed]);
-  const hasKind = (kind: "computer-app" | "plugin") =>
-    detail?.grant.scope === "selected" &&
-    detail.grant.resources.some((resource) => resource.kind === kind);
-  const apps = useAgentAppOptions(host, sheet?.which === "apps" || hasKind("computer-app"));
-  const plugins = useAgentPluginOptions(host, sheet?.which === "plugins" || hasKind("plugin"));
+  // Choosing things lists each device's apps and data and the accounts: read once it is chosen.
+  const choosing = detail?.grant.scope === "selected";
+  const apps = useAgentAppOptions(host, choosing);
+  const plugins = useAgentPluginOptions(host, choosing);
 
   if (detail === null || connection === null || agent === null || name === null)
     return (
@@ -191,6 +190,7 @@ export function ConnectedAgentController(props: {
     home: agentHomeName(snapshot),
     chromeTabs,
     browser,
+    machines: snapshot.machines,
     apps,
     plugins,
     disabled: busy,
@@ -343,9 +343,7 @@ export function ConnectedAgentController(props: {
             },
             stopping,
             chatTasks: chatTasks.tasks,
-            onChromeTab: (resource, on) =>
-              void save({ draft: toggleDraftResource(current, resource, on) }),
-            onTasks: (tasks) => void save({ draft: { ...current, tasks } }),
+            onChange: (draft) => void save({ draft }),
             pending,
           }),
           {
@@ -395,8 +393,8 @@ export function connectedAgentSections(props: {
   readonly onOpen: (sheet: AgentGrantSheet) => void;
   readonly onRemove: () => void;
   readonly onScope: (scope: AgentGrantDraft["scope"]) => void;
-  readonly onChromeTab: Parameters<typeof agentGrantSections>[0]["onChromeTab"];
-  readonly onTasks: (on: boolean) => void;
+  /** A change made on the page itself, saved at once. */
+  readonly onChange: (draft: AgentGrantDraft) => void;
   readonly onWatch: (threadId: string) => void;
   /** Stops the Run a chat's task is doing; one it can't stop says why. */
   readonly onStop?: (task: ChatTaskNow & { readonly runId: string }) => void;
@@ -629,8 +627,7 @@ export function connectedAgentSections(props: {
       mode: detail.accessMode,
       onScope: props.onScope,
       onOpen: props.onOpen,
-      onChromeTab: props.onChromeTab,
-      onTasks: props.onTasks,
+      onChange: props.onChange,
     });
     sections.push(
       ...grant,

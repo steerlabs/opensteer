@@ -6,7 +6,12 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { HostTransportError } from "@opensteer/client/connections";
 import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
-import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
+import {
+  MockHostClient,
+  mockAgentWorkThreads,
+  mockConnectedAgents,
+  mockCoveringDevices,
+} from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   NativeSettingsPageProps,
@@ -123,6 +128,7 @@ const shopHelper = "mcn_00000000-0000-4000-8000-000000000004";
 const oldNotes = "mcn_00000000-0000-4000-8000-000000000005";
 const oldSearch = "mcn_00000000-0000-4000-8000-000000000009";
 const shopping = "bpr_00000000-0000-4000-8000-000000000003";
+const macMini = "rnr_11111111-1111-4111-8111-111111111111";
 
 async function open(
   connectionId: string,
@@ -159,6 +165,10 @@ async function press(target: NativeSettingsRow) {
   if (target.kind !== "button" && target.kind !== "choice")
     throw new Error(`${target.kind} can't be pressed`);
   await act(async () => target.onPress());
+}
+async function turn(target: NativeSettingsRow, on: boolean) {
+  if (target.kind !== "toggle") throw new Error(`${target.kind} is not a switch`);
+  await act(async () => target.onChange(on));
 }
 async function answer(text: string) {
   const alert = state.alerts.at(-1);
@@ -373,9 +383,9 @@ describe("one connected agent on the phone", () => {
       ]);
       expect(section("withdrawn")?.footer?.text).toBe("Check its last action or disconnect it.");
       expect(readAsDrawn(row("withdrawn", "disconnect").label)).toBe("Disconnect “ChatGPT”");
-      const option = row("resources", sourceId);
+      const option = row("chrome", sourceId);
       expect(option.label).toBe("Tabs you share from Chrome on Work Mac");
-      expect(section("chrome-pairing")?.footer?.text).toBe(
+      expect(section("chrome")?.footer?.text).toBe(
         "To share tabs from Chrome on Home Mac, pair it again.",
       );
       if (option.kind !== "toggle") throw new Error("Expected a Chrome toggle");
@@ -401,12 +411,20 @@ describe("one connected agent on the phone", () => {
     expect(state.page?.sections.map(({ key }) => key)).toEqual([
       "who",
       "scope",
-      "resources",
+      "devices",
+      "accounts",
       "tasks",
       "mode",
       "about",
       "end",
     ]);
+    // Each device is a row that opens what is on it; the summary says what is shared.
+    expect(section("scope")?.footer?.text).toBe("Shared: Tasks");
+    expect(row("devices", macMini)).toMatchObject({
+      kind: "button",
+      opens: true,
+      label: "Mac mini",
+    });
     expect(row("tasks", "tasks")).toMatchObject({ value: true });
     expect(row("mode", "auto")).toMatchObject({ selected: true });
     expect(section("earlier")).toBeUndefined();
@@ -510,10 +528,10 @@ describe("one connected agent on the phone", () => {
         } as never;
       return real(command);
     });
-    await press(row("resources", "browser"));
-    expect(state.sheet?.sheet?.title).toBe("Browser");
-    await press(row("new", "new", state.sheet));
-    await press(row("profiles", shopping, state.sheet));
+    await press(row("devices", macMini));
+    expect(state.sheet?.sheet?.title).toBe("Mac mini");
+    await turn(row("profiles", `new-profile:${macMini}`, state.sheet), true);
+    await turn(row("profiles", `guest:${macMini}`, state.sheet), true);
     expect(dispatch).not.toHaveBeenCalled();
     await act(async () => state.sheet!.sheet!.onClose());
     expect(state.sheet).toBeNull();
@@ -525,7 +543,11 @@ describe("one connected agent on the phone", () => {
       grant: {
         scope: "selected",
         tasks: false,
-        resources: [{ kind: "browser-profile", profileId: created }],
+        resources: [
+          { kind: "browser-profile", profileId: shopping },
+          { kind: "browser-profile", profileId: created },
+          { kind: "guest-browser", deviceId: macMini },
+        ],
       },
     });
   });
@@ -803,13 +825,13 @@ describe("a chat on the phone", () => {
   it("offers an anyone chat only what it may hold, keeps Tasks on, and limits a chat with Tasks kept", async () => {
     await open(chat(2), chats());
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
-    for (const id of [
-      "consent.scope.everything.label",
-      "consent.browser.title",
-      "consent.apps.title",
-    ] as const)
-      expect(labels, id).not.toContain(agentWords(id));
-    expect(labels).toContain(agentWords("consent.plugins.title"));
+    expect(labels).not.toContain(agentWords("consent.scope.everything.label"));
+    expect(state.page?.sections.map(({ key }) => key)).toContain("accounts");
+    expect(section("chrome")).toBeUndefined();
+    // A device holds only its data for it: no whole device, no profiles, no apps.
+    await press(row("devices", macMini));
+    expect(state.sheet?.sections.map(({ key }) => key)).toEqual(["data"]);
+    await act(async () => state.sheet!.sheet!.onClose());
     expect(row("tasks", "tasks")).toMatchObject({ value: true, disabled: true });
     // A chat for you alone that can do everything is limited with Tasks kept, never refused.
     const scene = mockConnectedAgents("chats");
@@ -1014,12 +1036,11 @@ describe("a chat on the phone", () => {
     );
     expect(state.alerts).toEqual([]);
     await vi.waitFor(() => expect(section("status")).toBeDefined());
-    await press(row("resources", "plugins"));
-    await vi.waitFor(() => expect(section("plugins", state.sheet)?.rows.length).toBeGreaterThan(0));
-    const plugin = section("plugins", state.sheet)!.rows[0]!;
-    if (plugin.kind !== "chips") throw new Error("Not a plugin choice");
-    await act(async () => plugin.onChange("read"));
-    await act(async () => state.sheet!.sheet!.onClose());
+    // The plugin engine starts on the first read; its plugins are listed once it says so.
+    await vi.waitFor(() => expect(section("accounts")?.rows[0]?.kind).toBe("toggle"), {
+      timeout: 4000,
+    });
+    await turn(section("accounts")!.rows[0]!, true);
     await vi.waitFor(() =>
       expect(dispatch).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -1059,11 +1080,12 @@ describe("a chat on the phone", () => {
         ...s.rows.map((r) => r.label),
         s.footer?.text ?? "",
       ]);
-    await vi.waitFor(() => expect(texts()).toContain(agentWords("consent.plugins.title")));
+    await vi.waitFor(() => expect(section("accounts")).toBeDefined());
     expect(texts()).not.toContain(agentWords("consent.chromeTabs.repair"));
     act(() => root?.unmount());
     await open(chat(3), client);
-    expect(texts()).not.toContain(agentWords("consent.plugins.title"));
+    expect(section("accounts")).toBeUndefined();
+    expect(section("devices")).toBeUndefined();
   });
 
   it("warns about Tasks only where Tasks is the person's choice, never on a chat", async () => {
@@ -1095,5 +1117,155 @@ describe("a chat on the phone", () => {
     await open(chat(1), chats());
     expect(status().label).not.toBe("Not doing anything");
     expect(section("status")?.footer?.text).toContain("Summarize my week");
+  });
+});
+
+describe("what a connected agent may use on the phone, device by device", () => {
+  const helper = "mcn_00000000-0000-4000-8000-000000000010";
+  const designer = "mcn_00000000-0000-4000-8000-000000000011";
+  const deskAgent = "mcn_00000000-0000-4000-8000-000000000012";
+  const covering = () => new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("covering") });
+  const sheetKeys = () => state.sheet?.sections.map(({ key }) => key);
+  const sheetRow = (sectionKey: string, label: string) => {
+    const found = section(sectionKey, state.sheet)?.rows.find(
+      (candidate) => candidate.label === label,
+    );
+    if (!found) throw new Error(`no ${label} in ${sectionKey}`);
+    return found;
+  };
+
+  it("opens a device as a sheet where everything on it stands one line for what is under it", async () => {
+    const client = await open(helper, covering());
+    const dispatch = vi.spyOn(client, "dispatch");
+    expect(section("scope")?.footer?.text).toBe(
+      "Shared: Everything on Mac mini · Shopping profile · Tasks",
+    );
+    expect(row("devices", macMini)).toMatchObject({
+      detail: expect.stringContaining("Everything on Mac mini"),
+      symbol: "macmini",
+    });
+    await press(row("devices", macMini));
+    expect(state.sheet?.sheet?.title).toBe("Mac mini");
+    // No locked rows: the master's one line stands for them.
+    expect(sheetKeys()).toEqual(["master"]);
+    expect(section("master", state.sheet)?.footer?.text).toBe(
+      "Included in Everything on Mac mini. Turn it off to choose things one by one. The device’s switches and the apps approved there still apply.",
+    );
+    await turn(sheetRow("master", "Everything on this computer"), false);
+    expect(sheetKeys()).toEqual(["master", "profiles", "apps", "data"]);
+    expect(sheetRow("profiles", "Guest browser")).toMatchObject({ value: false });
+    // Saved as the phone saves any list: when its sheet closes, against the revision it was on.
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => state.sheet!.sheet!.onClose());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "connection.update",
+        connectionId: helper,
+        expectedRevision: 1,
+        grant: {
+          scope: "selected",
+          tasks: true,
+          resources: [{ kind: "browser-profile", profileId: shopping }],
+        },
+      }),
+    );
+  });
+
+  it("stands one line in for All apps, and lists the apps with a search and Show all once it is off", async () => {
+    const client = await open(designer, covering());
+    const dispatch = vi.spyOn(client, "dispatch");
+    const macBook = mockCoveringDevices.macBook;
+    await press(row("devices", macBook));
+    await vi.waitFor(() =>
+      expect(section("apps", state.sheet)?.footer?.text).toBe(
+        "Included in All apps on Alex's MacBook Pro. Turn it off to choose things one by one.",
+      ),
+    );
+    expect(section("apps", state.sheet)?.rows.map(({ label }) => label)).toEqual(["All apps"]);
+    expect(state.sheet?.search).toBeUndefined();
+    await turn(sheetRow("apps", "All apps"), false);
+    const apps = () => section("apps", state.sheet)!.rows.map(({ label }) => label);
+    // Eleven apps: the first eight, then Show all; the sheet searches them.
+    expect(apps()).toHaveLength(10);
+    expect(apps().at(-1)).toBe("Show all 11 apps");
+    expect(state.sheet?.search?.prompt).toBe("Search 11 apps");
+    await press(sheetRow("apps", "Show all 11 apps"));
+    expect(apps()).toContain("Finder");
+    await act(async () => state.sheet!.search!.onChange("fig"));
+    expect(apps()).toEqual(["All apps", "Figma"]);
+    await turn(sheetRow("apps", "Figma"), true);
+    await act(async () => state.sheet!.sheet!.onClose());
+    expect(dispatch.mock.lastCall![0]).toMatchObject({
+      grant: {
+        resources: [
+          expect.objectContaining({ kind: "computer-app", deviceId: macBook }),
+          { kind: "guest-browser", deviceId: macBook },
+        ],
+      },
+    });
+  });
+
+  it("shares an account at its widest level with the level as a menu under it, and Read only where limited", async () => {
+    const client = await open(helper, covering());
+    const dispatch = vi.spyOn(client, "dispatch");
+    await vi.waitFor(
+      () => expect(section("accounts")?.rows.some(({ label }) => label === "GitHub")).toBe(true),
+      { timeout: 4000 },
+    );
+    const account = (label: string) =>
+      section("accounts")!.rows.find((candidate) => candidate.label === label)!;
+    expect(account("Stripe")).toMatchObject({ kind: "toggle", detail: "Read only" });
+    expect(section("accounts")!.rows.some(({ kind }) => kind === "chips")).toBe(false);
+    await turn(account("GitHub"), true);
+    expect(dispatch.mock.lastCall![0]).toMatchObject({
+      grant: {
+        resources: expect.arrayContaining([
+          { kind: "plugin", target: expect.anything(), access: "read-write" },
+        ]),
+      },
+    });
+    await vi.waitFor(() => expect(account("Access for GitHub")).toBeDefined());
+    const level = account("Access for GitHub");
+    if (level.kind !== "chips") throw new Error("Expected the level as a menu");
+    expect(level).toMatchObject({ value: "read-write", menu: true });
+    await act(async () => level.onChange("read"));
+    expect(dispatch.mock.lastCall![0]).toMatchObject({
+      grant: {
+        resources: expect.arrayContaining([
+          { kind: "plugin", target: expect.anything(), access: "read" },
+        ]),
+      },
+    });
+  });
+
+  it("says a removed device's choice gives nothing, and takes it off at once", async () => {
+    const client = await open(deskAgent, covering());
+    const dispatch = vi.spyOn(client, "dispatch");
+    const removed = `device:${mockCoveringDevices.removed}`;
+    expect(row("devices", removed)).toMatchObject({
+      kind: "text",
+      label: "Everything on a removed device",
+      detail: "This device was removed. It no longer gives anything.",
+    });
+    await press(row("devices", `${removed}:remove`));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "connection.update",
+        grant: { scope: "selected", tasks: false, resources: [] },
+      }),
+    );
+  });
+
+  it("offers a phone whole, as its screen and its data", async () => {
+    await open(helper, covering());
+    const phone = section("devices")!.rows.find(({ label }) => label === "Pixel 7")!;
+    await press(phone);
+    expect(section("master", state.sheet)?.rows[0]).toMatchObject({
+      label: "Everything on this phone",
+      detail: "Its screen and its device data.",
+      value: false,
+    });
+    expect(sheetKeys()).not.toContain("apps");
+    expect(sheetKeys()).not.toContain("profiles");
   });
 });

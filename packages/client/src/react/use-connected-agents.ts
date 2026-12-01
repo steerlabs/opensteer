@@ -67,31 +67,54 @@ function useLazyRead<T>(
   client: HostClient | null,
   wanted: boolean,
   read: (client: HostClient, signal: AbortSignal) => Promise<T>,
+  /** Tells when what was read may have changed: a read list is read again, still shown meanwhile. */
+  changes?: (client: HostClient, changed: () => void) => () => void,
 ): AgentOptionsRead<T> {
-  const [result, setResult] = useState<{ client: HostClient; state: AgentOptionsRead<T> }>();
+  const [result, setResult] = useState<{
+    client: HostClient;
+    state: AgentOptionsRead<T>;
+    generation: number;
+  }>();
+  const [generation, setGeneration] = useState(0);
   const state = result?.client === client ? result.state : { status: "idle" as const };
   const [attempt, setAttempt] = useState(0);
-  const loaded = state.status === "ready";
+  const current = state.status === "ready" && result?.generation === generation;
+  const shown = state.status === "ready";
   useEffect(() => {
-    if (!client || !wanted || loaded) return;
+    if (!client || !wanted || !changes) return;
+    return changes(client, () => setGeneration((n) => n + 1));
+  }, [client, wanted, changes]);
+  useEffect(() => {
+    if (!client || !wanted || current) return;
     const controller = new AbortController();
     const receive = (state: AgentOptionsRead<T>) => {
-      if (!controller.signal.aborted) setResult({ client, state });
+      if (!controller.signal.aborted) setResult({ client, state, generation });
     };
-    receive({ status: "loading" });
+    // A list already shown stays while it is read again.
+    if (!shown) receive({ status: "loading" });
     read(client, controller.signal).then(
       (data) => receive({ status: "ready", data }),
       () =>
-        receive({
-          status: "failed",
-          error: agentWords("consent.edge.listFailed"),
-          retry: () => setAttempt((n) => n + 1),
-        }),
+        shown
+          ? undefined
+          : receive({
+              status: "failed",
+              error: agentWords("consent.edge.listFailed"),
+              retry: () => setAttempt((n) => n + 1),
+            }),
     );
     return () => controller.abort();
-  }, [client, wanted, loaded, attempt, read]);
+    // `shown` only decides whether a reread says loading; it never starts one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, wanted, current, attempt, read, generation]);
   return state;
 }
+
+// A client that can't say when plugins change (a test's) keeps its first read.
+const pluginChanges = (client: HostClient, changed: () => void) =>
+  typeof client.subscribePluginsChanged === "function"
+    ? client.subscribePluginsChanged(changed)
+    : () => {};
 
 /** Apps and phone screens approved on the person's Devices, read when `wanted` first holds. */
 export function useAgentAppOptions(
@@ -101,12 +124,15 @@ export function useAgentAppOptions(
   return useLazyRead(client, wanted, readAgentAppOptions);
 }
 
-/** Installed plugins, local servers and device data accounts, read when `wanted` first holds. */
+/**
+ * Installed plugins, local servers and device data accounts, read when `wanted` first holds and
+ * again when the Home says plugins changed (the engine became ready, one was installed).
+ */
 export function useAgentPluginOptions(
   client: HostClient | null,
   wanted: boolean,
 ): AgentOptionsRead<PluginOptions> {
-  return useLazyRead(client, wanted, readAgentPluginOptions);
+  return useLazyRead(client, wanted, readAgentPluginOptions, pluginChanges);
 }
 
 /**

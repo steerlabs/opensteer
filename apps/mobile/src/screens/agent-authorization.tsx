@@ -6,7 +6,6 @@ import {
   agentConsentHeading,
   agentWhoOriginParts,
   phoneSentence,
-  toggleDraftResource,
   workWords,
   agentBrowserOptions,
   agentHomeName,
@@ -131,8 +130,15 @@ function AgentAuthorization(props: {
   // A retried approval reuses the profile the first attempt created.
   const createdProfile = useRef<string | null>(null);
   const mounted = useRef(true);
-  const apps = useAgentAppOptions(host, sheet === "apps");
-  const plugins = useAgentPluginOptions(host, sheet === "plugins");
+  // The device lists and accounts are read once this flow can choose things.
+  const apps = useAgentAppOptions(
+    host,
+    load.kind === "ready" && load.consent.grantsAvailable === true,
+  );
+  const plugins = useAgentPluginOptions(
+    host,
+    load.kind === "ready" && load.consent.grantsAvailable === true,
+  );
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -350,6 +356,7 @@ function AgentAuthorization(props: {
     agent,
     home,
     browser,
+    machines,
     chromeTabs: consent,
     apps,
     plugins,
@@ -419,9 +426,7 @@ function AgentAuthorization(props: {
                   mode,
                   onScope: (scope) => setDraft({ ...chosen, scope }),
                   onOpen: setSheet,
-                  onChromeTab: (resource, on) =>
-                    setDraft(toggleDraftResource(chosen, resource, on)),
-                  onTasks: (tasks) => setDraft({ ...chosen, tasks }),
+                  onChange: setDraft,
                 }),
                 agentModeSection({
                   mode,

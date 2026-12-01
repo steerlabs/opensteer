@@ -1304,68 +1304,214 @@ button.card__row > .card__row-body {
   color: var(--green);
 }
 
-/* What an agent can use: each list opens in place under its row. */
-.agent-grant__list {
-  gap: var(--space-12);
+/* What an agent can use, device first: each device opens in place under its
+   row, its things in small titled cards inside it. Rows, switches, captions
+   and status words are the ones Settings › Devices and Plugins use. */
+/* The editor's parts keep the page's own rhythm between sections inside an
+   agent's page, whose read gate would otherwise draw them flush. */
+.read-gate fieldset.agent-grant__part.settings-group,
+.read-gate .agent-grant__part {
+  margin-top: var(--space-24);
 }
-.agent-grant__option {
+.agent-grant {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--space-28);
 }
-.agent-grant__option .settings-segmented,
-.agent-grant__keep {
-  align-self: flex-start;
-  margin-left: var(--space-28);
+.agent-grant > .settings-group {
+  margin-top: 0;
 }
-.agent-grant__keep .select-input {
-  min-width: 220px;
+.agent-grant__summary {
+  margin: var(--space-2) var(--space-2) 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.5;
 }
-.agent-grant__check {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
+.agent-grant__group .settings-group__caption {
+  margin-top: calc(var(--space-6) * -1);
+}
+.agent-grant__group > .settings-footnote,
+.agent-grant__sub > .settings-footnote {
+  margin-top: 0;
+}
+.agent-grant__row {
   min-width: 0;
 }
-label.agent-grant__check {
+label.agent-grant__row {
   cursor: pointer;
 }
-.agent-grant__check > input[type="checkbox"]:not(.switch) {
-  flex: none;
-  margin: 0;
-  accent-color: var(--ember);
+.agent-grant__row .card__row-detail {
+  overflow: visible;
+  line-height: 1.45;
 }
-.agent-grant__check .card__row-title .chip {
+.agent-grant__row .card__row-title .chip {
   font-weight: var(--weight-strong);
 }
-.agent-grant__plugin {
-  flex-wrap: wrap;
+.agent-grant__level {
+  max-width: 140px;
+  padding: var(--space-4) var(--space-6);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  cursor: pointer;
 }
-.agent-grant__plugin .card__row-body {
-  flex: 1 1 160px;
+.agent-grant__level:hover,
+.agent-grant__level:focus-visible {
+  background: var(--fill-quiet);
+  color: var(--text-soft);
 }
-.agent-grant__plugin .settings-segmented {
-  flex: none;
+.agent-grant__level:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: 1px;
 }
-.agent-grant__plugin .settings-segmented > button {
-  white-space: nowrap;
+
+/* A device: the Devices row, opening its things below it. */
+.agent-grant__device + .agent-grant__device,
+.agent-grant__device + .agent-grant__removed {
+  border-top: 1px solid var(--line);
 }
-.agent-grant__empty {
+.agent-grant__device-head {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-grant__device-head:hover {
+  background: var(--fill-quiet);
+}
+.agent-grant__device-head:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+.agent-grant__device-line {
+  flex: 0 1 auto;
+  max-width: 42%;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-align: right;
+}
+.agent-grant__chevron {
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.agent-grant__device[data-open] .agent-grant__chevron {
+  transform: rotate(180deg);
+}
+.agent-grant__device[data-open] .agent-grant__device-head {
+  background: var(--fill-quiet);
+}
+.agent-grant__device-body {
   display: flex;
-  align-items: center;
-  gap: var(--space-12);
+  flex-direction: column;
+  gap: var(--space-18);
+  padding: var(--space-16) var(--space-16) var(--space-20) 46px;
+  border-top: 1px solid var(--line);
+}
+.agent-grant__master {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+}
+.agent-grant__master .card__row-title {
+  font-size: var(--text-2xl);
+}
+.agent-grant__sub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.agent-grant__sub-title {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+.agent-grant__sub .settings-group__caption {
+  margin-top: calc(var(--space-6) * -1);
+}
+.agent-grant__search {
+  max-width: 320px;
+}
+
+/* What a covering choice stands in for: one quiet line, never a list of locked rows. */
+.agent-grant__covered {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+.agent-grant__covered > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--green);
+}
+.agent-grant__covered-detail {
+  color: var(--muted);
+}
+.agent-grant__quiet {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.agent-grant__more {
+  width: 100%;
+  justify-content: center;
+  gap: var(--space-6);
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  cursor: pointer;
+}
+.agent-grant__more:hover {
+  background: var(--fill-quiet);
+}
+.agent-grant__more > svg {
+  width: 14px;
+  height: 14px;
+}
+.agent-grant__removed .devices-row__glyph {
+  color: var(--amber-text);
 }
 .agent-grant__empty .card__row-body {
   flex: 1;
-}
-.agent-grant__list .settings-footnote {
-  margin: 0;
 }
 .agent-grant__warning {
   color: var(--red-text);
 }
 .agent-grant__caution {
   color: var(--amber-text);
+}
+
+.agent-grant__device-line--under {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .agent-grant__device-line {
+    display: none;
+  }
+  .agent-grant__device-line--under {
+    display: block;
+    color: var(--text-soft);
+  }
+  .agent-grant__device-body {
+    padding: var(--space-14) var(--space-12) var(--space-16);
+  }
+  .agent-grant__search {
+    max-width: none;
+  }
 }
 
 /* Connected agents: one row per agent, opening its page. */

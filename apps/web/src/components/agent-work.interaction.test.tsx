@@ -475,6 +475,43 @@ describe("what a connected agent asks the person itself", () => {
       ),
     );
   });
+
+  const shareLink = () =>
+    [...document.querySelectorAll<HTMLAnchorElement>(".request-card a")].find((link) =>
+      link.textContent?.startsWith("Share something with"),
+    );
+
+  it("offers nothing more to share with an agent that holds everything", async () => {
+    await mount(task(mockAgentWorkThreads.working), asking);
+    await vi.waitFor(() =>
+      expect(document.querySelector(".request-card")?.textContent).toContain("Unable to do it"),
+    );
+    expect(shareLink()).toBeUndefined();
+  });
+
+  it("offers to share something with an agent that holds chosen things, opening its page", async () => {
+    const seeded = mockConnectedAgents("seeded");
+    const claude = seeded.connections.find(({ label }) => label === "Claude")!;
+    await mount(task(mockAgentWorkThreads.working), {
+      ...asking,
+      mock: {
+        ...seeded,
+        connections: seeded.connections.map((connection) =>
+          connection.id === claude.id
+            ? { ...connection, grant: { scope: "selected" as const, tasks: false, resources: [] } }
+            : connection,
+        ),
+      },
+    });
+    await vi.waitFor(() => expect(shareLink()).toBeDefined());
+    expect(shareLink()!.textContent).toBe("Share something with Claude");
+    await act(async () => shareLink()!.click());
+    await vi.waitFor(() =>
+      expect(history.at(-1)?.path).toBe(
+        `/settings/external-agents/${encodeURIComponent(claude.id)}`,
+      ),
+    );
+  });
 });
 
 describe("a direct operation that needs the person", () => {

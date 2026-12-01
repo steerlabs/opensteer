@@ -15,7 +15,8 @@ Stop or Disconnect.
   the Home.
 - **Agent**: a **connected agent** signs in over MCP with OAuth and consent and holds an
   `AgentGrant` (`everything`, or selected tasks, browser profiles, Mac apps and phone screens,
-  plugins, shared Chrome tabs). **Your own agents** are the engines Opensteer runs as Runs of a
+  plugins, shared Chrome tabs, and the covering kinds: everything on a device, all apps on a
+  computer, its Guest browser). **Your own agents** are the engines Opensteer runs as Runs of a
   task (Claude Code, Codex, Grok, Antigravity, Muse Code, Cursor, OpenCode, Pi).
 - **You**: the person, on the web, desktop (Electron) and mobile (Expo) clients. They grant,
   answer Requests (Needs you), watch, Stop and Disconnect.
