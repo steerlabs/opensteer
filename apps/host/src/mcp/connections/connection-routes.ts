@@ -17,12 +17,14 @@ import {
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { exchangeRouteOrigin } from "../../access/session-exchange-routes.js";
-import { anonymousClientAddress } from "../../identity/anonymous-client-address.js";
+import { edgeRouteClientAddress } from "../../identity/anonymous-client-address.js";
 import {
   ConnectionOAuth,
   ConnectionOAuthError,
   ConnectionOAuthRedirectError,
   mcpBrowserCookie,
+  mcpBrowserCookieSeconds,
+  mcpSecureBrowserCookie,
   mcpIssuerPath,
   mcpScopes,
   mcpStatusPath,
@@ -40,7 +42,7 @@ export interface ConnectionRoutesOptions {
   readonly remoteOrigin?: (() => Promise<string | null>) | undefined;
   /**
    * Whether one more unauthenticated sign-in request from this client address fits its limit
-   * (`anonymousClientAddress`). Absent, nothing is limited (tests).
+   * (`signInClientAddress`). Absent, nothing is limited (tests).
    */
   readonly admit?: (kind: ConnectionRouteLimit, address: string) => Promise<boolean>;
 }
@@ -76,6 +78,20 @@ export async function connectionRequestOrigin(
     return origin;
   if (url.protocol === "https:" && origin === (await options.remoteOrigin?.())) return origin;
   throw forbiddenRoute();
+}
+/**
+ * The client address a sign-in request counts against, as far as the route it arrived by vouches
+ * for it: the tunnel's edge writes `cf-connecting-ip` only on the account route (Remote access),
+ * so only there is it believed; a request on the Home's own origin is counted by its socket.
+ */
+async function signInClientAddress(
+  request: FastifyRequest,
+  origin: string,
+  options: ConnectionRoutesOptions,
+): Promise<string> {
+  const throughEdge =
+    origin !== options.canonicalOrigin && origin === (await options.remoteOrigin?.());
+  return edgeRouteClientAddress(request, throughEdge);
 }
 function forbiddenRoute() {
   return new OpensteerError({
@@ -221,13 +237,15 @@ export function registerConnectionRoutes(
         .header("referrer-policy", "no-referrer")
         .send({ error: error instanceof ConnectionOAuthError ? error.error : "invalid_request" });
     });
-    const admit = async (kind: ConnectionRouteLimit, request: FastifyRequest) => {
-      if (options.admit && !(await options.admit(kind, anonymousClientAddress(request))))
+    const admit = async (kind: ConnectionRouteLimit, address: string) => {
+      if (options.admit && !(await options.admit(kind, address)))
         throw new ConnectionOAuthError("temporarily_unavailable", 429);
     };
+    const addressOf = (request: FastifyRequest, origin: string) =>
+      signInClientAddress(request, origin, options);
     routes.post(`${mcpIssuerPath}/register`, { bodyLimit: 16_384 }, async (request, reply) => {
       const origin = await getOrigin(request);
-      await admit("register", request);
+      await admit("register", await addressOf(request, origin));
       return reply
         .code(201)
         .header("cache-control", "no-store")
@@ -236,12 +254,10 @@ export function registerConnectionRoutes(
     routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
       const parameters = new URL(request.url, options.canonicalOrigin).searchParams;
       const origin = await getOrigin(request);
-      await admit("authorize", request);
-      const started = await oauth.authorize(
-        origin,
-        uniqueParameters(parameters),
-        browserCookie(request),
-      );
+      const address = await addressOf(request, origin);
+      await admit("authorize", address);
+      // A new binding for each sign-in: a value this browser already sends is never reused.
+      const started = await oauth.authorize(origin, uniqueParameters(parameters), address);
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
@@ -255,11 +271,8 @@ export function registerConnectionRoutes(
       const input = z
         .object({ request: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
         .parse(uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams));
-      const redirect = oauth.complete(
-        input.request,
-        await getOrigin(request),
-        browserCookie(request) ?? "",
-      );
+      const origin = await getOrigin(request);
+      const redirect = oauth.complete(input.request, origin, browserCookie(request, origin) ?? "");
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
@@ -283,8 +296,9 @@ export function registerConnectionRoutes(
         const status = await oauth.status(
           input.request,
           origin,
-          browserCookie(request) ?? "",
+          browserCookie(request, origin) ?? "",
           input.wait === "1",
+          await addressOf(request, origin),
           gone.signal,
         );
         return reply
@@ -297,7 +311,7 @@ export function registerConnectionRoutes(
     });
     routes.post(`${mcpIssuerPath}/token`, { bodyLimit: 24_576 }, async (request, reply) => {
       const origin = await getOrigin(request);
-      await admit("token", request);
+      await admit("token", await addressOf(request, origin));
       const media = request.headers["content-type"]?.split(";", 1)[0];
       const body: unknown =
         media === "application/x-www-form-urlencoded" && Buffer.isBuffer(request.body)
@@ -314,30 +328,37 @@ export function registerConnectionRoutes(
     });
   });
 }
-/** The sign-in browser cookie this request carries, if it carries exactly one. */
-function browserCookie(request: FastifyRequest): string | undefined {
+/** The binding cookie's name on this origin: `__Host-` on HTTPS, the path-scoped one on HTTP. */
+function browserCookieName(origin: string): string {
+  return new URL(origin).protocol === "https:" ? mcpSecureBrowserCookie : mcpBrowserCookie;
+}
+/** The sign-in browser cookie this request carries on its origin, if it carries exactly one. */
+function browserCookie(request: FastifyRequest, origin: string): string | undefined {
   const header = request.headers.cookie;
   if (typeof header !== "string") return undefined;
+  const name = browserCookieName(origin);
   const values = header
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${mcpBrowserCookie}=`))
-    .map((part) => part.slice(mcpBrowserCookie.length + 1));
+    .filter((part) => part.startsWith(`${name}=`))
+    .map((part) => part.slice(name.length + 1));
   return values.length === 1 ? values[0] : undefined;
 }
 /**
  * The browser binding: HttpOnly so no page script reads it, SameSite=Lax so another site's page
- * never sends it with a request of its own, scoped to the sign-in path, and Secure except on a
- * loopback Home, which is plain HTTP.
+ * never sends it with a request of its own, kept for as long as its sign-in can still be finished
+ * (`mcpBrowserCookieSeconds`). On HTTPS a `__Host-` cookie: Secure, `Path=/`, no Domain, so only
+ * this exact host sets it. On a loopback Home, which is plain HTTP, scoped to the sign-in path.
  */
 function setBrowserCookie(origin: string, value: string): string {
+  const secure = new URL(origin).protocol === "https:";
   return [
-    `${mcpBrowserCookie}=${value}`,
-    `Path=${mcpIssuerPath}`,
-    "Max-Age=600",
+    `${browserCookieName(origin)}=${value}`,
+    `Path=${secure ? "/" : mcpIssuerPath}`,
+    `Max-Age=${mcpBrowserCookieSeconds}`,
     "HttpOnly",
     "SameSite=Lax",
-    ...(new URL(origin).protocol === "https:" ? ["Secure"] : []),
+    ...(secure ? ["Secure"] : []),
   ].join("; ");
 }
 function challenge(origin: string) {

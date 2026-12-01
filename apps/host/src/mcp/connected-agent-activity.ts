@@ -10,9 +10,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { createHash } from "node:crypto";
 import type { ConnectionCaller } from "./agent-caller.js";
 
 const maxItemsPerConnection = 12;
+/** The longest item key a frame carries (`ConnectedAgentActivityItemSchema`). */
+const maxFrameKeyLength = 200;
 /** At most one activity frame per connection in this window: a burst of calls sends a bounded few. */
 const defaultCoalesceMs = 250;
 /** Ended connections remembered so a call admitted just before its Disconnect never revives it. */
@@ -436,7 +439,26 @@ function outcomeOf(tool: string, described: DescribedCall, result: unknown): Cal
   return notDone.has(status) ? "tried" : "done";
 }
 
+/**
+ * What a call is, with a key the frame always carries whole: a longer key (a plugin namespace or a
+ * command type the agent sent) is cut and ends with a digest of all of it, so two keys stay two and
+ * the person's apps never drop the frame.
+ */
 function describeCall(
+  connectionId: string,
+  tool: string,
+  input: Record<string, unknown>,
+  targets: readonly Thread[],
+): DescribedCall {
+  const described = describeTool(connectionId, tool, input, targets);
+  return { ...described, key: frameKey(described.key) };
+}
+function frameKey(key: string): string {
+  if (key.length <= maxFrameKeyLength) return key;
+  const digest = createHash("sha256").update(key).digest("base64url");
+  return `${key.slice(0, maxFrameKeyLength - digest.length - 1)}#${digest}`;
+}
+function describeTool(
   connectionId: string,
   tool: string,
   input: Record<string, unknown>,

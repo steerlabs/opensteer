@@ -5215,25 +5215,27 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
     };
 
     // V8: trace executed SQL statements for tab_open on an ungranted existing profile vs missing ID.
-    const executedSql: string[] = [];
+    type Statement = { readonly sql: string; readonly parameters: readonly unknown[] };
+    const executed: Statement[] = [];
     const executorProto = Object.getPrototypeOf(j.database.getExecutor()) as {
-      executeQuery: (compiledQuery: { readonly sql: string }) => Promise<unknown>;
+      executeQuery: (compiledQuery: Statement) => Promise<unknown>;
     };
     const origExecuteQuery = executorProto.executeQuery;
     const executeSpy = vi.spyOn(executorProto, "executeQuery").mockImplementation(function (
       this: unknown,
-      compiledQuery: { readonly sql: string },
+      compiledQuery: Statement,
     ) {
-      executedSql.push(compiledQuery.sql);
+      executed.push({ sql: compiledQuery.sql, parameters: [...compiledQuery.parameters] });
       return origExecuteQuery.call(this, compiledQuery);
     });
 
-    let privateSql: string[] = [];
-    let missingSql: string[] = [];
+    const missingProfileId = createId("browserProfile");
+    let privateStatements: Statement[] = [];
+    let missingStatements: Statement[] = [];
     let privateFailure: ReturnType<typeof agentToolFailure>;
     let missingFailure: ReturnType<typeof agentToolFailure>;
     try {
-      executedSql.length = 0;
+      executed.length = 0;
       const privateErr = await tabHandlers
         .tab_open({
           caller,
@@ -5243,24 +5245,24 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
           operationKey: `v8-private-${randomUUID()}`,
         })
         .catch((error: unknown) => error);
-      privateSql = [...executedSql];
+      privateStatements = [...executed];
       privateFailure = agentToolFailure(privateErr, "write", undefined, true);
 
-      executedSql.length = 0;
+      executed.length = 0;
       const missingErr = await tabHandlers
         .tab_open({
           caller,
           input: {
             target: {
               kind: "page",
-              profileId: createId("browserProfile"),
+              profileId: missingProfileId,
               url: "https://example.com/",
             },
           },
           operationKey: `v8-missing-${randomUUID()}`,
         })
         .catch((error: unknown) => error);
-      missingSql = [...executedSql];
+      missingStatements = [...executed];
       missingFailure = agentToolFailure(missingErr, "write", undefined, true);
     } finally {
       executeSpy.mockRestore();
@@ -5272,9 +5274,35 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
       retryable: false,
     });
     expect(privateFailure).toEqual(missingFailure);
-    expect(privateSql).toEqual(missingSql);
-    expect(privateSql.some((statement) => /browser_profiles|from "devices"/i.test(statement))).toBe(
-      false,
+    expect(privateStatements.map(({ sql }) => sql)).toEqual(
+      missingStatements.map(({ sql }) => sql),
+    );
+    // Rule 5: nothing that depends on the requested profile runs before the grant decides. The
+    // connection's one standing read (`readConnectionStanding`) does read devices and profiles:
+    // what its covering resources cover now (`grantCoverage`), from its stored grant and owner
+    // alone. So it is the only statement that touches either table, it reads the same for an
+    // ungranted profile and a missing one, and no statement carries the requested id.
+    const touchesProfilesOrDevices = ({ sql }: Statement) =>
+      /browser_profiles|from "devices"/i.test(sql);
+    const standingRead = ({ sql }: Statement) =>
+      /from "agent_connections"/i.test(sql) && /as "coverage"/i.test(sql);
+    for (const [statements, requested] of [
+      [privateStatements, privateProfile.id],
+      [missingStatements, missingProfileId],
+    ] as const) {
+      const touching = statements.filter(touchesProfilesOrDevices);
+      expect(touching.length).toBeGreaterThan(0);
+      expect(touching.every(standingRead)).toBe(true);
+      for (const { parameters } of statements)
+        expect(parameters.map((value) => String(value))).not.toContain(requested);
+    }
+    // The same text and parameters, but for the clock it reads liveness at.
+    const asRead = ({ sql, parameters }: Statement) => ({
+      sql,
+      parameters: parameters.map((value) => (value instanceof Date ? "now" : value)),
+    });
+    expect(privateStatements.filter(touchesProfilesOrDevices).map(asRead)).toEqual(
+      missingStatements.filter(touchesProfilesOrDevices).map(asRead),
     );
     expect(home.coordinator.gate.phase).toBe("parked");
 

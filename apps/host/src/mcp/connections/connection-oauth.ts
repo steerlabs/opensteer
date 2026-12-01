@@ -55,17 +55,28 @@ export const mcpStatusPath = agentConnectionSignInStatusPath;
 export const mcpScopes = ["opensteer", "offline_access"] as const;
 /**
  * The cookie that binds a sign-in to the browser that started it. Only that browser may read the
- * sign-in's code and state, and only it may finish the sign-in.
+ * sign-in's code and state, and only it may finish the sign-in. On HTTPS it is a `__Host-` cookie
+ * (Secure, `Path=/`, no Domain), which no other site, a sibling under the same parent included,
+ * can set; on a loopback Home, which is plain HTTP, it keeps this name, scoped to the sign-in path.
  */
 export const mcpBrowserCookie = "opensteer_mcp_browser";
+export const mcpSecureBrowserCookie = "__Host-opensteer_mcp_browser";
 const consentTtl = 10 * 60_000;
 /** How long a decided sign-in waits for the page that started it to finish it. */
 const decidedTtl = 2 * 60_000;
+/**
+ * How long the starting browser keeps its binding: the whole time its sign-in may wait, then the
+ * time a sign-in answered at its last moment waits to be finished.
+ */
+export const mcpBrowserCookieSeconds = (consentTtl + decidedTtl) / 1000;
 const codeTtl = 60_000;
 const intentTtl = 10 * 60_000;
 const maximumPending = 1_000;
-/** Undecided sign-ins one client may hold; a newer one replaces its oldest. */
-const maximumPendingPerClient = 3;
+/**
+ * Undecided sign-ins one client address may hold; a newer one from that address replaces its
+ * oldest. A client id bounds nothing (anyone may register any), so it never evicts.
+ */
+const maximumPendingPerAddress = 3;
 const maximumIntents = 16;
 const maximumListed = 100;
 /** Wrong codes an approval may try before the sign-in ends. */
@@ -73,6 +84,7 @@ const maximumCodeAttempts = 5;
 /** How long one status request waits for an answer before it says "waiting". */
 const statusWaitMs = 25_000;
 const maximumWaitersPerRequest = 4;
+const maximumWaitersPerAddress = 4;
 const maximumWaiters = 256;
 /** At most one notice that the waiting sign-ins changed, per this long. */
 const noticeIntervalMs = 1_000;
@@ -143,8 +155,10 @@ interface Consent {
   readonly createdAt: number;
   expiresAt: number;
   readonly identityAtConsent: AgentConnectionIdentityAtConsent;
-  /** SHA-256 of the client ID: what a client's cap counts. */
+  /** SHA-256 of the client ID: what the connection is bound to. */
   readonly clientFingerprint: string;
+  /** The client address that started it: what the cap on waiting sign-ins counts. */
+  readonly address: string;
   /** SHA-256 of the cookie of the browser that started it. */
   readonly browser: string;
   /** Shown only on the page that started it; an approval must carry it. */
@@ -238,6 +252,8 @@ export class ConnectionOAuth {
   readonly #intents = new Map<string, Intent>();
   readonly #options: ConnectionOAuthOptions;
   #waiting = 0;
+  /** Status requests held now, by the client address that sent each. */
+  readonly #waitingByAddress = new Map<string, number>();
   #expiryTimer: ReturnType<typeof setTimeout> | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | null = null;
   #lastNotice = 0;
@@ -372,14 +388,15 @@ export class ConnectionOAuth {
     }
   }
   /**
-   * Starts a sign-in in the browser that opened this, bound to it by `browser` (its cookie, kept
-   * when it already holds one, else a new one to set): only that browser may read its code and
-   * state, and only it may finish it.
+   * Starts a sign-in in the browser that opened this, bound to it by `browser`, a new value for
+   * its cookie minted for this sign-in alone (one the browser already sends is never reused): only
+   * that browser may read its code and state, and only it may finish it. `address` is the client
+   * address it came from, as far as the route it arrived by vouches for it.
    */
   async authorize(
     origin: string,
     input: unknown,
-    browser?: string,
+    address: string,
   ): Promise<{ readonly location: string; readonly browser: string }> {
     const boundary = AuthorizationSchema.pick({ client_id: true, state: true })
       .extend({ redirect_uri: RedirectValueSchema })
@@ -420,18 +437,18 @@ export class ConnectionOAuth {
     this.#sweep();
     const clientFingerprint = credentialHash(authorization.client_id);
     const own = [...this.#consents].filter(
-      ([, consent]) =>
-        !consent.decision && !consent.approving && consent.clientFingerprint === clientFingerprint,
+      ([, consent]) => !consent.decision && !consent.approving && consent.address === address,
     );
-    // A client that starts again abandons its oldest sign-in, so one client never holds more.
+    // An address that starts again abandons its oldest sign-in, so one address never holds more,
+    // and no other caller (the same client id from elsewhere included) ends one it did not start.
     for (const [key, consent] of own.slice(
       0,
-      Math.max(0, own.length + 1 - maximumPendingPerClient),
+      Math.max(0, own.length + 1 - maximumPendingPerAddress),
     ))
       this.#drop(key, consent, false);
     if (this.#consents.size >= maximumPending)
       throw new ConnectionOAuthError("temporarily_unavailable", 503);
-    const binding = browser !== undefined && opaquePattern.test(browser) ? browser : opaqueId();
+    const binding = opaqueId();
     const id = opaqueId();
     const now = this.#now();
     this.#consents.set(credentialHash(id), {
@@ -443,6 +460,7 @@ export class ConnectionOAuth {
       expiresAt: now + consentTtl,
       identityAtConsent: identity,
       clientFingerprint,
+      address,
       browser: credentialHash(binding),
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
       codeAttempts: 0,
@@ -545,7 +563,8 @@ export class ConnectionOAuth {
     };
   }
 
-  async consent(requestId: string, _userId: UserId) {
+  async consent(requestId: string, userId: UserId) {
+    await this.store.requireOwner(userId);
     return this.#view(requestId, this.#consent(requestId));
   }
   /** Sign-ins waiting for the owner's answer, oldest first, without their codes. */
@@ -572,6 +591,8 @@ export class ConnectionOAuth {
     userId: UserId,
     sessionId: AuthSessionId,
   ) {
+    // Only the Home's owner reads or answers a sign-in, a denial included.
+    await this.store.requireOwner(userId);
     const key = credentialHash(command.requestId);
     const pending = this.#consent(command.requestId);
     const fingerprint = JSON.stringify(command.decision);
@@ -674,13 +695,15 @@ export class ConnectionOAuth {
   /**
    * What the page that started a sign-in may learn, with its browser's cookie: its code while it
    * waits, where to finish it once answered on any device. With `wait` it holds the request for
-   * an answer a short while. Anything else, a browser without the cookie included, reads expired.
+   * an answer a short while, bounded per sign-in, per client `address` and in all. Anything else, a
+   * browser without the cookie included, reads expired.
    */
   async status(
     requestId: string,
     origin: string,
     browser: string,
     wait: boolean,
+    address: string,
     signal?: AbortSignal,
   ): Promise<AgentConnectionSignInStatus> {
     const read = (): AgentConnectionSignInStatus => {
@@ -697,9 +720,15 @@ export class ConnectionOAuth {
     const now = read();
     if (!wait || now.status !== "waiting") return now;
     const pending = this.#find(requestId, origin, browser)!;
-    if (pending.waiters.size >= maximumWaitersPerRequest || this.#waiting >= maximumWaiters)
+    const fromAddress = this.#waitingByAddress.get(address) ?? 0;
+    if (
+      pending.waiters.size >= maximumWaitersPerRequest ||
+      fromAddress >= maximumWaitersPerAddress ||
+      this.#waiting >= maximumWaiters
+    )
       throw new ConnectionOAuthError("slow_down", 429);
     this.#waiting += 1;
+    this.#waitingByAddress.set(address, fromAddress + 1);
     try {
       await new Promise<void>((resolve) => {
         const wake = () => {
@@ -722,6 +751,9 @@ export class ConnectionOAuth {
       });
     } finally {
       this.#waiting -= 1;
+      const left = (this.#waitingByAddress.get(address) ?? 1) - 1;
+      if (left > 0) this.#waitingByAddress.set(address, left);
+      else this.#waitingByAddress.delete(address);
     }
     return read();
   }

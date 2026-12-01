@@ -367,7 +367,7 @@ describe("agent consent on the phone", () => {
     ]);
     // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
     expect(form.finePrint).toBe(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
     );
   });
 
@@ -542,6 +542,16 @@ describe("agent consent on the phone", () => {
     await press(row("scope", "everything"));
     expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]);
     expect(section("scope").footer?.text).toBe("Changing your settings also needs Full access.");
+    // The fine print says what the choice allows: below Full access it asks first, at Full access
+    // it and its tasks can change settings.
+    expect(ready().finePrint).toContain(
+      "can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
+    );
+    await press(row("mode", "full-access"));
+    expect(ready().finePrint).toContain(
+      "With everything at Full access, it and the tasks it starts can change your settings.",
+    );
+    expect(ready().finePrint).not.toContain("or change your settings");
     await allow();
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
     expect(dispatch.mock.calls[0]![0]).toMatchObject({

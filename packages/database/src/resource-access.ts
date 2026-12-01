@@ -152,6 +152,7 @@ export function grantCoverage(
     )
     select jsonb_build_object(
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
+      'homes', coalesce((select jsonb_agg(id) from whole where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
         select jsonb_build_object('kind', part.kind, 'deviceId', whole.id) as resource
         from whole cross join (values ('device-apps'), ('guest-browser')) part(kind)
@@ -188,6 +189,7 @@ export function grantCoverage(
 
 const GrantCoverageSchema = z.object({
   devices: z.array(z.string()),
+  homes: z.array(z.string()),
   resources: z.array(z.unknown()),
 });
 
@@ -196,14 +198,22 @@ const GrantCoverageSchema = z.object({
  * statement: a covering resource whose device is no longer the person's grants nothing and is
  * left out, and what a `device` covers is added by name (the widest access kept). Every rule past
  * the standing read (`agentGrantAccess`, the listings, the tools) reads this.
+ *
+ * A `device` on the computer that hosts the Home (`devices.kind = 'home'`) is held as what it
+ * covers there, by name, and not as itself: a shell to that computer reaches the Home's own
+ * database and keys, so only `everything` holds it.
  */
 export function grantAsHeld(grant: AgentGrant, coverage: unknown): AgentGrant {
   if (grant.scope === "everything") return grant;
   const covered = GrantCoverageSchema.safeParse(coverage);
   const live = new Set(covered.success ? covered.data.devices : []);
+  const homes = new Set(covered.success ? covered.data.homes : []);
   const byKey = new Map<string, AgentGrantResource>();
   for (const resource of grant.resources)
-    if (!isAgentGrantCoveringResource(resource) || live.has(resource.deviceId))
+    if (
+      !isAgentGrantCoveringResource(resource) ||
+      (live.has(resource.deviceId) && !(resource.kind === "device" && homes.has(resource.deviceId)))
+    )
       byKey.set(agentGrantResourceKey(resource), resource);
   for (const value of covered.success ? covered.data.resources : []) {
     const resource = AgentGrantResourceSchema.safeParse(value);
@@ -1679,13 +1689,22 @@ export async function admitCommand(
   )
     throw forbidden("Use about:blank or an HTTP(S) URL without credentials.");
   // A connected agent's lineage never takes a task to a mode the agent may not hold
-  // (`connectionModeRefusal`). Work that already runs at such a mode (a task from before, kept as it
-  // was) is not moved into it, so what it starts may keep it.
-  const taskMode =
+  // (`connectionModeRefusal`): the mode a command names, or the one a new task without one
+  // inherits from its parent (`resolveCreateThreadAccessMode`). Work that already runs at such a
+  // mode (a task from before, kept as it was) is not moved into it, so what it starts may keep it:
+  // a new task may keep its starter's mode, and a task's mode may be set to what it already is.
+  const named =
     row.scope === "task"
       ? (input.command as { readonly accessMode?: unknown }).accessMode
       : undefined;
-  if (connection && typeof taskMode === "string" && taskMode !== execution.mode) {
+  const taskMode =
+    typeof named === "string"
+      ? named
+      : input.command.type === "thread.create"
+        ? reach.taskMode
+        : undefined;
+  const kept = input.command.type === "thread.access.update" ? reach.taskMode : execution.mode;
+  if (connection && typeof taskMode === "string" && taskMode !== kept) {
     const refusal = connectionModeRefusal(
       connection.bridgeSenders == null ? "agent" : "chat",
       taskMode as ThreadAccessMode,
@@ -1881,6 +1900,8 @@ function commandFaceFor(
 interface CommandReach {
   readonly reach: boolean;
   readonly ownWork: boolean;
+  /** The governed task's stored mode, read where it is in reach. */
+  readonly taskMode?: ThreadAccessMode;
   /** The governed thing's lineage is the caller's own; undefined where it has none. */
   readonly ownLineage?: boolean;
   /** The face the stored state shows, where the Home read it while finding the thing. */
@@ -1955,11 +1976,13 @@ async function commandReach(
       ownWork: own(thread.accessMode),
       // A connection's own lineage, or for your own agents the person's (no connection).
       ownLineage: lineage === (connection ? connection.agentConnectionId : null),
+      taskMode: thread.accessMode,
     };
   };
   const both = (left: CommandReach, right: CommandReach): CommandReach => ({
     reach: left.reach && right.reach,
     ownWork: left.ownWork && right.ownWork,
+    ...(left.taskMode === undefined ? {} : { taskMode: left.taskMode }),
     ...(left.ownLineage === undefined && right.ownLineage === undefined
       ? {}
       : { ownLineage: left.ownLineage !== false && right.ownLineage !== false }),

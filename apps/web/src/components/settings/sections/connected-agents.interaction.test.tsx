@@ -998,7 +998,7 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("You, as “Tim”"));
     expect(page.textContent).toContain(agentWords("consent.scope.everything.label"));
     // Its Home's computer opens with the whole device, its profiles and its apps offered.
-    await vi.waitFor(() => expect(page.textContent).toContain(agentWords("grant.device.computer")));
+    await vi.waitFor(() => expect(page.textContent).toContain(agentWords("grant.device.home")));
     expect(page.textContent).toContain(agentWords("grant.profiles.title"));
     expect(page.textContent).toContain(agentWords("grant.apps.all"));
     expect(

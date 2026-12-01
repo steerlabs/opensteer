@@ -54,7 +54,7 @@ const FORM = `<form class="consent" aria-label="Example: what you see when an ag
     <div class="cs-group cs-group--modes">
       ${MODES.map(([value, label, line], at) => choice("mode", value, label, line, at === 0)).join("")}
     </div>
-    <p class="cs-fine">${AGENT} can’t approve its own requests, open your saved passwords or cards, or change your settings. It lasts 30 days. Disconnect it any time in Settings → Connected agents.</p>
+    <p class="cs-fine">${AGENT} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.</p>
     <div class="cs-actions"><button class="btn btn--sm" type="button" data-answer="deny">Deny</button><button class="btn btn--sm btn--accent" type="button" data-answer="allow">Allow</button></div>
   </div>
   <div class="cs-done" data-part="done" hidden role="status"><p><b></b><span></span></p><button class="btn btn--sm" type="button" data-answer="again">Show it again</button></div>

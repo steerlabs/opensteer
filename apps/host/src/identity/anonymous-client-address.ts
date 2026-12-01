@@ -54,6 +54,22 @@ export function anonymousClientAddress(request: FastifyRequest): string {
   return isIP(request.ip) === 0 ? "unknown" : request.ip;
 }
 
+/**
+ * The client address of a request on a Home where the tunnel connector serves one route only: its
+ * `cf-connecting-ip` is believed only when the caller established the request arrived by that
+ * route (`throughEdge`, the account route). On any other route a client on this computer's
+ * loopback interface (a local proxy such as Tailscale Serve, or a local program) could write that
+ * header itself, so the socket's own address counts. Other proxy policies read as
+ * `anonymousClientAddress` does.
+ */
+export function edgeRouteClientAddress(request: FastifyRequest, throughEdge: boolean): string {
+  if (!throughEdge && forwardingProxy(request) === "loopback-cloudflared") {
+    const peer = request.raw.socket.remoteAddress ?? "";
+    return isIP(peer) === 0 ? "unknown" : peer;
+  }
+  return anonymousClientAddress(request);
+}
+
 const addresses = new WeakMap<HostApiServerContext, string>();
 export function bindAnonymousClientAddress(
   context: HostApiServerContext,

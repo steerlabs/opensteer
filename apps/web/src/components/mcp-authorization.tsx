@@ -41,6 +41,7 @@ import {
   type SentencePart,
   agentSentence,
   agentSignInStatus,
+  consentFinePrintId,
   waitForAgentSignIn,
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
@@ -705,7 +706,9 @@ function ConsentForm({
       ) : null}
       <p className="settings-footnote">
         {grants ? (
-          <SentenceText parts={agentSentence("consent.finePrint", { agent })} />
+          <SentenceText
+            parts={agentSentence(consentFinePrintId(grants.draft.scope, mode), { agent })}
+          />
         ) : (
           agentWords("consent.legacyFinePrint")
         )}

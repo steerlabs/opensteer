@@ -31,10 +31,12 @@ import { injectRpcRequest } from "../../server/test-host-api-request.js";
 import {
   ConnectionOAuth,
   mcpBrowserCookie,
+  mcpSecureBrowserCookie,
   mcpIssuerPath,
   mcpResourceMetadataPath,
   mcpResourcePath,
   mcpServerMetadataPath,
+  mcpBrowserCookieSeconds,
 } from "./connection-oauth.js";
 import {
   connectionCommandEffects,
@@ -194,11 +196,15 @@ async function fixture(
   /** The browser cookie each sign-in was started with, as that browser keeps it. */
   const browsers = new Map<string, string>();
   /** What the starting page reads: its code while it waits, with its browser's cookie. */
-  function status(requestId: string, options: { browser?: string | null; wait?: boolean } = {}) {
+  function status(
+    requestId: string,
+    options: { browser?: string | null; wait?: boolean; remoteAddress?: string } = {},
+  ) {
     const browser = options.browser === undefined ? browsers.get(requestId) : options.browser;
     return app.inject({
       method: "GET",
       url: `${mcpIssuerPath}/status?request=${requestId}${options.wait ? "&wait=1" : ""}`,
+      ...(options.remoteAddress ? { remoteAddress: options.remoteAddress } : {}),
       headers: {
         host: headers.host,
         ...(browser ? { cookie: `${mcpBrowserCookie}=${browser}` } : {}),
@@ -240,6 +246,9 @@ async function fixture(
       readonly redirect?: string;
       readonly clientId?: string;
       readonly parameters?: Readonly<Record<string, string | undefined>>;
+      /** Where the browser that opens it is, and what else it sends. */
+      readonly remoteAddress?: string;
+      readonly headers?: Readonly<Record<string, string>>;
     } = {},
   ) {
     const redirect = input.redirect ?? redirectUri;
@@ -261,7 +270,8 @@ async function fixture(
     const authorization = await app.inject({
       method: "GET",
       url: `${mcpIssuerPath}/authorize?${query}`,
-      headers,
+      ...(input.remoteAddress ? { remoteAddress: input.remoteAddress } : {}),
+      headers: { ...headers, ...input.headers },
     });
     return { clientId, query, authorization };
   }
@@ -926,10 +936,14 @@ integration("external MCP OAuth over HTTP", () => {
         warning: "Only allow this if you started it yourself.",
       },
     });
-    // A statement from an embedding product means nothing: the origin alone verifies.
+    // A statement from an embedding product means nothing: the origin alone verifies. These
+    // probes start elsewhere, so the first sign-in, approved below, is not one their address
+    // replaces (`maximumPendingPerAddress`).
+    const elsewhere = "192.0.2.20";
     const withStatement = await f.begin({
       redirect: platform,
       parameters: { opensteer_embedder_assertion: "a.b.c" },
+      remoteAddress: elsewhere,
     });
     expect((await read(withStatement.requestId)).identity).toMatchObject({
       evidenceKind: "verified",
@@ -937,7 +951,12 @@ integration("external MCP OAuth over HTTP", () => {
       verified: true,
     });
     expect(
-      (await read((await f.begin({ redirect: "https://unknown.example/cb" })).requestId)).identity,
+      (
+        await read(
+          (await f.begin({ redirect: "https://unknown.example/cb", remoteAddress: elsewhere }))
+            .requestId,
+        )
+      ).identity,
     ).toMatchObject({
       evidenceKind: "unverified",
       heading: "Test agent",
@@ -945,7 +964,9 @@ integration("external MCP OAuth over HTTP", () => {
       verified: false,
       selfAsserted: true,
     });
-    expect((await read((await f.begin()).requestId)).identity).toMatchObject({
+    expect(
+      (await read((await f.begin({ remoteAddress: elsewhere })).requestId)).identity,
+    ).toMatchObject({
       evidenceKind: "unverified",
       detail: "an app on this computer",
       origins: [],
@@ -1357,14 +1378,49 @@ integration("external MCP OAuth over HTTP", () => {
       clientId: signed.clientId,
     });
     expect(retried.json()).toEqual(first.json());
-    // A refresh is bound to its client and to the route it was issued on.
-    const otherClient = await f.connect();
     const stranger = await f.app.inject({
       method: "POST",
       url: `${mcpIssuerPath}/register`,
       headers: f.headers,
       payload: { client_name: "Another agent", redirect_uris: [redirectUri] },
     });
+    // A retry is held to everything a refresh is: from another validly signed client, for a
+    // connection past its idle deadline, or for an owner who may not act, it gets nothing, and
+    // ends nothing.
+    const retry = (clientId = signed.clientId) =>
+      f.refresh({ refreshToken: signed.refreshToken, clientId });
+    expect((await retry(stranger.json().client_id)).json()).toEqual({ error: "invalid_grant" });
+    const deadline = await f.database
+      .selectFrom("agentConnections")
+      .select("expiresAt")
+      .where("id", "=", signed.connectionId)
+      .executeTakeFirstOrThrow();
+    await f.database
+      .updateTable("agentConnections")
+      .set({ expiresAt: new Date(f.now() - 1) })
+      .where("id", "=", signed.connectionId)
+      .execute();
+    expect((await retry()).json()).toEqual({ error: "invalid_grant" });
+    await f.database
+      .updateTable("agentConnections")
+      .set({ expiresAt: deadline.expiresAt })
+      .where("id", "=", signed.connectionId)
+      .execute();
+    await f.database
+      .updateTable("users")
+      .set({ disabledAt: new Date(f.now()) })
+      .where("id", "=", f.owner.user.id)
+      .execute();
+    expect((await retry()).json()).toEqual({ error: "invalid_grant" });
+    await f.database
+      .updateTable("users")
+      .set({ disabledAt: null })
+      .where("id", "=", f.owner.user.id)
+      .execute();
+    expect(f.revocations).toEqual([]);
+    expect((await retry()).json()).toEqual(first.json());
+    // A refresh is bound to its client and to the route it was issued on.
+    const otherClient = await f.connect();
     expect(
       (
         await f.refresh({
@@ -1427,10 +1483,11 @@ integration("external MCP OAuth over HTTP", () => {
     const begun = await f.begin();
     const authorize = await f.request();
     const cookie = String(authorize.authorization.headers["set-cookie"]);
+    // It lasts as long as its sign-in can still be finished: ten minutes waiting, then two more.
     expect(cookie).toMatch(
-      /^opensteer_mcp_browser=[A-Za-z0-9_-]{43}; Path=\/oauth\/mcp; Max-Age=600; HttpOnly; SameSite=Lax$/u,
+      /^opensteer_mcp_browser=[A-Za-z0-9_-]{43}; Path=\/oauth\/mcp; Max-Age=720; HttpOnly; SameSite=Lax$/u,
     );
-    // Over HTTPS (Remote access) the cookie is Secure too.
+    // Over HTTPS (Remote access) it is a __Host- cookie: Secure, for the whole host, no Domain.
     f.setRemoteOrigin("https://home.connect.example");
     const remote = { host: "home.connect.example", "x-forwarded-proto": "https" };
     const registered = await f.app.inject({
@@ -1451,7 +1508,29 @@ integration("external MCP OAuth over HTTP", () => {
       headers: remote,
     });
     expect(secure.statusCode, secure.body).toBe(303);
-    expect(String(secure.headers["set-cookie"])).toContain("; Secure");
+    expect(String(secure.headers["set-cookie"])).toMatch(
+      /^__Host-opensteer_mcp_browser=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=720; HttpOnly; SameSite=Lax; Secure$/u,
+    );
+    // There, status reads the __Host- cookie alone: the same value under the plain name is no
+    // binding, and on the loopback origin the __Host- name is none either.
+    const remoteId = new URL(secure.headers.location!, origin).searchParams.get("request")!;
+    const remoteBinding = /=([A-Za-z0-9_-]{43});/u.exec(String(secure.headers["set-cookie"]))![1]!;
+    const remoteStatus = (cookieName: string) =>
+      f.app.inject({
+        method: "GET",
+        url: `${mcpIssuerPath}/status?request=${remoteId}`,
+        headers: { ...remote, cookie: `${cookieName}=${remoteBinding}` },
+      });
+    expect((await remoteStatus(mcpSecureBrowserCookie)).json()).toMatchObject({
+      status: "waiting",
+    });
+    expect((await remoteStatus(mcpBrowserCookie)).json()).toEqual({ status: "expired" });
+    const loopbackHost = await f.app.inject({
+      method: "GET",
+      url: `${mcpIssuerPath}/status?request=${begun.requestId}`,
+      headers: { host: f.headers.host, cookie: `${mcpSecureBrowserCookie}=${begun.browser}` },
+    });
+    expect(loopbackHost.json()).toEqual({ status: "expired" });
     // Without the cookie, or with another browser's, status and completion learn nothing.
     const other = authorize.authorization.headers["set-cookie"]!.toString().split(/[=;]/u)[1]!;
     for (const browser of [null, other, "x".repeat(43)]) {
@@ -1691,7 +1770,7 @@ integration("external MCP OAuth over HTTP", () => {
     expect(await f.connections.list(f.owner.user.id, { includeRevoked: true })).toEqual([]);
   });
 
-  it("limits sign-in requests per client address and waiting sign-ins per client, and coalesces its notices", async () => {
+  it("limits sign-in requests per client address and waiting sign-ins per client address, and coalesces its notices", async () => {
     const counts = new Map<string, number>();
     const f = await fixture({
       admit: async (kind, address) => {
@@ -1725,7 +1804,7 @@ integration("external MCP OAuth over HTTP", () => {
       ).statusCode,
     ).toBe(400);
     counts.clear();
-    // One client holds at most three waiting sign-ins: a fourth replaces its oldest.
+    // One address holds at most three waiting sign-ins: a fourth from it replaces its oldest.
     const started = [];
     for (let index = 0; index < 4; index++) {
       counts.clear();
@@ -1740,5 +1819,207 @@ integration("external MCP OAuth over HTTP", () => {
     expect((await f.status(started[0]!.requestId)).json()).toEqual({ status: "expired" });
     // However many arrived, the person's apps were told at most about once a second.
     expect(f.notices()).toBeLessThanOrEqual(2);
+  });
+
+  it("evicts a waiting sign-in only for the address that started it, never for its client id from elsewhere", async () => {
+    const f = await fixture();
+    const listed = async () =>
+      (
+        (await injectRpcRequest(f.app, "connections.authorizations.list", {}, f.headers)).json()
+          .data.authorizations as { requestId: string }[]
+      ).map((entry) => entry.requestId);
+    // The person's own agent starts its sign-in from the person's address.
+    const clientId = await f.register();
+    const person = await f.begin({ clientId, remoteAddress: "192.0.2.10" });
+    // Anyone may register the same client id (same name and redirect), and start sign-ins with
+    // it from elsewhere: as many as they like, from one address or a few.
+    expect(await f.register()).toBe(clientId);
+    const junk = [];
+    for (const address of ["198.51.100.1", "198.51.100.2"])
+      for (let index = 0; index < 5; index++)
+        junk.push(await f.begin({ clientId, remoteAddress: address }));
+    // Each junk address holds its own newest three; the person's sign-in is untouched.
+    const waiting = await listed();
+    expect(waiting).toContain(person.requestId);
+    expect(waiting).toHaveLength(1 + 2 * 3);
+    expect(waiting).toEqual(
+      [person, ...junk.slice(2, 5), ...junk.slice(7, 10)].map((entry) => entry.requestId),
+    );
+    expect((await f.status(person.requestId)).json()).toMatchObject({ status: "waiting" });
+    // The real sign-in still finishes while the junk waits.
+    const code = await f.codeOf(person.requestId);
+    const approval = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId: person.requestId,
+        idempotencyKey: "person",
+        decision: {
+          kind: "approve",
+          label: "Agent",
+          accessMode: "approval-required",
+          confirmationCode: code,
+        },
+      },
+      f.headers,
+    );
+    expect(approval.statusCode, approval.body).toBe(200);
+    await f.finish(person);
+    // The person's own address starting again replaces only its own oldest.
+    const mine = [];
+    for (let index = 0; index < 4; index++)
+      mine.push(await f.begin({ clientId, remoteAddress: "192.0.2.10" }));
+    expect(await listed()).toEqual(
+      [...junk.slice(2, 5), ...junk.slice(7, 10), ...mine.slice(1)].map((entry) => entry.requestId),
+    );
+  });
+
+  it("believes cf-connecting-ip only on the account route, and counts the loopback origin by its socket", async () => {
+    const f = await fixture();
+    const clientId = await f.register();
+    const listed = async () =>
+      (
+        (await injectRpcRequest(f.app, "connections.authorizations.list", {}, f.headers)).json()
+          .data.authorizations as { requestId: string }[]
+      ).map((entry) => entry.requestId);
+    // On the Home's own origin a client may write the header itself: four sign-ins, each
+    // claiming another address, are one socket's, and the fourth replaces the first.
+    const local = [];
+    for (let index = 1; index <= 4; index++)
+      local.push(
+        await f.begin({
+          clientId,
+          headers: { "cf-connecting-ip": `203.0.113.${index}` },
+        }),
+      );
+    expect(await listed()).toEqual(local.slice(1).map((entry) => entry.requestId));
+    // Through the account route's edge, the address it saw counts: four addresses, four sign-ins.
+    f.setRemoteOrigin("https://home.connect.example");
+    const remote = { host: "home.connect.example", "x-forwarded-proto": "https" };
+    const registered = await f.app.inject({
+      method: "POST",
+      url: `${mcpIssuerPath}/register`,
+      headers: remote,
+      payload: { client_name: "Remote agent", redirect_uris: ["https://agent.example/cb"] },
+    });
+    const remoteBegin = async (address: string) => {
+      const started = await f.app.inject({
+        method: "GET",
+        url: `${mcpIssuerPath}/authorize?${new URLSearchParams({
+          client_id: registered.json().client_id,
+          response_type: "code",
+          redirect_uri: "https://agent.example/cb",
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+        })}`,
+        headers: { ...remote, "cf-connecting-ip": address },
+      });
+      expect(started.statusCode, started.body).toBe(303);
+      return new URL(started.headers.location!, origin).searchParams.get("request")!;
+    };
+    const edge = [];
+    for (let index = 1; index <= 4; index++) edge.push(await remoteBegin(`198.51.100.${index}`));
+    expect(await listed()).toEqual([...local.slice(1).map((entry) => entry.requestId), ...edge]);
+  });
+
+  it("bounds the status requests held for one client address, whatever sign-ins they wait on", async () => {
+    const f = await fixture();
+    const clientId = await f.register();
+    const one = await f.begin({ clientId, remoteAddress: "198.51.100.1" });
+    const two = await f.begin({ clientId, remoteAddress: "198.51.100.1" });
+    const from = "198.51.100.1";
+    const held = [
+      f.status(one.requestId, { wait: true, remoteAddress: from }),
+      f.status(one.requestId, { wait: true, remoteAddress: from }),
+      f.status(two.requestId, { wait: true, remoteAddress: from }),
+      f.status(two.requestId, { wait: true, remoteAddress: from }),
+    ];
+    await expect.poll(() => f.oauth.heldStatusRequests).toBe(4);
+    // A fifth from that address is refused, though its sign-in holds only two.
+    expect((await f.status(two.requestId, { wait: true, remoteAddress: from })).statusCode).toBe(
+      429,
+    );
+    // The person's page, from its own address, still waits on its own sign-in.
+    const person = await f.begin({ clientId, remoteAddress: "192.0.2.10" });
+    const waiting = f.status(person.requestId, { wait: true, remoteAddress: "192.0.2.10" });
+    await expect.poll(() => f.oauth.heldStatusRequests).toBe(5);
+    for (const response of await Promise.all([...held, waiting]))
+      expect(response.json()).toMatchObject({ status: "waiting" });
+    // Released, that address may wait again.
+    expect(f.oauth.heldStatusRequests).toBe(0);
+    const again = f.status(one.requestId, { wait: true, remoteAddress: from });
+    await expect.poll(() => f.oauth.heldStatusRequests).toBe(1);
+    expect((await again).json()).toMatchObject({ status: "waiting" });
+  });
+
+  it("mints a new binding for each sign-in, never the value the browser sends, and keeps it until its sign-in can no longer finish", async () => {
+    const f = await fixture();
+    const first = await f.begin();
+    // A browser that sends a binding (its own earlier one, or one someone put there) is given a
+    // new one: the value it sent binds no sign-in it did not start.
+    const known = "k".repeat(43);
+    for (const sent of [known, first.browser]) {
+      const again = await f.begin({
+        headers: { cookie: `${f.headers.cookie}; ${mcpBrowserCookie}=${sent}` },
+      });
+      expect(again.browser).not.toBe(sent);
+      expect((await f.status(again.requestId, { browser: sent })).json()).toEqual({
+        status: "expired",
+      });
+      expect((await f.status(again.requestId)).json()).toMatchObject({ status: "waiting" });
+    }
+    // Answered at the last moment of its ten minutes, it is still finished two minutes on,
+    // within the cookie's life.
+    const late = await f.begin();
+    const startedAt = f.now();
+    const code = await f.codeOf(late.requestId);
+    f.setNow(startedAt + 10 * 60_000 - 1_000);
+    const approval = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId: late.requestId,
+        idempotencyKey: "late",
+        decision: {
+          kind: "approve",
+          label: "Agent",
+          accessMode: "approval-required",
+          confirmationCode: code,
+        },
+      },
+      f.headers,
+    );
+    expect(approval.statusCode, approval.body).toBe(200);
+    f.setNow(startedAt + 12 * 60_000 - 2_000);
+    expect(mcpBrowserCookieSeconds * 1000).toBeGreaterThan(f.now() - startedAt);
+    await f.finish(late);
+  });
+
+  it("lets only the Home's owner read or deny a sign-in", async () => {
+    const f = await fixture();
+    const begun = await f.begin();
+    const other = await f.store.createUser("Other");
+    await expect(f.oauth.consent(begun.requestId, other)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(
+      f.oauth.decide(
+        {
+          type: "connection.authorize",
+          requestId: begun.requestId,
+          idempotencyKey: "deny",
+          decision: { kind: "deny" },
+        },
+        other,
+        f.owner.id,
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    // Still waiting for its owner, who reads it and may answer it.
+    expect((await f.status(begun.requestId)).json()).toMatchObject({ status: "waiting" });
+    await expect(f.oauth.consent(begun.requestId, f.owner.user.id)).resolves.toMatchObject({
+      requestId: begun.requestId,
+    });
   });
 });

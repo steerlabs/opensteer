@@ -289,7 +289,14 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
           `device:${device.id}`,
           wholeResource,
           agentWords("grant.device", { device: thisDevice }),
-          agentWords(computer ? "grant.device.computer" : "grant.device.phone"),
+          // On the computer that hosts the Home it holds what is there, never a shell to it.
+          agentWords(
+            !computer
+              ? "grant.device.phone"
+              : hostsDeployment(machine)
+                ? "grant.device.home"
+                : "grant.device.computer",
+          ),
         )
       : null;
     const coveredLine = (covering: AgentGrantCoveringResource) =>

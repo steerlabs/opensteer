@@ -2,7 +2,11 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TrustedProxy } from "@opensteer/config";
 import { exchangeRouteOrigin } from "../access/session-exchange-routes.js";
-import { anonymousClientAddress, installTrustedProxy } from "./anonymous-client-address.js";
+import {
+  anonymousClientAddress,
+  edgeRouteClientAddress,
+  installTrustedProxy,
+} from "./anonymous-client-address.js";
 
 const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
@@ -23,7 +27,12 @@ async function observe(
     } catch {
       origin = "refused";
     }
-    return { address: anonymousClientAddress(incoming), origin };
+    return {
+      address: anonymousClientAddress(incoming),
+      origin,
+      edge: edgeRouteClientAddress(incoming, true),
+      elsewhere: edgeRouteClientAddress(incoming, false),
+    };
   });
   const response = await app.inject({
     method: "GET",
@@ -31,14 +40,45 @@ async function observe(
     remoteAddress: request.peer,
     headers: { host: "home.example.com", ...request.headers },
   });
-  return response.json<{ address: string; origin: string }>();
+  const { edge, elsewhere, ...read } = response.json<{
+    address: string;
+    origin: string;
+    edge: string;
+    elsewhere: string;
+  }>();
+  edgeReads.push({ edge, elsewhere });
+  return read;
 }
+/** What a route that knows whether it is the tunnel's own read, request by request. */
+const edgeReads: { edge: string; elsewhere: string }[] = [];
 
 const forwarded = {
   "cf-connecting-ip": "198.51.100.7",
   "x-forwarded-for": "192.0.2.1, 203.0.113.50",
   "x-forwarded-proto": "https",
 };
+
+describe("a route the tunnel connector serves alone", () => {
+  it("believes cf-connecting-ip only on that route, and counts any other by its socket", async () => {
+    edgeReads.length = 0;
+    for (const proxy of ["loopback-cloudflared", undefined] as const)
+      await observe(proxy, { peer: "127.0.0.1", headers: forwarded });
+    expect(edgeReads).toEqual([
+      { edge: "198.51.100.7", elsewhere: "127.0.0.1" },
+      { edge: "198.51.100.7", elsewhere: "127.0.0.1" },
+    ]);
+    // Any other policy reads as it always has, on every route.
+    edgeReads.length = 0;
+    await observe("loopback", { peer: "127.0.0.1", headers: forwarded });
+    await observe("none", { peer: "127.0.0.1", headers: forwarded });
+    await observe("loopback-cloudflared", { peer: "203.0.113.9", headers: forwarded });
+    expect(edgeReads).toEqual([
+      { edge: "203.0.113.50", elsewhere: "203.0.113.50" },
+      { edge: "127.0.0.1", elsewhere: "127.0.0.1" },
+      { edge: "203.0.113.9", elsewhere: "203.0.113.9" },
+    ]);
+  });
+});
 
 describe("forwarding headers", () => {
   it("believes the reverse proxy on loopback, taking the address it appended", async () => {

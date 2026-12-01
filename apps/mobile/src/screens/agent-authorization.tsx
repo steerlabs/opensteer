@@ -27,6 +27,7 @@ import {
   type HostSnapshot,
   type SentencePart,
   agentSentence,
+  consentFinePrintId,
 } from "@opensteer/client/host";
 import {
   useAgentAppOptions,
@@ -396,7 +397,7 @@ function AgentAuthorization(props: {
         error={error}
         finePrint={
           grantsAvailable
-            ? phoneSentence(agentSentence("consent.finePrint", { agent }))
+            ? phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent }))
             : agentAuthorizationFinePrint
         }
         label={label}

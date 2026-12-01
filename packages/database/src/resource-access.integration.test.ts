@@ -347,14 +347,25 @@ describeStore("a grant's covering resources", (it) => {
     const data = await approval(mac, "data");
     const elsewhere = await approval(otherMac, "app", "mail");
     const server = await seedLocalServer(database, f.runnerId);
-    const id = await connect([{ kind: "device", deviceId: mac }]);
+    // The fixture's computer is the one that hosts the Home.
+    expect(
+      (
+        await database
+          .selectFrom("devices")
+          .select("kind")
+          .where("id", "=", mac as never)
+          .executeTakeFirstOrThrow()
+      ).kind,
+    ).toBe("home");
+    const id = await connect([{ kind: "device", deviceId: mac }], "full-access");
 
     const grant = await held(id);
     if (grant.scope !== "selected") throw new Error("selected");
-    // What it covers is named as the Home holds it: its own resource, then what is on that Mac.
+    // What it covers is named as the Home holds it: what is on that Mac. On the computer that
+    // hosts the Home the device is not held as itself, so nothing reads it as a shell there.
+    expect(grant.resources).not.toContainEqual({ kind: "device", deviceId: mac });
     expect(grant.resources).toEqual(
       expect.arrayContaining([
-        { kind: "device", deviceId: mac },
         { kind: "device-apps", deviceId: mac },
         { kind: "guest-browser", deviceId: mac },
         { kind: "browser-profile", profileId: homed },
@@ -386,7 +397,10 @@ describeStore("a grant's covering resources", (it) => {
     expect(authorizeTarget(execution, mailOnMac(elsewhere, otherMac))).toBeNull();
     expect(authorizeTarget(execution, { kind: "guest-browser", deviceId: mac })).toBe("read-write");
     expect(authorizeTarget(execution, { kind: "guest-browser", deviceId: otherMac })).toBeNull();
-    expect(authorizeTarget(execution, { kind: "shell", deviceId: mac })).toBe("read-write");
+    // Even at Full access: a shell to the Home's own computer reaches its database and keys, which
+    // only everything holds.
+    expect(execution.mode).toBe("full-access");
+    expect(authorizeTarget(execution, { kind: "shell", deviceId: mac })).toBeNull();
     expect(authorizeTarget(execution, { kind: "shell", deviceId: otherMac })).toBeNull();
     // Files, forwarding and mini-apps are no device's: only everything holds them.
     expect(authorizeTarget(execution, { kind: "device" })).toBeNull();
@@ -422,6 +436,53 @@ describeStore("a grant's covering resources", (it) => {
     expect(
       await reachesTarget(database, await admit(id), mailOnMac(`con_${crypto.randomUUID()}`)),
     ).toBe(false);
+  });
+
+  it("a shell under a whole device: another computer's, never the Home's own; everything holds both", async ({
+    storeFixture,
+  }) => {
+    const { f, mac, otherMac, connections, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    // Another of the person's computers, whole, at Full access: its shell, as before.
+    const other = await connect([{ kind: "device", deviceId: otherMac }], "full-access");
+    expect(await held(other)).toMatchObject({
+      resources: expect.arrayContaining([{ kind: "device", deviceId: otherMac }]),
+    });
+    const otherExecution = await admit(other);
+    expect(otherExecution.mode).toBe("full-access");
+    expect(authorizeTarget(otherExecution, { kind: "shell", deviceId: otherMac })).toBe(
+      "read-write",
+    );
+    expect(authorizeTarget(otherExecution, { kind: "shell", deviceId: mac })).toBeNull();
+
+    // Both whole, at Full access: still no shell to the computer that hosts the Home.
+    const both = await connect(
+      [
+        { kind: "device", deviceId: mac },
+        { kind: "device", deviceId: otherMac },
+      ],
+      "full-access",
+    );
+    const bothExecution = await admit(both);
+    expect(authorizeTarget(bothExecution, { kind: "shell", deviceId: mac })).toBeNull();
+    expect(authorizeTarget(bothExecution, { kind: "shell", deviceId: otherMac })).toBe(
+      "read-write",
+    );
+
+    // Everything holds every device's shell, the Home's own included, exactly as before.
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Everything",
+      clientName: "Everything",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+    const everything = await admit(created.id);
+    expect(authorizeTarget(everything, { kind: "shell", deviceId: mac })).toBe("read-write");
+    expect(authorizeTarget(everything, { kind: "shell", deviceId: otherMac })).toBe("read-write");
   });
 
   it("all apps or the Guest browser of a computer hold only those; a whole phone, its screen and data", async ({

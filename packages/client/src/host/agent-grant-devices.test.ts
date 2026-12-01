@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import { agentGrantDevicesView, type AgentGrantDevicesInput } from "./agent-grant-devices.js";
 import type { AppOption, BrowserOptions, PluginOption } from "./connected-agent-options.js";
+import { agentWords } from "./connected-agents-copy.js";
 import { grantFromDraft, type AgentGrantDraft } from "./connected-agent-view.js";
 
 const macId = "rnr_00000000-0000-4000-8000-0000000000a1";
@@ -147,7 +148,14 @@ describe("what a connected agent may use, device first", () => {
     expect(result.defaultOpen).toEqual([macId]);
     const mini = device(result, macId);
     expect(mini.master?.label).toBe("Everything on this computer");
-    expect(mini.master?.detail).toContain("run commands and read and change files");
+    // The Home runs on it: everything there is what is there, never a shell to it.
+    expect(mini.master?.detail).toBe(agentWords("grant.device.home"));
+    expect(mini.master?.detail).not.toContain("can also run commands");
+    // Another computer, whole, also lets its tasks at Full access run commands there.
+    expect(device(result, laptopId).master?.detail).toBe(agentWords("grant.device.computer"));
+    expect(device(result, laptopId).master?.detail).toContain(
+      "run commands and read and change files",
+    );
     expect(mini.profiles?.rows.map(({ label }) => label)).toEqual(["Personal"]);
     expect(mini.profiles?.guest?.label).toBe("Guest browser");
     expect(mini.profiles?.newProfile?.label).toBe("New dedicated profile");

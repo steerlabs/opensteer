@@ -1323,8 +1323,8 @@ export class ShellHub implements ShellControlStreamHandler {
 
   /**
    * Work in a connection's lineage reaches a shell to a device only when its grant holds one
-   * (`authorizeTarget`: `everything`, or that whole device) and its mode is Full access; any
-   * lineage ends with its connection.
+   * (`authorizeTarget`: `everything`, or that whole device unless it hosts the Home) and its mode
+   * is Full access; any lineage ends with its connection.
    */
   async #lineage(
     scope: RunToolScope,

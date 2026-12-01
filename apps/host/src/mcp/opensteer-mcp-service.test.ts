@@ -174,9 +174,6 @@ function fixture() {
     markToolDelivered,
     outcome,
     stopHeldRun,
-    change: () => {
-      for (const listener of changes) listener({ type: "host.tasks-changed" });
-    },
     /** Any Home frame, as the realtime hub hands it to its observers. */
     emit: (type: string) => {
       for (const listener of changes) listener({ type } as never);
@@ -817,36 +814,41 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("keeps a connected agent's call in flight across its access token's expiry and refresh, and ends it on narrowing or Disconnect as before", async () => {
-    // Where the connection stands, as the one statement reads it (`readConnectionStanding`).
-    let standing: Record<string, unknown> | undefined;
+  /** Where the connection stands, as the one statement reads it (`readConnectionStanding`). */
+  function standingDatabase() {
+    const state: { standing: Record<string, unknown> | undefined } = { standing: undefined };
     const query: Record<string, unknown> = {};
     for (const name of ["select", "where", "forShare"]) query[name] = vi.fn(() => query);
     query.$if = vi.fn((condition: boolean, add: (inner: unknown) => unknown) =>
       condition ? add(query) : query,
     );
-    const read = vi.fn(async () => standing);
+    const read = vi.fn(async () => state.standing);
     query.executeTakeFirst = read;
     // No operation of these calls was handed off.
     query.execute = vi.fn(async () => []);
-    const database = { selectFrom: vi.fn(() => query) };
-    const f = await httpFixture(database);
+    return { state, read, database: { selectFrom: vi.fn(() => query) } };
+  }
+  const liveStanding = (accessMode: unknown, grantRevision: number) => ({
+    id: "mcn_test",
+    label: "Agent",
+    grant: { scope: "everything" },
+    grantRevision,
+    consentVersion: 2,
+    accessMode,
+    cleanupMinimumGrantRevision: null,
+    cleanupMaximumMode: null,
+    bridgeSenders: null,
+    bridgeAccountId: null,
+    connectionState: "live",
+    cleanupReason: null,
+    revokedCause: null,
+  });
+  it("keeps a connected agent's call in flight across its access token's expiry and refresh, and ends it on narrowing or Disconnect as before", async () => {
+    const stub = standingDatabase();
+    const { read } = stub;
+    const f = await httpFixture(stub.database);
     const caller = f.callers.get("connection")!;
-    const live = (grantRevision: number) => ({
-      id: "mcn_test",
-      label: "Agent",
-      grant: { scope: "everything" },
-      grantRevision,
-      consentVersion: 2,
-      accessMode: caller.accessMode,
-      cleanupMinimumGrantRevision: null,
-      cleanupMaximumMode: null,
-      bridgeSenders: null,
-      bridgeAccountId: null,
-      connectionState: "live",
-      cleanupReason: null,
-      revokedCause: null,
-    });
+    const live = (grantRevision: number) => liveStanding(caller.accessMode, grantRevision);
     const gates: (() => void)[] = [];
     const checked = vi.fn();
     f.handlers.opensteer_task_wait = async (call) => {
@@ -875,21 +877,43 @@ describe("Opensteer MCP spine", () => {
       }).then(async (response) => (await response.json()) as { result?: { isError?: boolean } });
     const settled = () => new Promise((resolve) => setImmediate(resolve));
     try {
-      standing = live(1);
+      stub.state.standing = live(1);
       const surviving = call();
       await vi.waitFor(() => expect(gates).toHaveLength(1));
       // The access token it arrived with expires, or is rotated away by a refresh.
       f.callers.delete("connection");
       const authenticated = vi.mocked(f.options.callers.authenticate).mock.calls.length;
       read.mockClear();
-      // What an agent is doing never changes anyone's standing: those frames re-check nothing.
-      f.emit("host.connected-agent-activity");
-      f.emit("host.agent-working-in");
+      // Frames that follow no change to a connection's row re-check nothing: what an agent is
+      // doing, its own task create, Requests, notices, and what a device holds.
+      for (const type of [
+        "host.connected-agent-activity",
+        "host.agent-working-in",
+        "host.tasks-changed",
+        "host.requests-changed",
+        "host.notification",
+        "host.triggers-changed",
+        "host.apps.changed",
+        "host.browser-history-changed",
+        "host.computer-presence",
+        "host.machine.access.session.started",
+        "host.machine.access.session.ended",
+        "host.personal-remote-access-changed",
+      ])
+        f.emit(type);
       await settled();
       expect(read).not.toHaveBeenCalled();
+      expect(vi.mocked(f.options.callers.authenticate).mock.calls.length).toBe(authenticated);
+      // A standing that could not be read ends nothing: the call is kept, and the next change
+      // reads it again.
+      read.mockRejectedValueOnce(new Error("timeout exceeded when trying to connect"));
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await settled();
+      expect(gates).toHaveLength(1);
       // A frame that may change standing re-reads it by the connection: still live, unchanged.
       f.emit("host.connections-changed");
-      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
       await settled();
       expect(vi.mocked(f.options.callers.authenticate).mock.calls.length).toBe(authenticated);
       gates.shift()!();
@@ -900,11 +924,17 @@ describe("Opensteer MCP spine", () => {
       ).not.toBe(true);
       expect(checked).toHaveBeenCalledOnce();
 
-      // Narrowed while a call is in flight: it ends as before.
+      // Narrowed while a call is in flight: a failed read keeps it, the next one ends it.
       f.callers.set("connection", caller);
       const narrowing = call();
       await vi.waitFor(() => expect(gates).toHaveLength(1));
-      standing = live(2);
+      stub.state.standing = live(2);
+      read.mockClear();
+      read.mockRejectedValueOnce(new Error("Connection terminated unexpectedly"));
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await settled();
+      expect(gates).toHaveLength(1);
       f.emit("host.connections-changed");
       const narrowed = await narrowing;
       expect(narrowed.result?.isError).toBe(true);
@@ -912,10 +942,10 @@ describe("Opensteer MCP spine", () => {
       gates.shift()!();
 
       // Disconnected while a call is in flight: it ends as before.
-      standing = live(1);
+      stub.state.standing = live(1);
       const disconnecting = call();
       await vi.waitFor(() => expect(gates).toHaveLength(1));
-      standing = { ...live(2), connectionState: "ended", cleanupReason: "revoked" };
+      stub.state.standing = { ...live(2), connectionState: "ended", cleanupReason: "revoked" };
       f.emit("host.connections-changed");
       const disconnected = await disconnecting;
       expect(disconnected.result?.isError).toBe(true);
@@ -927,7 +957,9 @@ describe("Opensteer MCP spine", () => {
     }
   });
   it("counts in-flight detached servers and frees revoked sessions", async () => {
-    const f = await httpFixture();
+    const stub = standingDatabase();
+    const f = await httpFixture(stub.database);
+    stub.state.standing = liveStanding(f.callers.get("connection")!.accessMode, 1);
     const finish = new Set<() => void>();
     f.handlers.opensteer_task_wait = async () =>
       new Promise((resolve) => {
@@ -957,10 +989,18 @@ describe("Opensteer MCP spine", () => {
       // Internal runs keep reserved capacity even while a connection saturates its in-flight limit.
       const runClient = await connect(f.url, "run");
       await runClient.close();
+      // Revoked by the Home on a reused refresh token: its row ends, its credential no longer
+      // authenticates, and the person's apps are told the connections changed (`onRevoked`).
       const caller = f.callers.get("connection")!;
       f.callers.delete("connection");
+      stub.state.standing = {
+        ...stub.state.standing,
+        connectionState: "ended",
+        cleanupReason: "revoked",
+        revokedCause: "token-reuse",
+      };
       const ended = Promise.all(pending);
-      f.change();
+      f.emit("host.connections-changed");
       // Each call the revocation ended is answered with a refusal it can read, never cut.
       for (const response of await ended) {
         expect(response.status).toBe(200);
@@ -969,6 +1009,7 @@ describe("Opensteer MCP spine", () => {
         expect(JSON.stringify(body.result)).toContain("This connected agent's access ended.");
       }
       f.callers.set("connection", caller);
+      stub.state.standing = liveStanding(caller.accessMode, 1);
       for (const resolve of finish) resolve();
       const client = await connect(f.url, "connection");
       await client.close();
@@ -2023,6 +2064,34 @@ describe("stateless connected-agent calls", () => {
       expect((await other).status).toBe(200);
     } finally {
       held.release();
+      await f.service.close();
+    }
+  });
+
+  it("never lets another caller end a held session by presenting its id", async () => {
+    const f = await httpFixture();
+    const created = vi.spyOn(f.service, "createServer");
+    const list = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/list" });
+    try {
+      // A Run holds a session; its id is all another caller has of it.
+      const initialized = await post(f, "run", null, initialize);
+      const sessionId = initialized.headers.get("mcp-session-id")!;
+      expect(sessionId).toBeTruthy();
+      await initialized.text();
+      // A connected agent, and another Run, present that id: each is served apart, under its own
+      // authority, and the Run's session is not "moved" by either.
+      const intruding = await post(f, "connection", sessionId, list(2));
+      expect(intruding.status).toBe(200);
+      await intruding.text();
+      const other = addConnection(f, "other", { grantRevision: 9 } as Partial<AgentCaller>);
+      await (await post(f, other, sessionId, list(3))).text();
+      const before = created.mock.calls.length;
+      // The Run's next request is served by the session it holds: no new server is made for it.
+      const own = await post(f, "run", sessionId, list(4));
+      expect(own.status).toBe(200);
+      await own.text();
+      expect(created.mock.calls.length).toBe(before);
+    } finally {
       await f.service.close();
     }
   });

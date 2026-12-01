@@ -53,6 +53,7 @@ import {
   findAgentOperation,
   liveAgentConnection,
   grantedDeviceApprovals,
+  readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
   reachesTarget,
   type OpensteerStore,
@@ -337,13 +338,9 @@ export class OpensteerMcpService {
     this.options = options;
     this.#runtimeOrigin = options.publicUrl;
     this.#detachObserve = options.realtime?.observe((change) => {
-      // What an agent is doing changes no one's standing: those notices re-check nothing.
-      if (
-        change.type.startsWith("host.") &&
-        change.type !== "host.connected-agent-activity" &&
-        change.type !== "host.agent-working-in"
-      )
-        void this.#revalidateConnections();
+      // Of the frames the Home sends its people, only this one follows a change to a connection's
+      // standing (`revalidationFrames`); every other re-checks nothing.
+      if (revalidationFrames.has(change.type)) void this.#revalidateConnections();
     });
     // Idle sessions close on time, not only when the next request arrives.
     this.#sweepTimer = setInterval(() => void this.#sweep(), sessionIdleLifetimeMs / 6);
@@ -416,17 +413,21 @@ export class OpensteerMcpService {
 
     if (sessionId) {
       let existing = this.#sessions.get(sessionId);
+      // Only the caller that holds a session may move it: another caller presenting its id (one it
+      // observed) is served apart, and the held session is left as it is.
+      if (
+        existing &&
+        (existing.key !== authorization.key ||
+          existing.kind !== authorization.kind ||
+          existing.origin !== origin.origin)
+      )
+        existing = undefined;
       // A session's tools were listed for one authority; a changed grant or mode retires it.
       if (existing && existing.authority !== sessionAuthority(authorization)) {
         await this.#closeSession(existing, "changed");
         existing = undefined;
       }
-      if (
-        !existing ||
-        existing.key !== authorization.key ||
-        existing.kind !== authorization.kind ||
-        existing.origin !== origin.origin
-      ) {
+      if (!existing) {
         // Calls still running under this session id were listed for an authority that has moved
         // (a widened grant, a raised mode): its next request is where they learn it, as a held
         // session's would.
@@ -1427,30 +1428,42 @@ export class OpensteerMcpService {
   }
   /**
    * A connected agent's sessions, and those of work in its lineage, end when its authority ends or
-   * changes; a new session lists the tools its grant now implies.
+   * changes; a new session lists the tools its grant now implies. A standing that could not be
+   * read ends nothing: the session is kept and the next such change reads it again, while each
+   * hand-off and each command still checks its caller and refuses when it cannot.
    */
   async #revalidateConnections() {
     await Promise.allSettled(
       [...this.#activeSessions]
         .filter((s) => s.kind === "connection" || s.authority !== "")
         .map(async (session) => {
-          const database = this.options.store.database;
-          // A connected agent's session stands by its connection, never by the access token it
-          // opened with: that token expires within the hour and the agent refreshes it.
-          const current =
-            session.kind === "connection" && session.connectionId && database
-              ? await liveAgentConnection(database, session.owner, session.connectionId).then(
-                  (live) => `${live.agentConnectionId}:${live.grantRevision}:${live.accessMode}`,
-                  () => null,
-                )
-              : await this.options.callers
-                  .authenticate(session.token)
-                  .then(sessionAuthority, () => null);
-          if (current === session.authority) return;
-          // Still authenticated: its grant or mode moved, either way. Otherwise, as it stands.
-          await this.#closeSession(session, current ? "changed" : undefined);
+          const current = await this.#standing(session).then(
+            (standing) => ({ standing }),
+            () => null,
+          );
+          if (current === null || current.standing === session.authority) return;
+          // Still standing: its grant or mode moved, either way. Otherwise, as it stands.
+          await this.#closeSession(session, current.standing ? "changed" : undefined);
         }),
     );
+  }
+  /**
+   * Where a session's lineage stands now, as its authority is written: null when its connection
+   * is definitely not live; a throw when that could not be read.
+   */
+  async #standing(session: McpSession): Promise<string | null> {
+    const database = this.options.store.database;
+    if (session.connectionId && database) {
+      // A connected agent's session stands by its connection, never by the access token it
+      // opened with: that token expires within the hour and the agent refreshes it.
+      const live = await readLiveAgentConnectionRow(database, session.owner, session.connectionId);
+      if (!live) return null;
+      const standing = `${live.id}:${live.grantRevision}:${live.accessMode}`;
+      if (session.kind === "connection") return standing;
+      // Work in its lineage holds the least mode in it, which its own credential resolves.
+      if (live.grantRevision !== Number(session.authority.split(":")[1])) return standing;
+    }
+    return sessionAuthority(await this.options.callers.authenticate(session.token));
   }
   /** Closes every session held by a connection or by work in its lineage. */
   async closeLineage(connectionId: string, minimumGrantRevision?: number): Promise<void> {
@@ -1650,6 +1663,17 @@ async function connectionAsItStands(
     },
   };
 }
+
+/**
+ * The frames after which a session's standing may have moved. Its standing is its connection's
+ * row (live, grant revision, mode: `connectionState`), and every change to that row is announced
+ * with `host.connections-changed`: a person's connection command (`server.ts`), a refresh token's
+ * reuse revoking it (`onRevoked`), a chat's account or computer approval changing
+ * (`onConnectionsChanged`, the messaging channels). Expiry and Disconnect also end the lineage
+ * directly (`closeLineage`). What a covering resource covers is not part of a session's authority:
+ * each admission reads it.
+ */
+const revalidationFrames: ReadonlySet<string> = new Set(["host.connections-changed"]);
 
 function sessionAuthority(caller: AgentCaller): string {
   const lineage = callerLineage(caller);

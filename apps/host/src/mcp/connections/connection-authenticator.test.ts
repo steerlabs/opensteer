@@ -146,7 +146,10 @@ describe("MCP connection audience", () => {
 });
 
 describe("stateless MCP registration", () => {
-  const store = {} as AgentConnectionStore;
+  // The owner reads the consent: the one check of who reads it is the store's.
+  const store = { requireOwner: async () => undefined } as unknown as AgentConnectionStore;
+  /** The client address each sign-in here came from. */
+  const address = "198.51.100.1";
   function oauth() {
     return new ConnectionOAuth({
       deploymentId: createId("deployment"),
@@ -168,13 +171,17 @@ describe("stateless MCP registration", () => {
     ).toString("base64url");
     const signature = sign(null, Buffer.from(`opensteer-mcp-client-v1.${body}`), pair.privateKey);
     const request = oauth();
-    const { location: path } = await request.authorize(origin, {
-      client_id: `${body}.${signature.toString("base64url")}`,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-    });
+    const { location: path } = await request.authorize(
+      origin,
+      {
+        client_id: `${body}.${signature.toString("base64url")}`,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      },
+      address,
+    );
     const id = new URL(path, origin).searchParams.get("request")!;
     expect(await request.consent(id, createId("user"))).toMatchObject({
       clientName: "Legacy client",
@@ -195,17 +202,25 @@ describe("stateless MCP registration", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     };
-    expect((await oauth().authorize(origin, request)).location).toMatch(
+    expect((await oauth().authorize(origin, request, address)).location).toMatch(
       /^\/mcp-authorization\?request=/,
     );
     await expect(
-      oauth().authorize("https://other.example", {
-        ...request,
-        resource: "https://other.example" + mcpResourcePath,
-      }),
+      oauth().authorize(
+        "https://other.example",
+        {
+          ...request,
+          resource: "https://other.example" + mcpResourcePath,
+        },
+        address,
+      ),
     ).rejects.toThrow("invalid_client");
     await expect(
-      oauth().authorize(origin, { ...request, client_id: registered.client_id + "tampered" }),
+      oauth().authorize(
+        origin,
+        { ...request, client_id: registered.client_id + "tampered" },
+        address,
+      ),
     ).rejects.toThrow("invalid_client");
   });
   it("rejects unsafe redirects, wrong resources, and weaker PKCE", async () => {
@@ -225,17 +240,17 @@ describe("stateless MCP registration", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     };
-    await expect(oauth().authorize(origin, { ...input, resource: "" })).rejects.toThrow(
+    await expect(oauth().authorize(origin, { ...input, resource: "" }, address)).rejects.toThrow(
       "invalid_target",
     );
     await expect(
-      oauth().authorize(origin, { ...input, resource: input.resource + "?other" }),
+      oauth().authorize(origin, { ...input, resource: input.resource + "?other" }, address),
     ).rejects.toThrow("invalid_target");
     await expect(
-      oauth().authorize(origin, { ...input, code_challenge_method: "plain" }),
+      oauth().authorize(origin, { ...input, code_challenge_method: "plain" }, address),
     ).rejects.toThrow();
     await expect(
-      oauth().authorize(origin, { ...input, redirect_uri: "http://localhost:54001/cb" }),
+      oauth().authorize(origin, { ...input, redirect_uri: "http://localhost:54001/cb" }, address),
     ).rejects.toThrow("invalid_redirect_uri");
   });
   it("allows only the loopback port exception and matches HTTPS exactly", () => {

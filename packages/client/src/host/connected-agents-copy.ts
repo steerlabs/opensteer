@@ -121,7 +121,11 @@ export const connectedAgentsCopy = {
   "consent.name.title": "Name",
   "consent.name.placeholder": "Connection name",
   "consent.finePrint":
-    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+  "consent.finePrint.everything":
+    "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+  "consent.finePrint.everythingFull":
+    "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.legacyFinePrint":
     "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
   "consent.allow": "Allow",
@@ -382,6 +386,8 @@ export const connectedAgentsCopy = {
   "grant.coveredBy": "Included in {covering}",
   "grant.device.computer":
     "Its browser profiles, its Guest browser, every app approved there now or later, its device data and local servers. At Full access, the tasks it starts can also run commands and read and change files there.",
+  "grant.device.home":
+    "Its browser profiles, its Guest browser, every app approved there now or later, its device data and local servers. Opensteer runs on this computer: the tasks it starts work here, in your Agent home, as Tasks allows; this adds no other way to run commands here.",
   "grant.device.phone": "Its screen and its device data.",
   "grant.deviceApps.detail": "Every app approved there, including apps approved later.",
   "grant.deviceApps.automatic":
@@ -488,6 +494,22 @@ export function agentSentence(
       }),
     parts,
   );
+}
+
+/**
+ * The consent's fine print for what is chosen: with everything at Full access a connected agent
+ * and the tasks it starts can change the person's settings (the door answers it at once, and its
+ * tasks are offered the settings tools); with everything below Full access it asks first; under a
+ * selected grant it reaches no setting but turning off something it holds.
+ */
+export function consentFinePrintId(
+  scope: "everything" | "selected",
+  mode: ThreadAccessMode,
+): ConnectedAgentsCopyId {
+  if (scope === "selected") return "consent.finePrint";
+  return mode === "full-access"
+    ? "consent.finePrint.everythingFull"
+    : "consent.finePrint.everything";
 }
 
 /** The same as plain text, for a title, an alert or a label: each name cleaned and quoted. */

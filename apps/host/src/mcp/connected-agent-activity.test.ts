@@ -1,4 +1,10 @@
-import { createId, type ConnectedAgentActivity, type Thread, type UserId } from "@opensteer/core";
+import {
+  ConnectedAgentActivitySchema,
+  createId,
+  type ConnectedAgentActivity,
+  type Thread,
+  type UserId,
+} from "@opensteer/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionCaller } from "./agent-caller.js";
 import { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
@@ -50,6 +56,29 @@ describe("ConnectedAgentActivityTracker", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps every frame deliverable when what the agent named is longer than a frame key", () => {
+    const { notices, tracker, flush } = setUp();
+    const caller = makeCaller();
+    // Plugin namespaces as long as a plugin may name, alike but for their last character, and a
+    // command type of any length the agent sent.
+    const long = "n".repeat(255);
+    for (const namespace of [`${long}a`, `${long}b`])
+      tracker.end(tracker.begin(caller, "plugin_call", { namespace }, []), returned({}));
+    tracker.end(
+      tracker.begin(caller, "opensteer_command", { command: { type: "x".repeat(4_000) } }, []),
+      returned({}),
+    );
+    flush();
+    const frame = notices.at(-1)!;
+    // The frame the person's apps parse, whole: every key within the schema, none merged.
+    expect(ConnectedAgentActivitySchema.safeParse(frame).success).toBe(true);
+    const keys = frame.items.map((entry) => entry.key);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+    for (const key of keys) expect(key.length).toBeLessThanOrEqual(200);
+    expect(frame.items.map((entry) => entry.summary)).toContain(`Used ${long}a plugin`);
   });
 
   it("is in flight exactly while its call runs, past tense the moment it returns, and expires after dwell", () => {

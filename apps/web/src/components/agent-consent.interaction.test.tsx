@@ -219,7 +219,7 @@ describe("agent consent with grants", () => {
     expect(container.textContent).toContain("Asks you before anything that changes something.");
     expect(container.textContent).not.toContain("This is the most powerful choice");
     expect(container.textContent).toContain(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings.",
+      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it.",
     );
   });
 
@@ -490,10 +490,22 @@ describe("agent consent with grants", () => {
     expect(container.querySelector("#agent-grant-devices")).toBeNull();
     expect(container.querySelector(".agent-grant__summary")).toBeNull();
     expect(container.textContent).toContain("Changing your settings also needs Full access.");
+    // The fine print says what the choice allows: below Full access it asks first, at Full access
+    // it and its tasks can change settings.
+    expect(container.textContent).toContain(
+      "This connected agent can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
+    );
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('input[value="full-access"]')!.click(),
+    );
+    expect(container.textContent).toContain(
+      "With everything at Full access, it and the tasks it starts can change your settings.",
+    );
+    expect(container.textContent).not.toContain("or change your settings");
     await act(async () => buttonNamed(container, "Allow").click());
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
     expect(dispatch.mock.calls[0]![0]).toMatchObject({
-      decision: { grant: { scope: "everything" } },
+      decision: { grant: { scope: "everything" }, accessMode: "full-access" },
     });
   });
 

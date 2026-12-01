@@ -217,7 +217,11 @@ export type AgentGrantTarget =
   | { readonly kind: "plugin"; readonly target: AgentGrantPluginTarget }
   /** The Guest browser on one computer: a `guest-browser` or `device` resource grants it. */
   | { readonly kind: "guest-browser"; readonly deviceId: string }
-  /** A shell to one device: only a `device` resource grants it; the caller applies its mode rule. */
+  /**
+   * A shell to one device: only a `device` resource grants it, and never on the computer that
+   * hosts the Home (the Home holds that one as what it covers, `grantAsHeld`); the caller applies
+   * its mode rule.
+   */
   | { readonly kind: "shell"; readonly deviceId: string }
   /** Remote Device files, forwarding and mini-apps: no selected resource grants them. */
   | { readonly kind: "device" };
@@ -227,8 +231,9 @@ export type AgentGrantTarget =
  * level of the resources that match it, or null. A named resource matches by identity: a target
  * whose identity changed (another signer, a new approval row) does not match it. A covering
  * resource matches by device: `device` matches an approval on it (an app or a phone screen), its
- * Guest browser and a shell to it; `device-apps` an approved Mac app on it; `guest-browser` its
- * Guest browser. What a device covers whose device only the Home knows (a profile's home, a local
+ * Guest browser and a shell to it (the Home never holds a `device` on its own computer as itself,
+ * so that shell is `everything`'s alone); `device-apps` an approved Mac app on it; `guest-browser`
+ * its Guest browser. What a device covers whose device only the Home knows (a profile's home, a local
  * server's computer, a data account's device) is added to the grant when the Home reads a
  * connection's standing, so it is matched here by name.
  */

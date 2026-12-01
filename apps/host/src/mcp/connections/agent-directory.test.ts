@@ -107,20 +107,25 @@ function authorize(cache: AgentDirectoryCache) {
   const oauth = new ConnectionOAuth({
     directory: cache,
     deploymentId: createId("deployment"),
-    store: {} as AgentConnectionStore,
+    // The owner reads the consent: the one check of who reads it is the store's.
+    store: { requireOwner: async () => undefined } as unknown as AgentConnectionStore,
     signingKey: privateKey,
     verificationKey: publicKey,
   });
   const redirect = "https://agentpay.example/callback";
   const client = oauth.register(origin, { redirect_uris: [redirect] });
   return oauth
-    .authorize(origin, {
-      ...client,
-      redirect_uri: redirect,
-      response_type: "code",
-      code_challenge: "a".repeat(43),
-      code_challenge_method: "S256",
-    })
+    .authorize(
+      origin,
+      {
+        ...client,
+        redirect_uri: redirect,
+        response_type: "code",
+        code_challenge: "a".repeat(43),
+        code_challenge_method: "S256",
+      },
+      "198.51.100.1",
+    )
     .then(({ location }) => {
       const id = new URL(location, origin).searchParams.get("request")!;
       return oauth.consent(id, createId("user"));

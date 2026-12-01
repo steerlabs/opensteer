@@ -425,6 +425,19 @@ export class AgentConnectionStore {
         // FOR UPDATE: A refresh retires, deletes or revokes with these rows.
         .forUpdate()
         .execute();
+      // What any trade needs, a retry's included: the client and resource it was issued to, a
+      // connection still within its idle deadline, and an owner who may act.
+      const bound = async () =>
+        connection.connectedAt !== null &&
+        connection.clientFingerprint === input.clientFingerprint &&
+        connection.resource === input.resource &&
+        connection.expiresAt.getTime() > now.getTime() &&
+        (await tx
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("id", "=", connection.id)
+          .where(ownerCanAct)
+          .executeTakeFirst()) !== undefined;
       if (token.retiredAt !== null) {
         const successor = tokens.find(({ tokenHash }) => tokenHash === input.successor.refreshHash);
         if (
@@ -432,26 +445,14 @@ export class AgentConnectionStore {
           successor?.connectionId === connection.id &&
           successor.retiredAt === null
         )
-          return { kind: "retried" } as const;
+          return (await bound()) ? ({ kind: "retried" } as const) : ({ kind: "invalid" } as const);
         // Reuse means the token was copied, whoever presents it: the connection ends either way.
         await revokeHeldConnection(tx, connection.userId, connection, now, {
           cause: "token-reuse",
         });
         return { kind: "reused", userId: connection.userId, connectionId: connection.id } as const;
       }
-      if (
-        connection.connectedAt === null ||
-        connection.clientFingerprint !== input.clientFingerprint ||
-        connection.resource !== input.resource ||
-        connection.expiresAt.getTime() <= now.getTime() ||
-        !(await tx
-          .selectFrom("agentConnections")
-          .select("id")
-          .where("id", "=", connection.id)
-          .where(ownerCanAct)
-          .executeTakeFirst())
-      )
-        return { kind: "invalid" } as const;
+      if (!(await bound())) return { kind: "invalid" } as const;
       await tx
         .updateTable("agentConnectionTokens")
         .set({ retiredAt: now })

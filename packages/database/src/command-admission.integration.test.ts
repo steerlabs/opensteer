@@ -324,6 +324,24 @@ describeStore("one admission for Home commands", (it) => {
     // A task from before keeps its mode, and what its work starts may keep it with it.
     await setMode("auto-accept-edits");
     expect((await admit(run, create("auto-accept-edits"))).answer).toBe("now");
+    // A new task that names no mode inherits its parent's: the agent itself may not take one into
+    // it that way either, while the work already in that task may.
+    const child = {
+      ...sample("thread.create"),
+      parentThreadId: f.threadId,
+      accessMode: undefined,
+    } as Command;
+    await expect(admit(self, child)).rejects.toMatchObject(refused);
+    expect((await admit(run, child)).answer).toBe("now");
+    // A mode change is compared with the task it changes, never with the caller's own mode: the
+    // work in that task may leave it as it is, and never moves another task into it.
+    const sibling = (await storeFixture.createTaskForOwner(f.userId, `sibling-${randomUUID()}`)).id;
+    await expect(
+      admit(run, { ...change("auto-accept-edits"), threadId: sibling } as Command),
+    ).rejects.toMatchObject(refused);
+    await expect(admit(run, change("auto-accept-edits"))).resolves.toMatchObject({
+      answer: expect.any(String),
+    });
     // The person's own agents and the person keep every mode.
     await workFor(null);
     await setMode("full-access");

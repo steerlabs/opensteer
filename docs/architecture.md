@@ -83,11 +83,11 @@ holds at most 64 resources, each named once.
 things whose device only the Home knows, by `grantCoverage` in the standing read; it is listed
 for approvals by `grantedDeviceApprovals`.
 
-| Covering resource | On a computer                                                                                                                                                                                                                          | On a phone                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `device`          | browser profiles whose home is that computer (its own Runner, never where a session runs; never the AI engine sign-in profile), its Guest browser, every app approved there, its device data accounts and local servers, a shell to it | its screen and its device data |
-| `device-apps`     | every Mac app approved there                                                                                                                                                                                                           | nothing (refused when written) |
-| `guest-browser`   | its Guest browser                                                                                                                                                                                                                      | nothing (refused when written) |
+| Covering resource | On a computer                                                                                                                                                                                                                                                                      | On a phone                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `device`          | browser profiles whose home is that computer (its own Runner, never where a session runs; never the AI engine sign-in profile), its Guest browser, every app approved there, its device data accounts and local servers, a shell to it (never on the computer that hosts the Home) | its screen and its device data |
+| `device-apps`     | every Mac app approved there                                                                                                                                                                                                                                                       | nothing (refused when written) |
+| `guest-browser`   | its Guest browser                                                                                                                                                                                                                                                                  | nothing (refused when written) |
 
 - Approvals stay the person's: a covering resource covers approval **rows** while they stand
   (connected, not blocked, device not removed), at the row's own access. An app never approved
@@ -98,6 +98,11 @@ for approvals by `grantedDeviceApprovals`.
 - A shell to the device needs `device` (or `everything`) and an effective mode of Full access, the
   same mode rule as any lineage shell (`apps/host/src/shell/shell-hub.ts`). Files, forwarding and
   mini-apps are not a device's: only `everything` holds them.
+- On the computer that hosts the Home (`devices.kind = 'home'`), `device` holds everything in the
+  table above except the shell: the standing read (`grantAsHeld`) holds it as what it covers there,
+  by name, and not as itself, so a shell there reads as outside the grant. Such a shell would run
+  beside the Host and reach its database and keys, which is `everything`. The connection's tasks
+  run on that computer regardless, as every Run of the Home does, under their own mode.
 - A connection's own browser work is in a profile or a shared Chrome tab: a Guest browser it holds
   is for the tasks it starts (their tabs, through `apps/host/src/tabs/tab-authority.ts`).
 - A covering resource on a device that is removed, or is no longer the person's, grants nothing:
@@ -146,13 +151,21 @@ Over OAuth 2 with PKCE (S256) and a public client (`apps/host/src/mcp/connection
   revoked or goes 90 days unused (`connectionState`); an access token's own expiry is never a
   connection event. A reused refresh token, other than one retry of the last within 30 seconds,
   revokes the connection through the same transaction as the person's Disconnect.
-- **The sign-in belongs to the browser that started it.** That browser holds a cookie bound to it
-  and alone reads the sign-in's 6-digit code and finishes it; a request id from a link or a QR code
-  reads nothing. An approval carries the code, which the starting page reads itself and any other
-  device has the person type, so a sign-in an outsider started can be approved only by typing the
-  outsider's code. The person's apps list waiting sign-ins (never their codes); one is "expected"
-  only when it is verified as the agent the person just chose to connect and is its only sign-in
-  since.
+- **The sign-in belongs to the browser that started it.** Each `/authorize` mints a new binding
+  for that browser's cookie (a `__Host-` cookie on HTTPS; never a value the browser sends), and
+  only that browser reads the sign-in's 6-digit code and finishes it; a request id from a link or a
+  QR code reads nothing. An approval carries the code, which the starting page reads itself and any
+  other device has the person type. So the code stops an approval from a device that cannot see the
+  starting page. It does not stop the person approving, in their own browser, a sign-in that
+  someone else's link started there: that browser is then the starting browser. The consent screen
+  is what protects that case (who is asking, where the code goes, "Only allow this if you started
+  it yourself."). The code is never returned by the Home's API; the approving device sends it. The
+  person's apps list waiting sign-ins (never their codes); one is "expected" only when it is
+  verified as the agent the person just chose to connect and is its only sign-in since.
+- **Sign-in capacity** is counted per client address, as far as the route vouches for it: the
+  edge's `CF-Connecting-IP` only on the account route, the connection's own address elsewhere. One
+  address holds at most three waiting sign-ins and four held status requests; only a newer sign-in
+  from the same address replaces one, never one presenting the same client id from elsewhere.
 - **What the Home can prove** about a client: its fingerprint (a hash of the `client_id`) and the
   redirect address the person consented to. The name a client gives itself is shown as its own
   claim ("It calls itself: …"). A loopback redirect is "an app on this computer".

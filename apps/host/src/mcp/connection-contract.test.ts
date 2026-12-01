@@ -24,7 +24,8 @@ const selected = (tasks: boolean, ...resources: unknown[]) =>
   AgentGrantSchema.parse({ scope: "selected", tasks, resources });
 /**
  * A grant with covering resources as the Home holds it (`grantAsHeld`): what the one statement of
- * its standing read found on each device, here written out. A device not in `live` is removed.
+ * its standing read found on each device, here written out. A device not in `live` is removed;
+ * none of these hosts the Home.
  */
 const macId = createId("device");
 const phoneId = createId("device");
@@ -32,7 +33,7 @@ const held = (
   grant: ReturnType<typeof selected>,
   live: readonly string[],
   covered: readonly unknown[] = [],
-) => grantAsHeld(grant, { devices: live, resources: covered });
+) => grantAsHeld(grant, { devices: live, homes: [], resources: covered });
 const wholeMac = { kind: "device", deviceId: macId };
 const macApps = { kind: "device-apps", deviceId: macId };
 const macGuest = { kind: "guest-browser", deviceId: macId };
