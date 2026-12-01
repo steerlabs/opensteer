@@ -36,6 +36,8 @@ import {
   type HumanInputObservation,
   type LaunchedBrowser,
   type LocalProfileEngine,
+  type NativeBrowserSurface,
+  type NativeEditingTransport,
   type PageCapture,
   type PageGeometry,
   type PageNavigationPort,
@@ -90,12 +92,11 @@ import {
   takeHomeRefusal,
   bindBrowserSessionRequestGate,
   browserAcceptLanguages,
-  browserIdentity,
   chromeUserAgent,
   updateBrowserPasskeyPolicy,
-  type BrowserIdentity,
   type BrowserSessionRequestGate,
 } from "./browser-session-policy.js";
+import { ElectronPageBridge } from "./electron-page-bridge.js";
 import {
   acquireElectronLocalProfile,
   createEmptySessionCookieMirror,
@@ -145,6 +146,8 @@ const pageCloseGraceMs = 1_000;
 /** A raw target is looked up briefly; the router reports a miss rather than waiting on it. */
 const targetLookupMs = 5_000;
 const pageDestroyMs = 500;
+/** Dedicated isolated world ID for layout fences before preload check-in (never 0 or Electron's 999). */
+const opensteerLayoutWorldId = 998;
 
 /** Why an agent's CPU profile was refused, for the Home's own log and never the agent. */
 export type ElectronProfileRefusal = CdpProfileRefusal | "page-changed";
@@ -176,6 +179,7 @@ export function electronBrowserPartition(partitionKey: BrowserPartitionKey): str
 export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly hostCost = "partition";
   readonly #wakeSeeds: WakeSeeds;
+  readonly #pageBridge: ElectronPageBridge;
   readonly #methods = new Map<number, string>();
   readonly #uploads = new Map<number, number>();
   readonly #connectionWebContents = new Set<number>();
@@ -269,6 +273,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     this.#downloads = options.downloads;
     this.#views = new ElectronBrowserViewPool();
     this.#wakeSeeds = new WakeSeeds(ipcMain);
+    this.#pageBridge = new ElectronPageBridge(ipcMain);
   }
 
   prepare(): Promise<void> {
@@ -283,6 +288,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   /** Cancels native work when the owning shutdown deadline expires. */
   close(): void {
     this.#wakeSeeds.close();
+    this.#pageBridge.close();
     this.#methods.clear();
     this.#uploads.clear();
     this.#views.close();
@@ -372,6 +378,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     await Promise.all([profileSession.clearCache(), profileSession.clearStorageData()]);
     const context = new ElectronBrowserContext({
       wakeSeeds: this.#wakeSeeds,
+      pageBridge: this.#pageBridge,
       onPageCleanupFailure: this.#onPageCleanupFailure,
       onProfileRefused: this.#onProfileRefused,
       protection: (contents) => this.#protection(contents),
@@ -408,6 +415,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   ): ElectronBrowserContext {
     return new ElectronBrowserContext({
       wakeSeeds: this.#wakeSeeds,
+      pageBridge: this.#pageBridge,
       onPageCleanupFailure: this.#onPageCleanupFailure,
       onProfileRefused: this.#onProfileRefused,
       protection: (contents) => this.#protection(contents),
@@ -513,6 +521,11 @@ export interface ElectronPagePresentation {
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
     parked?: boolean,
+    options?: {
+      readonly localOrigin?: boolean;
+      readonly followsPerson?: boolean;
+      readonly appWindow?: BaseWindow;
+    },
   ): void;
   invalidateSurface(): Promise<void>;
   setStage(stage: WindowRect, personFollows?: boolean): void;
@@ -817,6 +830,7 @@ interface ElectronBrowserContextOptions {
   readonly onPageCleanupFailure?: (() => void) | undefined;
   readonly onProfileRefused?: ElectronBrowserLauncherOptions["onProfileRefused"];
   readonly wakeSeeds: WakeSeeds;
+  readonly pageBridge: ElectronPageBridge;
   readonly protection: (contents: WebContents) => {
     method(): string;
     uploading(): boolean;
@@ -1069,20 +1083,11 @@ class ElectronBrowserContext implements BrowserContext {
     const page = new ElectronBrowserPage(
       this.#createView(options, opener?.view ?? null, timing, startRenderer),
       opener,
+      this.#options.pageBridge,
       this.#authenticator,
       this.#providerConfig,
       timing,
       this.#options.protection,
-      browserIdentity(this.#profileSession.getUserAgent(), {
-        architecture: process.arch === "arm64" ? "arm" : process.arch === "x64" ? "x86" : "",
-        bitness: process.arch === "arm64" || process.arch === "x64" ? "64" : "",
-        platformVersion:
-          process.platform === "darwin" && typeof process.getSystemVersion === "function"
-            ? process.getSystemVersion()
-            : "",
-        fullVersion: process.versions.chrome,
-      }),
-      browserAcceptLanguages(app.getPreferredSystemLanguages()),
       this.#options.onPageCleanupFailure,
       this.#options.onProfileRefused,
       (options) => {
@@ -1246,12 +1251,15 @@ class ElectronBrowserContext implements BrowserContext {
       contextIsolation: true,
       devTools: false,
       disableHtmlFullscreenWindowResize: true,
-      disableBlinkFeatures: browserPageDisabledBlinkFeatures,
+      // Only disable Blink's WebAuth feature when an explicit passkey provider
+      // replaces WebAuthn (`OPENSTEER_PASSKEYS=1`). Default mode leaves native
+      // WebAuthn intact so CredentialsContainer stays genuine `[native code]`
+      // while Chromium's C++ Permissions-Policy enforces denial.
+      ...(this.#providerConfig ? { disableBlinkFeatures: browserPageDisabledBlinkFeatures } : {}),
       focusOnNavigation: false,
       navigateOnDragDrop: false,
       nodeIntegration: false,
-      // The page policy preload runs in main frames only; frames get the
-      // page's debugger script (ElectronBrowserPage).
+      // Sandboxed frame preload runs in main frames and every OOPIF.
       nodeIntegrationInSubFrames: false,
       nodeIntegrationInWorker: false,
       offscreen: false,
@@ -1367,6 +1375,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   endWithContext(): void {
     this.#contextEnding = true;
   }
+  readonly nativeSurface: NativeBrowserSurface;
+  readonly nativeEditing: NativeEditingTransport;
+  readonly #pageBridge: ElectronPageBridge;
   #passkeyBridge: PasskeyBridge | undefined;
   readonly #hub: ElectronDebuggerHub;
   readonly #opener: ElectronBrowserPage | null;
@@ -1444,6 +1455,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #paintedSurfaceRevision = -1;
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
+  #placementDemand = 0;
   #parked = false;
   #awaitingRendererMetrics = false;
   #activeSurfaceCopies = 0;
@@ -1470,8 +1482,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #beforeResize: (() => Promise<void>) | null = null;
   #mount: {
     window: BaseWindow;
+    appWindow: BaseWindow;
     stage: WindowRect;
     followsPerson: boolean;
+    localOrigin: boolean;
     attached: boolean;
     onPlaced: (placement: NativePlacement) => void;
     dispose(): void;
@@ -1480,6 +1494,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   constructor(
     { view, host, initialLoad }: ElectronBrowserView,
     opener: ElectronBrowserPage | null,
+    pageBridge: ElectronPageBridge,
     authenticator?: PasskeyAuthenticator,
     providerConfig?: BrowserPagePolicyConfig,
     timing?: PageOpenTiming,
@@ -1488,8 +1503,6 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       uploading: () => false,
       downloading: () => false,
     }),
-    identity?: BrowserIdentity,
-    acceptLanguage?: string,
     onPageCleanupFailure?: () => void,
     onProfileRefused?: ElectronBrowserLauncherOptions["onProfileRefused"],
     openChild?: (options: {
@@ -1503,6 +1516,14 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     this.initialLoad = initialLoad;
     this.#restingHost = host;
     this.#webContents = view.webContents;
+    if (
+      typeof view.webContents.setMaxListeners === "function" &&
+      typeof view.webContents.getMaxListeners === "function" &&
+      view.webContents.getMaxListeners() < 20
+    ) {
+      view.webContents.setMaxListeners(20);
+    }
+    this.#pageBridge = pageBridge;
     this.#onPageCleanupFailure = onPageCleanupFailure;
     this.#openChild = openChild;
     this.#onConnectionWebContents = onConnectionWebContents;
@@ -1512,63 +1533,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     view.webContents.once("destroyed", () => {
       this.#onConnectionWebContents?.(webContentsId, false);
     });
-    // Electron installs a native message-box listener even with Page enabled.
-    // The debugger and ledger own these dialogs for the page's entire lifetime.
-    view.webContents.removeAllListeners("-run-dialog");
     this.#opener = opener;
     const { width, height } = view.getBounds();
     this.#requestedRestingSize = { width, height };
     this.#geometry = { person: { width, height }, agent: null };
     this.#desiredPlacement = nativePlacement(null, this.#geometry);
     const inspector = view.webContents.debugger;
-    inspector.on("message", (_event, method, parameters) => {
-      if (method === "Page.javascriptDialogOpening") this.#dialog = parameters;
-      if (method === "Page.javascriptDialogClosed") {
-        this.#dialog = null;
-        void this.#reconcile().catch(() => undefined);
-      }
-    });
-    // Electron starts a popup's document as soon as createWindow returns.
-    // Own dialogs before that first script, ahead of the hub's renderer-dependent
-    // Runtime initialization, and keep an opening until the ledger subscribes.
-    if (!authenticator && !inspector.isAttached()) inspector.attach("1.3");
-    // A fromPath (local profile) session's user agent never reaches its
-    // contents in Electron 44, so present the session identity per page. The
-    // metadata must accompany the string: without it Chromium empties
-    // navigator.userAgentData while the wire still carries client hints.
-    // Pages whose debugger the passkey bridge owns attach during bootstrap,
-    // after this point, so the identity is applied again once it resolves;
-    // until then the app fallback covers these pages.
-    let identityApplied = false;
-    const applyIdentity = () => {
-      if (identityApplied || !identity || !inspector.isAttached()) return;
-      identityApplied = true;
-      void inspector
-        .sendCommand("Emulation.setUserAgentOverride", {
-          userAgent: identity.userAgent,
-          ...(identity.userAgentMetadata ? { userAgentMetadata: identity.userAgentMetadata } : {}),
-          ...(acceptLanguage ? { acceptLanguage } : {}),
-        })
-        .catch(() => undefined);
-    };
-    applyIdentity();
-    const pageEnabled = authenticator ? undefined : inspector.sendCommand("Page.enable");
-    // The passkey policy has two hooks, each where its timing holds. Electron
-    // has no pause-on-start and answers this registration only from a
-    // renderer, so a page's first document cannot wait for it: the session's
-    // main-frame preload covers first documents, and this script every later
-    // document and every frame, where that preload sometimes never runs.
-    const dispatchPolicy = () =>
-      inspector.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
-        source: browserPagePolicyScriptFor(providerConfig),
-        runImmediately: true,
-      });
-    const timedPolicy = () => {
-      const pending = dispatchPolicy();
-      timing?.("page-policy-dispatched");
-      return pending.then(() => timing?.("page-policy-ready"));
-    };
-    const pagePolicy = authenticator ? undefined : timedPolicy();
     this.#hub = new ElectronDebuggerHub(
       view.webContents,
       (demanded) => {
@@ -1577,9 +1547,26 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       },
       () => this.waitForPaint(),
       () => this.#displayScale(),
-      authenticator ? ["Network", "Security"] : [],
+      authenticator ? ["Page", "Network", "Security", "Runtime"] : [],
       () => timing?.("renderer-ready"),
       onProfileRefused,
+    );
+    // Native surface & editing bridges keep human tabs 100% debugger-free:
+    // titles, favicons, navigation, dialogs, script targets, and editing/autofill
+    // all run via Electron's native APIs and sandboxed preload IPC.
+    this.nativeSurface = pageBridge.createNativeSurface(view.webContents, {
+      targetId: () => this.targetId(),
+      isPageDomainEnabled: () => this.#hub.isPageDomainEnabled(),
+      cdp: () => this.cdp(),
+      isAllowedUrl: (url) => isAllowedBrowserNavigation(url, false, !this.#connectionControlled),
+      onDialogState: (dialog) => {
+        const hadDialog = this.#dialog !== null;
+        this.#dialog = dialog;
+        if (hadDialog && dialog === null) void this.#reconcile().catch(() => undefined);
+      },
+    });
+    this.nativeEditing = pageBridge.createNativeEditingTransport(view.webContents, () =>
+      this.view.getBounds(),
     );
     const installBridge = (channel: ElectronCdpChannel) => {
       if (!authenticator || !providerConfig) return;
@@ -1591,16 +1578,23 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       view.webContents.once("destroyed", () => this.#passkeyBridge?.close());
       inspector.once("detach", () => this.#passkeyBridge?.close());
     };
-    // Reserve subscriptions before Runtime's first replay or a first commit.
-    // Dispatch is synchronous; renderer replies never gate navigation.
+    // Only opt-in passkey providers (`OPENSTEER_PASSKEYS=1`) bootstrap the CDP
+    // debugger eagerly and inject the main-world WebAuthn provider script.
+    // Default human tabs open a passive platform channel with zero debugger attached.
     const platform = authenticator
       ? Promise.resolve(this.#hub.bootstrapPlatform(installBridge))
       : this.#hub.open("platform");
-    void platform.then(applyIdentity, () => undefined);
-    if (authenticator)
-      void timedPolicy()
+    if (authenticator && providerConfig) {
+      const pending = inspector.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+        source: browserPagePolicyScriptFor(providerConfig),
+        runImmediately: true,
+      });
+      timing?.("page-policy-dispatched");
+      void pending
+        .then(() => timing?.("page-policy-ready"))
         .catch(() => this.close())
         .catch(() => undefined);
+    }
     if (this.#passkeyBridge)
       void this.#passkeyBridge
         .start()
@@ -1614,8 +1608,6 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       };
       return channel;
     });
-    void pageEnabled?.catch(() => this.close()).catch(() => undefined);
-    void pagePolicy?.catch(() => this.close()).catch(() => undefined);
     void this.#cdpPromise.catch(() => this.close()).catch(() => undefined);
     // A page reaches an extension address only as Chrome lets a web page: an extension's own
     // pages always, any other page only a resource the extension lists as web-accessible for it.
@@ -2148,7 +2140,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   /** The app window showing this page now, if any. */
   presentedWindow(): BaseWindow | null {
-    const window = this.#mount?.window;
+    const window = this.#mount?.appWindow ?? this.#mount?.window;
     return window && !window.isDestroyed() ? window : null;
   }
 
@@ -2163,9 +2155,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
     parked = false,
+    options?: {
+      readonly localOrigin?: boolean;
+      readonly followsPerson?: boolean;
+      readonly appWindow?: BaseWindow;
+    },
   ): void {
     if (this.isClosed() || window.isDestroyed())
       throw new Error("The browser presentation is closed.");
+    const appWindow = options?.appWindow ?? window;
+    if (appWindow.isDestroyed()) throw new Error("The browser presentation is closed.");
     this.#invalidateCursor();
     const displayChanged = () => this.displayChanged();
     // The page in front of the person: the focused window's page.
@@ -2175,25 +2174,39 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     window.on("resize", displayChanged);
     window.on("move", displayChanged);
     window.on("focus", presented);
+    if (appWindow !== window) {
+      appWindow.on("resize", displayChanged);
+      appWindow.on("move", displayChanged);
+      appWindow.on("focus", presented);
+    }
+    const initiallyFocused =
+      options?.followsPerson ?? (window.isFocused() || appWindow.isFocused());
     // The view stays in its resting host until placement moves it here: it
     // keeps resting bounds until then, and placement can wait on agent work.
     this.#parked = parked;
     this.#mount = {
       window,
+      appWindow,
       stage: { ...stage },
-      followsPerson: window.isFocused(),
+      followsPerson: initiallyFocused,
+      localOrigin: options?.localOrigin === true,
       attached: false,
       onPlaced,
       dispose: () => {
         window.off("resize", displayChanged);
         window.off("move", displayChanged);
         window.off("focus", presented);
+        if (appWindow !== window) {
+          appWindow.off("resize", displayChanged);
+          appWindow.off("move", displayChanged);
+          appWindow.off("focus", presented);
+        }
       },
     };
     if (
       !parked &&
       this.#capture &&
-      this.#capture.rasterScale !== screen.getDisplayMatching(window.getBounds()).scaleFactor
+      this.#capture.rasterScale !== screen.getDisplayMatching(appWindow.getBounds()).scaleFactor
     )
       this.#invalidateAppliedSurface();
     // When placement already holds the size lock only to wait on renderer layout
@@ -2201,16 +2214,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     // dimensions does not alter viewport geometry and must not block switching.
     if (this.#awaitingRendererMetrics && !parked) {
       const placement = this.#placement();
+      const viewBounds = this.#mount.localOrigin
+        ? { x: 0, y: 0, width: placement.bounds.width, height: placement.bounds.height }
+        : placement.bounds;
       const actual = this.view.getBounds();
       const desiredEmulation = placement.emulation ? JSON.stringify(placement.emulation) : null;
       if (
-        actual.width === placement.bounds.width &&
-        actual.height === placement.bounds.height &&
+        actual.width === viewBounds.width &&
+        actual.height === viewBounds.height &&
         desiredEmulation === this.#metricsOverride
       ) {
         this.#desiredPlacement = placement;
-        if (actual.x !== placement.bounds.x || actual.y !== placement.bounds.y)
-          this.view.setBounds(placement.bounds);
+        if (actual.x !== viewBounds.x || actual.y !== viewBounds.y) this.view.setBounds(viewBounds);
         this.view.setBorderRadius(15);
         window.contentView.addChildView(this.view);
         this.#mount.attached = true;
@@ -2220,7 +2235,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     }
     void this.#reconcile().catch(() => undefined);
     this.#syncRenderingDemand();
-    if (window.isFocused()) presented();
+    if (initiallyFocused) presented();
   }
 
   setStage(stage: WindowRect, personFollows = true): void {
@@ -2261,9 +2276,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#syncRenderingDemand();
     } else if (
       !parked &&
-      !mount.window.isDestroyed() &&
+      !mount.appWindow.isDestroyed() &&
       this.#capture &&
-      this.#capture.rasterScale !== screen.getDisplayMatching(mount.window.getBounds()).scaleFactor
+      this.#capture.rasterScale !==
+        screen.getDisplayMatching(mount.appWindow.getBounds()).scaleFactor
     ) {
       this.#invalidateAppliedSurface();
     }
@@ -2376,6 +2392,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   async captureRestore(): Promise<unknown | null> {
+    if (this.#pageBridge.hasMainFrame(this.#webContents)) {
+      try {
+        const storage = await this.#pageBridge.readSessionStorage(this.#webContents);
+        return boundPageRestore({
+          entries: this.#webContents.navigationHistory.getAllEntries(),
+          index: this.#webContents.navigationHistory.getActiveIndex(),
+          sessionStorage: ElectronPageRestoreSchema.shape.sessionStorage.parse(storage),
+        });
+      } catch {
+        return null;
+      }
+    }
     const cdp = await this.cdp();
     const frame = z
       .object({ frameTree: z.object({ frame: z.object({ id: z.string() }) }) })
@@ -2419,6 +2447,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   async exitFullscreen(): Promise<void> {
+    if (this.#pageBridge.hasMainFrame(this.#webContents)) {
+      await this.#pageBridge.exitFullscreen(this.#webContents);
+      return;
+    }
     const cdp = await this.cdp();
     const world = z.object({ executionContextId: z.number().int() }).parse(
       await cdp.send("Page.createIsolatedWorld", {
@@ -2431,6 +2463,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       expression: "document.fullscreenElement ? document.exitFullscreen() : undefined",
       awaitPromise: true,
     });
+  }
+
+  #layoutFence(): Promise<unknown> {
+    if (this.#pageBridge.hasMainFrame(this.#webContents)) {
+      return this.#pageBridge.layoutFence(this.#webContents);
+    }
+    if (typeof this.#webContents.executeJavaScriptInIsolatedWorld === "function") {
+      return this.#webContents.executeJavaScriptInIsolatedWorld(opensteerLayoutWorldId, [
+        { code: "void document.documentElement?.offsetWidth" },
+      ]);
+    }
+    return Promise.resolve();
   }
 
   #assertPlacementLive(owner = this.#serializeGeometry): void {
@@ -2471,9 +2515,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       signal.throwIfAborted();
       return withTimeout(start(), remaining, { signal, timeoutError });
     };
-    const cdp = await wait(() => this.cdp());
-    this.#assertPlacementLive(owner);
-    const release = cdp.retainRendering?.();
+    this.#placementDemand += 1;
+    this.#syncRenderingDemand();
     try {
       do {
         this.#assertPlacementLive(owner);
@@ -2498,6 +2541,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           placement = this.#placement();
         }
         const bounds = placement.bounds;
+        const viewBounds =
+          this.#mount?.localOrigin && !this.#parked
+            ? { x: 0, y: 0, width: bounds.width, height: bounds.height }
+            : bounds;
         if (JSON.stringify(placement) !== JSON.stringify(this.#desiredPlacement)) {
           const resized = previous.width !== bounds.width || previous.height !== bounds.height;
           const metricsChanged =
@@ -2511,12 +2558,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         // Reparenting moves the view without this pass: what it has is read, not assumed.
         const actual = this.view.getBounds();
         if (
-          actual.x !== bounds.x ||
-          actual.y !== bounds.y ||
-          actual.width !== bounds.width ||
-          actual.height !== bounds.height
+          actual.x !== viewBounds.x ||
+          actual.y !== viewBounds.y ||
+          actual.width !== viewBounds.width ||
+          actual.height !== viewBounds.height
         )
-          this.view.setBounds(bounds);
+          this.view.setBounds(viewBounds);
         if (this.#mount && !this.#mount.attached && !this.#parked) {
           this.view.setBorderRadius(15);
           this.#mount.window.contentView.addChildView(this.view);
@@ -2531,26 +2578,36 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         if (!metrics && this.#metricsOverride === null) this.#metricsSurfaceRevision = revision;
         this.#awaitingRendererMetrics = true;
         try {
-          if (this.#boundsRevision !== this.#metricsBoundsRevision)
+          if (metrics !== null || this.#metricsOverride !== null) {
+            // Only attach/use CDP when device emulation or crop override is active
+            // (or being cleared). Normal human sizing stays 100% debugger-free.
+            const cdp = await wait(() => this.cdp(), signal);
+            this.#assertPlacementLive(owner);
+            if (signal.aborted) continue;
+            if (this.#boundsRevision !== this.#metricsBoundsRevision)
+              await wait(() => cdp.send("Page.getLayoutMetrics"), signal);
+            this.#assertPlacementLive(owner);
+            if (signal.aborted) continue;
+            if (metrics) {
+              // A timed-out command can apply later. A subsequent non-emulated
+              // placement must still ask Chromium to clear it.
+              this.#metricsOverride = JSON.stringify(metrics);
+              await wait(
+                () => cdp.send("Emulation.setDeviceMetricsOverride", { ...metrics }),
+                signal,
+              );
+            } else if (this.#metricsOverride !== null) {
+              await wait(() => cdp.send("Emulation.clearDeviceMetricsOverride"), signal);
+              this.#metricsOverride = null;
+            }
+            this.#assertPlacementLive(owner);
+            if (signal.aborted) continue;
+            this.#metricsSurfaceRevision = revision;
             await wait(() => cdp.send("Page.getLayoutMetrics"), signal);
-          this.#assertPlacementLive(owner);
-          if (signal.aborted) continue;
-          if (metrics) {
-            // A timed-out command can apply later. A subsequent non-emulated
-            // placement must still ask Chromium to clear it.
-            this.#metricsOverride = JSON.stringify(metrics);
-            await wait(
-              () => cdp.send("Emulation.setDeviceMetricsOverride", { ...metrics }),
-              signal,
-            );
-          } else if (this.#metricsOverride !== null) {
-            await wait(() => cdp.send("Emulation.clearDeviceMetricsOverride"), signal);
-            this.#metricsOverride = null;
+          } else {
+            this.#metricsSurfaceRevision = revision;
+            await wait(() => this.#layoutFence(), signal);
           }
-          this.#assertPlacementLive(owner);
-          if (signal.aborted) continue;
-          this.#metricsSurfaceRevision = revision;
-          await wait(() => cdp.send("Page.getLayoutMetrics"), signal);
           this.#assertPlacementLive(owner);
           if (signal.aborted) continue;
           this.#metricsBoundsRevision = this.#boundsRevision;
@@ -2577,7 +2634,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         }
       } while (this.#appliedSurfaceRevision !== this.#surfaceRevision);
     } finally {
-      release?.();
+      this.#placementDemand = Math.max(0, this.#placementDemand - 1);
+      this.#syncRenderingDemand();
     }
   }
 
@@ -2587,13 +2645,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   #displayScale(): number {
-    const owner = this.#mount?.attached ? this.#mount.window : this.#restingHost;
+    const owner = this.#mount?.attached
+      ? (this.#mount.appWindow ?? this.#mount.window)
+      : this.#restingHost;
     return screen.getDisplayMatching(owner.getBounds()).scaleFactor;
   }
 
   #syncRenderingDemand(): void {
     if (this.isClosed() || this.#restingHost.isDestroyed()) return;
-    const demanded = this.#renderingDemand || this.#paintWaiters.size > 0;
+    const demanded =
+      this.#renderingDemand || this.#placementDemand > 0 || this.#paintWaiters.size > 0;
     this.#webContents.backgroundThrottling = !demanded;
     if (this.#mount?.attached) {
       if (this.#restingHost.isVisible()) this.#restingHost.hide();
@@ -2911,18 +2972,33 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   targetId(): Promise<string> {
-    this.#targetIdPromise ??= this.#hub.open("platform").then(async (channel) => {
-      try {
-        const response = asRecord(await channel.send("Target.getTargetInfo"));
-        const targetId = asRecord(response.targetInfo).targetId;
-        if (typeof targetId !== "string" || targetId.length < 1 || targetId.length > 512) {
-          throw new Error("Electron WebContents did not expose a valid CDP target ID.");
-        }
-        return targetId;
-      } finally {
-        await channel.close();
+    if (!this.#targetIdPromise) {
+      const nativeTargetId = this.#webContents.isDestroyed()
+        ? undefined
+        : (
+            this.#webContents as WebContents & { getOrCreateDevToolsTargetId?: () => string }
+          ).getOrCreateDevToolsTargetId?.();
+      if (
+        typeof nativeTargetId === "string" &&
+        nativeTargetId.length >= 1 &&
+        nativeTargetId.length <= 512
+      ) {
+        this.#targetIdPromise = Promise.resolve(nativeTargetId);
+      } else {
+        this.#targetIdPromise = this.#hub.open("platform").then(async (channel) => {
+          try {
+            const response = asRecord(await channel.send("Target.getTargetInfo"));
+            const targetId = asRecord(response.targetInfo).targetId;
+            if (typeof targetId !== "string" || targetId.length < 1 || targetId.length > 512) {
+              throw new Error("Electron WebContents did not expose a valid CDP target ID.");
+            }
+            return targetId;
+          } finally {
+            await channel.close();
+          }
+        });
       }
-    });
+    }
     return this.#targetIdPromise;
   }
 
@@ -3105,8 +3181,11 @@ class ElectronDebuggerHub {
   readonly #displayScale: () => number;
   #inputReady: Promise<void> | null = null;
   #deviceScaleFactor: number | null = null;
-  /** Settles once the hub's own Runtime.enable has reported every context. */
-  #attachment: Promise<void> | null = null;
+  readonly #deviceMetricsOwners = new Set<ElectronCdpChannel>();
+  readonly #focusEmulationOwners = new Set<ElectronCdpChannel>();
+  #inFlightCommands = 0;
+  /** Settles once an explicit Runtime.enable has reported every live context. */
+  #runtimeAttachment: Promise<void> | null = null;
   #closed = false;
   readonly #forcedDisposal = Promise.withResolvers<void>();
   #forced = false;
@@ -3190,6 +3269,8 @@ class ElectronDebuggerHub {
     });
     this.#debugger.on("detach", (_event, reason) => {
       // Every session it held is gone with it, the hub's own among them, and every cast.
+      this.#deviceMetricsOwners.clear();
+      this.#focusEmulationOwners.clear();
       this.#castsEnded("detached");
       this.#debuggerSessionEnded();
       this.#interrupt(new Error(`Electron CDP debugger detached: ${reason}.`));
@@ -3198,6 +3279,8 @@ class ElectronDebuggerHub {
     });
     webContents.on("render-process-gone", (_event, details) => {
       this.#crashed = true;
+      this.#deviceMetricsOwners.clear();
+      this.#focusEmulationOwners.clear();
       this.#castsEnded("crashed");
       this.#interrupt(
         new Error(
@@ -3219,8 +3302,13 @@ class ElectronDebuggerHub {
       this.#crashed = false;
       this.#inputReady = null;
       this.#updateThrottling();
-      if (!this.#closed && this.#channels.size && !this.#attachment)
-        void this.#attach().catch(() => undefined);
+      // Only re-inventory execution contexts if a channel actively subscribes to Runtime.
+      if (
+        !this.#closed &&
+        (this.#domainOwners.get("Runtime")?.size ?? 0) > 0 &&
+        !this.#runtimeAttachment
+      )
+        void this.#enableRuntime().catch(() => undefined);
     });
   }
 
@@ -3244,9 +3332,13 @@ class ElectronDebuggerHub {
     return this.#castOf.size > 0 || this.#castStarts > 0;
   }
 
+  isPageDomainEnabled(): boolean {
+    return (this.#domainOwners.get("Page")?.size ?? 0) > 0;
+  }
+
   /** Only the fresh page's provider bootstrap may dispatch this initial batch. */
   bootstrapPlatform(install: (channel: ElectronCdpChannel) => void): ElectronCdpChannel {
-    if (this.#channels.size || this.#attachment || this.#ownershipPending || this.#closed)
+    if (this.#channels.size || this.#runtimeAttachment || this.#ownershipPending || this.#closed)
       throw new Error("Electron platform bootstrap is already initialized.");
     const channel = new ElectronCdpChannel(this, "platform");
     this.#channels.add(channel);
@@ -3256,7 +3348,7 @@ class ElectronDebuggerHub {
       channel.enabledDomains.add(domain);
     }
     install(channel);
-    this.#attachDebugger();
+    this.#ensureAttached();
     // All owners and listeners exist before the first command can emit. This
     // fresh-session exception dispatches independent initial enables together;
     // their accounting and every later ownership change remain serialized.
@@ -3276,7 +3368,7 @@ class ElectronDebuggerHub {
     for (const { domain, command } of completions) {
       void this.#changeDomain(channel, domain, () => command).catch(() => undefined);
     }
-    void this.#attach()
+    void this.#enableRuntime()
       .catch(() => this.close())
       .catch(() => undefined);
     return channel;
@@ -3290,24 +3382,20 @@ class ElectronDebuggerHub {
     if (this.#closed || this.#webContents.isDestroyed())
       throw new Error("Electron CDP target is closed.");
     const channel = new ElectronCdpChannel(this, role);
-    // Counted before the attachment settles, so a release cannot detach under it.
+    // Counted before any command runs, so a release cannot detach under it.
     this.#channels.add(channel);
-    if (role === "agent")
+    if (role === "agent") {
       for (const context of this.#contexts.entries()) channel.observeContext(context.description);
-    this.#updateThrottling();
-    const generation = this.#rendererGeneration;
-    try {
-      if (!this.#crashed)
-        void this.#attach()
-          .catch(() => {
-            if (generation === this.#rendererGeneration) return this.close();
-            return undefined;
-          })
-          .catch(() => undefined);
-    } catch (error) {
-      await channel.close();
-      throw error;
+      // Agent channels attach the debugger on demand, WITHOUT calling Runtime.enable.
+      // Passive platform channels never attach the debugger until a CDP command is sent.
+      try {
+        if (!this.#crashed) this.#ensureAttached();
+      } catch (error) {
+        await channel.close();
+        throw error;
+      }
     }
+    this.#updateThrottling();
     return channel;
   }
 
@@ -3323,6 +3411,7 @@ class ElectronDebuggerHub {
       if (count <= 1) this.#renderingOwners.delete(channel);
       else this.#renderingOwners.set(channel, count - 1);
       this.#updateThrottling();
+      this.#maybeDetachIdle();
     };
   }
 
@@ -3338,7 +3427,17 @@ class ElectronDebuggerHub {
     const command = Promise.withResolvers<unknown>();
     this.#pending.add(command.reject);
     try {
-      void this.#send(channel, method, parameters, cleanup).then(command.resolve, command.reject);
+      void this.#send(channel, method, parameters, cleanup).then((result) => {
+        if (channel.role === "agent" && method !== "Profiler.stop") {
+          try {
+            this.#agentWorlds.observeResult(method, parameters ?? {}, result);
+          } catch (error) {
+            command.reject(error);
+            return;
+          }
+        }
+        command.resolve(result);
+      }, command.reject);
     } catch (error) {
       command.reject(error);
     }
@@ -3404,14 +3503,23 @@ class ElectronDebuggerHub {
     // A first-document dialog can hold Runtime.enable or Page.enable. Its
     // answer releases those waits, so it must reach the browser ahead of them.
     if (method === "Page.handleJavaScriptDialog") return send(method, parameters);
-    if (
-      method === "Emulation.setDeviceMetricsOverride" &&
-      typeof parameters?.deviceScaleFactor === "number" &&
-      Number.isFinite(parameters.deviceScaleFactor) &&
-      parameters.deviceScaleFactor >= 0
-    )
-      this.#deviceScaleFactor = parameters.deviceScaleFactor || null;
-    if (method === "Emulation.clearDeviceMetricsOverride") this.#deviceScaleFactor = null;
+    if (method === "Emulation.setDeviceMetricsOverride") {
+      this.#deviceMetricsOwners.add(channel);
+      if (
+        typeof parameters?.deviceScaleFactor === "number" &&
+        Number.isFinite(parameters.deviceScaleFactor) &&
+        parameters.deviceScaleFactor >= 0
+      )
+        this.#deviceScaleFactor = parameters.deviceScaleFactor || null;
+    }
+    if (method === "Emulation.clearDeviceMetricsOverride") {
+      this.#deviceScaleFactor = null;
+      this.#deviceMetricsOwners.delete(channel);
+    }
+    if (method === "Emulation.setFocusEmulationEnabled") {
+      if (parameters?.enabled === true) this.#focusEmulationOwners.add(channel);
+      else this.#focusEmulationOwners.delete(channel);
+    }
     const releasesInput =
       (method === "Input.dispatchMouseEvent" && parameters?.type === "mouseReleased") ||
       (method === "Input.dispatchKeyEvent" && parameters?.type === "keyUp") ||
@@ -3492,6 +3600,7 @@ class ElectronDebuggerHub {
     if (method === "Page.stopScreencast") {
       return this.#castCommand(channel, async () => {
         await this.#leaveCast(channel, this.#rendererGeneration, parameters);
+        this.#maybeDetachIdle();
         return {};
       });
     }
@@ -3510,9 +3619,18 @@ class ElectronDebuggerHub {
       return this.#changeDomain(channel, "Runtime", async () => {
         channel.runtimeEpoch += 1;
         const owners = this.#domainOwners.get("Runtime");
-        owners?.delete(channel);
+        if (!owners?.has(channel)) return {};
+        if (channel.role === "platform" && this.#persistentPlatformDomains.has("Runtime"))
+          return {};
+        owners.delete(channel);
         channel.enabledDomains.delete("Runtime");
-        if (owners?.size === 0) this.#domainOwners.delete("Runtime");
+        if (owners.size === 0) {
+          this.#domainOwners.delete("Runtime");
+          this.#runtimeAttachment = null;
+          this.#contexts.clear();
+          if (this.#isAttached() && !this.#crashed) await send("Runtime.disable");
+          this.#maybeDetachIdle();
+        }
         return {};
       });
     }
@@ -3537,6 +3655,7 @@ class ElectronDebuggerHub {
           channel.enabledDomains.delete(domain);
           if (owners.size === 0 && this.#domainOwners.get(domain) === owners)
             this.#domainOwners.delete(domain);
+          this.#maybeDetachIdle();
           throw error;
         }
       });
@@ -3545,16 +3664,15 @@ class ElectronDebuggerHub {
       return this.#changeDomain(channel, domain, async () => {
         const owners = this.#domainOwners.get(domain);
         if (!owners?.has(channel)) return {};
-        // Provider TLS observations outlive short platform consumers such as
+        // Provider TLS/page observations outlive short platform consumers such as
         // favicon acquisition. The same channel releases them when it closes.
         if (channel.role === "platform" && this.#persistentPlatformDomains.has(domain)) return {};
-        // Page remains enabled for this page's lifetime so Electron never owns
-        // JavaScript dialogs, even between ledger/channel subscriptions.
-        if (owners.size === 1 && domain !== "Page") await send(method, parameters);
+        if (owners.size === 1) await send(method, parameters);
         owners.delete(channel);
         channel.enabledDomains.delete(domain);
         if (owners.size === 0 && this.#domainOwners.get(domain) === owners)
           this.#domainOwners.delete(domain);
+        this.#maybeDetachIdle();
         return {};
       });
     }
@@ -3746,6 +3864,11 @@ class ElectronDebuggerHub {
         () => undefined,
       );
     this.#renderingOwners.delete(channel);
+    const clearedMetrics =
+      this.#deviceMetricsOwners.delete(channel) && this.#deviceMetricsOwners.size === 0;
+    const clearedFocus =
+      this.#focusEmulationOwners.delete(channel) && this.#focusEmulationOwners.size === 0;
+    if (clearedMetrics) this.#deviceScaleFactor = null;
     if (this.#channels.size === 0) {
       channel.clearListeners();
       await this.#terminate(new Error("Electron CDP channel was released."));
@@ -3761,13 +3884,26 @@ class ElectronDebuggerHub {
     await this.#serializeOwnership(async () => {
       await this.#leaveCast(channel, generation).catch(() => undefined);
       this.#handed.delete(channel);
+      // If another active demand will keep the debugger attached, explicitly
+      // clear abandoned emulation; otherwise idle detach resets it natively.
+      if (current() && this.#isAttached() && this.#hasActiveDemand()) {
+        if (clearedMetrics)
+          await this.#command("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
+        if (clearedFocus)
+          await this.#command("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(
+            () => undefined,
+          );
+      }
       for (const domain of channel.enabledDomains) {
         const owners = this.#domainOwners.get(domain);
         owners?.delete(channel);
         if (!owners || owners.size > 0) continue;
         this.#domainOwners.delete(domain);
-        // The hub's own Runtime subscription outlives its channels'.
-        if (domain === "Runtime" || domain === "Page" || !current()) continue;
+        if (domain === "Runtime") {
+          this.#runtimeAttachment = null;
+          this.#contexts.clear();
+        }
+        if (!current() || !this.#isAttached()) continue;
         await (
           domain === "Target"
             ? this.#command("Target.setAutoAttach", {
@@ -3781,6 +3917,7 @@ class ElectronDebuggerHub {
     }, false);
     channel.clearListeners();
     this.#updateThrottling();
+    this.#maybeDetachIdle();
   }
 
   close(): Promise<void> {
@@ -3821,6 +3958,8 @@ class ElectronDebuggerHub {
    */
   #terminate(error: Error): Promise<void> {
     if (this.#teardown) return this.#teardown;
+    this.#deviceMetricsOwners.clear();
+    this.#focusEmulationOwners.clear();
     this.#interrupt(error);
     this.#domainOwners.clear();
     // No cast is left; a private session one ran in is let go now, whether or not the
@@ -3847,15 +3986,53 @@ class ElectronDebuggerHub {
     return teardown;
   }
 
-  #attach(): Promise<void> {
-    if (this.#attachment) return this.#attachment;
+  #ensureAttached(): void {
+    if (this.#closed || this.#webContents.isDestroyed())
+      throw new Error("Electron CDP target is closed.");
     this.#attachDebugger();
+  }
+
+  #hasActiveDemand(): boolean {
+    if (this.#closed) return false;
+    for (const channel of this.#channels) {
+      if (channel.role === "agent") return true;
+    }
+    return (
+      this.#domainOwners.size > 0 ||
+      this.#castOf.size > 0 ||
+      this.#castStarts > 0 ||
+      this.#casts.size > 0 ||
+      this.#renderingOwners.size > 0 ||
+      this.#outstandingInput.size > 0 ||
+      this.#pending.size > 0 ||
+      this.#inFlightCommands > 0 ||
+      this.#deviceMetricsOwners.size > 0 ||
+      this.#focusEmulationOwners.size > 0 ||
+      this.#profileInventory !== null ||
+      this.#profileInventoryOpening !== null ||
+      this.#profileStarts.size > 0 ||
+      this.#session.ownSessions.size > 0 ||
+      this.#session.ownAttaching > 0 ||
+      this.#runtimeAttachment !== null
+    );
+  }
+
+  #maybeDetachIdle(): void {
+    if (this.#closed || this.#teardown || this.#hasActiveDemand()) return;
+    if (!this.#isAttached()) return;
+    this.#detachDebugger();
+    this.#forgetContexts();
+  }
+
+  #enableRuntime(): Promise<void> {
+    if (this.#runtimeAttachment) return this.#runtimeAttachment;
+    this.#ensureAttached();
     this.#contexts.clear();
     // Runtime commands wait until every context has been inventoried.
     const attachment = this.#dispatch("Runtime.enable").then(() => {
       this.#onRendererReady?.();
     });
-    this.#attachment = attachment;
+    this.#runtimeAttachment = attachment;
     const settled = attachment.then(
       () => undefined,
       () => undefined,
@@ -3863,21 +4040,21 @@ class ElectronDebuggerHub {
     const earlier = this.#gate;
     this.#holdCommandsUntil(earlier ? earlier.then(() => settled) : settled);
     attachment.catch(() => {
-      if (this.#attachment === attachment) this.#forgetContexts();
+      if (this.#runtimeAttachment === attachment) this.#forgetContexts();
     });
     return attachment;
   }
 
   /**
    * Reports the contexts that exist to a channel that enables Runtime, then each change.
-   * Waits for `#attachment` BEFORE entering `#serializeOwnership` (P1) so a held Chromium
+   * Waits for `#runtimeAttachment` BEFORE entering `#serializeOwnership` (P1) so a held Chromium
    * `Runtime.enable` never blocks `release()` or other channels' domain/screencast work.
    */
   #subscribe(channel: ElectronCdpChannel): Promise<Record<string, never>> {
     if (this.#domainOwners.get("Runtime")?.has(channel)) return Promise.resolve({});
     const epoch = channel.runtimeEpoch;
     const subscription = (async (): Promise<Record<string, never>> => {
-      const attachment = this.#attachment ?? this.#attach();
+      const attachment = this.#runtimeAttachment ?? this.#enableRuntime();
       await Promise.race([attachment, channel.released]);
       if (this.#closed || !this.#channels.has(channel)) throw new Error("CDP channel is closed.");
       return this.#serializeOwnership(async () => {
@@ -3953,7 +4130,7 @@ class ElectronDebuggerHub {
    * channels hear them cleared, and the next attachment reports them afresh.
    */
   #forgetContexts(): void {
-    this.#attachment = null;
+    this.#runtimeAttachment = null;
     if (this.#contexts.entries().length === 0) return;
     this.#contexts.clear();
     for (const channel of this.#domainOwners.get("Runtime") ?? []) {
@@ -4492,6 +4669,7 @@ class ElectronDebuggerHub {
       this.#updateThrottling();
       this.#failChannelCasts(told, new Error("Electron screencast session detached."));
     }
+    this.#maybeDetachIdle();
   }
 
   #updateThrottling(): void {
@@ -4551,6 +4729,11 @@ class ElectronDebuggerHub {
       return Promise.reject(
         new Error("Electron browser page crashed; reload the page to continue."),
       );
+    try {
+      this.#ensureAttached();
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const command = Promise.withResolvers<unknown>();
     const input = method.startsWith("Input.");
     // Register before sendCommand: Electron may call input hooks synchronously.
@@ -4558,11 +4741,15 @@ class ElectronDebuggerHub {
     // channel is disposed or the caller is rejected on renderer loss.
     const answered = input ? Promise.withResolvers<void>() : null;
     if (answered) this.#outstandingInput.add(answered.promise);
+    this.#inFlightCommands += 1;
     this.#pending.add(command.reject);
     const settle = () => {
-      if (!answered) return;
-      this.#outstandingInput.delete(answered.promise);
-      answered.resolve();
+      this.#inFlightCommands = Math.max(0, this.#inFlightCommands - 1);
+      if (answered) {
+        this.#outstandingInput.delete(answered.promise);
+        answered.resolve();
+      }
+      queueMicrotask(() => this.#maybeDetachIdle());
     };
     const completed = () => this.#pending.delete(command.reject);
     void command.promise.then(completed, completed);

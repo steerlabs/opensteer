@@ -115,8 +115,106 @@ export class BrowserPaintTimeoutError extends Error {
   }
 }
 
+export type NativeSurfaceNavigationResult = {
+  readonly frameId?: string;
+  readonly loaderId?: string;
+  readonly errorText?: string;
+  readonly isDownload?: boolean;
+};
+
+export type NativeSurfaceEvent =
+  | {
+      readonly type: "frameNavigated";
+      readonly url: string;
+      readonly loaderId: string;
+      readonly unreachableUrl?: string | null;
+    }
+  | {
+      readonly type: "sameDocumentNavigation";
+      readonly url: string;
+      readonly fragment: boolean;
+    }
+  | { readonly type: "loadingChanged"; readonly loading: boolean }
+  | { readonly type: "titleChanged"; readonly href: string; readonly title: string }
+  | {
+      readonly type: "dialogOpening";
+      readonly dialog: {
+        readonly type: "alert" | "beforeunload" | "confirm" | "prompt";
+        readonly message: string;
+        readonly defaultPrompt?: string;
+      };
+    }
+  | { readonly type: "dialogClosed" };
+
+export interface NativeFaviconObserver {
+  refresh(documentId: string, url: string): void;
+  dialog(open: boolean): void;
+  close(): Promise<void>;
+}
+
+/**
+ * Native browser lifecycle/navigation/title/favicon/dialog bridge (Electron).
+ * Lets the surface ledger and controller drive human browsing with zero CDP
+ * debugger attached and zero `Runtime.enable`.
+ */
+export interface NativeBrowserSurface {
+  currentDocument(): {
+    readonly url: string;
+    readonly loaderId: string;
+    readonly unreachableUrl: string | null;
+    readonly title: string;
+    readonly loading: boolean;
+  };
+  navigate(url: string): Promise<NativeSurfaceNavigationResult>;
+  reload(ignoreCache?: boolean): Promise<void>;
+  stopLoading(): Promise<void>;
+  goBack(): Promise<boolean>;
+  goForward(): Promise<boolean>;
+  handleDialog(accept: boolean, promptText?: string): Promise<void>;
+  onEvent(listener: (event: NativeSurfaceEvent) => void): () => void;
+  observeFavicon(publish: (favicon: string | null) => void): NativeFaviconObserver;
+  watchScriptTargets?(
+    watcher: (target: { readonly x: number; readonly y: number; readonly scale: number }) => void,
+  ): () => void;
+}
+
+/**
+ * Native isolated-world editing/autofill/save transport across main frame and
+ * cross-origin subframes (Electron sandboxed preload IPC). Avoids CDP
+ * `Runtime.enable`, `Runtime.addBinding`, and `Target.setAutoAttach`.
+ */
+export interface NativeEditingTransport {
+  start(options: {
+    readonly personFill: boolean;
+    readonly personSave: boolean;
+    readonly initialRemote: boolean;
+    readonly onEvent: (frameId: string, contextId: number, payload: string) => void;
+    readonly onFrameNavigated: (frameId: string) => void;
+    readonly onFrameDestroyed: (frameId: string, contextId: number) => void;
+  }): Promise<void>;
+  setRemote(enabled: boolean): void;
+  refresh(): void;
+  callFrame<Result = unknown>(
+    frameId: string,
+    contextId: number,
+    method: string,
+    args?: readonly unknown[],
+  ): Promise<Result | null>;
+  allFrames(): readonly { readonly frameId: string; readonly contextId: number }[];
+  frameOrigin(frameId: string): Promise<string | null>;
+  mapCaret(
+    frameId: string,
+    caret: { readonly x: number; readonly y: number; readonly height: number } | null,
+  ): Promise<{ readonly x: number; readonly y: number; readonly height: number } | null>;
+  close(): Promise<void>;
+}
+
 /** Engine operations never own native focus; active-surface selection belongs to the ledger. */
 export interface BrowserPage {
+  /** Native surface bridge for engines that expose lifecycle, titles, favicons and dialogs without CDP. */
+  readonly nativeSurface?: NativeBrowserSurface;
+  /** Native isolated-world editing transport (main frame + OOPIFs) without CDP `Runtime.enable`. */
+  readonly nativeEditing?: NativeEditingTransport;
   /** Reads opaque restore state without closing or changing the page. Null refuses this document. */
   captureRestore?(): Promise<unknown | null>;
   keepAwake?(): KeepAwakeReason | null | Promise<KeepAwakeReason | null>;

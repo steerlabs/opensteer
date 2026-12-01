@@ -2038,7 +2038,11 @@ export class BrowserController {
       if (url !== undefined) {
         const binding = this.ledger.binding(opened.id);
         this.ledger.recordHumanActivity(opened.id, { kind: "navigation" });
-        void binding?.cdp.send("Page.navigate", { url }).catch(() => undefined);
+        void (
+          binding?.page.nativeSurface
+            ? binding.page.nativeSurface.navigate(url)
+            : binding?.cdp.send("Page.navigate", { url })
+        )?.catch(() => undefined);
       }
       return;
     }
@@ -2236,15 +2240,32 @@ export class BrowserController {
           "This session does not support cache-bypassing reload.",
         );
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
-      await cdp.send("Page.reload", { ignoreCache: message.ignoreCache === true });
+      if (active.page.nativeSurface)
+        await active.page.nativeSurface.reload(message.ignoreCache === true);
+      else await cdp.send("Page.reload", { ignoreCache: message.ignoreCache === true });
       return;
     }
     if (message.type === "navigation.stop") {
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
-      await cdp.send("Page.stopLoading");
+      if (active.page.nativeSurface) await active.page.nativeSurface.stopLoading();
+      else await cdp.send("Page.stopLoading");
       return;
     }
     if (message.type === "navigation.back" || message.type === "navigation.forward") {
+      if (active.page.nativeSurface) {
+        const moved =
+          message.type === "navigation.back"
+            ? await active.page.nativeSurface.goBack()
+            : await active.page.nativeSurface.goForward();
+        if (!moved) {
+          throw new BrowserRuntimeError(
+            "conflict",
+            "There is no browser history entry in that direction.",
+          );
+        }
+        this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
+        return;
+      }
       const history = await cdp.send<{
         currentIndex?: unknown;
         entries?: Array<{ id?: unknown }>;
@@ -2965,6 +2986,7 @@ export class BrowserController {
         this.personAuthority ? (event) => this.observePersonFill(surfaceId, event) : undefined,
         this.saveAuthority ? (event) => this.observePersonSave(surfaceId, event) : undefined,
         this.needsRemoteEditing(surfaceId),
+        binding.page.nativeEditing,
       );
       const unsubscribeCapture =
         binding.page.capture?.subscribe(() => observer.refresh()) ?? (() => {});
@@ -3737,7 +3759,11 @@ export class BrowserController {
         // As CDP's own createTarget does, the tab loads in the background; a
         // failed load stays visible in the tab.
         if (tabUrl && binding) {
-          void binding.cdp.send("Page.navigate", { url: tabUrl }).catch(() => undefined);
+          void (
+            binding.page.nativeSurface
+              ? binding.page.nativeSurface.navigate(tabUrl)
+              : binding.cdp.send("Page.navigate", { url: tabUrl })
+          ).catch(() => undefined);
         }
       }
     }

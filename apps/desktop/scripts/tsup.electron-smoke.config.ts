@@ -21,6 +21,7 @@ export const smokeConfig = {
     "scripts/electron-browser-focus-smoke.ts",
     "scripts/electron-browser-passkey-smoke.ts",
     "scripts/electron-browser-smoke.ts",
+    "scripts/electron-browser-stealth-smoke.ts",
     "scripts/electron-cdp-boundary-smoke.ts",
     "scripts/electron-extensions-smoke.ts",
     "scripts/electron-computer-use-smoke.ts",
@@ -63,7 +64,7 @@ export const smokeConfig = {
       },
       noExternal: [/.*/],
       outDir: smokeOutDir,
-      target: "chrome152",
+      target: "chrome156",
       silent: true,
     });
     await build({

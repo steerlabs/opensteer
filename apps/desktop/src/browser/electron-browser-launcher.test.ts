@@ -25,6 +25,7 @@ type MockViewWebContents = {
   destroy: ReturnType<typeof vi.fn>;
   forcefullyCrashRenderer: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
+  executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn>;
   getURL: ReturnType<typeof vi.fn<() => string>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   beginFrameSubscription: ReturnType<typeof vi.fn>;
@@ -972,7 +973,7 @@ describe("Electron input attribution", () => {
 });
 
 describe("Electron title reads at teardown", () => {
-  it("closes a ledger whose title read the page never answers, and publishes nothing late", async () => {
+  it("reads titles natively without CDP Runtime.evaluate and publishes nothing late after teardown", async () => {
     const browser = await new ElectronBrowserLauncher({
       downloads: { accept: () => undefined },
       pagePolicyPreloadPath: "/opensteer/browser-page-preload.cjs",
@@ -983,54 +984,33 @@ describe("Electron title reads at teardown", () => {
       storage: { kind: "guest" },
     });
     const contents = electron.views.at(-1)!.webContents;
-    const held = Promise.withResolvers<unknown>();
-    const send = contents.debugger.sendCommand.getMockImplementation()!;
-    contents.debugger.sendCommand.mockImplementation((method: string, ...rest: unknown[]) => {
-      if (method === "Page.getFrameTree")
-        return Promise.resolve({
-          frameTree: { frame: { id: "target-1", loaderId: "loader-1", url: contents.getURL() } },
-        });
-      // The page's own document never answers its title read.
-      if (method === "Runtime.evaluate") return held.promise;
-      return (send as (method: string, ...rest: unknown[]) => Promise<unknown>)(method, ...rest);
-    });
     const ledger = new SurfaceLedger(browser.context);
     await ledger.start();
-    const context = {
-      context: {
-        id: 1,
-        uniqueId: "world-1",
-        origin: "",
-        name: "",
-        auxData: { frameId: "target-1", isDefault: true, type: "default" },
-      },
-    };
-    const deliver = () => {
-      for (const [event, listener] of contents.debugger.on.mock.calls)
-        if (event === "message") listener({}, "Runtime.executionContextCreated", context);
-    };
-    deliver();
-    await vi.waitFor(() =>
-      expect(
-        contents.debugger.sendCommand.mock.calls.some(([method]) => method === "Runtime.evaluate"),
-      ).toBe(true),
-    );
     const published: string[] = [];
     ledger.subscribe((event) => {
       if (event.type === "changed" && "surface" in event && event.surface)
         published.push(event.surface.title);
     });
-    // The page stays alive: only the ledger lets its debugger channel go.
+    expect(
+      contents.debugger.sendCommand.mock.calls.some(([method]) => method === "Runtime.evaluate"),
+    ).toBe(false);
+    expect(
+      contents.debugger.sendCommand.mock.calls.some(([method]) => method === "Runtime.enable"),
+    ).toBe(false);
+    // Native title updates reach the ledger without CDP.
+    for (const [event, listener] of contents.on.mock.calls)
+      if (event === "page-title-updated") listener({}, "Live Title");
+    expect(published).toContain("Live Title");
+    // The page stays alive: only the ledger lets its subscriptions go.
     await expect(
       Promise.race([
         ledger.close().then(() => "closed"),
         new Promise((resolve) => setTimeout(() => resolve("held"), 1_000)),
       ]),
     ).resolves.toBe("closed");
-    expect(contents.debugger.detach).toHaveBeenCalled();
     const commands = contents.debugger.sendCommand.mock.calls.length;
-    held.resolve({ result: { value: { href: "about:blank", title: "Late" } } });
-    deliver();
+    for (const [event, listener] of contents.on.mock.calls)
+      if (event === "page-title-updated") listener({}, "Late");
     await new Promise((resolve) => setImmediate(resolve));
     expect(published).not.toContain("Late");
     // Nothing of the closed ledger still listens to the page or asks it again.
@@ -1058,6 +1038,8 @@ async function hubPage(session: string) {
   const page = browser.context.pages()[0]!;
   const contents = electron.views.at(-1)!.webContents;
   const debug = contents.debugger;
+  debug.attach.mockClear();
+  debug.detach.mockClear();
   let attached = true;
   debug.isAttached.mockImplementation(() => attached);
   debug.attach.mockImplementation(() => {
@@ -4808,8 +4790,12 @@ describe("Electron geometry lifecycle", () => {
           expect.objectContaining({ bounds: { x: 50, y: 60, width: 840, height: 620 } }),
         );
         const commands = view.webContents.debugger.sendCommand.mock.calls.length;
+        const fences = view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length;
         await native.invalidateSurface();
-        expect(view.webContents.debugger.sendCommand.mock.calls.length).toBeGreaterThan(commands);
+        expect(view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length).toBeGreaterThan(
+          fences,
+        );
+        expect(view.webContents.debugger.sendCommand.mock.calls.length).toBe(commands);
       } finally {
         await browser.close();
       }
@@ -4820,13 +4806,9 @@ describe("Electron geometry lifecycle", () => {
     const { browser, page, view, unbind } = await launch();
     const entered = Promise.withResolvers<void>();
     const layout = Promise.withResolvers<unknown>();
-    const send = view.webContents.debugger.sendCommand.getMockImplementation()!;
-    view.webContents.debugger.sendCommand.mockImplementation((method) => {
-      if (method === "Page.getLayoutMetrics") {
-        entered.resolve();
-        return layout.promise;
-      }
-      return send(method);
+    view.webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(() => {
+      entered.resolve();
+      return layout.promise;
     });
     const pending = page.applyGeometry!({ person: { width: 820, height: 610 }, agent: null }).then(
       () => null,
@@ -5029,9 +5011,8 @@ describe("Electron geometry lifecycle", () => {
       const contents = view.webContents;
       const held = Promise.withResolvers<unknown>();
       const started = vi.fn();
-      const send = contents.debugger.sendCommand.getMockImplementation()!;
-      contents.debugger.sendCommand.mockImplementation((method, parameters) => {
-        if (method !== "Page.getLayoutMetrics") return send(method, parameters);
+      const fence = contents.executeJavaScriptInIsolatedWorld.getMockImplementation()!;
+      contents.executeJavaScriptInIsolatedWorld.mockImplementation(() => {
         started();
         return held.promise;
       });
@@ -5053,7 +5034,7 @@ describe("Electron geometry lifecycle", () => {
         expect(contents.backgroundThrottling).toBe(true);
         expect(contents.beginFrameSubscription).not.toHaveBeenCalled();
         expect(await placement).toBeInstanceOf(Error);
-        contents.debugger.sendCommand.mockImplementation(send);
+        contents.executeJavaScriptInIsolatedWorld.mockImplementation(fence);
         await native.invalidateSurface();
         expect(native.view.getBounds()).toEqual({ x: 0, y: 0, width: 800, height: 600 });
         held.resolve({});
@@ -5156,16 +5137,10 @@ describe("Electron geometry lifecycle", () => {
     const { browser, native, view, drain } = await launch();
     const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
     const metrics = Promise.withResolvers<Record<string, unknown>>();
-    const sendCommand = view.webContents.debugger.sendCommand.getMockImplementation()!;
-    view.webContents.debugger.sendCommand.mockImplementation((method, parameters) =>
-      method === "Page.getLayoutMetrics" ? metrics.promise : sendCommand(method, parameters),
-    );
+    view.webContents.executeJavaScriptInIsolatedWorld.mockImplementation(() => metrics.promise);
     const stage = { x: 280, y: 52, width: 800, height: 600 };
     const placed = vi.fn();
-    const layoutCalls = () =>
-      view.webContents.debugger.sendCommand.mock.calls.filter(
-        ([method]) => method === "Page.getLayoutMetrics",
-      ).length;
+    const layoutCalls = () => view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length;
     const before = layoutCalls();
     try {
       const invalidating = native.invalidateSurface();
@@ -5187,15 +5162,9 @@ describe("Electron geometry lifecycle", () => {
     const { browser, page, native, view, drain } = await launch();
     const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
     const metrics = Promise.withResolvers<Record<string, unknown>>();
-    const sendCommand = view.webContents.debugger.sendCommand.getMockImplementation()!;
-    view.webContents.debugger.sendCommand.mockImplementation((method, parameters) =>
-      method === "Page.getLayoutMetrics" ? metrics.promise : sendCommand(method, parameters),
-    );
+    view.webContents.executeJavaScriptInIsolatedWorld.mockImplementation(() => metrics.promise);
     const stage = { x: 280, y: 52, width: 800, height: 600 };
-    const layoutCalls = () =>
-      view.webContents.debugger.sendCommand.mock.calls.filter(
-        ([method]) => method === "Page.getLayoutMetrics",
-      ).length;
+    const layoutCalls = () => view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length;
     const before = layoutCalls();
     try {
       const applying = page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
@@ -6407,7 +6376,7 @@ it("updates provider header policy disabled, enabled, disabled on the same Sessi
   }
 });
 
-it("presents the session identity on passkey provider pages too", async () => {
+it("presents the session identity natively via session.setUserAgent without CDP override", async () => {
   const launcher = new ElectronBrowserLauncher({
     downloads: { accept: vi.fn() },
     pagePolicyPreloadPath: "/policy.cjs",
@@ -6422,18 +6391,111 @@ it("presents the session identity on passkey provider pages too", async () => {
     },
   });
   try {
-    // The bridge owns these pages' debugger and attaches it during
-    // bootstrap; the identity override lands once it is attached.
-    await vi.waitFor(() => {
-      const calls = electron.views.at(-1)!.webContents.debugger.sendCommand.mock.calls;
-      expect(
-        calls.some(
-          ([method, parameters]) =>
-            method === "Emulation.setUserAgentOverride" &&
-            (parameters as { userAgent: string }).userAgent.includes("Chrome/152.0.0.0"),
-        ),
-      ).toBe(true);
+    const profile = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+    expect(profile.setUserAgent).toHaveBeenCalledWith(
+      expect.stringContaining("Chrome/152.0.0.0"),
+      "en-US,en",
+    );
+    const calls = electron.views.at(-1)!.webContents.debugger.sendCommand.mock.calls;
+    expect(calls.some(([method]) => method === "Emulation.setUserAgentOverride")).toBe(false);
+  } finally {
+    await browser.close();
+    launcher.close();
+  }
+});
+
+it("keeps default human pages debugger-free, disables Runtime on release, and auto-detaches idle debuggers", async () => {
+  const launcher = new ElectronBrowserLauncher({
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/policy.cjs",
+  });
+  const browser = await launcher.launch({
+    initialViewport: { devicePixelRatio: 1, height: 600, width: 800 },
+    partitionKey: "session:lazy-debugger",
+    sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000011"),
+    storage: { kind: "guest" },
+  });
+  const view = electron.views.at(-1)!;
+  const debug = view.webContents.debugger;
+  let attached = false;
+  debug.isAttached.mockImplementation(() => attached);
+  debug.attach.mockImplementation(() => {
+    attached = true;
+  });
+  debug.detach.mockImplementation(() => {
+    attached = false;
+  });
+  debug.attach.mockClear();
+  debug.detach.mockClear();
+  debug.sendCommand.mockClear();
+  try {
+    expect(
+      (view.options.webPreferences as { disableBlinkFeatures?: string } | undefined)
+        ?.disableBlinkFeatures,
+    ).toBeUndefined();
+    const page = browser.context.pages()[0]!;
+    const platform = await page.cdp();
+    expect(attached).toBe(false);
+    expect(debug.attach).not.toHaveBeenCalled();
+    expect(debug.sendCommand).not.toHaveBeenCalled();
+
+    const agent = await page.agentCdp();
+    expect(attached).toBe(true);
+    expect(debug.attach).toHaveBeenCalledOnce();
+    expect(debug.sendCommand.mock.calls.some(([m]) => m === "Runtime.enable")).toBe(false);
+
+    await agent.send("Runtime.enable");
+    expect(debug.sendCommand.mock.calls.filter(([m]) => m === "Runtime.enable")).toHaveLength(1);
+    await agent.close();
+    expect(debug.sendCommand.mock.calls.filter(([m]) => m === "Runtime.disable")).toHaveLength(1);
+    expect(attached).toBe(false);
+    expect(debug.detach).toHaveBeenCalledOnce();
+
+    await platform.detach();
+  } finally {
+    await browser.close();
+    launcher.close();
+  }
+});
+
+it("detaches the debugger even if a disconnecting agent leaves emulation overrides active", async () => {
+  const launcher = new ElectronBrowserLauncher({
+    downloads: { accept: () => undefined },
+    pagePolicyPreloadPath: "/opensteer/browser-page-preload.cjs",
+  });
+  const browser = await launcher.launch({
+    initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+    partitionKey: "session:bsn_00000000-0000-4000-8000-000000000307",
+    sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000307"),
+    storage: { kind: "guest" },
+  });
+  try {
+    const view = electron.views.at(-1)!;
+    const debug = view.webContents.debugger;
+    let attached = false;
+    debug.isAttached.mockImplementation(() => attached);
+    debug.attach.mockImplementation(() => {
+      attached = true;
     });
+    debug.detach.mockImplementation(() => {
+      attached = false;
+    });
+    debug.attach.mockClear();
+    debug.detach.mockClear();
+    const page = browser.context.pages()[0]!;
+    expect(debug.attach).not.toHaveBeenCalled();
+    const agent = await browser.cdp.attach(await page.targetId());
+    expect(attached).toBe(true);
+    await agent.send("Emulation.setDeviceMetricsOverride", {
+      width: 500,
+      height: 400,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await agent.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await agent.close();
+    expect(attached).toBe(false);
+    expect(debug.detach).toHaveBeenCalled();
   } finally {
     await browser.close();
     launcher.close();
@@ -6534,49 +6596,29 @@ describe("native Electron profiles", () => {
       await rm(f.root, { recursive: true, force: true });
     }
   });
-  it("presents the session user agent per page on a local profile", async () => {
+  it("presents the session user agent natively on a local profile without CDP override", async () => {
     const f = await fixture();
     let browser: Awaited<ReturnType<typeof f.launch>> | undefined;
     try {
       await f.initialize();
       browser = await f.launch();
-      // A fromPath session's user agent never reaches its contents, so the
-      // launcher presents it per page over CDP before navigation.
       const overrides = electron.views
         .at(-1)!
         .webContents.debugger.sendCommand.mock.calls.filter(
           ([method]) => method === "Emulation.setUserAgentOverride",
         );
-      expect(overrides).toHaveLength(1);
-      const parameters = overrides[0]![1] as {
-        userAgent: string;
-        userAgentMetadata: { brands: unknown; platform: string };
-        acceptLanguage: string;
-      };
-      expect(parameters.userAgent).toContain("Chrome/152.0.0.0");
-      expect(parameters.userAgent).not.toContain("Electron/");
-      expect(parameters.acceptLanguage).toBe("en-US,en");
-      // Contents that never see the session identity use the app fallback,
-      // which the launcher reduces for the same reason. The app's own
-      // service traffic keeps the branded agent device lists read.
+      expect(overrides).toHaveLength(0);
       const { app, session } = await import("electron");
+      const profile = vi.mocked(session.fromPath).mock.results.at(-1)!.value;
+      expect(profile.setUserAgent).toHaveBeenCalledWith(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+        "en-US,en",
+      );
       expect(app.userAgentFallback).toBe(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
       );
       expect(session.defaultSession.setUserAgent).toHaveBeenCalledWith(
         expect.stringContaining("Electron/44.10.2"),
-      );
-      // Without metadata Chromium empties navigator.userAgentData while the
-      // wire carries client hints; the two identities must agree.
-      expect(parameters.userAgentMetadata).toEqual(
-        expect.objectContaining({
-          brands: [
-            { brand: "Not?A_Brand", version: "24" },
-            { brand: "Chromium", version: "152" },
-          ],
-          platform: "macOS",
-          mobile: false,
-        }),
       );
     } finally {
       await browser?.close();
@@ -7100,9 +7142,10 @@ describe("native Electron profiles", () => {
       await ledger.start();
       expect(ledger.snapshot()).toHaveLength(1);
       await ledger.navigate(ledger.snapshot()[0]!.id, "https://site.test/");
-      expect(view.webContents.debugger.sendCommand).toHaveBeenCalledWith("Page.navigate", {
-        url: "https://site.test/",
-      });
+      expect(view.webContents.loadURL).toHaveBeenCalledWith("https://site.test/");
+      expect(
+        view.webContents.debugger.sendCommand.mock.calls.some(([m]) => m === "Page.navigate"),
+      ).toBe(false);
       loaded.reject(new Error("ERR_ABORTED: superseded by real navigation"));
       await ledger.close();
       await browser.close();
@@ -7416,10 +7459,7 @@ describe("native Electron profiles", () => {
         "web-contents-view-created",
         "blank-navigation-submitted",
         "resting-host-created",
-        "page-policy-dispatched",
-        "page-policy-ready",
         "blank-loaded",
-        "renderer-ready",
         "page-announced",
         "first-page-created",
       ]);

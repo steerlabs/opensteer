@@ -687,7 +687,7 @@ export async function runJourney(kit: NativeBrowserE2EKit): Promise<void> {
           surfaceId: opened.data.tab.tabId,
         }),
       );
-      assert(!shell.contentView.children.includes(electronPagePresentation(page.page)!.view));
+      assert(!kit.isMountedView(electronPagePresentation(page.page)!.view));
       await kit.until(
         async () => /can.t be shown|unavailable|ended/i.test(await kit.body()),
         "explicit native failure UI",
@@ -723,7 +723,7 @@ export async function runJourney(kit: NativeBrowserE2EKit): Promise<void> {
     const native = electronPagePresentation(kit.activeSurface().page)!;
     const stale = kit.target();
     kit.context.transport.closeSocketsForOwner(shell.webContents.id);
-    assert(!shell.contentView.children.includes(native.view));
+    assert(!kit.isMountedView(native.view));
     await assert.rejects(
       kit.presentationCall("update", {
         presentationId: stale.presentationId,

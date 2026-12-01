@@ -1,31 +1,465 @@
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 import { z } from "zod";
-import { contextBridge, ipcRenderer } from "electron";
-import { seedSessionStorage } from "./page-restore.js";
+import {
+  installEditingObserver,
+  type EditingOwner,
+} from "@opensteer/browser-runtime-core/editing-dom";
+import {
+  installFaviconObserver,
+  normalizeFaviconImage,
+  type FaviconOwner,
+} from "@opensteer/browser-runtime-core/favicon-dom";
 import {
   installBrowserPagePolicy,
   type BrowserPagePolicyConfig,
 } from "@opensteer/browser-runtime-core/page-policy";
+import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
+import { seedSessionStorage } from "./page-restore.js";
 
-// Browser Session pages receive no Electron API: this sandboxed preload only
-// installs the page policy in the main world before the page's scripts run.
+// Browser Session pages receive no Electron API in the main world. In default
+// mode (`OPENSTEER_PASSKEYS=0`) this sandboxed preload injects ZERO JavaScript
+// into the main world, keeping WebAuthn / CredentialsContainer 100% native
+// while Chromium's C++ Permissions-Policy enforces denial. All Opensteer
+// observers (title, favicon, editing/autofill/save, script targets, layout
+// fence, restore) run strictly inside Electron's isolated preload world.
+
 if (process.isMainFrame && process.argv.includes("--opensteer-wake")) {
   const items: unknown = ipcRenderer.sendSync("opensteer:wake-seed");
   const parsed = z.array(z.tuple([z.string(), z.string()])).safeParse(items);
   if (parsed.success)
     contextBridge.executeInMainWorld({ func: seedSessionStorage, args: [parsed.data] });
 }
-const argument = process.argv.find((value) => value.startsWith("--opensteer-passkey-provider="));
-let config: BrowserPagePolicyConfig;
-if (argument) {
+
+const passkeyArg = process.argv.find((value) => value.startsWith("--opensteer-passkey-provider="));
+if (passkeyArg) {
   try {
-    config = z
+    const config: BrowserPagePolicyConfig = z
       .object({
         bindingName: z.string().regex(/^b_[a-f0-9]{64}$/u),
         replyName: z.string().regex(/^r_[a-f0-9]{64}$/u),
       })
-      .parse(JSON.parse(argument.slice("--opensteer-passkey-provider=".length)));
+      .parse(JSON.parse(passkeyArg.slice("--opensteer-passkey-provider=".length)));
+    contextBridge.executeInMainWorld({ func: installBrowserPagePolicy, args: [config] });
   } catch {
-    /* Invalid preload configuration keeps the absent policy. */
+    /* Invalid preload configuration leaves native WebAuthn untouched; Permissions-Policy denies it. */
   }
 }
-contextBridge.executeInMainWorld({ func: installBrowserPagePolicy, args: [config] });
+
+const contextId = crypto.getRandomValues(new Uint32Array(1))[0]! & 0x7fffffff || 1;
+const faviconByteLimit = 1_024 * 1_024;
+const sessionStorageByteLimit = 262_144;
+
+let editingOwner: EditingOwner | null = null;
+let faviconOwner: FaviconOwner | null = null;
+
+function collectFrameElements(root: Document | ShadowRoot, out: HTMLElement[]): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node as HTMLElement;
+    if (el.tagName === "IFRAME" || el.tagName === "FRAME") out.push(el);
+    if (el.shadowRoot) collectFrameElements(el.shadowRoot, out);
+  }
+}
+
+function contentBoxOrigin(element: HTMLElement): { left: number; top: number } {
+  const rect = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  const num = (value: string) => {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return {
+    left: rect.left + num(style.borderLeftWidth) + num(style.paddingLeft),
+    top: rect.top + num(style.borderTopWidth) + num(style.paddingTop),
+  };
+}
+
+function resolveChildFrameRect(spec: {
+  readonly url?: string;
+  readonly name?: string;
+  readonly index?: number;
+}): { left: number; top: number } | null {
+  const frames: HTMLElement[] = [];
+  collectFrameElements(document, frames);
+  if (frames.length === 0) return null;
+  if (frames.length === 1) return contentBoxOrigin(frames[0]!);
+  if (spec.name) {
+    const byName = frames.filter((el) => el.getAttribute("name") === spec.name);
+    if (byName.length === 1) return contentBoxOrigin(byName[0]!);
+  }
+  if (spec.url) {
+    const byUrl = frames.filter((el) => {
+      const src = (el as HTMLIFrameElement).src;
+      return src === spec.url;
+    });
+    if (byUrl.length === 1) return contentBoxOrigin(byUrl[0]!);
+    if (byUrl.length > 1 && typeof spec.index === "number") {
+      const exact = frames[spec.index];
+      if (exact && byUrl.includes(exact)) return contentBoxOrigin(exact);
+      return contentBoxOrigin(byUrl[0]!);
+    }
+  }
+  if (typeof spec.index === "number" && spec.index >= 0 && spec.index < frames.length) {
+    return contentBoxOrigin(frames[spec.index]!);
+  }
+  return contentBoxOrigin(frames[0]!);
+}
+
+ipcRenderer.on(
+  "opensteer:editing-start",
+  (
+    _event,
+    config: {
+      readonly contextId?: number;
+      readonly personFill: boolean;
+      readonly personSave: boolean;
+      readonly initialRemote: boolean;
+    },
+  ) => {
+    if (config.contextId !== undefined && config.contextId !== contextId) return;
+    if (editingOwner) {
+      editingOwner.setRemote(config.initialRemote);
+      editingOwner.publish();
+      return;
+    }
+    editingOwner = installEditingObserver(
+      (payload) => ipcRenderer.send("opensteer:editing-event", { contextId, payload }),
+      {
+        personFill: config.personFill,
+        personSave: config.personSave,
+        initialRemote: config.initialRemote,
+      },
+    );
+  },
+);
+
+ipcRenderer.on(
+  "opensteer:editing-rpc",
+  (
+    _event,
+    request: {
+      readonly requestId: number;
+      readonly contextId?: number;
+      readonly method: string;
+      readonly args?: readonly unknown[];
+    },
+  ) => {
+    const { requestId, method, args = [] } = request;
+    if (request.contextId !== undefined && request.contextId !== contextId) {
+      ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value: null });
+      return;
+    }
+    try {
+      let value: unknown = null;
+      switch (method) {
+        case "prepare":
+          value = editingOwner?.prepare(args[0] as Parameters<EditingOwner["prepare"]>[0]) ?? null;
+          break;
+        case "prepareClipboard":
+          value =
+            editingOwner?.prepareClipboard(
+              args[0] as Parameters<EditingOwner["prepareClipboard"]>[0],
+            ) ?? null;
+          break;
+        case "write":
+          value =
+            editingOwner?.write(
+              args[0] as string,
+              args[1] as string,
+              args[2] as string,
+              args[3] as string,
+            ) ?? false;
+          break;
+        case "sensitive":
+          value = editingOwner?.sensitive() ?? false;
+          break;
+        case "release":
+          editingOwner?.release(args[0] as string);
+          value = true;
+          break;
+        case "passwordShown":
+          value = editingOwner?.passwordShown() ?? false;
+          break;
+        case "beginInput":
+          value =
+            editingOwner?.beginInput(args[0] as Parameters<EditingOwner["beginInput"]>[0]) ?? null;
+          break;
+        case "finishInput":
+          editingOwner?.finishInput(args[0] as boolean | undefined);
+          value = true;
+          break;
+        case "beginCopy":
+          value = editingOwner?.beginCopy(args[0] as "copy" | "cut") ?? null;
+          break;
+        case "finishCopy":
+          value = editingOwner?.finishCopy() ?? null;
+          break;
+        case "composition":
+          value = editingOwner?.composition() ?? null;
+          break;
+        case "armClose":
+          value = editingOwner?.armClose(args[0] as string) ?? null;
+          break;
+        case "setRemote":
+          editingOwner?.setRemote(args[0] as boolean);
+          value = true;
+          break;
+        case "publish":
+          editingOwner?.publish();
+          value = true;
+          break;
+        case "stop":
+          editingOwner?.stop();
+          editingOwner = null;
+          value = true;
+          break;
+        case "childFrameRect":
+          value = resolveChildFrameRect(
+            (args[0] ?? {}) as { url?: string; name?: string; index?: number },
+          );
+          break;
+        case "viewportMetrics":
+          value = {
+            clientWidth: window.visualViewport?.width || window.innerWidth || 0,
+            clientHeight: window.visualViewport?.height || window.innerHeight || 0,
+          };
+          break;
+        default:
+          throw new Error(`Unknown editing RPC method: ${method}`);
+      }
+      ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value });
+    } catch (error) {
+      ipcRenderer.send("opensteer:rpc-result", {
+        requestId,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+);
+
+if (process.isMainFrame) {
+  let lastTitleKey = "";
+  const emitTitle = () => {
+    const href = location.href;
+    const title = document.title;
+    const key = `${href}\0${title}`;
+    if (key === lastTitleKey) return;
+    lastTitleKey = key;
+    ipcRenderer.send("opensteer:page-title", { contextId, href, title });
+  };
+  let titleQueued = false;
+  const scheduleTitle = () => {
+    if (titleQueued) return;
+    titleQueued = true;
+    queueMicrotask(() => {
+      titleQueued = false;
+      emitTitle();
+    });
+  };
+  // Observe <head> (not the entire <body>) so high-frequency SPA DOM/text
+  // mutations incur zero JS observer callbacks. Chromium's native
+  // `page-title-updated` event also covers programmatic `document.title` sets.
+  let observedHead: Node | null = null;
+  const titleObserver = new MutationObserver((mutations) => {
+    if (
+      mutations.some(
+        (mutation) =>
+          mutation.target.nodeName === "TITLE" ||
+          mutation.target.parentNode?.nodeName === "TITLE" ||
+          [...mutation.addedNodes, ...mutation.removedNodes].some(
+            (node) =>
+              node.nodeName === "TITLE" ||
+              (node instanceof Element && node.querySelector("title") !== null),
+          ),
+      )
+    ) {
+      scheduleTitle();
+    }
+  });
+  const attachTitleObserver = () => {
+    const head = document.head;
+    if (head && head !== observedHead) {
+      observedHead = head;
+      titleObserver.disconnect();
+      titleObserver.observe(head, { subtree: true, childList: true, characterData: true });
+      return true;
+    }
+    return Boolean(head);
+  };
+  if (!attachTitleObserver()) {
+    // Wait strictly for <head> insertion without observing <body> characterData.
+    const rootObserver = new MutationObserver(() => {
+      if (attachTitleObserver()) {
+        rootObserver.disconnect();
+        scheduleTitle();
+      }
+    });
+    rootObserver.observe(document, { childList: true, subtree: true });
+    document.addEventListener(
+      "DOMContentLoaded",
+      () => {
+        attachTitleObserver();
+        rootObserver.disconnect();
+      },
+      { once: true },
+    );
+  }
+  document.addEventListener("DOMContentLoaded", emitTitle);
+  window.addEventListener("load", emitTitle);
+
+  let scriptTargetsEnabled = false;
+  let scriptTargetsListening = false;
+  const onScriptTarget = (event: Event) => {
+    if (!scriptTargetsEnabled || event.isTrusted) return;
+    const element = event.composedPath()[0];
+    if (!(element instanceof Element)) return;
+    const rect = element.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    const view = globalThis.visualViewport;
+    ipcRenderer.send("opensteer:script-target", {
+      x: rect.left + rect.width / 2 - (view ? view.offsetLeft : 0),
+      y: rect.top + rect.height / 2 - (view ? view.offsetTop : 0),
+      scale: view ? view.scale : 1,
+    });
+  };
+  ipcRenderer.on("opensteer:script-targets", (_event, enabled: boolean) => {
+    scriptTargetsEnabled = enabled === true;
+    if (scriptTargetsEnabled && !scriptTargetsListening) {
+      scriptTargetsListening = true;
+      for (const type of ["click", "input", "change", "pointerdown", "mousedown"])
+        addEventListener(type, onScriptTarget, { capture: true, passive: true });
+    }
+  });
+
+  const faviconWorldId = 997;
+  let faviconWorldConfigured = false;
+  const normalizeFaviconInIsolatedWorld = async (source: string): Promise<string | null> => {
+    if (!faviconWorldConfigured) {
+      faviconWorldConfigured = true;
+      webFrame.setIsolatedWorldInfo(faviconWorldId, {
+        name: "opensteer-favicon",
+        securityOrigin:
+          location.origin && location.origin !== "null"
+            ? location.origin
+            : "https://opensteer.invalid",
+        // Synchronous SVG image decoding checks the current world's inline CSS policy.
+        csp: "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'",
+      });
+    }
+    try {
+      const result: unknown = await webFrame.executeJavaScriptInIsolatedWorld(faviconWorldId, [
+        { code: `(${normalizeFaviconImage.toString()})(${JSON.stringify(source)})` },
+      ]);
+      return typeof result === "string" ? result : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const normalizeFavicon = async (source: string, svg = false): Promise<string | null> => {
+    if (!svg) {
+      const direct = await normalizeFaviconImage(source);
+      if (direct) return direct;
+    }
+    return normalizeFaviconInIsolatedWorld(source);
+  };
+
+  const ensureFavicon = (): FaviconOwner => {
+    faviconOwner ??= installFaviconObserver(
+      (event) => ipcRenderer.send("opensteer:favicon-event", { contextId, event }),
+      faviconByteLimit,
+      createBoundedResponseReader,
+      true,
+      normalizeFavicon,
+    );
+    return faviconOwner;
+  };
+
+  ipcRenderer.on("opensteer:favicon-watch", (_event, enabled: boolean) => {
+    if (enabled) ensureFavicon();
+    else {
+      faviconOwner?.stop();
+      faviconOwner = null;
+    }
+  });
+
+  ipcRenderer.on(
+    "opensteer:page-rpc",
+    async (
+      _event,
+      request: {
+        readonly requestId: number;
+        readonly method: string;
+        readonly args?: readonly unknown[];
+      },
+    ) => {
+      const { requestId, method, args = [] } = request;
+      try {
+        let value: unknown = null;
+        switch (method) {
+          case "layoutFence":
+            void document.documentElement?.getBoundingClientRect();
+            value = true;
+            break;
+          case "readTitle":
+            value = { href: location.href, title: document.title };
+            break;
+          case "readSessionStorage": {
+            if (location.origin === "null") {
+              value = null;
+              break;
+            }
+            const items: [string, string | null][] = [];
+            let bytes = 0;
+            const encoder = new TextEncoder();
+            for (let i = 0; i < sessionStorage.length; i++) {
+              const key = sessionStorage.key(i);
+              if (key === null) continue;
+              const entryValue = sessionStorage.getItem(key);
+              bytes += encoder.encode(JSON.stringify([key, entryValue])).length;
+              if (bytes > sessionStorageByteLimit)
+                throw new Error("Session storage exceeds restore limit");
+              items.push([key, entryValue]);
+            }
+            value = { origin: location.origin, items };
+            break;
+          }
+          case "exitFullscreen":
+            if (document.fullscreenElement) await document.exitFullscreen();
+            value = true;
+            break;
+          case "faviconPlan":
+            value = ensureFavicon().plan();
+            break;
+          case "faviconRead":
+            value = await ensureFavicon().read(args[0] as number);
+            break;
+          case "faviconNormalize":
+            value = await normalizeFaviconInIsolatedWorld(args[0] as string);
+            break;
+          case "faviconAbort":
+            faviconOwner?.abort();
+            value = true;
+            break;
+          case "faviconStop":
+            faviconOwner?.stop();
+            faviconOwner = null;
+            value = true;
+            break;
+          default:
+            throw new Error(`Unknown page RPC method: ${method}`);
+        }
+        ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value });
+      } catch (error) {
+        ipcRenderer.send("opensteer:rpc-result", {
+          requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+  );
+}
+
+ipcRenderer.send("opensteer:frame-ready", { contextId, isMainFrame: process.isMainFrame });

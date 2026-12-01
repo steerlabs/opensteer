@@ -52,6 +52,7 @@ import {
 import { PageGlass } from "./page-glass.js";
 import { ProfileExtensions } from "./profile-extensions.js";
 import { PageAutofill } from "./page-autofill.js";
+import { PageStage } from "./page-stage.js";
 import { AutofillKeys, AutofillSceneState } from "./autofill-state.js";
 
 interface Authority {
@@ -93,12 +94,17 @@ interface Owner {
   readonly window: ElectronAppWindow;
   readonly contents: WebContents;
   readonly overlays: Set<string>;
+  stage: PageStage | null;
   glass: PageGlass | null;
   autofill: PageAutofill | null;
   current: Presentation | null;
   restore: { presentation: Presentation; revision: number } | null;
   pageHadFocus: boolean;
   hardReload: boolean;
+  windowFocused: boolean;
+  stageFocused: boolean;
+  groupFocused: boolean;
+  blurTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** Main owns locality and socket authority; the engine alone writes page view bounds. */
@@ -177,6 +183,7 @@ export class DesktopBrowserPresentationManager {
 
   attachWindow(window: ElectronAppWindow): void {
     const contents = window.webContents;
+    const initiallyFocused = !window.isDestroyed() && window.isFocused();
     const owner: Owner = {
       window,
       contents,
@@ -185,8 +192,13 @@ export class DesktopBrowserPresentationManager {
       restore: null,
       pageHadFocus: false,
       hardReload: false,
+      stage: null,
       glass: null,
       autofill: null,
+      windowFocused: initiallyFocused,
+      stageFocused: false,
+      groupFocused: initiallyFocused,
+      blurTimer: null,
     };
     this.#owners.set(contents.id, owner);
     const releasePresentations = () => {
@@ -213,19 +225,21 @@ export class DesktopBrowserPresentationManager {
       // socket-close events to a closing renderer while it is tearing down.
       releasePresentations();
       if (contents.isDestroyed()) this.#transport.closeSocketsForOwner(contents.id);
+      if (owner.blurTimer) clearTimeout(owner.blurTimer);
+      owner.blurTimer = null;
+      owner.stage?.close();
       owner.glass?.close();
       owner.autofill?.close();
       this.#owners.delete(contents.id);
     });
-    const focused = (focused: boolean) => {
-      if (!focused && owner.current) this.#dismissAutofill(owner.current);
-      this.#navigationMenu();
-      this.#emit(owner, { type: "window-focus", focused });
-      for (const presentation of this.#presentations.values())
-        if (presentation.owner === owner) this.#stage(presentation);
-    };
-    window.on("focus", () => focused(true));
-    window.on("blur", () => focused(false));
+    window.on("focus", () => {
+      owner.windowFocused = true;
+      this.#syncFocus(owner, false);
+    });
+    window.on("blur", () => {
+      owner.windowFocused = false;
+      this.#syncFocus(owner, true);
+    });
     const windowEvents: NodeJS.EventEmitter = window;
     for (const event of [
       "hide",
@@ -392,7 +406,7 @@ export class DesktopBrowserPresentationManager {
   }
 
   windowFocused(sender: WebContents): boolean {
-    return this.#owner(sender).window.isFocused();
+    return this.#isFocused(this.#owner(sender));
   }
 
   acquireOverlay(sender: WebContents, input: DesktopBrowserOverlayInput): void {
@@ -408,7 +422,10 @@ export class DesktopBrowserPresentationManager {
     owner.overlays.add(input.overlayId);
     if (!owner.current?.page) return;
     this.#order(owner);
-    if (owner.window.isFocused()) owner.contents.focus();
+    if (this.#isFocused(owner)) {
+      if (typeof owner.window.focus === "function") owner.window.focus();
+      owner.contents.focus();
+    }
   }
 
   releaseOverlay(sender: WebContents, input: DesktopBrowserOverlayInput): void {
@@ -421,9 +438,11 @@ export class DesktopBrowserPresentationManager {
       owner.restore?.revision === owner.current?.revision &&
       owner.current &&
       this.#valid(owner.current) &&
-      owner.window.isFocused()
-    )
+      this.#isFocused(owner)
+    ) {
+      owner.stage?.focus();
       owner.current.page?.native.view.webContents.focus();
+    }
     owner.restore = null;
   }
 
@@ -461,7 +480,7 @@ export class DesktopBrowserPresentationManager {
       !presentation ||
       presentation.owner.current !== presentation ||
       presentation.owner.overlays.size ||
-      !presentation.owner.window.isFocused()
+      !this.#isFocused(presentation.owner)
     )
       return;
     if (!presentation.autofill.set(input.scene)) return;
@@ -473,9 +492,11 @@ export class DesktopBrowserPresentationManager {
       presentation &&
       presentation.owner.current === presentation &&
       !presentation.owner.overlays.size &&
-      presentation.owner.window.isFocused()
-    )
+      this.#isFocused(presentation.owner)
+    ) {
+      presentation.owner.stage?.focus();
       presentation.page?.native.view.webContents.focus();
+    }
   }
 
   /** The extensions of the presented page's profile; null where the profile keeps none. */
@@ -567,19 +588,22 @@ export class DesktopBrowserPresentationManager {
     if (item)
       item.enabled = [...this.#owners.values()].some(
         // A closing window's own cleanup runs this while its window is already destroyed.
-        (owner) => owner.hardReload && !owner.window.isDestroyed() && owner.window.isFocused(),
+        (owner) => owner.hardReload && !owner.window.isDestroyed() && this.#isFocused(owner),
       );
   }
 
   /** Menu accelerators are page-first: Chromium calls these only after page dispatch. */
   menuKey(key: DesktopForwardedKey): void {
-    const owner = [...this.#owners.values()].find((candidate) => candidate.window.isFocused());
+    const owner = [...this.#owners.values()].find((candidate) => this.#isFocused(candidate));
     if (!owner) return;
     const page = owner.current?.page;
     if (page?.native.view.webContents.isFocused() && page.native.inputOutstanding()) return;
     if (key.shift && key.key.toLowerCase() === "r" && !owner.hardReload) return;
     if (key.key === "Escape" && page && !page.native.view.webContents.isFocused()) return;
-    if (desktopBrowserAppFocusShortcut(key)) owner.contents.focus();
+    if (desktopBrowserAppFocusShortcut(key)) {
+      if (typeof owner.window.focus === "function") owner.window.focus();
+      owner.contents.focus();
+    }
     this.#emit(owner, { type: "key", key });
   }
 
@@ -592,6 +616,9 @@ export class DesktopBrowserPresentationManager {
     this.#unsubscribeControl();
     this.#passkeyListeners.clear();
     for (const owner of this.#owners.values()) {
+      if (owner.blurTimer) clearTimeout(owner.blurTimer);
+      owner.blurTimer = null;
+      owner.stage?.close();
       owner.glass?.close();
       owner.autofill?.close();
     }
@@ -675,12 +702,20 @@ export class DesktopBrowserPresentationManager {
       // A surface change cleared this presentation's scene; its glass goes now
       // while the outgoing page remains visually on-stage (inert, unfocused)
       // until the incoming page attaches.
-      if (owner.current?.page?.native.view.webContents.isFocused() && !owner.contents.isDestroyed())
+      if (
+        owner.current?.page?.native.view.webContents.isFocused() &&
+        !owner.contents.isDestroyed()
+      ) {
+        if (typeof owner.window.focus === "function") owner.window.focus();
         owner.contents.focus();
+      }
       this.#glass(owner);
       this.#passkeyChanged();
+      const stage = this.#supportsGlass() ? this.#ensureStage(owner) : null;
+      const mountWindow = stage ? stage.window : owner.window;
+      const focused = this.#isFocused(owner);
       native.mount(
-        owner.window,
+        mountWindow,
         this.#dips(presentation),
         (placement) => {
           if (
@@ -698,10 +733,11 @@ export class DesktopBrowserPresentationManager {
           if (owner.current === presentation) this.#placed(presentation, page);
         },
         parked,
+        stage ? { localOrigin: true, followsPerson: focused, appWindow: owner.window } : undefined,
       );
       if (!page.disposed) {
         if (parked) native.setParked(true);
-        native.setStage(this.#dips(presentation), owner.window.isFocused());
+        native.setStage(this.#dips(presentation), focused);
         this.#follow(presentation, page);
       }
     } catch (error) {
@@ -793,7 +829,7 @@ export class DesktopBrowserPresentationManager {
       else {
         const stage = this.#dips(presentation);
         if (
-          presentation.owner.window.isFocused() &&
+          this.#isFocused(presentation.owner) &&
           (event.geometry.person.width !== stage.width ||
             event.geometry.person.height !== stage.height)
         )
@@ -834,8 +870,11 @@ export class DesktopBrowserPresentationManager {
         if (!presentation.owner.contents.isDestroyed())
           presentation.owner.contents.send(desktopBridgeChannels.workspaceTabCommand, tabCommand);
       } else {
-        if (desktopBrowserAppFocusShortcut(forwardedKey(input)))
+        if (desktopBrowserAppFocusShortcut(forwardedKey(input))) {
+          if (typeof presentation.owner.window.focus === "function")
+            presentation.owner.window.focus();
           presentation.owner.contents.focus();
+        }
         if (!autofill.forward)
           this.#emit(presentation.owner, { type: "key", key: forwardedKey(input) });
       }
@@ -955,7 +994,7 @@ export class DesktopBrowserPresentationManager {
         for (const item of extensionItems) menu.append(item);
       }
       menu.popup({
-        window: presentation.owner.window,
+        window: presentation.owner.stage?.window ?? presentation.owner.window,
         ...(params.frame ? { frame: params.frame } : {}),
       });
     };
@@ -1000,17 +1039,85 @@ export class DesktopBrowserPresentationManager {
     };
   }
 
+  #isFocused(owner: Owner): boolean {
+    return (
+      (!owner.window.isDestroyed() && owner.windowFocused) ||
+      (owner.stage !== null && owner.stageFocused)
+    );
+  }
+
+  #syncFocus(owner: Owner, fromBlur: boolean): void {
+    const focused = this.#isFocused(owner);
+    if (focused) {
+      if (owner.blurTimer) {
+        clearTimeout(owner.blurTimer);
+        owner.blurTimer = null;
+      }
+      if (!owner.groupFocused) {
+        owner.groupFocused = true;
+        this.#applyFocus(owner, true);
+      }
+      return;
+    }
+    // Switching focus between the main app window and its child PageStage fires
+    // blur on one right before focus on the sibling. Coalesce across that turn
+    // only while a visible PageStage exists; otherwise apply blur immediately.
+    if (fromBlur && owner.stage?.isVisible()) {
+      owner.blurTimer ??= setTimeout(() => {
+        owner.blurTimer = null;
+        if (!this.#isFocused(owner) && owner.groupFocused) {
+          owner.groupFocused = false;
+          this.#applyFocus(owner, false);
+        }
+      }, 0);
+      return;
+    }
+    if (owner.blurTimer) {
+      clearTimeout(owner.blurTimer);
+      owner.blurTimer = null;
+    }
+    if (owner.groupFocused) {
+      owner.groupFocused = false;
+      this.#applyFocus(owner, false);
+    }
+  }
+
+  #applyFocus(owner: Owner, focused: boolean): void {
+    if (!focused && owner.current) this.#dismissAutofill(owner.current);
+    this.#navigationMenu();
+    this.#emit(owner, { type: "window-focus", focused });
+    owner.stage?.sync();
+    for (const presentation of this.#presentations.values())
+      if (presentation.owner === owner) this.#stage(presentation);
+  }
+
+  #ensureStage(owner: Owner): PageStage {
+    owner.stage ??= new PageStage(owner.window, {
+      isGroupFocused: () => this.#isFocused(owner),
+      onFocusChange: (focused) => {
+        owner.stageFocused = focused;
+        this.#syncFocus(owner, !focused);
+      },
+      onOrdered: () => {
+        owner.glass?.orderAboveStage();
+        owner.autofill?.orderAboveGlass();
+      },
+    });
+    return owner.stage;
+  }
+
   #stage(presentation: Presentation): void {
     this.#passkeyChanged();
+    const focused = this.#isFocused(presentation.owner);
     for (const page of [presentation.page, presentation.switching]) {
       if (!page) continue;
-      page.native.setStage(this.#dips(presentation), presentation.owner.window.isFocused());
+      page.native.setStage(this.#dips(presentation), focused);
       this.#follow(presentation, page);
     }
     if (presentation.page) this.#placed(presentation, presentation.page);
   }
   #follow(presentation: Presentation, page: PageSlot): void {
-    if (!presentation.owner.window.isFocused()) {
+    if (!this.#isFocused(presentation.owner)) {
       page.followEpoch += 1;
       page.followPending = false;
       page.followAgain = false;
@@ -1030,7 +1137,7 @@ export class DesktopBrowserPresentationManager {
         page.disposed ||
         epoch !== page.followEpoch ||
         !this.#valid(presentation) ||
-        !presentation.owner.window.isFocused()
+        !this.#isFocused(presentation.owner)
       )
         return null;
       const { width, height } = this.#dips(presentation);
@@ -1097,6 +1204,9 @@ export class DesktopBrowserPresentationManager {
       glass: this.#supportsGlass(),
       stage: css(this.#dips(presentation)),
     });
+    if (presentation.owner.current === presentation) {
+      presentation.owner.stage?.update(page.placement.bounds, !presentation.owner.overlays.size);
+    }
     this.#glass(presentation.owner);
     this.#autofill(presentation.owner);
   }
@@ -1104,15 +1214,28 @@ export class DesktopBrowserPresentationManager {
     if (owner.window.isDestroyed()) return;
     // The launcher alone moves a page between its own host and this window, so
     // a page parked out of a hidden window is never pulled back in here.
-    const inWindow = new Set(owner.window.contentView.children);
-    const views =
-      owner.current?.page && inWindow.has(owner.current.page.native.view)
-        ? [owner.current.page.native.view]
-        : [];
-    if (owner.overlays.size || !owner.current?.page) views.push(owner.window.appView);
-    const existing = owner.window.contentView.children.slice(-views.length);
-    if (views.some((view, index) => existing[index] !== view)) {
-      for (const view of views) owner.window.contentView.addChildView(view);
+    if (owner.stage) {
+      const inStage = new Set(owner.stage.window.contentView.children);
+      const views =
+        owner.current?.page && inStage.has(owner.current.page.native.view)
+          ? [owner.current.page.native.view]
+          : [];
+      owner.stage.orderViews(views);
+      owner.stage.update(
+        owner.current?.page?.placement?.bounds ?? null,
+        !owner.overlays.size && owner.current?.page !== null,
+      );
+    } else {
+      const inWindow = new Set(owner.window.contentView.children);
+      const views =
+        owner.current?.page && inWindow.has(owner.current.page.native.view)
+          ? [owner.current.page.native.view]
+          : [];
+      if (owner.overlays.size || !owner.current?.page) views.push(owner.window.appView);
+      const existing = owner.window.contentView.children.slice(-views.length);
+      if (views.some((view, index) => existing[index] !== view)) {
+        for (const view of views) owner.window.contentView.addChildView(view);
+      }
     }
     this.#glass(owner);
   }
@@ -1141,8 +1264,16 @@ export class DesktopBrowserPresentationManager {
       scene &&
       (scene.cursors.length || scene.croppedRight || scene.croppedBottom)
     )
-      owner.glass = new PageGlass(owner.window, this.#glassPreload, this.#onError, () =>
-        owner.autofill?.orderAboveGlass(),
+      owner.glass = new PageGlass(
+        owner.window,
+        this.#glassPreload,
+        this.#onError,
+        () => owner.autofill?.orderAboveGlass(),
+        () => this.#isFocused(owner),
+        () =>
+          owner.stage?.isVisible() && !owner.stage.window.isDestroyed()
+            ? owner.stage.window.getMediaSourceId()
+            : null,
       );
     owner.glass?.update(
       switching ? null : (owner.current?.page?.placement?.bounds ?? null),
@@ -1167,6 +1298,7 @@ export class DesktopBrowserPresentationManager {
     if (!owner.autofill && scene && this.#supportsGlass())
       owner.autofill = new PageAutofill(owner.window, this.#autofillPreload, {
         onError: this.#onError,
+        isGroupFocused: () => this.#isFocused(owner),
         dismiss: () => {
           if (owner.current) this.#dismissAutofill(owner.current);
         },

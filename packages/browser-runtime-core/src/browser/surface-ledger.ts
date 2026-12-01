@@ -19,7 +19,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError } from "../errors.js";
-import type { BrowserContext, BrowserPage, CdpSession, PageGeometry, Viewport } from "./backend.js";
+import type {
+  BrowserContext,
+  BrowserPage,
+  CdpSession,
+  NativeFaviconObserver,
+  PageGeometry,
+  Viewport,
+} from "./backend.js";
 import { TabLease } from "./tab-lease.js";
 import { PageFavicon } from "./favicon.js";
 import {
@@ -239,8 +246,9 @@ export interface LivePage {
    * here instead of in a queue. `answering` holds off a second answer.
    */
   dialog: (Omit<BrowserDialog, "surfaceId"> & { answering: boolean }) | null;
-  faviconReader: PageFavicon | null;
+  faviconReader: PageFavicon | NativeFaviconObserver | null;
   scriptTargets: PageScriptTargets | null;
+  stopNativeSurface: (() => void) | undefined;
   onDialogClosed: (parameters: unknown) => void;
   onDialogOpening: (parameters: unknown) => void;
   onMetadataChanged: () => void;
@@ -360,7 +368,11 @@ export class SurfaceLedger {
     surfaceId: BrowserSurfaceId,
     watcher: (target: ScriptTarget) => void,
   ): () => void {
-    return this.liveRecord(surfaceId)?.live.scriptTargets?.watch(watcher) ?? (() => undefined);
+    const live = this.liveRecord(surfaceId)?.live;
+    if (!live) return () => undefined;
+    if (live.page.nativeSurface?.watchScriptTargets)
+      return live.page.nativeSurface.watchScriptTargets(watcher);
+    return live.scriptTargets?.watch(watcher) ?? (() => undefined);
   }
   private discoveries = 0;
   private activeId: BrowserSurfaceId | null = null;
@@ -897,14 +909,17 @@ export class SurfaceLedger {
         record.live.pendingNavigations.delete(record.live.pendingNavigations.keys().next().value!);
     }
     try {
-      const result = z
-        .object({
-          frameId: z.string().optional(),
-          loaderId: z.string().optional(),
-          errorText: z.string().optional(),
-          isDownload: z.boolean().optional(),
-        })
-        .parse(await record.live.cdp.send("Page.navigate", { url }));
+      const native = record.live.page.nativeSurface;
+      const result = native
+        ? await native.navigate(url)
+        : z
+            .object({
+              frameId: z.string().optional(),
+              loaderId: z.string().optional(),
+              errorText: z.string().optional(),
+              isDownload: z.boolean().optional(),
+            })
+            .parse(await record.live.cdp.send("Page.navigate", { url }));
       if (attempt === record.live.navigationAttempt)
         this.setNavigationFailed(record, !!result.errorText);
       if (!pending || !navigationId || record.live.pendingNavigations.get(navigationId) !== pending)
@@ -913,7 +928,7 @@ export class SurfaceLedger {
         this.records.get(surfaceId) !== record ||
         result.errorText ||
         result.isDownload ||
-        (!result.loaderId && (!result.frameId || !pending.sameDocument))
+        (!result.loaderId && (!("frameId" in result && result.frameId) || !pending.sameDocument))
       ) {
         record.live.pendingNavigations.delete(navigationId);
         return result;
@@ -1164,12 +1179,14 @@ export class SurfaceLedger {
     dialog.answering = true;
     this.emit({ surfaceId, type: "dialog" });
     try {
-      await this.use(surfaceId, () =>
-        record.live.cdp.send("Page.handleJavaScriptDialog", {
+      await this.use(surfaceId, () => {
+        const native = record.live.page.nativeSurface;
+        if (native) return native.handleDialog(accept, promptText);
+        return record.live.cdp.send("Page.handleJavaScriptDialog", {
           accept,
           ...(promptText === undefined ? {} : { promptText }),
-        }),
-      );
+        });
+      });
     } catch (error) {
       dialog.answering = false;
       this.emit({ surfaceId, type: "dialog" });
@@ -1982,6 +1999,7 @@ export class SurfaceLedger {
               dialog: null,
               faviconReader: null,
               scriptTargets: null,
+              stopNativeSurface: undefined,
               onDialogClosed: (parameters: unknown) => {
                 this.emit({
                   type: "dialog-event",
@@ -2073,7 +2091,8 @@ export class SurfaceLedger {
         this.records.set(id, record);
         if (previousTargetId) this.surfaceIdsByTarget.delete(previousTargetId);
         this.surfaceIdsByTarget.set(targetId, id);
-        record.live.faviconReader = new PageFavicon(acquiredCdp, targetId, (favicon) => {
+        const native = page.nativeSurface;
+        const publishFavicon = (favicon: string | null) => {
           if (
             this.records.get(id) !== record ||
             record.live.restoring ||
@@ -2083,43 +2102,90 @@ export class SurfaceLedger {
           record.favicon = favicon;
           if (record.announced)
             this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
-        });
-        record.live.scriptTargets = new PageScriptTargets(acquiredCdp);
-        record.live.titleReader = new PageTitleReader(
-          acquiredCdp,
-          targetId,
-          () =>
-            this.records.get(id) === record && !page.isClosed() && !record.live.restoring
-              ? {
-                  committedUrl: record.live.committedUrl,
-                  documentId: record.documentId,
-                  loaderId: record.live.loaderId,
-                }
-              : null,
-          (documentId, loaderId) => {
-            if (record.documentId === documentId && record.live.loaderId === null)
-              record.live.loaderId = loaderId;
-          },
-          (documentId, title) => {
-            const next = normalizeTitle(title);
-            if (this.records.get(id) !== record || record.documentId !== documentId) return;
-            if (next === record.title) return;
-            record.title = next;
-            if (record.announced)
-              this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
-          },
-        );
+        };
+        record.live.faviconReader = native
+          ? native.observeFavicon(publishFavicon)
+          : new PageFavicon(acquiredCdp, targetId, publishFavicon);
+        record.live.scriptTargets = native?.watchScriptTargets
+          ? null
+          : new PageScriptTargets(acquiredCdp);
+        const publishTitle = (documentId: string, title: string) => {
+          const next = normalizeTitle(title);
+          if (this.records.get(id) !== record || record.documentId !== documentId) return;
+          if (next === record.title) return;
+          record.title = next;
+          if (record.announced)
+            this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+        };
+        if (native) {
+          record.live.stopNativeSurface = native.onEvent((event) => {
+            if (this.records.get(id) !== record || record.live.page !== page) return;
+            switch (event.type) {
+              case "frameNavigated":
+                record.live.onFrameNavigated({
+                  frame: {
+                    id: targetId,
+                    loaderId: event.loaderId,
+                    url: event.url,
+                    ...(event.unreachableUrl ? { unreachableUrl: event.unreachableUrl } : {}),
+                  },
+                });
+                break;
+              case "sameDocumentNavigation":
+                record.live.onSameDocumentNavigation({
+                  frameId: targetId,
+                  url: event.url,
+                  ...(event.fragment ? { navigationType: "fragment" } : {}),
+                });
+                break;
+              case "loadingChanged":
+                this.loadingChanged(record, { frameId: targetId }, event.loading);
+                break;
+              case "titleChanged":
+                if (
+                  !record.live.restoring &&
+                  normalizeUrl(event.href) === normalizeUrl(record.live.committedUrl)
+                )
+                  publishTitle(record.documentId, event.title);
+                break;
+              case "dialogOpening":
+                record.live.onDialogOpening(event.dialog);
+                break;
+              case "dialogClosed":
+                record.live.onDialogClosed({});
+                break;
+            }
+          });
+        } else {
+          record.live.titleReader = new PageTitleReader(
+            acquiredCdp,
+            targetId,
+            () =>
+              this.records.get(id) === record && !page.isClosed() && !record.live.restoring
+                ? {
+                    committedUrl: record.live.committedUrl,
+                    documentId: record.documentId,
+                    loaderId: record.live.loaderId,
+                  }
+                : null,
+            (documentId, loaderId) => {
+              if (record.documentId === documentId && record.live.loaderId === null)
+                record.live.loaderId = loaderId;
+            },
+            publishTitle,
+          );
+          acquiredCdp.on("Page.frameNavigated", record.live.onFrameNavigated);
+          acquiredCdp.on("Page.navigatedWithinDocument", record.live.onSameDocumentNavigation);
+          acquiredCdp.on("Page.frameStartedLoading", record.live.onFrameStartedLoading);
+          acquiredCdp.on("Page.frameStoppedLoading", record.live.onFrameStoppedLoading);
+          acquiredCdp.on("Page.javascriptDialogClosed", record.live.onDialogClosed);
+          acquiredCdp.on("Page.javascriptDialogOpening", record.live.onDialogOpening);
+        }
         this.pageIds.set(page, id);
         record.live.stopObservingHumanInput = page.observeHumanInput?.((observation) => {
           this.recordHumanActivity(id, observation);
         });
         page.onMetadataChanged(record.live.onMetadataChanged);
-        acquiredCdp.on("Page.frameNavigated", record.live.onFrameNavigated);
-        acquiredCdp.on("Page.navigatedWithinDocument", record.live.onSameDocumentNavigation);
-        acquiredCdp.on("Page.frameStartedLoading", record.live.onFrameStartedLoading);
-        acquiredCdp.on("Page.frameStoppedLoading", record.live.onFrameStoppedLoading);
-        acquiredCdp.on("Page.javascriptDialogClosed", record.live.onDialogClosed);
-        acquiredCdp.on("Page.javascriptDialogOpening", record.live.onDialogOpening);
       });
       const record = registered;
       if (!record) return;
@@ -2131,7 +2197,8 @@ export class SurfaceLedger {
       // getFrameTree, or initial size write.
       if (!waking) announce();
       const runInitialization = async () => {
-        await acquiredCdp.send("Page.enable");
+        const native = page.nativeSurface;
+        if (!native) await acquiredCdp.send("Page.enable");
         if (record.live?.page !== page || page.isClosed()) return;
         if (page.navigations) {
           const pending = page.navigations.read().pending;
@@ -2561,6 +2628,7 @@ export class SurfaceLedger {
     live.pendingNavigations.clear();
     live.recentCommits.clear();
     live.titleReader?.close();
+    live.stopNativeSurface?.();
     live.stopObservingHumanInput?.();
     live.unbindGeometry?.();
     live.page.offMetadataChanged(live.onMetadataChanged);
@@ -2604,6 +2672,33 @@ export class SurfaceLedger {
     const live = record.live;
     const documentId = record.documentId;
     const committedUrl = live.committedUrl;
+    const native = live.page.nativeSurface;
+    if (native) {
+      const current = native.currentDocument();
+      live.loading = current.loading;
+      if (
+        (live.restoring && current.url !== "about:blank") ||
+        current.url !== live.committedUrl ||
+        (live.loaderId !== null && current.loaderId !== live.loaderId) ||
+        attemptedAddress(current.unreachableUrl ?? "") !== live.unreachableUrl
+      ) {
+        live.onFrameNavigated({
+          frame: {
+            id: live.targetId,
+            loaderId: current.loaderId,
+            url: current.url,
+            ...(current.unreachableUrl ? { unreachableUrl: current.unreachableUrl } : {}),
+          },
+        });
+      } else {
+        live.loaderId ??= current.loaderId;
+      }
+      if (!live.restoring && current.title) {
+        const next = normalizeTitle(current.title);
+        if (next !== record.title) record.title = next;
+      }
+      return;
+    }
     // Page.enable does not replay a commit that raced renderer initialization.
     const snapshot = await live.cdp.send("Page.getFrameTree");
     if (

@@ -230,6 +230,95 @@ it("presents one reduced identity and supplies the navigation client hints Elect
   expect(spoofed).toHaveBeenCalledWith({});
 });
 
+it("answers Accept-CH high-entropy hints and sanitizes malformed Permissions-Policy headers", async () => {
+  const { applyBrowserSessionPolicy, updateBrowserPasskeyPolicy } =
+    await import("./browser-session-policy.js");
+  const { vi } = await import("vitest");
+  const session = {
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    getPreloadScripts: () => [],
+    registerPreloadScript: vi.fn(),
+    webRequest: {
+      onHeadersReceived: vi.fn(),
+      onBeforeRequest: vi.fn(),
+      onBeforeRedirect: vi.fn(),
+      onBeforeSendHeaders: vi.fn(),
+    },
+    setUserAgent: vi.fn(),
+    getUserAgent: () =>
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36",
+  };
+  applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
+    acceptLanguages: "en-US,en",
+    system: {
+      architecture: "arm",
+      bitness: "64",
+      platformVersion: "27.0.1",
+      fullVersion: "156.0.8078.109",
+    },
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/policy.cjs",
+  });
+  // Toggling passkey policy updates shared state without replacing onHeadersReceived.
+  updateBrowserPasskeyPolicy(session as unknown as import("electron").Session, false);
+  expect(session.webRequest.onHeadersReceived).toHaveBeenCalledOnce();
+  const headersReceived = session.webRequest.onHeadersReceived.mock.calls[0]![1];
+  const sendHeaders = session.webRequest.onBeforeSendHeaders.mock.calls[0]![0];
+
+  const received = vi.fn();
+  headersReceived(
+    {
+      resourceType: "mainFrame",
+      url: "https://accounts.google.com/v3/signin",
+      responseHeaders: {
+        "Accept-CH": [
+          "Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Sec-CH-UA-WoW64, Sec-CH-UA-Form-Factors",
+        ],
+        "Permissions-Policy": ["geolocation=(self), broken="],
+      },
+    },
+    received,
+  );
+  expect(received.mock.calls[0]![0].responseHeaders["Permissions-Policy"]).toEqual([
+    "geolocation=(self)",
+    "publickey-credentials-create=(), publickey-credentials-get=()",
+  ]);
+
+  const followUp = vi.fn();
+  sendHeaders(
+    {
+      url: "https://accounts.google.com/_/lookup",
+      requestHeaders: { "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"' },
+    },
+    followUp,
+  );
+  expect(followUp).toHaveBeenCalledWith({
+    requestHeaders: {
+      "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"',
+      "Sec-CH-UA-Arch": '"arm"',
+      "Sec-CH-UA-Bitness": '"64"',
+      "Sec-CH-UA-Full-Version-List": '"Not:A-Brand";v="8.0.0.0", "Chromium";v="156.0.8078.109"',
+      "Sec-CH-UA-Platform-Version": '"27.0.1"',
+      "Sec-CH-UA-WoW64": "?0",
+      "Sec-CH-UA-Form-Factors": '"Desktop"',
+    },
+  });
+
+  // Cross-origin subresources must never leak persisted high-entropy hints.
+  const crossOrigin = vi.fn();
+  sendHeaders(
+    {
+      resourceType: "xhr",
+      url: "https://accounts.google.com/_/lookup",
+      referrer: "https://other.example/page",
+      requestHeaders: { "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"' },
+    },
+    crossOrigin,
+  );
+  expect(crossOrigin).toHaveBeenCalledWith({});
+});
+
 it("immediately cancels every request at a closed restoration gate, including service workers", async () => {
   const { BrowserSessionRequestGate, applyBrowserSessionPolicy } =
     await import("./browser-session-policy.js");

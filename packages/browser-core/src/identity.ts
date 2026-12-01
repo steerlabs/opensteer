@@ -90,9 +90,7 @@ export function browserIdentity(
   return {
     userAgent,
     clientHints: {
-      brands: userAgentMetadata.brands
-        .map((entry) => `"${entry.brand}";v="${entry.version}"`)
-        .join(", "),
+      brands: formatBrandList(userAgentMetadata.brands),
       platform,
     },
     // A CDP user-agent override without metadata empties navigator.userAgentData,
@@ -100,6 +98,152 @@ export function browserIdentity(
     // the wire hints above.
     userAgentMetadata,
   };
+}
+
+function formatSfString(value: string): string {
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+function formatBrandList(
+  entries: readonly { readonly brand: string; readonly version: string }[],
+): string {
+  return entries
+    .map((entry) => `${formatSfString(entry.brand)};v=${formatSfString(entry.version)}`)
+    .join(", ");
+}
+
+const lowEntropyHintNames = ["sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"] as const;
+
+/** Structured-Fields Client Hint wire values derived from the single JS identity. */
+export function clientHintHeaderMap(
+  metadata: BrowserUserAgentMetadata,
+): ReadonlyMap<string, readonly [name: string, value: string]> {
+  return new Map<string, readonly [string, string]>([
+    ["sec-ch-ua", ["Sec-CH-UA", formatBrandList(metadata.brands)]],
+    ["sec-ch-ua-mobile", ["Sec-CH-UA-Mobile", metadata.mobile ? "?1" : "?0"]],
+    ["sec-ch-ua-platform", ["Sec-CH-UA-Platform", formatSfString(metadata.platform)]],
+    ["sec-ch-ua-arch", ["Sec-CH-UA-Arch", formatSfString(metadata.architecture)]],
+    ["sec-ch-ua-bitness", ["Sec-CH-UA-Bitness", formatSfString(metadata.bitness)]],
+    ["sec-ch-ua-full-version", ["Sec-CH-UA-Full-Version", formatSfString(metadata.fullVersion)]],
+    [
+      "sec-ch-ua-full-version-list",
+      ["Sec-CH-UA-Full-Version-List", formatBrandList(metadata.fullVersionList)],
+    ],
+    ["sec-ch-ua-model", ["Sec-CH-UA-Model", formatSfString(metadata.model)]],
+    [
+      "sec-ch-ua-platform-version",
+      ["Sec-CH-UA-Platform-Version", formatSfString(metadata.platformVersion)],
+    ],
+    ["sec-ch-ua-wow64", ["Sec-CH-UA-WoW64", "?0"]],
+    ["sec-ch-ua-form-factors", ["Sec-CH-UA-Form-Factors", formatSfString("Desktop")]],
+  ]);
+}
+
+/**
+ * Per-session `Accept-CH` preference store (RFC 8942). Electron has no
+ * ClientHintsControllerDelegate, so without this store origins like Google
+ * that request high-entropy Client Hints never receive them on follow-up
+ * navigations or subresource requests.
+ */
+export class AcceptChStore {
+  readonly #maxOrigins: number;
+  readonly #origins = new Map<string, ReadonlySet<string>>();
+
+  constructor(maxOrigins = 512) {
+    this.#maxOrigins = maxOrigins;
+  }
+
+  observeResponseHeaders(
+    origin: string,
+    headers: Readonly<Record<string, readonly string[]>> | undefined,
+  ): void {
+    if (!headers) return;
+    const clearSiteData = headerValues(headers, "clear-site-data");
+    if (
+      clearSiteData.some((value) =>
+        /(?:^|,)\s*"(?:\*|cookies|cache|clientHints)"\s*(?:,|$)/iu.test(value),
+      )
+    ) {
+      this.#origins.delete(origin);
+    }
+    const acceptCh = headerValues(headers, "accept-ch");
+    if (acceptCh.length === 0) return;
+    const tokens = new Set<string>();
+    for (const line of acceptCh) {
+      for (const raw of line.split(",")) {
+        const token = raw.trim().toLowerCase();
+        if (token.startsWith("sec-ch-ua")) tokens.add(token);
+      }
+    }
+    this.#origins.delete(origin);
+    if (tokens.size === 0) return;
+    if (this.#origins.size >= this.#maxOrigins) {
+      const oldest = this.#origins.keys().next().value;
+      if (oldest !== undefined) this.#origins.delete(oldest);
+    }
+    this.#origins.set(origin, tokens);
+  }
+
+  requested(origin: string): ReadonlySet<string> | undefined {
+    const hints = this.#origins.get(origin);
+    if (!hints) return undefined;
+    // Maintain LRU order.
+    this.#origins.delete(origin);
+    this.#origins.set(origin, hints);
+    return hints;
+  }
+
+  applyRequestHeaders(
+    origin: string,
+    requestHeaders: Readonly<Record<string, string>>,
+    hintMap: ReadonlyMap<string, readonly [name: string, value: string]>,
+    includeHighEntropy = true,
+  ): Record<string, string> | null {
+    const requested = includeHighEntropy ? this.requested(origin) : undefined;
+    // Fast path for normal subresource requests where Chromium already sent
+    // Sec-CH-UA and no high-entropy hints apply: zero allocations.
+    let hasSecChUa = false;
+    for (const key in requestHeaders) {
+      if (key.toLowerCase() === "sec-ch-ua") {
+        hasSecChUa = true;
+        break;
+      }
+    }
+    if (hasSecChUa && !requested) return null;
+    const present = new Set<string>();
+    for (const key in requestHeaders) present.add(key.toLowerCase());
+    const add: [string, string][] = [];
+    // Low-entropy hints are always added on navigations (where Electron omits Sec-CH-UA).
+    if (!hasSecChUa) {
+      for (const key of lowEntropyHintNames) {
+        if (present.has(key)) continue;
+        const entry = hintMap.get(key);
+        if (entry) add.push([entry[0], entry[1]]);
+      }
+    }
+    if (requested) {
+      for (const key of requested) {
+        if (present.has(key)) continue;
+        const entry = hintMap.get(key);
+        if (entry) add.push([entry[0], entry[1]]);
+      }
+    }
+    if (add.length === 0) return null;
+    const updated: Record<string, string> = { ...requestHeaders };
+    for (const [name, value] of add) updated[name] = value;
+    return updated;
+  }
+}
+
+function headerValues(
+  headers: Readonly<Record<string, readonly string[]>>,
+  lowercaseName: string,
+): string[] {
+  const values: string[] = [];
+  for (const [key, list] of Object.entries(headers)) {
+    if (key.toLowerCase() === lowercaseName) values.push(...list);
+  }
+  return values;
 }
 
 /** Metadata for a reduced UA built from an engine version, as Playwright needs. */

@@ -21,6 +21,7 @@ export class PageAutofill {
   readonly #view: WebContentsView;
   readonly #parent: BaseWindow;
   readonly #dismiss: () => void;
+  readonly #isGroupFocused: () => boolean;
   readonly #dispose: (() => void)[] = [];
   #scene: DesktopAutofillScene | null = null;
   #geometry: Geometry | null = null;
@@ -36,10 +37,12 @@ export class PageAutofill {
       choose: (sceneRevision: number, accountId: string) => void;
       dismiss: () => void;
       onError: (error: unknown) => void;
+      isGroupFocused?: () => boolean;
     },
   ) {
     this.#parent = parent;
     this.#dismiss = callbacks.dismiss;
+    this.#isGroupFocused = callbacks.isGroupFocused ?? (() => this.#parent.isFocused());
     this.#window = new BaseWindow({
       parent,
       transparent: true,
@@ -95,7 +98,7 @@ export class PageAutofill {
       });
     }
     for (const event of [
-      "blur",
+      ...(callbacks.isGroupFocused ? [] : (["blur"] as const)),
       "hide",
       "minimize",
       "close",
@@ -156,7 +159,7 @@ export class PageAutofill {
       !geometry ||
       !this.#parent.isVisible() ||
       this.#parent.isMinimized() ||
-      !this.#parent.isFocused()
+      !this.#isGroupFocused()
     ) {
       this.#hide();
       if (this.#ready && this.#appliedScene !== null) {

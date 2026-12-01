@@ -188,7 +188,7 @@ export function createNativeBrowserE2EKit(options: {
         (surface) => electronPagePresentation(surface.page)?.view.webContents === contents,
       );
       const native = surface && electronPagePresentation(surface.page);
-      if (native && shell.contentView.children.includes(native.view)) {
+      if (native && isMountedView(native.view)) {
         const bounds = native.view.getBounds();
         assert(
           point.x * zoom < bounds.width && point.y * zoom < bounds.height,
@@ -257,11 +257,32 @@ export function createNativeBrowserE2EKit(options: {
       })),
     }));
   }
+  function ownStage(): BaseWindow | null {
+    if (!shell) return null;
+    return (
+      BaseWindow.getAllWindows().find(
+        (window) =>
+          window.getParentWindow() === shell &&
+          !window.contentView.children.some(
+            (v) =>
+              "webContents" in v &&
+              /^app:\/\/opensteer\/(glass|autofill)\.html/i.test(
+                (v as Electron.WebContentsView).webContents.getURL(),
+              ),
+          ),
+      ) ?? null
+    );
+  }
+  function isMountedView(view: Electron.WebContentsView): boolean {
+    const stage = ownStage();
+    if (stage) return stage.contentView.children.includes(view);
+    return !!shell?.contentView.children.includes(view);
+  }
   function activeSurface(): PresentedSurface {
     assert(shell);
     for (const surface of pages.values()) {
       const native = electronPagePresentation(surface.page);
-      if (native && shell.contentView.children.includes(native.view)) return surface;
+      if (native && isMountedView(native.view)) return surface;
     }
     throw new Error("No native page child in the production app window");
   }
@@ -474,7 +495,7 @@ export function createNativeBrowserE2EKit(options: {
           (await evaluateApp(`!document.querySelector('.sidebar-scrim') && !document.getAnimations().some(a =>
         a.playState === 'running' && a.effect?.target instanceof Element && a.effect.target.closest('#app-sidebar'))`)) ===
             true &&
-          (shell?.contentView.children.at(-1) !== shell?.appView ||
+          ((ownStage()?.isVisible() ?? shell?.contentView.children.at(-1) !== shell?.appView) ||
             (await evaluateApp("!!document.querySelector('.dialog,.popover')")) === true),
         "responsive drawer exit and native sibling handoff",
       );
@@ -566,12 +587,23 @@ export function createNativeBrowserE2EKit(options: {
           })
           .parse(placed);
         const view = electronPagePresentation(surface.page)?.view;
+        const stageWin = ownStage();
+        const actualBounds =
+          stageWin && shell
+            ? {
+                x: stageWin.getBounds().x - shell.getContentBounds().x,
+                y: stageWin.getBounds().y - shell.getContentBounds().y,
+                width: view?.getBounds().width ?? 0,
+                height: view?.getBounds().height ?? 0,
+              }
+            : view?.getBounds();
         return (
           !!view &&
-          !!shell?.contentView.children.includes(view) &&
+          isMountedView(view) &&
           surface.geometry()?.geometryRevision === committed.geometryRevision &&
+          !!actualBounds &&
           (["x", "y", "width", "height"] as const).every(
-            (axis) => view.getBounds()[axis] === committed.bounds[axis],
+            (axis) => actualBounds[axis] === committed.bounds[axis],
           )
         );
       } catch {
@@ -660,18 +692,32 @@ export function createNativeBrowserE2EKit(options: {
   }
   function assertAppFront(): void {
     assert(shell);
-    assert.equal(shell.contentView.children.at(-1), shell.appView);
+    const stage = ownStage();
+    if (stage) assert.equal(stage.isVisible(), false);
+    else assert.equal(shell.contentView.children.at(-1), shell.appView);
   }
   function assertPageFront(): void {
     assert(shell);
-    assert.equal(
-      shell.contentView.children.at(-1),
-      electronPagePresentation(activeSurface().page)?.view,
-    );
+    const view = electronPagePresentation(activeSurface().page)?.view;
+    const stage = ownStage();
+    if (stage) {
+      assert.equal(stage.isVisible(), true);
+      assert.equal(stage.contentView.children.at(-1), view);
+    } else {
+      assert.equal(shell.contentView.children.at(-1), view);
+    }
   }
   function ownGlass(): BaseWindow {
     assert(shell);
-    const child = BaseWindow.getAllWindows().find((window) => window.getParentWindow() === shell);
+    const child = BaseWindow.getAllWindows().find(
+      (window) =>
+        window.getParentWindow() === shell &&
+        window.contentView.children.some(
+          (v) =>
+            "webContents" in v &&
+            (v as Electron.WebContentsView).webContents.getURL().includes("/glass.html"),
+        ),
+    );
     assert(child);
     return child;
   }
@@ -1199,6 +1245,10 @@ popup.onclick=()=>open('/q','_blank');fullscreen.onclick=()=>document.documentEl
     liveGeometry,
     /** Resolve the actual glass WebContentsView, rather than treating its BaseWindow as a BrowserWindow. */
     glassContents,
+    /** Whether a browser page view is mounted in the shell or its PageStage child window. */
+    isMountedView,
+    /** The active PageStage child window on macOS/Windows, or null on Linux. */
+    ownStage,
     /** Current owned production app window; bootstrap alone replaces it. */
     get shell() {
       return shell;

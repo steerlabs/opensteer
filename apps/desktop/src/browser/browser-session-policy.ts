@@ -1,6 +1,12 @@
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
 import type { Session } from "electron";
-import { browserIdentity, isExtensionUrl } from "@opensteer/browser-core";
+import {
+  AcceptChStore,
+  browserIdentity,
+  clientHintHeaderMap,
+  isExtensionUrl,
+  type BrowserSystemIdentity,
+} from "@opensteer/browser-core";
 import {
   isDynamicExtensionHop,
   recordDynamicExtensionRequestHop,
@@ -54,9 +60,23 @@ export interface BrowserSessionPolicyOptions {
   /** This Home's addresses, as the Home last told this browser (G1). */
   readonly homeAddresses?: () => ThisHomeAddressSet;
   readonly acceptLanguages?: string;
+  readonly system?: BrowserSystemIdentity;
   readonly downloads: Pick<DesktopDownloads, "accept">;
   /** Absolute path of the bundled `browser-page-preload.cjs`. */
   readonly pagePolicyPreloadPath: string;
+}
+
+/** Single host-system identity shared by session Client Hints and Electron pages. */
+export function electronBrowserSystemIdentity(): BrowserSystemIdentity {
+  return {
+    architecture: process.arch === "arm64" ? "arm" : process.arch === "x64" ? "x86" : "",
+    bitness: process.arch === "arm64" || process.arch === "x64" ? "64" : "",
+    platformVersion:
+      process.platform === "darwin" && typeof process.getSystemVersion === "function"
+        ? process.getSystemVersion()
+        : "",
+    ...(process.versions.chrome ? { fullVersion: process.versions.chrome } : {}),
+  };
 }
 
 /**
@@ -86,6 +106,7 @@ export function browserAcceptLanguages(preferred: readonly string[]): string {
 }
 
 const requestGates = new WeakMap<Session, BrowserSessionRequestGate>();
+const sessionHeaderStates = new WeakMap<Session, { provider: boolean; acceptCh: AcceptChStore }>();
 export function bindBrowserSessionRequestGate(
   session: Session,
   gate: BrowserSessionRequestGate,
@@ -103,7 +124,10 @@ export function applyBrowserSessionPolicy(
   options: BrowserSessionPolicyOptions,
 ): void {
   if (options.requestGate) bindBrowserSessionRequestGate(session, options.requestGate);
-  const identity = browserIdentity(session.getUserAgent());
+  const identity = browserIdentity(
+    session.getUserAgent(),
+    options.system ?? electronBrowserSystemIdentity(),
+  );
   session.setUserAgent(
     identity.userAgent,
     ...(options.acceptLanguages ? [options.acceptLanguages] : []),
@@ -178,56 +202,86 @@ export function applyBrowserSessionPolicy(
   session.setPermissionRequestHandler((_contents, permission, callback) =>
     callback(grantedPermissions.has(permission)),
   );
-  // Electron never emits client hints on navigations (its client-hints
-  // delegate is absent), while the renderer emits the same low-entropy hints
-  // on subresource requests. Supply the navigation set from the same
-  // identity so the wire agrees with what pages read in JS.
-  if (identity.clientHints) {
-    const hints = identity.clientHints;
-    session.webRequest.onBeforeSendHeaders((details, callback) => {
-      const hasHints = Object.keys(details.requestHeaders).some(
-        (name) => name.toLowerCase() === "sec-ch-ua",
-      );
-      // Chrome sends hints to secure contexts, which includes loopback http.
-      // The hostname comes from the parsed URL: a prefix match would take
-      // "localhost" userinfo for a loopback host.
-      const hintOrigin = details.url.startsWith("https://") || isLoopbackOrigin(details.url);
-      if (hasHints || !hintOrigin) {
+  const acceptCh = new AcceptChStore();
+  const headerState = { provider: options.provider === true, acceptCh };
+  sessionHeaderStates.set(session, headerState);
+  // Electron has no ClientHintsControllerDelegate, so it drops navigation
+  // low-entropy hints and never persists Accept-CH high-entropy hints. Supply
+  // both from the single JS identity so wire hints and navigator.userAgentData
+  // always agree.
+  if (identity.userAgentMetadata) {
+    const hintMap = clientHintHeaderMap(identity.userAgentMetadata);
+    session.webRequest.onBeforeSendHeaders?.((details, callback) => {
+      const origin = secureHintOrigin(details.url);
+      if (!origin) {
         callback({});
         return;
       }
-      callback({
-        requestHeaders: {
-          ...details.requestHeaders,
-          "Sec-CH-UA": hints.brands,
-          "Sec-CH-UA-Mobile": "?0",
-          "Sec-CH-UA-Platform": `"${hints.platform}"`,
-        },
-      });
+      // RFC 8942: send persisted high-entropy hints only on top-level
+      // navigations and same-origin requests, never leaking cross-origin.
+      let includeHighEntropy = details.resourceType === "mainFrame";
+      if (!includeHighEntropy) {
+        const contents = details.webContents;
+        const topUrl =
+          (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
+        if (!topUrl) {
+          includeHighEntropy = true;
+        } else {
+          try {
+            includeHighEntropy = new URL(topUrl).origin === origin;
+          } catch {
+            includeHighEntropy = false;
+          }
+        }
+      }
+      const updated = acceptCh.applyRequestHeaders(
+        origin,
+        details.requestHeaders,
+        hintMap,
+        includeHighEntropy,
+      );
+      callback(updated ? { requestHeaders: updated } : {});
     });
   }
   // Only this policy's own preload is replaced: the profile's extensions keep theirs.
   for (const preload of session.getPreloadScripts())
     if (preload.id === pagePolicyPreloadId) session.unregisterPreloadScript(preload.id);
-  // The preload covers the first main-frame document, including documents
-  // without response headers. Each page's debugger installs the negotiated
-  // provider or absent policy in later documents and frames.
+  // Sandboxed frame preload runs in main frame and every subframe/OOPIF
+  // inside Chromium's isolated preload world.
   session.registerPreloadScript({
     filePath: options.pagePolicyPreloadPath,
     id: pagePolicyPreloadId,
     type: "frame",
   });
-  updateBrowserPasskeyPolicy(session, options.provider === true);
+  installSessionResponseHeaders(session, headerState);
   options.downloads.accept(session);
 }
 
 /** Updates only the policy that depends on the negotiated provider mode. */
 export function updateBrowserPasskeyPolicy(session: Session, provider: boolean): void {
+  const existing = sessionHeaderStates.get(session);
+  if (existing) {
+    existing.provider = provider;
+    return;
+  }
+  const state = { provider, acceptCh: new AcceptChStore() };
+  sessionHeaderStates.set(session, state);
+  installSessionResponseHeaders(session, state);
+}
+
+function installSessionResponseHeaders(
+  session: Session,
+  state: { provider: boolean; acceptCh: AcceptChStore },
+): void {
   session.webRequest.onHeadersReceived(
     { types: ["mainFrame", "subFrame"], urls: ["<all_urls>"] },
     (details, callback) => {
-      let deny = !provider;
-      if (provider && details.resourceType === "subFrame") {
+      if (details.resourceType === "mainFrame") {
+        const origin = secureHintOrigin(details.url);
+        if (origin) state.acceptCh.observeResponseHeaders(origin, details.responseHeaders);
+      }
+      let deny = !state.provider;
+      if (state.provider && details.resourceType === "subFrame") {
         // Keep the site's computed policy visible for the frames we serve. A
         // missing frame identity, like a foreign ancestor, is refused closed.
         const frame = details.frame;
@@ -254,8 +308,10 @@ export function updateBrowserPasskeyPolicy(session: Session, provider: boolean):
 
 /**
  * Adds the page policy as its own field line. Permissions-Policy lines combine
- * into one dictionary in which a repeated feature takes its last value, so a
- * site's own header cannot re-enable WebAuthn.
+ * into one RFC 8941 dictionary in which a repeated feature takes its last
+ * value, so a site's own header cannot re-enable WebAuthn. Malformed entries in
+ * an existing header would abort Chromium's parser before our appended line, so
+ * syntactically broken members are stripped before appending.
  */
 function withPagePermissionsPolicy(
   headers: Record<string, string[]> = {},
@@ -263,15 +319,82 @@ function withPagePermissionsPolicy(
   const name =
     Object.keys(headers).find((key) => key.toLowerCase() === "permissions-policy") ??
     "Permissions-Policy";
-  return { ...headers, [name]: [...(headers[name] ?? []), browserPagePermissionsPolicy] };
+  const existing = (headers[name] ?? [])
+    .map(sanitizePermissionsPolicyLine)
+    .filter((line) => line.length > 0);
+  return { ...headers, [name]: [...existing, browserPagePermissionsPolicy] };
 }
 
-function isLoopbackOrigin(value: string): boolean {
+function sanitizePermissionsPolicyLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed) return "";
+  const members = splitStructuredMembers(trimmed);
+  if (members === null) return "";
+  const valid: string[] = [];
+  for (const member of members) {
+    if (isValidPermissionsPolicyMember(member)) valid.push(member);
+  }
+  return valid.length === members.length ? line : valid.join(", ");
+}
+
+function splitStructuredMembers(input: string): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  let depth = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inQuotes) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') inQuotes = true;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      if (depth === 0) return null;
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      parts.push(input.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (inQuotes || depth !== 0) return null;
+  parts.push(input.slice(start).trim());
+  return parts.filter((part) => part.length > 0);
+}
+
+function isValidPermissionsPolicyMember(member: string): boolean {
+  const eq = member.indexOf("=");
+  if (eq <= 0) return false;
+  const key = member.slice(0, eq).trim();
+  const value = member.slice(eq + 1).trim();
+  if (!/^[a-z*][a-z0-9_.*-]*$/u.test(key) || value.length === 0) return false;
+  if (value === "*" || value === "self" || value === "src") return true;
+  if (value.startsWith("(") && value.endsWith(")")) {
+    const inner = value.slice(1, -1).trim();
+    if (inner.length === 0) return true;
+    // Inner list items: tokens (self, src, *) or quoted origins.
+    const tokens = inner.match(/"(?:[^"\\]|\\.)*"|\S+/gu);
+    if (!tokens) return false;
+    return tokens.every(
+      (item) =>
+        item === "*" || item === "self" || item === "src" || /^"(?:[^"\\]|\\.)*"$/u.test(item),
+    );
+  }
+  return /^"(?:[^"\\]|\\.)*"$/u.test(value);
+}
+
+function secureHintOrigin(value: string): string | null {
   try {
     const url = new URL(value);
-    return url.protocol === "http:" && isLoopbackHostname(url.hostname);
+    if (url.protocol === "https:") return url.origin;
+    if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) return url.origin;
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
