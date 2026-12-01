@@ -35,7 +35,7 @@ export async function setIphoneAgentAccess(
       policy: withDeviceSwitch(machine.access.policy, "apps", true),
     });
     if (result.outcome === "conflict") {
-      await client.refresh();
+      await client.refresh({ resources: ["machine"] });
       throw new Error("This changed on another device. Choose again.");
     }
   }

@@ -44,7 +44,7 @@ export function useAccessSwitch(
             }),
         );
         if (result.outcome === "conflict") {
-          await hostClient.refresh();
+          await hostClient.refresh({ resources: ["machine"] });
           setNotice({ conflict: true, text: accessConflictNotice });
           return false;
         }

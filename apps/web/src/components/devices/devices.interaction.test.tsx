@@ -471,3 +471,123 @@ it("shows a generic alert when a switch conflict cannot be refreshed", async () 
     "That didn’t work. Try again.",
   );
 });
+
+it("sets up a new Mac over HttpHostClient even when the machine resource read is delayed", async () => {
+  const seed = new MockHostClient({ latencyMs: 0, sessions: [unboundSession()] });
+  client = seed;
+  seed.setPersonalRemoteAccessStatus({
+    accountLink: null,
+    generation: 1,
+    mode: "connect",
+    route: null,
+    schemaVersion: 2,
+  });
+  await seed.load();
+  const home = new MockPersonalHost(seed);
+  let gateMachineReads = false;
+  const machineReadStarted = Promise.withResolvers<void>();
+  const machineReadRelease = Promise.withResolvers<void>();
+  const host = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["devices-v1"],
+    webSocketFactory: () => home.connect(),
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (gateMachineReads && url.pathname.endsWith("/resources.detail.get")) {
+        const query = JSON.parse(url.searchParams.get("input")!);
+        if (query.kind === "machine") {
+          machineReadStarted.resolve();
+          await machineReadRelease.promise;
+        }
+      }
+      return home.fetch(input, init);
+    },
+  });
+  try {
+    await host.load();
+    const bridge = desktopPreviewBridge("?desktop-preview=first-run", true, {
+      attached: {
+        id: deploymentId,
+        name: "Alex’s Opensteer",
+        origin: "https://alex.connect.opensteer.invalid",
+        hosting: null,
+        runnerId: null,
+      },
+      connectRunner: (token) => seed.connectLocalRunner(token),
+      host: host.rpc,
+      transitionDelayMs: 0,
+    })!;
+    const access = await bridge.getDeploymentAccessSnapshot();
+    const deployment = desktopSummaryFromAccess(access.deployments[0]!);
+    await render({ access, bridge, deployment, host: host as unknown as MockHostClient });
+    await waitForText("Connect this Mac to", "the setup step");
+    const switches = [...container().querySelectorAll<HTMLInputElement>('input[role="switch"]')];
+    await act(async () => switches[1]!.click());
+    gateMachineReads = true;
+    await act(async () => button("Connect").click());
+    await machineReadStarted.promise;
+    expect(container().textContent).not.toContain("This Mac isn’t connected yet");
+    machineReadRelease.resolve();
+    await waitForText("Let macOS allow it", "the macOS step without a false failure banner");
+
+    const joined = host
+      .getSnapshot()
+      .machines.find(
+        (machine) => machine.status === "online" && machine.name === "Preview MacBook",
+      );
+    expect(joined?.access?.policy).toMatchObject({ browser: true, apps: false, reach: "owner" });
+    expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+    const sessions = await seed.rpc["sessions.list"]({});
+    if (!sessions.ok) throw new Error(sessions.error.message);
+    expect(sessions.data.sessions.find((session) => session.current)?.deviceId).toBe(joined?.id);
+  } finally {
+    host.dispose();
+    home.dispose();
+  }
+});
+
+it("clears stale failed setup state on an already-enrolled Mac and binds its session", async () => {
+  localStorage.setItem(`opensteer.device-setup-deferred.v1:${deploymentId}`, "failed");
+  const host = new MockHostClient({ latencyMs: 0, sessions: [unboundSession()] });
+  client = host;
+  const bridge = desktopPreviewBridge("?desktop-preview=first-run", true, {
+    attached: {
+      id: deploymentId,
+      name: "Alex’s Opensteer",
+      origin: "https://alex.connect.opensteer.invalid",
+      hosting: null,
+      runnerId: laptopId,
+    },
+    host: host.rpc,
+    transitionDelayMs: 0,
+  })!;
+  const access = await bridge.getDeploymentAccessSnapshot();
+  const deployment = desktopSummaryFromAccess(access.deployments[0]!);
+  await render({ access, bridge, deployment, host });
+  await waitForText("ready", "recovered ready membership");
+  expect(container().textContent).not.toContain("This Mac isn’t connected yet");
+  expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+  await vi.waitFor(async () => {
+    const sessions = await host.rpc["sessions.list"]({});
+    if (!sessions.ok) throw new Error(sessions.error.message);
+    expect(sessions.data.sessions.find((session) => session.current)?.deviceId).toBe(laptopId);
+  });
+});
+
+it("keeps a bind failure on an enrolled Mac until retried and clears it once bind succeeds", async () => {
+  localStorage.setItem(`opensteer.device-setup-deferred.v1:${deploymentId}`, "bind");
+  const setup = await attach({ remote: "connect", runnerId: laptopId });
+  const originalBind = setup.bridge.bindDeviceSession;
+  let allowBind = false;
+  setup.bridge.bindDeviceSession = vi.fn(async (input) => {
+    if (!allowBind) throw new Error("network down");
+    return originalBind(input);
+  });
+  await render(setup);
+  await waitForText("This Mac couldn’t confirm your sign-in", "remembered bind failure bar");
+  expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBe("bind");
+  allowBind = true;
+  await act(async () => button("Try again").click());
+  await waitForText("ready", "ready after bind retry succeeds");
+  expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+});

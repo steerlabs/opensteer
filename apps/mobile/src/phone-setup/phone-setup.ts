@@ -198,7 +198,7 @@ export class PhoneSetup {
         await persist();
       }
       if (host.devicesAvailable === true) {
-        await hostClient.refresh();
+        await hostClient.refresh({ resources: ["machine"] });
         const access = phoneAccess(hostClient, added.runnerId);
         this.#set({
           browser: access.browser ? "on" : "off",

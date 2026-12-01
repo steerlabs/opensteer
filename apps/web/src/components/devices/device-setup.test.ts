@@ -90,6 +90,20 @@ describe("setting up this Mac", () => {
       runnerId: "rnr_1",
     });
   });
+
+  it("skips minting and re-enrolling when this Mac is already enrolled", async () => {
+    const { calls, value } = ports();
+    await expect(
+      setUpThisDevice(value, {
+        name: "MBP",
+        access,
+        devicesAvailable: true,
+        homeName: "Mac mini",
+        enrolledRunnerId: "rnr_existing",
+      }),
+    ).resolves.toEqual({ ok: true, runnerId: "rnr_existing" });
+    expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`, "bind:rnr_existing"]);
+  });
 });
 
 describe("access switches", () => {

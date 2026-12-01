@@ -3378,14 +3378,21 @@ export class HttpHostClient {
     await this.#load;
   }
 
-  async refresh(options?: { readonly retryConnection?: boolean }): Promise<void> {
+  async refresh(options?: {
+    readonly retryConnection?: boolean;
+    readonly resources?: readonly PersonalResourceKind[];
+  }): Promise<void> {
     if (this.#disposed) return;
     if (options?.retryConnection || !this.#socket) {
       this.connection.retry();
       await this.#load;
-    } else {
+    } else if (!options?.resources?.length) {
       this.#stream.repairShell();
     }
+    if (!this.#disposed && options?.resources?.length)
+      await Promise.all(
+        options.resources.map((kind) => this.#resources.refresh(kind, commandResourceBoundMs)),
+      );
   }
 
   async reauthenticate(): Promise<void> {

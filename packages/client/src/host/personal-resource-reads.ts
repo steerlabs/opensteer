@@ -81,6 +81,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
   readonly #listeners = new Map<PersonalResourceKind, Set<() => void>>();
   readonly #known = new Map<PersonalResourceKind, string>();
   readonly #installed = new Map<PersonalResourceKind, string>();
+  readonly #installCount = new Map<PersonalResourceKind, number>();
   readonly #leases = new Map<
     PersonalResourceKind,
     { release: () => void; timer: ReturnType<typeof setTimeout> }
@@ -291,6 +292,10 @@ export class PersonalResourceReads implements PersonalResourcePort {
       !this.#options.canRead()
     )
       return;
+    void this.#start(kind);
+  }
+
+  #start(kind: PersonalResourceKind): Promise<void> {
     const observed = () => this.#listeners.has(kind) && this.#options.canRead();
     this.#failures.delete(kind);
     const flying: Promise<void> = this.#reads
@@ -307,6 +312,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
         if (this.#inFlight.get(kind) === flying) this.#inFlight.delete(kind);
       });
     this.#inFlight.set(kind, flying);
+    return flying;
   }
 
   /**
@@ -341,6 +347,53 @@ export class PersonalResourceReads implements PersonalResourcePort {
       if (Date.now() >= deadline) break;
     }
     if (!ready())
+      throw Object.assign(
+        new Error("Opensteer couldn't read this information from your computer. Try again."),
+        { code: "unavailable" as const },
+      );
+  }
+
+  /**
+   * Reads a kind fresh from the Host and waits until that read has installed.
+   * Used by workflows that act on what the Host just committed outside this
+   * client's stream (an enrollment, a conflict retry) without waiting on a push
+   * or its settle window.
+   */
+  async refresh(kind: PersonalResourceKind, boundMs: number) {
+    if (signalKinds.has(kind)) return;
+    const hadSlot = this.#reads.busy(kind);
+    const viewer = this.#viewer;
+    const installedBefore = this.#installCount.get(kind) ?? 0;
+    this.lease(kind);
+    const settling = this.#settling.get(kind);
+    if (settling !== undefined) {
+      clearTimeout(settling);
+      this.#timers.delete(settling);
+      this.#settling.delete(kind);
+    }
+    if (!this.#options.canRead())
+      throw Object.assign(
+        new Error("Opensteer couldn't read this information from your computer. Try again."),
+        { code: "unavailable" as const },
+      );
+    const flying = (!hadSlot ? this.#inFlight.get(kind) : undefined) ?? this.#start(kind);
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      flying.then(() => {
+        settled = true;
+      }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, boundMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (this.#failures.has(kind)) throw this.#failures.get(kind);
+    if (
+      !settled ||
+      this.#viewer !== viewer ||
+      (this.#installCount.get(kind) ?? 0) <= installedBefore
+    )
       throw Object.assign(
         new Error("Opensteer couldn't read this information from your computer. Try again."),
         { code: "unavailable" as const },
@@ -406,6 +459,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
     if (this.#unreadableKinds.delete(kind)) this.#options.unreadable?.(kind, false);
     const first = !this.#installed.has(kind);
     this.#installed.set(kind, revision);
+    this.#installCount.set(kind, (this.#installCount.get(kind) ?? 0) + 1);
     // Installed with no push since it began, so it is at least as new as anything pushed before.
     this.#known.set(kind, revision);
     if (first) this.#options.loaded?.(kind);

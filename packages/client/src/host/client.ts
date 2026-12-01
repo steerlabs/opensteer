@@ -1493,8 +1493,15 @@ export interface HostClient extends TabsClient {
    * could not be — so the next may come. A late or repeated token is ignored.
    */
   acceptBrowserWatchFrame(sessionId: string, token: string, surfaceId: string): void;
-  /** Only a person's explicit Retry may reopen a terminal realtime refusal. */
-  refresh(options?: { readonly retryConnection?: boolean }): Promise<void>;
+  /**
+   * Only a person's explicit Retry may reopen a terminal realtime refusal.
+   * When `resources` is named, reads each kind fresh from the Host and resolves
+   * once those inventories have installed into the snapshot.
+   */
+  refresh(options?: {
+    readonly retryConnection?: boolean;
+    readonly resources?: readonly import("@opensteer/protocol/resources").PersonalResourceKind[];
+  }): Promise<void>;
   /**
    * Records a choice the person just made as what their next Thread starts
    * from, and updates the snapshot with the Host's merged answer. The

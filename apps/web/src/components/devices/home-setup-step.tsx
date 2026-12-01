@@ -75,7 +75,7 @@ export function HomeSetupStep({
           }),
         );
         if (result.outcome === "conflict") {
-          await hostClient.refresh();
+          await hostClient.refresh({ resources: ["machine"] });
           setError("Apps changed on another device. Check it and continue.");
           return;
         }

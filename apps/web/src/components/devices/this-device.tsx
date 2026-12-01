@@ -110,6 +110,10 @@ export function useThisDeviceLifecycle(input: {
     (hosting || (localStatus !== null && localStatus.platform !== "windows"));
   const devicesAvailable = snapshot.devicesAvailable === true;
   const record = membershipRecord(localStatus);
+  const enrolledRunnerId =
+    !hosting && record?.state === "active" && record.enrolled === true
+      ? (record.runnerId ?? localStatus?.runner.runnerId ?? null)
+      : null;
   const machineId = hosting
     ? input.hostingRunnerId
     : (record?.runnerId ?? localStatus?.runner.runnerId ?? null);
@@ -148,14 +152,22 @@ export function useThisDeviceLifecycle(input: {
     if (!applicable || hosting || deploymentId === null || opened.current === deploymentId) return;
     if (record === null) return;
     opened.current = deploymentId;
-    const deferred = deferredSetup(deploymentId);
+    const storedDeferred = deferredSetup(deploymentId);
+    // Desktop main owns enrollment: a Mac that is already active and enrolled cannot be stuck in
+    // a stale "not connected yet" or "turn on Remote access" bar from an earlier window.
+    const deferred =
+      enrolledRunnerId !== null &&
+      (storedDeferred === "failed" || storedDeferred === "use-from-anywhere")
+        ? null
+        : storedDeferred;
+    if (deferred !== storedDeferred) rememberDeferredSetup(deploymentId, null);
     if (deferred === "use-from-anywhere") setCause({ kind: "use-from-anywhere", homeName });
     else if (deferred) setCause({ kind: deferred, detail: "" });
     const remembered = rememberedSetupStep(deploymentId);
     if (membership.state === "needs-setup" && !deferred) setStep("choose");
     else if (membership.state === "ready" && remembered && remembered !== "choose")
       setStep(remembered);
-  }, [applicable, deploymentId, homeName, hosting, membership.state, record]);
+  }, [applicable, deploymentId, enrolledRunnerId, homeName, hosting, membership.state, record]);
 
   const bindThisDevice = useMemo(
     () => (bridge && deploymentId ? () => bridge.bindDeviceSession({ deploymentId }) : null),
@@ -166,7 +178,14 @@ export function useThisDeviceLifecycle(input: {
   const boundFor = useRef<string | null>(null);
   if (snapshot.session !== "authenticated") boundFor.current = null;
   useEffect(() => {
-    if (!bindThisDevice || !devicesAvailable || hosting || membership.state !== "ready") return;
+    if (
+      !bindThisDevice ||
+      !devicesAvailable ||
+      hosting ||
+      step === "choose" ||
+      membership.state !== "ready"
+    )
+      return;
     if (!machineId || boundFor.current === machineId) return;
     boundFor.current = machineId;
     void bindThisDevice().then(
@@ -181,7 +200,7 @@ export function useThisDeviceLifecycle(input: {
         setCause({ kind: "bind", detail: presentFailure(reason, "connect this Mac") });
       },
     );
-  }, [bindThisDevice, deploymentId, devicesAvailable, hosting, machineId, membership.state]);
+  }, [bindThisDevice, deploymentId, devicesAvailable, hosting, machineId, membership.state, step]);
 
   const setUp = useCallback(
     async (next: DeviceSetupChoice) => {
@@ -216,7 +235,7 @@ export function useThisDeviceLifecycle(input: {
               runnerName: name,
             });
             onLocalStatus(status);
-            await hostClient.refresh();
+            if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
             return { runnerId: status.membership?.runnerId ?? status.runner.runnerId };
           },
           applyAccess: async (runnerId, access) => {
@@ -228,7 +247,7 @@ export function useThisDeviceLifecycle(input: {
             await bindThisDevice();
           },
         },
-        { name: next.name, access: next.access, devicesAvailable, homeName },
+        { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
         setStage,
       );
       setStage(null);
@@ -248,6 +267,7 @@ export function useThisDeviceLifecycle(input: {
       bridge,
       deploymentId,
       devicesAvailable,
+      enrolledRunnerId,
       goTo,
       homeName,
       hostClient,
