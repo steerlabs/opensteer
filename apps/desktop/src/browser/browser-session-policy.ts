@@ -61,6 +61,8 @@ export interface BrowserSessionPolicyOptions {
   readonly homeAddresses?: () => ThisHomeAddressSet;
   readonly acceptLanguages?: string;
   readonly system?: BrowserSystemIdentity;
+  /** Sanitized `Opensteer/<version>` token appended on Chromium-derivative auth origins (e.g. `accounts.google.com`). */
+  readonly browserProductToken?: string;
   readonly downloads: Pick<DesktopDownloads, "accept">;
   /** Absolute path of the bundled `browser-page-preload.cjs`. */
   readonly pagePolicyPreloadPath: string;
@@ -107,6 +109,14 @@ export function browserAcceptLanguages(preferred: readonly string[]): string {
 
 const requestGates = new WeakMap<Session, BrowserSessionRequestGate>();
 const sessionHeaderStates = new WeakMap<Session, { provider: boolean; acceptCh: AcceptChStore }>();
+/**
+ * Origins that reject Chromium-based browsers claiming exact official Google
+ * Chrome in `User-Agent` while honestly advertising `"Chromium"` in `Sec-CH-UA`.
+ * Appending the honest `Opensteer/<version>` browser product token identifies
+ * this browser as an independent Chromium derivative (like `Edg/`, `OPR/`,
+ * `Vivaldi/`, `Surf/`, `Flow/`) without leaking `Electron/`.
+ */
+const chromiumDerivativeAuthOrigins = new Set(["https://accounts.google.com"]);
 export function bindBrowserSessionRequestGate(
   session: Session,
   gate: BrowserSessionRequestGate,
@@ -208,38 +218,55 @@ export function applyBrowserSessionPolicy(
   // Electron has no ClientHintsControllerDelegate, so it drops navigation
   // low-entropy hints and never persists Accept-CH high-entropy hints. Supply
   // both from the single JS identity so wire hints and navigator.userAgentData
-  // always agree.
-  if (identity.userAgentMetadata) {
-    const hintMap = clientHintHeaderMap(identity.userAgentMetadata);
+  // always agree, and append the honest Opensteer browser token on Google
+  // sign-in origins so we do not falsely impersonate official Google Chrome.
+  if (identity.userAgentMetadata || options.browserProductToken) {
+    const hintMap = identity.userAgentMetadata
+      ? clientHintHeaderMap(identity.userAgentMetadata)
+      : undefined;
+    const productToken = options.browserProductToken;
     session.webRequest.onBeforeSendHeaders?.((details, callback) => {
       const origin = secureHintOrigin(details.url);
       if (!origin) {
         callback({});
         return;
       }
-      // RFC 8942: send persisted high-entropy hints only on top-level
-      // navigations and same-origin requests, never leaking cross-origin.
-      let includeHighEntropy = details.resourceType === "mainFrame";
-      if (!includeHighEntropy) {
-        const contents = details.webContents;
-        const topUrl =
-          (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
-        if (!topUrl) {
-          includeHighEntropy = true;
-        } else {
-          try {
-            includeHighEntropy = new URL(topUrl).origin === origin;
-          } catch {
-            includeHighEntropy = false;
+      let updated: Record<string, string> | null = null;
+      if (hintMap) {
+        // RFC 8942: send persisted high-entropy hints only on top-level
+        // navigations and same-origin requests, never leaking cross-origin.
+        let includeHighEntropy = details.resourceType === "mainFrame";
+        if (!includeHighEntropy) {
+          const contents = details.webContents;
+          const topUrl =
+            (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
+          if (!topUrl) {
+            includeHighEntropy = true;
+          } else {
+            try {
+              includeHighEntropy = new URL(topUrl).origin === origin;
+            } catch {
+              includeHighEntropy = false;
+            }
           }
         }
+        updated = acceptCh.applyRequestHeaders(
+          origin,
+          details.requestHeaders,
+          hintMap,
+          includeHighEntropy,
+        );
       }
-      const updated = acceptCh.applyRequestHeaders(
-        origin,
-        details.requestHeaders,
-        hintMap,
-        includeHighEntropy,
-      );
+      if (productToken && chromiumDerivativeAuthOrigins.has(origin)) {
+        const source = updated ?? details.requestHeaders;
+        const uaKey =
+          Object.keys(source).find((key) => key.toLowerCase() === "user-agent") ?? "User-Agent";
+        const currentUa = source[uaKey] ?? identity.userAgent;
+        if (currentUa && !currentUa.includes(productToken)) {
+          updated = updated ?? { ...details.requestHeaders };
+          updated[uaKey] = `${currentUa} ${productToken}`;
+        }
+      }
       callback(updated ? { requestHeaders: updated } : {});
     });
   }

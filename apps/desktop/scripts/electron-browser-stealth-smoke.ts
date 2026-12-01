@@ -271,6 +271,8 @@ async function run(): Promise<void> {
       "Debugger attached during human navigation / title / favicon / editing observation",
     );
 
+    // Wait for the compositor frame so Chromium's hit-test surface exists before sending input.
+    await presentation.waitForPaint();
     // Locate #password in an isolated world so the test harness itself never trips main-world traps.
     const pwdPoint = (await wc.executeJavaScriptInIsolatedWorld(998, [
       {

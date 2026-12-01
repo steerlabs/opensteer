@@ -4,6 +4,7 @@ import {
   contextScopedCdpMethods,
   CdpProductIsolation,
   isExtensionUrl,
+  opensteerProductToken,
   type CdpProfileRefusal,
   ExecutionContextInventory,
   type BrowserCdpBackend,
@@ -190,6 +191,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   /** This Home's addresses: no page of any browser profile here loads one (G1). */
   #home = new ThisHomeAddressSet(noHomeAddresses);
   readonly #pagePolicyPreloadPath: string;
+  readonly #browserProductToken: string;
   readonly #views: ElectronBrowserViewPool;
   readonly #localProfileRoot: string | undefined;
   readonly #onPageCleanupFailure: ElectronBrowserLauncherOptions["onPageCleanupFailure"];
@@ -260,6 +262,10 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     // lists label it "Opensteer app" from the Electron token, so the default
     // session keeps the branded agent explicitly.
     const brandedFallback = app.userAgentFallback;
+    this.#browserProductToken = opensteerProductToken(
+      brandedFallback,
+      typeof app.getVersion === "function" ? app.getVersion() : undefined,
+    );
     app.userAgentFallback = chromeUserAgent(brandedFallback);
     electronSession.defaultSession.setUserAgent(brandedFallback);
     this.#localProfileRoot = options.localProfileRoot;
@@ -448,6 +454,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     }
     applyBrowserSessionPolicy(profileSession, {
       acceptLanguages: browserAcceptLanguages(app.getPreferredSystemLanguages()),
+      browserProductToken: this.#browserProductToken,
       isConnectionWebContents: (id) => this.#connectionWebContents.has(id),
       homeAddresses: () => this.#home,
       onMainFrameRequest: (id, method) => {

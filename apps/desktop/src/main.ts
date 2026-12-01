@@ -235,6 +235,17 @@ import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi } from "./connections/desktop-host-api.js";
 
 registerDesktopAppScheme(protocol);
+// Electron has no native FedCM dialog UI, so sites offering Google One Tap
+// stall waiting for a prompt that never appears unless FedCm is disabled.
+{
+  const disabledFeatures = app.commandLine.getSwitchValue("disable-features");
+  const merged = disabledFeatures
+    ? disabledFeatures.split(",").includes("FedCm")
+      ? disabledFeatures
+      : `${disabledFeatures},FedCm`
+    : "FedCm";
+  app.commandLine.appendSwitch("disable-features", merged);
+}
 keepDesktopAliveWithoutWindows(app);
 const embeddedRelease = readEmbeddedDesktopRelease(
   fileURLToPath(new URL("./desktop-release.json", import.meta.url)),

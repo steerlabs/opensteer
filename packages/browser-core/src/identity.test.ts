@@ -116,3 +116,19 @@ it("builds metadata from a bare engine version for the Playwright surface", () =
   });
   expect(reducedUserAgentMetadata("unknown", "macOS")).toBeUndefined();
 });
+
+it("extracts a sanitized Opensteer product token without leaking Electron", async () => {
+  const { opensteerProductToken } = await import("./identity.js");
+  expect(
+    opensteerProductToken(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/0.1.763 Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36",
+    ),
+  ).toBe("Opensteer/0.1.763");
+  expect(
+    opensteerProductToken(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36",
+      "0.1.764-beta.1",
+    ),
+  ).toBe("Opensteer/0.1.764");
+  expect(opensteerProductToken("Mozilla/5.0 Electron/45.5.0")).toBe("Opensteer/0.1.0");
+});

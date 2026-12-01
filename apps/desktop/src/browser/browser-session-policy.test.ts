@@ -319,6 +319,68 @@ it("answers Accept-CH high-entropy hints and sanitizes malformed Permissions-Pol
   expect(crossOrigin).toHaveBeenCalledWith({});
 });
 
+it("appends the honest Opensteer product token on accounts.google.com without touching other origins", async () => {
+  const { applyBrowserSessionPolicy } = await import("./browser-session-policy.js");
+  const { vi } = await import("vitest");
+  const session = {
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    getPreloadScripts: () => [],
+    registerPreloadScript: vi.fn(),
+    webRequest: {
+      onHeadersReceived: vi.fn(),
+      onBeforeRequest: vi.fn(),
+      onBeforeRedirect: vi.fn(),
+      onBeforeSendHeaders: vi.fn(),
+    },
+    setUserAgent: vi.fn(),
+    getUserAgent: () =>
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/0.1.763 Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36",
+  };
+  applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
+    browserProductToken: "Opensteer/0.1.763",
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/policy.cjs",
+  });
+  const sendHeaders = session.webRequest.onBeforeSendHeaders.mock.calls[0]![0];
+  const baseUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+
+  const google = vi.fn();
+  sendHeaders(
+    {
+      resourceType: "mainFrame",
+      url: "https://accounts.google.com/v3/signin/identifier",
+      requestHeaders: {
+        "User-Agent": baseUa,
+        "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"',
+      },
+    },
+    google,
+  );
+  expect(google).toHaveBeenCalledWith({
+    requestHeaders: {
+      "User-Agent": `${baseUa} Opensteer/0.1.763`,
+      "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"',
+    },
+  });
+
+  // Normal sites keep the standard reduced Chrome User-Agent untouched.
+  const other = vi.fn();
+  sendHeaders(
+    {
+      resourceType: "xhr",
+      url: "https://example.com/api",
+      requestHeaders: {
+        "User-Agent": baseUa,
+        "Sec-CH-UA": '"Not:A-Brand";v="8", "Chromium";v="156"',
+      },
+    },
+    other,
+  );
+  expect(other).toHaveBeenCalledWith({});
+});
+
 it("immediately cancels every request at a closed restoration gate, including service workers", async () => {
   const { BrowserSessionRequestGate, applyBrowserSessionPolicy } =
     await import("./browser-session-policy.js");

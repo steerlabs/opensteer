@@ -264,3 +264,18 @@ export function chromeUserAgent(userAgent: string): string {
     .replace(/\sElectron\/[^\s]+/gu, "")
     .replace(/Chrome\/(\d+)\.\d+\.\d+\.\d+/u, "Chrome/$1.0.0.0");
 }
+
+/**
+ * Extracts a sanitized `Opensteer/<version>` product token for origins (like
+ * `https://accounts.google.com`) that reject Chromium-based browsers whose UA
+ * impersonates exact official Google Chrome without `"Google Chrome"` Client
+ * Hints or Chrome-only binary APIs. Never emits `Electron/...`.
+ */
+export function opensteerProductToken(brandedUserAgent: string, appVersion?: string): string {
+  const fromUa = /\bOpensteer\/([0-9]+(?:\.[0-9]+)*)\b/u.exec(brandedUserAgent)?.[1];
+  if (fromUa) return `Opensteer/${fromUa}`;
+  const fromVersion = appVersion
+    ? /^([0-9]+(?:\.[0-9]+)*)/u.exec(appVersion.trim())?.[1]
+    : undefined;
+  return `Opensteer/${fromVersion ?? "0.1.0"}`;
+}
