@@ -54,7 +54,11 @@ export function TasksHome({
             <div className="hero__suggestions">
               {taskStarters.map((starter) => (
                 <button
-                  className="hero__suggestion"
+                  className={
+                    starter.featured
+                      ? "hero__suggestion hero__suggestion--featured"
+                      : "hero__suggestion"
+                  }
                   key={starter.title}
                   onClick={() => onSuggestion(starter.text)}
                   title={starter.text}

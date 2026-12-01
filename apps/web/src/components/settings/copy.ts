@@ -39,6 +39,7 @@ export function settingsDeploymentName(input: {
  * ------------------------------------------------------------------------- */
 
 export type SettingsSectionId =
+  | "setup"
   | "ai"
   | "messaging"
   | "sign-ins"
@@ -70,6 +71,11 @@ export interface SettingsRailModel {
 }
 
 export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>> = {
+  setup: {
+    id: "setup",
+    label: "Set up Opensteer",
+    description: "Devices, sign-ins, and ways to use Opensteer",
+  },
   ai: { id: "ai", label: "AI", description: "Accounts and models" },
   messaging: {
     id: "messaging",

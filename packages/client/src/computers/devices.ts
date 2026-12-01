@@ -192,7 +192,7 @@ export type DeviceAccessRow =
  */
 export function deviceAccessRows(
   machine: MachineSummary,
-  devicesAvailable: boolean,
+  devicesAvailable = true,
 ): readonly DeviceAccessRow[] {
   const capabilities = machine.capabilities;
   if (!capabilities) return [];

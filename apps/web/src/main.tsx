@@ -51,6 +51,8 @@ const fullAccessPanelPath = "/full-access";
 const computerUsePermissionsPanelPath = "/computer-use/permissions";
 /** The desktop's setup panel for an app the helper serves, beside System Settings. */
 const computerAppSetupPanelPath = "/computer-app/setup";
+/** The desktop's floating guide panel for live device asks pushed from connected Homes. */
+const deviceAskPanelPath = "/device-ask";
 
 async function renderOpensteer(): Promise<void> {
   // Chrome lands here from a link. The fragment is a one-use code: read it once
@@ -97,6 +99,16 @@ async function renderOpensteer(): Promise<void> {
     reactRoot.render(
       <StrictMode>
         <ComputerAppSetupPanel bridge={bridge} />
+      </StrictMode>,
+    );
+    return;
+  }
+  if (bridge && window.location.pathname === deviceAskPanelPath) {
+    const { DeviceAskPanel } = await import("./desktop/device-ask-panel.js");
+    const appName = new URLSearchParams(window.location.search).get("app") ?? "Opensteer";
+    reactRoot.render(
+      <StrictMode>
+        <DeviceAskPanel appName={appName} bridge={bridge} />
       </StrictMode>,
     );
     return;

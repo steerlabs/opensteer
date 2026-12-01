@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DeviceFactsSchema,
   DeviceIdSchema,
   DeviceKindSchema,
   DeviceDriverRoleSchema,
@@ -200,6 +201,7 @@ export const DeviceViewSchema = z.object({
       "A Device has one driver slot per role",
     ),
   capabilities: DeviceCapabilitiesSchema,
+  facts: DeviceFactsSchema.nullable().optional(),
   phoneDisplay: PhoneDisplayViewSchema.nullable(),
 });
 export type DeviceView = z.infer<typeof DeviceViewSchema>;

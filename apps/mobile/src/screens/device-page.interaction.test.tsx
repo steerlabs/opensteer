@@ -196,6 +196,7 @@ describe("one page for every kind of device", () => {
         "agent",
         "apps",
         "reach",
+        "power",
         "home-remote",
         "cloud-computer",
       ]);
@@ -216,7 +217,7 @@ describe("one page for every kind of device", () => {
 
   it("shows a Mac device its switches, apps and approvals, Terminal and folders, then Remove last", async () => {
     await open(macBook, async () => {
-      expect(keys()).toEqual(["name", "agent", "apps", "reach", "remove"]);
+      expect(keys()).toEqual(["name", "agent", "apps", "reach", "power", "remove"]);
       expect(blocks()).toEqual(["setup-approvals", "computer-use", "capabilities"]);
       expect(row("details"), "the old way to a second page").toBeUndefined();
       expectOnce();

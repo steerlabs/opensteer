@@ -49,6 +49,10 @@ export interface DesktopMenuBarServiceOptions {
   readonly local: () => MenuBarInput["local"];
   readonly stop: () => MenuBarInput["stop"];
   readonly openAtLogin: () => Promise<MenuBarInput["openAtLogin"]>;
+  /** Notifies desktop main when a Home's keep-awake policy or active work changes. */
+  readonly onPowerStateObserved?: (state: {
+    readonly keepAwakeWhilePluggedIn: boolean | null;
+  }) => void;
   readonly log: ShutdownLog;
 }
 
@@ -267,6 +271,7 @@ export class DesktopMenuBarService {
     const published = <T>(work: Promise<T>) =>
       work.finally(() => {
         this.#syncUnreachable();
+        this.#emitPowerState();
         this.changed();
       });
     await Promise.allSettled([
@@ -274,6 +279,19 @@ export class DesktopMenuBarService {
       published(this.#readHosted(hostedHome)),
       ...[...homes].map((deploymentId) => published(this.#readNeedsYou(deploymentId))),
     ]);
+  }
+
+  #emitPowerState(): void {
+    const reads = [this.#hostedRead, this.#read].filter(
+      (entry): entry is HomeRead => entry !== null,
+    );
+    const keepAwakePolicies = reads
+      .map((entry) => entry.machine?.access?.policy.keepAwakeWhilePluggedIn)
+      .filter((value): value is boolean => value !== undefined);
+    if (keepAwakePolicies.length === 0) return;
+    this.#options.onPowerStateObserved?.({
+      keepAwakeWhilePluggedIn: keepAwakePolicies.some(Boolean),
+    });
   }
 
   #syncUnreachable(): void {

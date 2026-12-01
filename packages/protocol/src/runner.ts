@@ -23,6 +23,8 @@ import { ChannelRuntimeCapabilitySchema } from "@opensteer/channel-core";
 import {
   AssignmentRunContextSchema,
   CommandIdSchema,
+  DeviceFactsSchema,
+  DeviceNeedSchema,
   EnvironmentIdSchema,
   ExecutionNodeIdSchema,
   HarnessIdSchema,
@@ -1319,6 +1321,38 @@ export const RunnerAgentsStoppedSchema = z.strictObject({
 });
 export type RunnerAgentsStopped = z.infer<typeof RunnerAgentsStoppedSchema>;
 
+/**
+ * Capability advertised by Runners that report signed device facts (`runner.device.facts`)
+ * and receive open device-bound asks (`host.device.ask` / `host.device.ask.clear`).
+ */
+export const runnerDeviceFactsCapability = "runner-device-facts-v1" as const;
+
+export const RunnerDeviceFactsSchema = z.strictObject({
+  ...fencedMessageBase,
+  facts: DeviceFactsSchema,
+  type: z.literal("runner.device.facts"),
+});
+export type RunnerDeviceFacts = z.infer<typeof RunnerDeviceFactsSchema>;
+
+export const HostDeviceAskSchema = z.strictObject({
+  ...fencedMessageBase,
+  detail: z.string().max(4_000).optional(),
+  homeName: z.string().min(1).max(160).optional(),
+  needs: z.array(DeviceNeedSchema).min(1).max(16),
+  requestId: RequestIdSchema,
+  threadId: ThreadIdSchema,
+  title: z.string().min(1).max(240),
+  type: z.literal("host.device.ask"),
+});
+export type HostDeviceAsk = z.infer<typeof HostDeviceAskSchema>;
+
+export const HostDeviceAskClearSchema = z.strictObject({
+  ...fencedMessageBase,
+  requestId: RequestIdSchema,
+  type: z.literal("host.device.ask.clear"),
+});
+export type HostDeviceAskClear = z.infer<typeof HostDeviceAskClearSchema>;
+
 /** The person resumed agents on this computer; held work may start now. */
 export const RunnerAgentsResumedSchema = z.strictObject({
   ...fencedMessageBase,
@@ -1756,6 +1790,8 @@ export const RunnerDescriptorSchema = z
      * computers anybody recognises by shape.
      */
     device: RunnerDeviceSchema.optional(),
+    /** Last-known signed facts about this device's OS permissions, power and helpers. */
+    deviceFacts: DeviceFactsSchema.optional(),
     // Unknown module names are stripped by the owning modules object.
     modules: RunnerModulesSchema,
     name: z.string().trim().min(1).max(120),
@@ -2193,6 +2229,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerPowerSleepingSchema,
   RunnerAgentsStoppedSchema,
   RunnerAgentsResumedSchema,
+  RunnerDeviceFactsSchema,
 ]);
 export type RunnerOperationalMessage = z.infer<typeof RunnerOperationalMessageSchema>;
 
@@ -2223,6 +2260,8 @@ export type RunnerToHostMessage = z.infer<typeof RunnerToHostMessageSchema>;
 
 export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...fencedMessageBase, type: z.literal("host.shell.probe-full-disk-access") }),
+  HostDeviceAskSchema,
+  HostDeviceAskClearSchema,
   z.strictObject({
     ...fencedMessageBase,
     type: z.literal("host.thread.stop.recheck"),
@@ -2248,6 +2287,8 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     environmentIds: z.array(EnvironmentIdSchema).max(100),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     acceptsPowerState: z.literal(true).optional(),
+    /** The Home understands `runner.device.facts` and may send `host.device.ask`. */
+    acceptsDeviceFacts: z.literal(true).optional(),
     /** The Home understands `runner.agents.stopped` and `runner.agents.resumed`. */
     acceptsAgentStop: z.literal(true).optional(),
     acceptsHomeFiles: z.literal(true).optional(),

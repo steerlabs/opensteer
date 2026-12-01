@@ -60,12 +60,14 @@ export function phoneSetupDraft(
   return {
     name: snapshot.deviceName,
     browser: true,
+    // Data apps (Calendar, Contacts, Reminders, Photos, Location) are asked on first use,
+    // never in a multi-dialog permission loop at phone join; only Notifications is offered upfront.
     apps:
       platform === "ios"
         ? Object.fromEntries(
             iphoneAppIds
               .filter((app) => iphonePermissionOf(snapshot, app) !== null)
-              .map((app) => [app, app !== "iphone-photos"]),
+              .map((app) => [app, false]),
           )
         : {},
     notifications: true,

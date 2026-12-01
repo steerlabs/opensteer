@@ -3,6 +3,7 @@ import {
   isPhoneDisplayDefinitionId,
   PhoneDisplayDefinitionIdSchema,
 } from "./devices.js";
+import { DeviceNeedSchema } from "./device-facts.js";
 import { z } from "zod";
 import { AgentOperationTargetViewSchema } from "./agent-sessions.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
@@ -580,6 +581,63 @@ const RequestPayloadViewSchema = z.preprocess(
 );
 export type RequestPayload = z.infer<typeof RequestPayloadSchema>;
 
+export const RequestSettlementModeSchema = z.enum([
+  "owner-tap",
+  "owner-on-device",
+  "device-report",
+  "account-link",
+  "vault",
+  "engine-live",
+]);
+export type RequestSettlementMode = z.infer<typeof RequestSettlementModeSchema>;
+
+export const RequestExternalActionSchema = z.object({
+  kind: z.enum([
+    "open-url",
+    "open-system-settings",
+    "restart-app",
+    "sign-in-engine",
+    "connect-plugin",
+    "add-device",
+  ]),
+  label: z.string().min(1).max(160),
+  url: z.string().max(2_048).optional(),
+  pane: z.string().max(120).optional(),
+  targetId: z.string().max(255).optional(),
+});
+export type RequestExternalAction = z.infer<typeof RequestExternalActionSchema>;
+
+/**
+ * Unified settlement descriptor governing how a Request settles and where it can be completed.
+ * Clients branch on `(presentation, settlement)` rather than switching on per-kind UI screens.
+ */
+export const RequestSettlementSchema = z.object({
+  mode: RequestSettlementModeSchema,
+  subjectKind: z.enum(["device-needs", "home-auth", "sign-in"]).optional(),
+  deviceId: DeviceIdSchema.nullable().optional(),
+  deviceName: z.string().min(1).max(120).nullable().optional(),
+  needs: z.array(DeviceNeedSchema).max(16).optional(),
+  needsKey: z.string().min(1).max(512).optional(),
+  harnessId: z.string().min(1).max(120).nullable().optional(),
+  harnessInstanceId: z.string().min(1).max(120).nullable().optional(),
+  authReason: z.enum(["signed-out", "usage-limit"]).optional(),
+  sourceRunId: RunIdSchema.nullable().optional(),
+  fallbackHarnesses: z
+    .array(
+      z.object({
+        harnessId: z.string().min(1).max(120),
+        harnessInstanceId: z.string().min(1).max(120),
+        label: z.string().min(1).max(160),
+      }),
+    )
+    .max(12)
+    .optional(),
+  stepUp: z.boolean().optional(),
+  expiresAt: IsoDateTimeSchema.nullable().optional(),
+  externalAction: RequestExternalActionSchema.optional(),
+});
+export type RequestSettlement = z.infer<typeof RequestSettlementSchema>;
+
 export const RequestSettlementProvenanceSchema = z.strictObject({
   sessionId: z.string().min(1).max(256),
   deviceLabel: z.string().min(1).max(200),
@@ -790,6 +848,10 @@ const requestBaseShape = {
   originatingWatchActivationId: TriggerWatchActivationIdSchema.nullable().optional(),
   /** An external agent's session, for a Request about its direct work. */
   originatingAgentSessionId: AgentSessionIdSchema.nullable().optional(),
+  /** Home-originated Request key (e.g. signed-out AI, usage limit, Home Mac permission). */
+  originatingHomeKey: z.string().min(1).max(255).nullable().optional(),
+  /** Unified settlement descriptor governing how this Request settles. */
+  settlement: RequestSettlementSchema.optional(),
   /**
    * A connected agent's direct operation this Request decides, in its parts: the Home's
    * summary, the exact calls and the agent's own reason, kept apart.
@@ -833,6 +895,7 @@ function validateRequestInvariants(
     readonly originatingOccurrenceId: string | null;
     readonly originatingWatchActivationId?: string | null | undefined;
     readonly originatingAgentSessionId?: string | null | undefined;
+    readonly originatingHomeKey?: string | null | undefined;
     readonly originatingRunId: string | null;
     readonly payload: RequestPayload;
     readonly resolvedBy?: UserId | null;
@@ -863,12 +926,13 @@ function validateRequestInvariants(
       request.originatingOccurrenceId,
       request.originatingWatchActivationId,
       request.originatingAgentSessionId,
+      request.originatingHomeKey,
     ].filter((id) => id != null).length !== 1
   ) {
     context.addIssue({
       code: "custom",
       message:
-        "A Request originates from exactly one of a Run, a Trigger Occurrence, a Watch activation or an agent session",
+        "A Request originates from exactly one of a Run, a Trigger Occurrence, a Watch activation, an agent session, or the Home",
       path: ["originatingRunId"],
     });
   }
@@ -1223,4 +1287,103 @@ export function requestOutcomeText(request: Request): string {
 function externalDecisionLabel(decision: unknown): string | null {
   if (decision === "fulfilled") return "Allowed";
   return decision === "declined" ? "Declined" : null;
+}
+
+/**
+ * Authoritative settlement descriptor for any Request (explicit `request.settlement` if
+ * recorded, otherwise cleanly derived from legacy kinds so Web and Mobile use one renderer).
+ */
+export function deriveRequestSettlement(
+  request: Pick<Request, "kind" | "mode" | "payload" | "presentation" | "settlement">,
+): RequestSettlement {
+  if (request.settlement) return request.settlement;
+  if (request.mode === "live") return { mode: "engine-live" };
+  switch (request.payload.kind) {
+    case "machine.full-disk-access": {
+      const deviceId = request.payload.machineId;
+      const deviceName = request.payload.machineName;
+      return {
+        mode: "device-report",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "os-permission",
+            deviceId,
+            deviceName,
+            permission: "full-disk-access",
+            state: "denied",
+            settledOn: "device",
+          },
+        ],
+        externalAction: {
+          kind: "open-system-settings",
+          label: "Open System Settings",
+          pane: "full-disk-access",
+        },
+      };
+    }
+    case "device.access": {
+      const deviceId = request.payload.machineId;
+      const deviceName = request.payload.machineName;
+      return {
+        mode: "owner-tap",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "switch",
+            deviceId,
+            deviceName,
+            capability: request.payload.access,
+            settledOn: "any-client",
+          },
+        ],
+      };
+    }
+    case "computer.app.access": {
+      const deviceId = request.payload.deviceId;
+      const isPhone = isPhoneDisplayDefinitionId(request.payload.definitionId);
+      const deviceName = isPhone ? "Phone" : "Mac";
+      return {
+        mode: isPhone ? "owner-tap" : "owner-on-device",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "app-approval",
+            deviceId,
+            deviceName,
+            appName: request.payload.app?.displayName ?? request.payload.definitionId,
+            bundleId: request.payload.app?.bundleId ?? null,
+            definitionId: request.payload.definitionId,
+            offerAlwaysAllow: !isPhone,
+            settledOn: "device",
+          },
+        ],
+      };
+    }
+    case "browser.password-sign-in":
+      return {
+        mode: "vault",
+        stepUp: true,
+        expiresAt: request.payload.expiresAt,
+      };
+    case "plugin.account": {
+      const pluginName = request.presentation.plugin?.plugin.name ?? request.payload.plugin;
+      return {
+        mode: "account-link",
+        externalAction: {
+          kind: "connect-plugin",
+          label: `Connect ${pluginName}`,
+          targetId: request.payload.plugin,
+        },
+      };
+    }
+    default:
+      return { mode: "owner-tap" };
+  }
 }

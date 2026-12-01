@@ -7,10 +7,13 @@ import { delay } from "@opensteer/shared/delay";
 import { randomUUID } from "node:crypto";
 import type {
   ContentPart,
+  DeviceFacts,
+  DeviceNeed,
   EnvironmentId,
   HarnessId,
   HarnessInstanceId,
   ModelSelection,
+  RequestId,
   RunId,
   RunnerId,
   ThreadAccessMode,
@@ -23,6 +26,7 @@ import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
   attemptStopStateCapability,
+  runnerDeviceFactsCapability,
   runnerPowerStateCapability,
   runnerAgentStopCapability,
   runnerRestartingCloseCode,
@@ -339,6 +343,10 @@ export interface RunnerRegistryHooks {
   onDisconnect?(identity: RunnerIdentity, scope: RunnerDisconnectScope): Promise<void>;
   /** Full Disk Access is the descriptor fact a person can change during a live connection. */
   onShellFullDiskAccess?(identity: RunnerIdentity, fullDiskAccess: boolean): Promise<void>;
+  /** Signed device facts reported by a Runner on connect or whenever OS permissions/state change. */
+  onDeviceFacts?(identity: RunnerIdentity, facts: DeviceFacts): Promise<void>;
+  /** Recorded when a Runner announces sleep or clears an unrealized sleep announcement. */
+  onSleepRecorded?(identity: RunnerIdentity, asleepSince: Date | null): Promise<void>;
   /**
    * A module said what it can actually do. Readiness never comes from a
    * heartbeat, so this is the only way a module becomes routable.
@@ -851,6 +859,9 @@ export class RunnerRegistry {
         ...(identity.capabilities.includes(runnerPowerStateCapability)
           ? { acceptsPowerState: true as const }
           : {}),
+        ...(identity.capabilities.includes(runnerDeviceFactsCapability)
+          ? { acceptsDeviceFacts: true as const }
+          : {}),
         ...(identity.capabilities.includes(runnerAgentStopCapability)
           ? { acceptsAgentStop: true as const }
           : {}),
@@ -970,6 +981,30 @@ export class RunnerRegistry {
   }
   isRunnerAsleep(runnerId: RunnerId): boolean {
     return this.asleepSince(runnerId) !== null;
+  }
+
+  /**
+   * Restores persisted sleep state after a Host restart so disconnected sleeping
+   * devices keep reporting `asleep` and raising wake asks until they reconnect or
+   * exceed `runnerMaxAsleepDurationMs`.
+   */
+  seedPersistedSleep(
+    entries: readonly {
+      readonly runnerId: RunnerId;
+      readonly generation: number;
+      readonly asleepSince: Date;
+    }[],
+  ): void {
+    const now = this.#now();
+    for (const entry of entries) {
+      if (this.#byRunner.has(entry.runnerId)) continue;
+      const since = entry.asleepSince.getTime();
+      if (!Number.isFinite(since) || now - since >= runnerMaxAsleepDurationMs) continue;
+      this.#asleep.set(entry.runnerId, {
+        generation: entry.generation,
+        since,
+      });
+    }
   }
 
   /**
@@ -2206,6 +2241,61 @@ export class RunnerRegistry {
     }
   }
 
+  /** Pushes an active device-bound ask to the target Runner so its Mac panel opens. */
+  sendDeviceAsk(
+    runnerId: RunnerId,
+    ask: {
+      readonly requestId: RequestId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly detail?: string;
+      readonly homeName?: string;
+      readonly needs: readonly DeviceNeed[];
+    },
+  ): boolean {
+    const connection = this.#byRunner.get(runnerId);
+    if (
+      !connection ||
+      !connection.attached ||
+      !connection.identity.capabilities.includes(runnerDeviceFactsCapability)
+    ) {
+      return false;
+    }
+    void connection.peer
+      .send({
+        ...connection.identity.fence,
+        type: "host.device.ask",
+        requestId: ask.requestId,
+        threadId: ask.threadId,
+        title: ask.title,
+        ...(ask.detail ? { detail: ask.detail } : {}),
+        ...(ask.homeName ? { homeName: ask.homeName } : {}),
+        needs: [...ask.needs],
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
+  /** Clears a previously pushed device-bound ask once settled, declined, or expired. */
+  clearDeviceAsk(runnerId: RunnerId, requestId: RequestId): boolean {
+    const connection = this.#byRunner.get(runnerId);
+    if (
+      !connection ||
+      !connection.attached ||
+      !connection.identity.capabilities.includes(runnerDeviceFactsCapability)
+    ) {
+      return false;
+    }
+    void connection.peer
+      .send({
+        ...connection.identity.fence,
+        type: "host.device.ask.clear",
+        requestId,
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
   /**
    * Asks the Runner serving `environmentId` to run its scoped last resort and
    * containment check for `threadId` again ("Check again").
@@ -2750,6 +2840,31 @@ export class RunnerRegistry {
           });
         });
         break;
+      case "runner.device.facts": {
+        if (!connection.identity.capabilities.includes(runnerDeviceFactsCapability)) break;
+        const fda = message.facts.permissions["full-disk-access"];
+        if (
+          (fda === "granted" || fda === "denied") &&
+          connection.identity.modules.shell?.platform === "darwin"
+        ) {
+          connection.identity = {
+            ...connection.identity,
+            modules: {
+              ...connection.identity.modules,
+              shell: {
+                ...connection.identity.modules.shell,
+                fullDiskAccess: fda === "granted",
+              },
+            },
+          };
+        }
+        if (this.#hooks.onDeviceFacts) {
+          await this.#runHook(() =>
+            this.#hooks.onDeviceFacts?.(connection.identity, message.facts),
+          );
+        }
+        break;
+      }
       case "runner.shell.full-disk-access": {
         const shell = connection.identity.modules.shell;
         if (!shell || shell.platform !== "darwin") {
@@ -2798,7 +2913,15 @@ export class RunnerRegistry {
         if (connection.identity.capabilities.includes(runnerPowerStateCapability)) {
           const firstAnnouncement = connection.sleepAnnouncedAtMs === undefined;
           connection.sleepAnnouncedAtMs = this.#now();
-          if (firstAnnouncement) this.#hooks.onSleepAnnounced?.(connection.identity);
+          if (firstAnnouncement) {
+            this.#hooks.onSleepAnnounced?.(connection.identity);
+            if (this.#hooks.onSleepRecorded) {
+              const asleepDate = new Date(connection.sleepAnnouncedAtMs);
+              void this.#runHook(() =>
+                this.#hooks.onSleepRecorded?.(connection.identity, asleepDate),
+              );
+            }
+          }
         }
         break;
       case "runner.agents.stopped":
@@ -2826,6 +2949,9 @@ export class RunnerRegistry {
           this.#now() - connection.sleepAnnouncedAtMs > sleepAnnouncementHeartbeatClearMs
         ) {
           connection.sleepAnnouncedAtMs = undefined;
+          if (this.#hooks.onSleepRecorded) {
+            void this.#runHook(() => this.#hooks.onSleepRecorded?.(connection.identity, null));
+          }
         }
         // A heartbeat is a bounded point-in-time observation, not execution
         // authority. Retaining every identifier a faulty Runner ever reported
@@ -3560,6 +3686,10 @@ export class RunnerRegistry {
           generation: connection.identity.connectionGeneration,
           since: connection.sleepAnnouncedAtMs,
         });
+        if (this.#hooks.onSleepRecorded) {
+          const asleepDate = new Date(connection.sleepAnnouncedAtMs);
+          void this.#runHook(() => this.#hooks.onSleepRecorded?.(connection.identity, asleepDate));
+        }
       }
       // The person's Stop outlives the connection: a Device Runner says it
       // just before it is stopped, and nothing but the person ends it.

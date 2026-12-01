@@ -424,6 +424,7 @@ function AddServer() {
           target: unwrapRpcResult(await hostClient.rpc["agentPhone.target.get"]({})),
           result: await hostClient.dispatch({
             allowedModules: [...localEnrollmentModules],
+            access: { browser: true, apps: false, files: true },
             idempotencyKey: mutationIdempotencyKey("server-add"),
             name: name.trim(),
             type: "runner.enrollment.createLocal",

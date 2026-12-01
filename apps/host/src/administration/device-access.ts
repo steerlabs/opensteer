@@ -1,4 +1,11 @@
-import { OpensteerError, type DeviceId, type RunnerId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type DeviceId,
+  type DeviceNeed,
+  type DevicePermissionKey,
+  type DevicePermissionState,
+  type RunnerId,
+} from "@opensteer/core";
 import type { DatabaseSchema } from "@opensteer/database";
 import { deviceAccess } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
@@ -113,4 +120,147 @@ export async function requireRunnerDeviceAccess(
     );
   if (!deviceAccess(runner.accessPolicy)[capability])
     throw new DeviceAccessRefusal("device-access-off", runner.id, capability, runner.name);
+}
+
+export type DeviceNeedsEvaluationResult =
+  | { readonly kind: "not_found" }
+  | { readonly kind: "refused"; readonly refusal: DeviceAccessRefusal }
+  | {
+      readonly kind: "ask";
+      readonly deviceId: DeviceId;
+      readonly deviceName: string;
+      readonly needs: readonly DeviceNeed[];
+    }
+  | {
+      readonly kind: "allow";
+      readonly deviceId: DeviceId;
+      readonly deviceName: string;
+    };
+
+/**
+ * Evaluates Home-owned requirements for using a device capability (and optionally an
+ * app approval or a live OS permission reported by the device itself).
+ *
+ * Callers MUST check ownership and connected-agent grants BEFORE calling this function
+ * so anything outside a grant always returns `not_found` and never raises an ask.
+ */
+export async function evaluateDeviceNeeds(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly deviceId: DeviceId;
+    readonly capability: DeviceCapability;
+    readonly online: boolean;
+    readonly asleep?: boolean;
+    readonly stopped?: boolean;
+    readonly known?: KnownDevice;
+    readonly app?: {
+      readonly approved: boolean;
+      readonly appName: string;
+      readonly bundleId?: string | null;
+      readonly definitionId?: string;
+      readonly offerAlwaysAllow?: boolean;
+    };
+    readonly liveOsPermission?: {
+      readonly permission: DevicePermissionKey;
+      readonly state: DevicePermissionState;
+    };
+    readonly updateMinVersion?: string;
+  },
+): Promise<DeviceNeedsEvaluationResult> {
+  const device = input.known
+    ? {
+        accessPolicy: input.known.accessPolicy,
+        name: input.known.name,
+        removedAt: input.known.removed ? new Date(0) : null,
+      }
+    : await database
+        .selectFrom("devices")
+        .select(["accessPolicy", "name", "removedAt"])
+        .where("id", "=", input.deviceId)
+        .executeTakeFirst();
+  if (!device || device.removedAt !== null) return { kind: "not_found" };
+  if (input.stopped) {
+    return {
+      kind: "refused",
+      refusal: new DeviceAccessRefusal(
+        "device-stopped",
+        input.deviceId,
+        input.capability,
+        device.name,
+      ),
+    };
+  }
+  const needs: DeviceNeed[] = [];
+  if (!input.online) {
+    if (!input.asleep) {
+      return {
+        kind: "refused",
+        refusal: new DeviceAccessRefusal(
+          "device-offline",
+          input.deviceId,
+          input.capability,
+          device.name,
+        ),
+      };
+    }
+    needs.push({
+      kind: "awake",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      settledOn: "device",
+    });
+  }
+  if (!deviceAccess(device.accessPolicy as Parameters<typeof deviceAccess>[0])[input.capability]) {
+    needs.push({
+      kind: "switch",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      capability: input.capability,
+      settledOn: "any-client",
+    });
+  }
+  if (input.app && !input.app.approved) {
+    needs.push({
+      kind: "app-approval",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      appName: input.app.appName,
+      bundleId: input.app.bundleId ?? null,
+      ...(input.app.definitionId ? { definitionId: input.app.definitionId } : {}),
+      offerAlwaysAllow: input.app.offerAlwaysAllow ?? true,
+      settledOn: "device",
+    });
+  }
+  if (input.liveOsPermission && input.liveOsPermission.state !== "granted") {
+    needs.push({
+      kind: "os-permission",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      permission: input.liveOsPermission.permission,
+      state: input.liveOsPermission.state,
+      settledOn: "device",
+    });
+  }
+  if (input.updateMinVersion) {
+    needs.push({
+      kind: "update",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      minVersion: input.updateMinVersion,
+      settledOn: "device",
+    });
+  }
+  if (needs.length > 0) {
+    return {
+      kind: "ask",
+      deviceId: input.deviceId,
+      deviceName: device.name,
+      needs,
+    };
+  }
+  return {
+    kind: "allow",
+    deviceId: input.deviceId,
+    deviceName: device.name,
+  };
 }

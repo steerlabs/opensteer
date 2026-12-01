@@ -22,6 +22,10 @@ import { isRealtimeFrameMetadata } from "@opensteer/protocol";
 import { assertAuthorizedRenderer, trackRenderer } from "./context.js";
 import type { WebContents } from "electron";
 import {
+  DesktopDeviceAskDismissInputSchema,
+  DesktopDeviceAskOpenSettingsInputSchema,
+  DesktopDeviceAskOpenSettingsResultSchema,
+  DesktopDeviceAsksResultSchema,
   DesktopDownloadsSnapshotSchema,
   DesktopUpdateStateSchema,
   DisplayClientDiagnosticSchema,
@@ -212,6 +216,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
       if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
     }
   });
+  const deviceAskSenders = new Set<WebContents>();
+  const unsubscribeDeviceAsks = options.deviceAsks?.subscribe((asks) => {
+    const parsed = DesktopDeviceAsksResultSchema.parse({ asks });
+    for (const sender of deviceAskSenders) {
+      if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
+    }
+  });
   const register = options.ipcMain.handle.bind(options.ipcMain);
   register(desktopBridgeChannels.dismissMcpAuthorization, (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
@@ -324,6 +335,30 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     desktopBridgeChannels.openComputerUseSystemSettings,
     handleOpenComputerUseSystemSettings(context),
   );
+  register(desktopBridgeChannels.getDeviceAsks, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    trackRenderer(deviceAskSenders, event.sender);
+    return DesktopDeviceAsksResultSchema.parse({
+      asks: options.deviceAsks?.activeAsks() ?? [],
+    });
+  });
+  register(desktopBridgeChannels.openDeviceAskSettings, async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const input = DesktopDeviceAskOpenSettingsInputSchema.parse(envelope.input);
+    const opened = (await options.deviceAsks?.openSystemSettings(input.permission)) ?? false;
+    return DesktopDeviceAskOpenSettingsResultSchema.parse({ opened });
+  });
+  register(desktopBridgeChannels.dismissDeviceAsk, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const input = envelope.input
+      ? DesktopDeviceAskDismissInputSchema.parse(envelope.input)
+      : undefined;
+    options.deviceAsks?.dismiss(input?.requestId);
+  });
+  register(desktopBridgeChannels.relaunchApp, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    options.relaunchApp?.();
+  });
   register(desktopBridgeChannels.getPasswordsStatus, handleGetPasswordsStatus(context));
   register(desktopBridgeChannels.openPasswords, handleOpenPasswords(context));
   register(desktopBridgeChannels.addDirect, handleAddDirect(context));
@@ -487,6 +522,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     context.updatesSenders.clear();
     unsubscribeVisibility();
     visibilitySenders.clear();
+    unsubscribeDeviceAsks?.();
+    deviceAskSenders.clear();
     unsubscribeAccess();
     unsubscribeLocalExecution();
     unsubscribePasswords();

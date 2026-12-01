@@ -86,6 +86,24 @@ void delivered
       onRevoked: () => {
         parent.postMessage({ type: "runner.worker.revoked" });
       },
+      onDeviceAsk: (ask) => {
+        parent.postMessage({
+          ask: {
+            requestId: ask.requestId,
+            homeName: ask.homeName,
+            title: ask.title,
+            ...(ask.detail ? { detail: ask.detail } : {}),
+            needs: ask.needs,
+          },
+          type: "runner.worker.device-ask",
+        });
+      },
+      onDeviceAskClear: (requestId) => {
+        parent.postMessage({
+          requestId,
+          type: "runner.worker.device-ask.clear",
+        });
+      },
       secrets,
     });
   })

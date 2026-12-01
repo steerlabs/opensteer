@@ -155,6 +155,7 @@ import {
   interactiveRunnerRequestTimeoutMs,
   runnerIdentityRevokedCloseCode,
   runnerIdentityRevokedMessage,
+  runnerMaxAsleepDurationMs,
   type CommandService,
   type RealtimeHub,
   type RunnerIdentity,
@@ -484,6 +485,10 @@ export interface HostServerDependencies {
   readonly commands: CommandService;
   /** The Host's end of every `integrations` module stream. */
   readonly computerApps: ComputerAppHub;
+  readonly deviceAsks?: Pick<
+    import("./devices/device-ask-reconciler.js").DeviceAskReconciler,
+    "reconcileDevice" | "pushDeviceAsk" | "clearDeviceAsk"
+  >;
   readonly computerViews?: ComputerViewService;
   readonly displayStreams?: DisplayStreamHub;
   /** The Host's computer-use sessions, for the rows that show one. */
@@ -1323,12 +1328,18 @@ export async function createHostServer(
           allowedModules: runner.allowedModules,
           asleepSince: runner.revokedAt
             ? null
-            : dependencies.runners.asleepSince(runner.id, runner.connectionGeneration),
+            : (dependencies.runners.asleepSince(runner.id, runner.connectionGeneration) ??
+              (!live &&
+              runner.asleepSince &&
+              Date.now() - runner.asleepSince.getTime() < runnerMaxAsleepDurationMs
+                ? runner.asleepSince
+                : null)),
           agentsStoppedSince: runner.revokedAt
             ? null
             : dependencies.runners.agentsStoppedSince(runner.id, runner.connectionGeneration),
           connected: !!live,
           device: runner.device,
+          facts: runner.facts ?? null,
           enrollmentId: runner.enrollmentId,
           id: runner.id,
           kind: runner.kind,
@@ -2181,7 +2192,19 @@ export async function createHostServer(
                 await dependencies.deviceAccess.decline(input);
                 return;
               case "person.question": {
-                await dependencies.store.requests.answerPersonQuestion(input);
+                const answered = await dependencies.store.requests.answerPersonQuestion(input);
+                if (
+                  pending.settlement?.subjectKind === "device-needs" &&
+                  pending.settlement.deviceId
+                ) {
+                  await dependencies.deviceAsks?.clearDeviceAsk(
+                    pending.settlement.deviceId,
+                    pending.id,
+                  );
+                }
+                if (answered.request.status !== "pending") {
+                  dependencies.integrations.continuations.notify();
+                }
                 return;
               }
               case "machine.full-disk-access":
@@ -2582,6 +2605,7 @@ export async function createHostServer(
             if (result.changed.apps && !deviceAccess(command.policy).apps) {
               await dependencies.computerApps.disableAgentAccess(deviceId);
             }
+            await dependencies.deviceAsks?.reconcileDevice(deviceId);
           }
           return result;
         };

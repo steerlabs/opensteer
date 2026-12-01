@@ -46,6 +46,7 @@ export type DeploymentDestination =
         | "SettingsGeneral"
         | "SettingsMessaging"
         | "SettingsPlugins"
+        | "SettingsSetup"
         | "SettingsSignIns";
     }
   | { readonly name: "Deployments" | "SettingsAiSharing" }
@@ -209,6 +210,7 @@ export function deploymentSections(input: {
       key: "settings",
       title: "Settings",
       rows: [
+        page("setup", "Set up Opensteer", "checklist", { name: "SettingsSetup" }),
         page("general", "General", "gearshape", { name: "SettingsGeneral" }),
         page("account", "Account", "person.crop.circle", { name: "SettingsAccount" }),
         aiSharingRow(() => open({ name: "SettingsAiSharing" })),

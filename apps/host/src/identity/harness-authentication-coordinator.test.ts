@@ -297,4 +297,29 @@ describe("HarnessAuthenticationCoordinator", () => {
       /timed out/u,
     );
   });
+
+  it("notifies onAuthenticated only when an interactive sign-in completes as ready (never on passive read)", async () => {
+    const fixture = coordinatorFixture({ connected: true, state: { status: "ready" } });
+    const authenticated = vi.fn();
+    fixture.coordinator.onAuthenticated(authenticated);
+
+    // Passive GET with no live attempt must NOT notify.
+    await fixture.coordinator.read(target, signal);
+    expect(authenticated).not.toHaveBeenCalled();
+
+    // Active sign-in completing on GET notifies once.
+    fixture.setState(pending);
+    await fixture.coordinator.ensure(target, signal, selection);
+    expect(authenticated).not.toHaveBeenCalled();
+
+    fixture.setState({ status: "ready" });
+    await fixture.coordinator.read(target, signal);
+    await fixture.coordinator.read(target, signal);
+    expect(authenticated).toHaveBeenCalledTimes(1);
+    expect(authenticated).toHaveBeenCalledWith(environmentId, harnessInstanceId);
+
+    // Direct submit completing as ready also notifies.
+    await fixture.coordinator.submit(target, "sk-new-key", signal);
+    expect(authenticated).toHaveBeenCalledTimes(2);
+  });
 });

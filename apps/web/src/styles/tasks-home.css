@@ -48,6 +48,20 @@
   min-width: 0;
 }
 
+.tasks-home .hero__suggestion--featured {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--fill-plate));
+}
+
+.tasks-home .hero__suggestion--featured:hover {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--fill-plate));
+}
+
+.tasks-home .hero__suggestion--featured .hero__suggestion-title {
+  color: var(--text);
+}
+
 .hero__suggestion-title {
   color: var(--text-soft);
   font-weight: var(--weight-strong);

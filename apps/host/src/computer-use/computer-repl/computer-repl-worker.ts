@@ -516,13 +516,16 @@ function readComputerFailure(context: Context, error: QuickJSHandle): ReplFailur
   }
   const machineId = read(list, 4, 257);
   const capability = read(list, 5, 257);
-  const machineName = read(list, 6, 257);
-  const deviceContext = DeviceRefusalContextSchema.safeParse({
-    ...(machineId === undefined ? {} : { machineId }),
-    ...(capability === undefined ? {} : { capability }),
-    ...(machineName === undefined ? {} : { machineName }),
-  });
-  if (deviceContext.success) Object.assign(result, deviceContext.data);
+  const parsedMachineId =
+    machineId === undefined
+      ? null
+      : DeviceRefusalContextSchema.shape.machineId.safeParse(machineId);
+  if (parsedMachineId?.success) result.machineId = parsedMachineId.data;
+  const parsedCapability =
+    capability === undefined
+      ? null
+      : DeviceRefusalContextSchema.shape.capability.safeParse(capability);
+  if (parsedCapability?.success) result.capability = parsedCapability.data;
   return result;
 }
 

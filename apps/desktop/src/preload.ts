@@ -93,6 +93,10 @@ import type {
   DesktopCloseHostWebSocketInput,
   DesktopComputerUsePermissionsResult,
   DesktopConnectPrivateDeploymentInput,
+  DesktopDeviceAskDismissInput,
+  DesktopDeviceAskOpenSettingsInput,
+  DesktopDeviceAskOpenSettingsResult,
+  DesktopDeviceAsksResult,
   DesktopFullDiskAccessStatus,
   DesktopOpenComputerUsePermissionsPanelResult,
   DesktopOpenComputerUseSettingsInput,
@@ -154,6 +158,10 @@ import {
   DesktopOpenComputerUsePermissionsPanelResultSchema,
   DesktopOpenComputerUseSettingsInputSchema,
   DesktopConnectPrivateDeploymentInputSchema,
+  DesktopDeviceAskDismissInputSchema,
+  DesktopDeviceAskOpenSettingsInputSchema,
+  DesktopDeviceAskOpenSettingsResultSchema,
+  DesktopDeviceAsksResultSchema,
   DesktopFullDiskAccessStatusSchema,
   DesktopCancelHostRequestInputSchema,
   DesktopHostWebSocketCommandSchema,
@@ -816,6 +824,30 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   closeComputerUsePermissionsPanel: () =>
     invoke<void>(desktopBridgeChannels.closeComputerUsePermissionsPanel),
+  deviceAsksGet: async () =>
+    DesktopDeviceAsksResultSchema.parse(
+      await invoke<DesktopDeviceAsksResult>(desktopBridgeChannels.getDeviceAsks),
+    ),
+  onDeviceAsksChanged: (listener: (result: DesktopDeviceAsksResult) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      listener(DesktopDeviceAsksResultSchema.parse(value));
+    };
+    ipcRenderer.on(desktopBridgeChannels.deviceAsksChanged, receive);
+    return () => ipcRenderer.removeListener(desktopBridgeChannels.deviceAsksChanged, receive);
+  },
+  deviceAskOpenSettings: async (input: DesktopDeviceAskOpenSettingsInput) =>
+    DesktopDeviceAskOpenSettingsResultSchema.parse(
+      await invoke<DesktopDeviceAskOpenSettingsResult>(
+        desktopBridgeChannels.openDeviceAskSettings,
+        DesktopDeviceAskOpenSettingsInputSchema.parse(input),
+      ),
+    ),
+  deviceAskDismiss: (input?: DesktopDeviceAskDismissInput) =>
+    invoke<void>(
+      desktopBridgeChannels.dismissDeviceAsk,
+      input ? DesktopDeviceAskDismissInputSchema.parse(input) : undefined,
+    ),
+  relaunchApp: () => invoke<void>(desktopBridgeChannels.relaunchApp),
   addDirect: (input: DesktopAddDirectRouteInput) =>
     invokeAccess(desktopBridgeChannels.addDirect, DesktopAddDirectRouteInputSchema.parse(input)),
   cancel: () => invokeAccess(desktopBridgeChannels.cancel),

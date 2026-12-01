@@ -66,7 +66,12 @@ export type ThreadServiceStore = Pick<
   | "hasAcceptedThreadInput"
   | "readTask"
   | "readThreadUnconfirmedStop"
->;
+> & {
+  readonly requests?: Pick<
+    OpensteerStore["requests"],
+    "mayHavePendingHomeAuth" | "settleHomeAuthForHarness"
+  >;
+};
 export class ThreadService {
   readonly options: {
     readonly store: ThreadServiceStore;
@@ -82,6 +87,7 @@ export class ThreadService {
       Partial<Pick<RunnerRegistry, "recheckThreadStop">>;
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
     readonly browser: Pick<BrowserService, "announceUsage">;
+    readonly onIntegrationContinuation?: () => void;
   };
   constructor(options: ThreadService["options"]) {
     this.options = options;
@@ -326,25 +332,39 @@ export class ThreadService {
       (await this.options.store.getHarnessCatalog(thread.environmentId, harness.id)) ?? undefined,
       command.modelSelection,
     );
+    const updated = await this.options.commands.updateThreadExecutionSelection({
+      ...(actor.kind === "person"
+        ? {}
+        : {
+            authority: doorAuthority(actor, door),
+          }),
+      ...(command.continuation
+        ? {
+            continuation: command.continuation,
+          }
+        : {}),
+      idempotencyKey: command.idempotencyKey,
+      continuationIdentity: available.catalog.continuationIdentity,
+      harnessInstanceId: command.harnessInstanceId,
+      modelSelection: storedModelSelection(command.modelSelection, available.model),
+      requestedBy: actor.userId,
+      threadId: command.threadId,
+    });
+    if (
+      thread.harnessInstanceId !== command.harnessInstanceId &&
+      this.options.store.requests?.mayHavePendingHomeAuth(thread.harnessInstanceId)
+    ) {
+      const { requests } = await this.options.store.requests.settleHomeAuthForHarness(
+        thread.harnessInstanceId,
+        {
+          threadId: command.threadId,
+          switchedToHarnessLabel: harness.name || harness.driverKind,
+        },
+      );
+      if (requests.length > 0) this.options.onIntegrationContinuation?.();
+    }
     return {
-      ...(await this.options.commands.updateThreadExecutionSelection({
-        ...(actor.kind === "person"
-          ? {}
-          : {
-              authority: doorAuthority(actor, door),
-            }),
-        ...(command.continuation
-          ? {
-              continuation: command.continuation,
-            }
-          : {}),
-        idempotencyKey: command.idempotencyKey,
-        continuationIdentity: available.catalog.continuationIdentity,
-        harnessInstanceId: command.harnessInstanceId,
-        modelSelection: storedModelSelection(command.modelSelection, available.model),
-        requestedBy: actor.userId,
-        threadId: command.threadId,
-      })),
+      ...updated,
       type: command.type,
     };
   }

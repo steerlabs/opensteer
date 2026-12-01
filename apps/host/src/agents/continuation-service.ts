@@ -179,12 +179,15 @@ export class ContinuationService {
     const undeliverable = (request: Request, reason: string) =>
       record({ requestId: request.id, reason, status: "undeliverable" });
     for (const { request } of continuations) {
-      if (request.originatingRunId === null) {
+      const targetRunId =
+        request.originatingRunId ??
+        (request.originatingHomeKey ? (request.settlement?.sourceRunId ?? null) : null);
+      if (targetRunId === null) {
         await undeliverable(request, triggerOriginatedContinuationReason);
       } else {
-        const group = groups.get(request.originatingRunId) ?? [];
+        const group = groups.get(targetRunId) ?? [];
         group.push(request);
-        groups.set(request.originatingRunId, group);
+        groups.set(targetRunId, group);
       }
     }
     for (const [runId, group] of groups) {
@@ -238,7 +241,7 @@ export class ContinuationService {
             cause: "request-resolved",
             kind: "platform",
             referenceId: request.id,
-            sourceRunId: request.originatingRunId!,
+            sourceRunId: runId,
           },
           threadId: request.originatingThreadId,
         });
@@ -722,7 +725,31 @@ export function commandContinuation(request: Request): string {
 
 /** What the person said to a question the agent asked, beside each question as they saw it. */
 export function personQuestionContinuation(request: Request): string {
-  const { presentation, response } = request;
+  const { presentation, response, settlement } = request;
+  if (settlement?.subjectKind === "device-needs") {
+    const device = settlement.deviceName ?? "The device";
+    if (request.status === "declined") {
+      return `The person declined access on ${device} (Request ${request.id}). Continue without it; do not ask again unless something changed.`;
+    }
+    const includesFiles = settlement.needs?.some(
+      (need) => need.kind === "switch" && need.capability === "files",
+    );
+    return includesFiles
+      ? `${device} is ready (Request ${request.id}). This continuation Run rebuilds computer routes. Continue the task.`
+      : `${device} is ready (Request ${request.id}). Continue with what you were doing.`;
+  }
+  if (settlement?.subjectKind === "home-auth") {
+    if (request.status === "declined") {
+      return `The person dismissed the AI sign-in prompt (Request ${request.id}).`;
+    }
+    const switchedTo =
+      response?.kind === "external" && typeof response.value?.switchedTo === "string"
+        ? response.value.switchedTo
+        : null;
+    return switchedTo
+      ? `Switched to ${switchedTo} (Request ${request.id}). Continue where you left off.`
+      : `Your AI account is ready again (Request ${request.id}). Continue where you left off.`;
+  }
   const title = JSON.stringify(presentation.title);
   if (request.status === "declined")
     return `The person dismissed your question ${title} without answering (Request ${request.id}). Take that as no; do not ask it again unless something changed.`;

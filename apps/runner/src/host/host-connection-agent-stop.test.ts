@@ -186,6 +186,8 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.grants.credentials",
     "host.proxy-token.renewed",
     "host.shell.probe-full-disk-access",
+    "host.device.ask",
+    "host.device.ask.clear",
   ]);
   const work = HostToRunnerMessageSchema.options
     .map((option) => option.shape.type.value)

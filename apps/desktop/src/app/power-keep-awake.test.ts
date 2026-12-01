@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import {
+  PowerKeepAwakeService,
+  type PowerMonitorLike,
+  type PowerSaveBlockerLike,
+} from "./power-keep-awake.js";
+
+function createFakePowerEnv(initiallyOnBattery = false) {
+  let onBattery = initiallyOnBattery;
+  const listeners = new Map<string, Set<() => void>>();
+  let nextId = 1;
+  const started = new Set<number>();
+
+  const powerMonitor: PowerMonitorLike = {
+    isOnBatteryPower: () => onBattery,
+    on(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+    },
+    removeListener(event, listener) {
+      listeners.get(event)?.delete(listener);
+    },
+  };
+
+  const powerSaveBlocker: PowerSaveBlockerLike = {
+    start() {
+      const id = nextId++;
+      started.add(id);
+      return id;
+    },
+    stop(id) {
+      started.delete(id);
+    },
+    isStarted(id) {
+      return started.has(id);
+    },
+  };
+
+  return {
+    powerMonitor,
+    powerSaveBlocker,
+    activeBlockers: () => started.size,
+    emit(event: "on-ac" | "on-battery") {
+      onBattery = event === "on-battery";
+      for (const listener of listeners.get(event) ?? []) listener();
+    },
+  };
+}
+
+describe("PowerKeepAwakeService", () => {
+  it("holds prevent-app-suspension while enabled and plugged in (including idle) and releases on battery", async () => {
+    const env = createFakePowerEnv(false);
+    const service = new PowerKeepAwakeService(env);
+
+    // Off by default even while plugged in
+    expect(service.holding).toBe(false);
+    expect(env.activeBlockers()).toBe(0);
+
+    // Turning on while plugged in acquires assertion immediately even while idle
+    await service.setEnabled(true);
+    expect(service.holding).toBe(true);
+    expect(env.activeBlockers()).toBe(1);
+
+    // Switching to battery releases immediately
+    env.emit("on-battery");
+    expect(service.holding).toBe(false);
+    expect(env.activeBlockers()).toBe(0);
+
+    // Plugging back in re-acquires automatically
+    env.emit("on-ac");
+    expect(service.holding).toBe(true);
+    expect(env.activeBlockers()).toBe(1);
+
+    // Turning off releases immediately
+    await service.setEnabled(false);
+    expect(service.holding).toBe(false);
+    expect(env.activeBlockers()).toBe(0);
+
+    // Disposing while holding releases and ignores further updates
+    await service.setEnabled(true);
+    expect(service.holding).toBe(true);
+    service.dispose();
+    expect(service.holding).toBe(false);
+    expect(env.activeBlockers()).toBe(0);
+    await service.setEnabled(true);
+    expect(service.holding).toBe(false);
+  });
+
+  it("loads persisted preference and stays off on battery", async () => {
+    const env = createFakePowerEnv(true);
+    let saved = true;
+    const service = new PowerKeepAwakeService({
+      ...env,
+      store: {
+        read: async () => saved,
+        write: async (v) => {
+          saved = v;
+        },
+      },
+    });
+    await service.load();
+    expect(service.enabled).toBe(true);
+    expect(service.holding).toBe(false);
+
+    env.emit("on-ac");
+    expect(service.holding).toBe(true);
+
+    await service.setEnabled(false);
+    expect(saved).toBe(false);
+    expect(service.holding).toBe(false);
+    service.dispose();
+  });
+
+  it("does not let a slow load() overwrite an explicit setEnabled() call", async () => {
+    const env = createFakePowerEnv(false);
+    const readDeferred = Promise.withResolvers<boolean>();
+    const service = new PowerKeepAwakeService({
+      ...env,
+      store: {
+        read: () => readDeferred.promise,
+        write: async () => undefined,
+      },
+    });
+
+    const loading = service.load();
+    await service.setEnabled(true);
+    expect(service.enabled).toBe(true);
+    expect(service.holding).toBe(true);
+
+    readDeferred.resolve(false);
+    await loading;
+    expect(service.enabled).toBe(true);
+    expect(service.holding).toBe(true);
+    service.dispose();
+  });
+});

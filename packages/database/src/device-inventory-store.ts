@@ -8,9 +8,12 @@ import { renameRunner } from "./runner-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import {
+  DeviceFactsSchema,
   DeviceIdSchema,
   OpensteerError,
+  emptyDeviceFacts,
   sameStringSet,
+  type DeviceFacts,
   type DeviceId,
   type RunnerId,
   type UserId,
@@ -43,7 +46,13 @@ export async function getDevice(
     .selectAll()
     .where("id", "=", deviceId)
     .executeTakeFirst();
-  return row ? { ...row, accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy) } : null;
+  return row
+    ? {
+        ...row,
+        accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy),
+        facts: DeviceFactsSchema.safeParse(row.facts).data ?? emptyDeviceFacts,
+      }
+    : null;
 }
 export async function listDevices(
   database: Kysely<DatabaseSchema>,
@@ -78,9 +87,11 @@ export async function listDevices(
     .limit(input.limit + 1)
     .execute();
   return {
-    devices: rows
-      .slice(0, input.limit)
-      .map((row) => ({ ...row, accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy) })),
+    devices: rows.slice(0, input.limit).map((row) => ({
+      ...row,
+      accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy),
+      facts: DeviceFactsSchema.safeParse(row.facts).data ?? emptyDeviceFacts,
+    })),
     nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
   };
 }
@@ -219,6 +230,7 @@ export async function upsertSelfDeviceInTransaction(
   transaction: Kysely<DatabaseSchema>,
   runnerId: RunnerId,
   initialPolicy: MachineAccessPolicy = machineAccessPolicyDefault,
+  helloFacts?: DeviceFacts,
 ): Promise<void> {
   const deployment = await transaction
     .selectFrom("deployments")
@@ -239,7 +251,31 @@ export async function upsertSelfDeviceInTransaction(
     .executeTakeFirst();
   const id = existing?.deviceId ?? DeviceIdSchema.parse(runnerId);
   const classification = classifySelfDevice(runner);
-  const values = { name: runner.name, ...classification, updatedAt: runner.updatedAt };
+  const shellFullDiskAccess = runner.moduleDescriptors.shell?.fullDiskAccess;
+  const derivedPermissions = {
+    ...helloFacts?.permissions,
+    ...(shellFullDiskAccess === true
+      ? { "full-disk-access": "granted" as const }
+      : shellFullDiskAccess === false && !helloFacts?.permissions["full-disk-access"]
+        ? { "full-disk-access": "denied" as const }
+        : {}),
+  };
+  const nowIso = runner.updatedAt.toISOString();
+  const mergedHelloFacts: DeviceFacts | null =
+    helloFacts || Object.keys(derivedPermissions).length > 0
+      ? {
+          ...(helloFacts ?? emptyDeviceFacts),
+          permissions: derivedPermissions,
+          power: "awake",
+          asleepSince: null,
+          reportedAt: helloFacts?.reportedAt ?? nowIso,
+        }
+      : null;
+  const values = {
+    name: runner.name,
+    ...classification,
+    updatedAt: runner.updatedAt,
+  };
   await transaction
     .insertInto("devices")
     .values({
@@ -250,10 +286,36 @@ export async function upsertSelfDeviceInTransaction(
       ...values,
       accessPolicy: jsonValue(initialPolicy),
       accessPolicyRevision: 1,
+      ...(mergedHelloFacts
+        ? {
+            asleepSince: null,
+            facts: jsonValue(mergedHelloFacts),
+            factsReportedAt: runner.updatedAt,
+          }
+        : {}),
       removedAt: runner.revokedAt,
       createdAt: runner.createdAt,
     })
-    .onConflict((c) => c.column("id").doUpdateSet(values).where("devices.removedAt", "is", null))
+    .onConflict((c) =>
+      c
+        .column("id")
+        .doUpdateSet({
+          ...values,
+          ...(mergedHelloFacts
+            ? {
+                asleepSince: null,
+                facts: sql<DeviceFacts>`jsonb_set(
+                  coalesce(devices.facts, '{}'::jsonb) || ${JSON.stringify(mergedHelloFacts)}::jsonb,
+                  '{permissions}',
+                  coalesce(devices.facts -> 'permissions', '{}'::jsonb) || ${JSON.stringify(mergedHelloFacts.permissions)}::jsonb,
+                  true
+                )`,
+                factsReportedAt: runner.updatedAt,
+              }
+            : {}),
+        })
+        .where("devices.removedAt", "is", null),
+    )
     .execute();
   await transaction
     .insertInto("deviceDrivers")

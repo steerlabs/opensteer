@@ -340,7 +340,7 @@ describe("Set up this phone", () => {
     }
   });
 
-  it("starts with Photos off and every other offered app on", () => {
+  it("starts with Notifications on and iOS data apps off until first use", () => {
     const fake = createFakeIphoneApps({ deviceName: "Alex's iPhone" });
     const controller = new Controller({
       bridge: fake.bridge,
@@ -351,10 +351,10 @@ describe("Set up this phone", () => {
       browser: true,
       notifications: true,
       apps: {
-        "apple-calendar": true,
-        "apple-contacts": true,
-        "apple-reminders": true,
-        "iphone-location": true,
+        "apple-calendar": false,
+        "apple-contacts": false,
+        "apple-reminders": false,
+        "iphone-location": false,
         "iphone-photos": false,
       },
     });

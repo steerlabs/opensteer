@@ -503,7 +503,7 @@ export class ProductToolHandlers {
                   value: label,
                 })),
               }),
-          custom: true,
+          custom: question.custom ?? true,
           id: `question_${index + 1}`,
           multiSelect: question.multiSelect === true,
           prompt: question.question,

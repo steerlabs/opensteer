@@ -358,6 +358,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.autofillMeasured,
       desktopBridgeChannels.autofillChoose,
       desktopBridgeChannels.iphoneSetupChanged,
+      desktopBridgeChannels.deviceAsksChanged,
     ]);
     expect(new Set(handlers.keys())).toEqual(
       new Set(

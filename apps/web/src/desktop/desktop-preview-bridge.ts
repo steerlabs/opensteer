@@ -572,6 +572,11 @@ export function desktopPreviewBridge(
       screenRecording: "granted" as const,
     }),
     openComputerUsePermissionsPanel: async () => ({ opened: true as const }),
+    deviceAsksGet: async () => ({ asks: [] }),
+    onDeviceAsksChanged: () => () => undefined,
+    deviceAskOpenSettings: async () => ({ opened: true }),
+    deviceAskDismiss: async () => undefined,
+    relaunchApp: async () => undefined,
     requestFullDiskAccess: async () => ({ opened: true }),
     closeFullDiskAccessPanel: async () => undefined,
 

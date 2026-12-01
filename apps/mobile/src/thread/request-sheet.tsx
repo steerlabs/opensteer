@@ -18,6 +18,8 @@ import {
   fullAccessDeclineLabel,
   fullAccessRequestBody,
   isQuestionRequest,
+  mutationIdempotencyKey,
+  threadPlacementOptions,
   passwordSignInAccountList,
   passwordSignInAllowRemembers,
   passwordSignInConsent,
@@ -39,6 +41,7 @@ import { PluginRequestBody } from "./plugin-request-body.js";
 import { useScreenShowing } from "./screen-showing.js";
 import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
 import {
+  HarnessInstanceIdSchema,
   answeredQuestion,
   isPhoneDisplayDefinitionId,
   requestAgentProposedDetail,
@@ -88,7 +91,8 @@ import { Symbol } from "../ui/symbol.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { requestTitle, requestTitleLine } from "./docked-requests.js";
-import { answerDeviceAccessRequest } from "@opensteer/client/computers";
+import { answerDeviceAccessRequest, turnOnDeviceAccess } from "@opensteer/client/computers";
+import { UnifiedRequestBody } from "./unified-request-body.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import {
   approvalMenuOptions,
@@ -428,6 +432,10 @@ function SheetForRequest(props: {
       onClose={props.onClose}
       onOpenPage={openPage}
       reason={props.reason}
+      onOpenAiAccounts={() => {
+        props.onClose();
+        navigation.dispatch(StackActions.push("SettingsAI", { deploymentId }));
+      }}
       onOpenSubagent={(asker) => {
         props.onClose();
         navigation.dispatch(
@@ -484,6 +492,8 @@ export function RequestSheetContent(props: {
   readonly machines: readonly MachineSummary[];
   readonly onClose: () => void;
   readonly reason: boolean;
+  /** Opens the AI settings screen when an AI engine needs sign-in or hits a usage limit. */
+  readonly onOpenAiAccounts?: () => void;
   /** Opens the asking subagent's own view, where it can be answered too. */
   readonly onOpenSubagent?: (asker: RequestAsker) => void;
   /** Opens the page a Request is answered in: the sheet closes and the tab is shown. */
@@ -667,6 +677,7 @@ export function RequestSheetContent(props: {
             computerApproval={computerApproval}
             hostClient={props.hostClient}
             machines={props.machines}
+            {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
             reason={blocked}
             responder={responder}
             surface={surface}
@@ -838,6 +849,7 @@ function RequestBody(props: {
   readonly computerApproval: ReturnType<typeof useComputerAppApproval>;
   readonly hostClient: HostClient;
   readonly machines: readonly MachineSummary[];
+  readonly onOpenAiAccounts?: () => void;
   readonly reason: string | null;
   readonly responder: RequestResponder;
   readonly surface: SurfaceModel;
@@ -908,7 +920,53 @@ function RequestBody(props: {
         </>
       );
     case "external":
-      return request.kind === "machine.full-disk-access" &&
+      return request.settlement &&
+        (request.settlement.subjectKind === "device-needs" ||
+          request.settlement.subjectKind === "home-auth") ? (
+        <View style={styles.section}>
+          <UnifiedRequestBody
+            canRespond={canRespond}
+            machines={props.machines}
+            onDecline={() => decline("unified-decline")}
+            {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
+            onSwitchEngine={(harnessInstanceId) => {
+              const parsed = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
+              if (!parsed.success) return;
+              const snap = props.hostClient.getSnapshot();
+              const placement = threadPlacementOptions(snap.environments, snap.harnesses).find(
+                (entry) => entry.harnessInstanceId === parsed.data,
+              );
+              if (!placement) return;
+              void responder.attempt(
+                `engine:${harnessInstanceId}`,
+                { shareWithAi: false },
+                async () => {
+                  await props.hostClient.dispatch({
+                    type: "thread.execution.update",
+                    idempotencyKey: mutationIdempotencyKey(
+                      `request-switch:${request.id}:${parsed.data}`,
+                    ),
+                    threadId: request.originatingThreadId,
+                    harnessInstanceId: parsed.data,
+                    modelSelection: placement.modelSelection,
+                  });
+                  responder.admitted();
+                },
+              );
+            }}
+            onTurnOnSwitch={(deviceId, capability) => {
+              void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {
+                await turnOnDeviceAccess(props.hostClient, deviceId, capability);
+                responder.admitted();
+              });
+            }}
+            pendingId={session.pendingId}
+            request={request}
+            settlement={request.settlement}
+          />
+          <ResponseStatus failure={session.failure} reason={reason} />
+        </View>
+      ) : request.kind === "machine.full-disk-access" &&
         request.payload.kind === "machine.full-disk-access" ? (
         <View style={styles.section}>
           <Notice

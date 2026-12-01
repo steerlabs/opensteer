@@ -693,6 +693,13 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         )}
         {apps.error ? <SettingsError message={apps.error} /> : null}
 
+        {machine.device?.platform === "macos" &&
+        !phone &&
+        !(home && homeKind.kind === "cloud") &&
+        machine.access ? (
+          <KeepAwakeSection hostClient={hostClient} machine={machine} />
+        ) : null}
+
         {here && desktopDeployment ? (
           <NotificationsHere deploymentId={desktopDeployment.id} />
         ) : null}
@@ -811,6 +818,76 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null}
     </div>
+  );
+}
+
+/** Lets the person prevent idle Mac sleep while plugged into AC power so agents can reach it. */
+function KeepAwakeSection({
+  hostClient,
+  machine,
+}: {
+  readonly hostClient: ReturnType<typeof useShell>["hostClient"];
+  readonly machine: MachineSummary;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const access = machine.access;
+  if (!access) return null;
+  const checked = access.policy.keepAwakeWhilePluggedIn === true;
+
+  async function toggle(next: boolean) {
+    if (!access || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await act(hostClient, { label: "change power setting", done: "changed" }, () =>
+        hostClient.updateMachineAccess({
+          expectedRevision: access.revision,
+          deviceId: machine.id,
+          policy: { ...access.policy, keepAwakeWhilePluggedIn: next },
+        }),
+      );
+      if (result.outcome === "conflict") {
+        await hostClient.refresh();
+        setError("This changed on another device. Try again.");
+      }
+    } catch (reason) {
+      setError(failureWords(reason) ?? "That didn’t work. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="device-power-title" className="settings-group">
+      <h2 className="settings-group__title" id="device-power-title">
+        Power
+      </h2>
+      <div className="card">
+        <div className="card__row">
+          <span className="card__row-body">
+            <span className="card__row-title" id="device-keep-awake">
+              Keep this Mac awake for agents while plugged in
+            </span>
+            <span className="card__row-detail">
+              Prevents idle sleep while connected to power so agents can reach this Mac.
+            </span>
+          </span>
+          <span className="card__row-actions">
+            <input
+              aria-labelledby="device-keep-awake"
+              checked={checked}
+              className="switch"
+              disabled={saving}
+              onChange={(event) => void toggle(event.currentTarget.checked)}
+              role="switch"
+              type="checkbox"
+            />
+          </span>
+        </div>
+      </div>
+      <SettingsError message={error} />
+    </section>
   );
 }
 

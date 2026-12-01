@@ -84,6 +84,10 @@ const AskPersonQuestionSchema = z
       .optional()
       .describe("Answers to tap. Omit for an open question."),
     multiSelect: z.boolean().optional().describe("The person may choose several options."),
+    custom: z
+      .boolean()
+      .optional()
+      .describe("Allow the person to type a custom answer alongside offered options."),
   })
   .superRefine((question, context) => {
     const labels = question.options?.map(({ label }) => label) ?? [];
@@ -95,6 +99,12 @@ const AskPersonQuestionSchema = z
         message: "multiSelect needs options",
         path: ["multiSelect"],
       });
+    if (question.custom === false && question.options === undefined)
+      context.addIssue({
+        code: "custom",
+        message: "custom: false needs options",
+        path: ["custom"],
+      });
   });
 
 export const ask_person = defineAgentTool({
@@ -102,7 +112,7 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can always type their own answer instead of an option. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
+    "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can type their own answer unless custom is false. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
   input: z.strictObject({
     title: z
       .string()

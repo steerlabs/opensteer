@@ -33,6 +33,7 @@ import { BrowserProfilesSection } from "./sections/browser-profiles.js";
 import { ChromeSection } from "./sections/chrome.js";
 import { GeneralSection } from "./sections/general.js";
 import { PasswordsSection } from "./sections/passwords.js";
+import { SetupOpensteerSection } from "./sections/setup-opensteer.js";
 import { PluginsArea } from "../plugins/plugins-area.js";
 
 // Loaded with its page so connections cost nothing on attach.
@@ -171,11 +172,11 @@ export function SettingsShell() {
           </button>
         </div>
         <nav className="settings-navigation__links" aria-label="Settings sections">
-          {(["general", "account", "devices", "messaging", "external-agents"] as const).map(
-            (id) => (
-              <SettingsNavigationLink key={id} item={settingsItem(id, view.kind)} />
-            ),
-          )}
+          {(
+            ["setup", "general", "account", "devices", "messaging", "external-agents"] as const
+          ).map((id) => (
+            <SettingsNavigationLink key={id} item={settingsItem(id, view.kind)} />
+          ))}
           <div
             aria-labelledby="settings-navigation-agents"
             className="settings-navigation__group"
@@ -234,6 +235,9 @@ export function SettingsSectionRoute({
   const { settingsView: view, hostClient } = useOutletContext<SettingsContext>();
   let content;
   switch (section) {
+    case "setup":
+      content = <SetupOpensteerSection view={view} />;
+      break;
     case "ai":
     case "ai-engines":
       content = (

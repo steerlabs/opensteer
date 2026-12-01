@@ -39,7 +39,7 @@ export const directInput = {
     .min(1)
     .max(2_000)
     .optional()
-    .describe("Connected agents only: why, shown to the person reviewing."),
+    .describe("Short reason why this action is needed, shown to the person if approval is asked."),
 };
 /** What a connected agent's direct call reports beside the tool's own result. */
 export const directOutput = {

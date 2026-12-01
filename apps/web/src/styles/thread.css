@@ -2293,3 +2293,62 @@ fieldset.action-panel {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- Unified device-needs & home-auth Request cards ---- */
+.unified-ask {
+  display: grid;
+  gap: var(--space-3, 12px);
+}
+
+.unified-ask__checklist {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+}
+
+.unified-ask__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+}
+
+.unified-ask__row:last-child {
+  border-bottom: none;
+}
+
+.unified-ask__row--met {
+  color: var(--muted);
+}
+
+.unified-ask__row--met .unified-ask__status {
+  color: var(--green);
+}
+
+.unified-ask__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--amber);
+  flex: none;
+}
+
+.unified-ask__label {
+  flex: 1;
+  min-width: 0;
+}
+
+.unified-ask__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}

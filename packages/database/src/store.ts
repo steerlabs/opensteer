@@ -634,6 +634,24 @@ export class OpensteerStore {
       connectionGeneration,
     );
   }
+  async recordDeviceFacts(
+    runnerId: RunnerId,
+    facts: import("@opensteer/core").DeviceFacts,
+    connectionGeneration?: number,
+  ): Promise<{
+    readonly changed: boolean;
+    readonly deviceId: import("@opensteer/core").DeviceId | null;
+    readonly facts: import("@opensteer/core").DeviceFacts;
+  }> {
+    return runnerStore.recordDeviceFacts(this.#database, runnerId, facts, connectionGeneration);
+  }
+  async setDeviceAsleep(
+    runnerId: RunnerId,
+    asleepSince: Date | null,
+    connectionGeneration?: number,
+  ): Promise<boolean> {
+    return runnerStore.setDeviceAsleep(this.#database, runnerId, asleepSince, connectionGeneration);
+  }
   async authenticateRunnerConnection(
     descriptor: RunnerDescriptor,
   ): Promise<RunnerConnectionRecord> {

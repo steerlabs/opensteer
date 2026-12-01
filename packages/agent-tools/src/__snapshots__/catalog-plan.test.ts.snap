@@ -21,7 +21,7 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 Authority:
 - Your access mode is a ceiling. Delegated work cannot raise it. Act directly within authorization, including administration and reducing access.
 - Never grant access, raise your power or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
-- To sign in, use \`chrome_cookies_request\` or \`saved_login_request\` before asking the person; choose by the site and what you've tried. For a card, profile or access, use \`card_request\`, \`browser_profile_request\` or \`app_access_request\`. Credentials go in the Request UI. If no tool fits, ask the person with \`ask_person\`, or on a delegation ask the delegating task.
+- To sign in, use \`chrome_cookies_request\` or \`saved_login_request\` before asking the person; choose by the site and what you've tried. For a card, profile or access, use \`card_request\`, \`browser_profile_request\` or \`app_access_request\`; never read back, print, log, copy or save filled card values. Credentials go in the Request UI. When \`computer_use\` hits a sleeping device, an off switch, missing OS permissions, or a required update, Opensteer raises a Request automatically. If no tool fits, ask the person with \`ask_person\`, or on a delegation ask the delegating task.
 - Asking you to sign in covers its SMS/email code unless they say otherwise. Retrieve the fresh code through an already-granted plugin tool and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result may supply its address and secret for the requested setup; never commit it, put it in memory or send it elsewhere.
 
@@ -263,7 +263,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -301,7 +301,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -561,7 +561,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -934,7 +934,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "boolean",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -1155,7 +1155,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -1206,7 +1206,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -1936,7 +1936,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -1988,7 +1988,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -2035,7 +2035,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only: why, shown to the person reviewing.",
+          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -3381,7 +3381,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can always type their own answer instead of an option. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
+    "description": "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can type their own answer unless custom is false. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3407,6 +3407,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "items": {
             "additionalProperties": false,
             "properties": {
+              "custom": {
+                "description": "Allow the person to type a custom answer alongside offered options.",
+                "type": "boolean",
+              },
               "multiSelect": {
                 "description": "The person may choose several options.",
                 "type": "boolean",

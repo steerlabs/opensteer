@@ -60,6 +60,17 @@ export interface DesktopBridgeOptions {
     /** Restarts into the downloaded version, refusing an unavailable or reserved action. */
     restart(): void | Promise<void>;
   };
+  readonly deviceAsks?: {
+    readonly activeAsks: () => readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[];
+    readonly subscribe: (
+      listener: (asks: readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[]) => void,
+    ) => () => void;
+    readonly openSystemSettings: (
+      permission: import("@opensteer/core").DevicePermissionKey,
+    ) => Promise<boolean>;
+    readonly dismiss: (requestId?: import("@opensteer/core").RequestId) => void;
+  };
+  readonly relaunchApp?: () => void;
   readonly log?: (
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,

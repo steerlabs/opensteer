@@ -56,6 +56,7 @@ import {
   net,
   Notification,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   screen,
@@ -188,6 +189,7 @@ import type { DesktopPrivateFilesystem } from "./secrets/desktop-private-files.j
 import type { PersonalLocalRuntimePort } from "./supervisor/personal-local-runtime.js";
 import { probeFullDiskAccess } from "./full-disk-access/full-disk-access-probe.js";
 import { FullDiskAccessPanel } from "./full-disk-access/full-disk-access-panel.js";
+import { DeviceAskPanel } from "./permissions/device-ask-panel.js";
 import {
   ComputerUseService,
   computerUseShutdownStep,
@@ -228,6 +230,7 @@ import {
   takeHiddenRelaunch,
 } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
+import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi } from "./connections/desktop-host-api.js";
 
@@ -897,9 +900,21 @@ async function runDesktop(
   // Main reads and writes each Home under that Home's own sign-in, selected or not.
   const homeApi = homeHostApi(hostTransport);
   const ownerHost = (deploymentId: string) => homeApi(DeploymentIdSchema.parse(deploymentId));
+  let handleDeviceAsk: (
+    deploymentId: DeploymentId,
+    ask: import("./supervisor/runner-worker-secrets.js").RunnerWorkerDeviceAsk,
+  ) => void = () => undefined;
+  let handleDeviceAskClear: (
+    deploymentId: DeploymentId,
+    requestId: import("@opensteer/core").RequestId,
+  ) => void = () => undefined;
+  let handleDeviceAsksCleared: (deploymentId: DeploymentId) => void = () => undefined;
   const localRunner = new LocalRunnerService(loaded.config, {
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
+    onDeviceAsk: (deploymentId, ask) => handleDeviceAsk(deploymentId, ask),
+    onDeviceAskClear: (deploymentId, requestId) => handleDeviceAskClear(deploymentId, requestId),
+    onDeviceAsksCleared: (deploymentId) => handleDeviceAsksCleared(deploymentId),
     assertAccountSource: (source) => nativeAuth.assertAccountSource(source),
     fenceDeployment: (deploymentId) => {
       for (const sessions of sessionOwners) sessions.blockDeployment(deploymentId);
@@ -1373,6 +1388,31 @@ async function runDesktop(
     webPreferences: panelWebPreferences,
     windowFactory: (options) => new BrowserWindow(options),
   });
+  const deviceAskPanel = new DeviceAskPanel({
+    appName: app.getName(),
+    openExternal: (url, options) => shell.openExternal(url, options),
+    screen,
+    webPreferences: panelWebPreferences,
+    windowFactory: (options) => new BrowserWindow(options),
+  });
+  handleDeviceAsk = (deploymentId, ask) => {
+    void deviceAskPanel
+      .show({
+        deploymentId,
+        requestId: ask.requestId,
+        homeName: ask.homeName,
+        title: ask.title,
+        ...(ask.detail !== undefined ? { detail: ask.detail } : {}),
+        needs: ask.needs,
+      })
+      .catch((error: unknown) => reportNonFatal("desktop.device-ask.panel-failed", error));
+  };
+  handleDeviceAskClear = (_deploymentId, requestId) => {
+    deviceAskPanel.clear(requestId);
+  };
+  handleDeviceAsksCleared = (deploymentId) => {
+    deviceAskPanel.clearForDeployment(deploymentId);
+  };
   const localVisibility = new DesktopLocalVisibility(
     powerMonitor,
     systemPreferences,
@@ -1477,6 +1517,30 @@ async function runDesktop(
       request: async () => {
         await fullDiskAccessPanel.open();
       },
+    },
+    deviceAsks: {
+      activeAsks: () =>
+        deviceAskPanel
+          .activeAsks()
+          .map(({ deploymentId: _ignored, needs, ...ask }) => ({ ...ask, needs: [...needs] })),
+      subscribe: (listener) =>
+        deviceAskPanel.subscribe((asks) =>
+          listener(
+            asks.map(({ deploymentId: _ignored, needs, ...ask }) => ({
+              ...ask,
+              needs: [...needs],
+            })),
+          ),
+        ),
+      openSystemSettings: (permission) => deviceAskPanel.openSystemSettings(permission),
+      dismiss: (requestId) => {
+        if (requestId) deviceAskPanel.clear(requestId);
+        else deviceAskPanel.clearAll();
+      },
+    },
+    relaunchApp: () => {
+      app.relaunch();
+      shutdown.request("start-fresh");
     },
     computerApps: {
       dragIcon: (file) => app.getFileIcon(file, { size: "normal" }),
@@ -1722,6 +1786,13 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
   });
+  const powerKeepAwake = new PowerKeepAwakeService({
+    powerSaveBlocker,
+    powerMonitor,
+    store: keepAwakePreferenceFileStore(path.join(loaded.config.dataDirectory, "keep-awake.json")),
+    onLog: (event, fields) => reportEvent(event, fields),
+  });
+  void powerKeepAwake.load();
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
     deviceHomes,
@@ -1748,7 +1819,42 @@ async function runDesktop(
       confirmOverdue: localStop.confirmOverdue,
     }),
     openAtLogin: async () => openAtLogin.effective(await openAtLoginEligibility()),
+    onPowerStateObserved: ({ keepAwakeWhilePluggedIn }) => {
+      if (keepAwakeWhilePluggedIn !== null && keepAwakeWhilePluggedIn !== powerKeepAwake.enabled) {
+        void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
+      }
+    },
     log: reportEvent,
+  });
+  const syncKeepAwakePolicy = () => {
+    if (shutdown.requested) return;
+    void Promise.all([hostedHome(), deviceHomes()])
+      .then(([hosted, devices]) => {
+        if (!hosted && devices.length === 0) return;
+        return menuBarService.refresh();
+      })
+      .catch(() => undefined);
+  };
+  const keepAwakeSyncTimer = setInterval(syncKeepAwakePolicy, 120_000);
+  keepAwakeSyncTimer.unref();
+  syncKeepAwakePolicy();
+  powerMonitor.on("on-ac", syncKeepAwakePolicy);
+  powerMonitor.on("unlock-screen", syncKeepAwakePolicy);
+  const detachKeepAwakeAccess = access.subscribe(syncKeepAwakePolicy);
+  const detachKeepAwakeRunner = localRunner.subscribe(syncKeepAwakePolicy);
+  shutdown.add({
+    component: "desktop",
+    step: "stop-keep-awake",
+    order: 68,
+    timeoutMs: 1_000,
+    stop: () => {
+      clearInterval(keepAwakeSyncTimer);
+      powerMonitor.off("on-ac", syncKeepAwakePolicy);
+      powerMonitor.off("unlock-screen", syncKeepAwakePolicy);
+      detachKeepAwakeAccess();
+      detachKeepAwakeRunner();
+      powerKeepAwake.dispose();
+    },
   });
   // A count is the Home's that sent it, never whichever Home is selected when it lands.
   noteBadgeCount = (count, deploymentId) => {
@@ -2067,6 +2173,7 @@ async function runDesktop(
       computerAppSetup.close();
       fullDiskAccessPanel.close();
       computerUsePermissionsPanel.close();
+      deviceAskPanel.close();
       unsubscribeOwnOrigins();
       access.dispose();
       for (const sessions of sessionOwners) sessions.dispose();

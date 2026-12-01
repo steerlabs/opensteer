@@ -38,19 +38,15 @@ export function forgetSetup(deploymentId: string): void {
 }
 
 /**
- * The steps that apply here, in order. A remembered step that no longer
- * applies resumes at the next one that does.
+ * The steps that apply here, in order. First-run onboarding goes straight from
+ * choosing your AI into Home; OS permissions and adding a phone are handled on
+ * demand or in Settings → Set up Opensteer.
  */
-export function setupSteps(input: {
+export function setupSteps(_input: {
   readonly mac: boolean;
   readonly onThisComputer: boolean;
 }): readonly SetupStepId[] {
-  return steps.filter(
-    (step) =>
-      step === "ai" ||
-      (step === "permissions" && input.onThisComputer && input.mac) ||
-      (step === "phone" && input.onThisComputer),
-  );
+  return ["ai"];
 }
 
 export function resumeStep(

@@ -3815,6 +3815,7 @@
   "inputs": {
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
+    "machine.access.update policy.keepAwakeWhilePluggedIn": "same class (preference/power setting on the device, never widens agent switches); omitted: keeps the stored value (machine-store.ts:371-376)",
     "machine.access.update policy.reach": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
     "machine.access.update policy.commands": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
     "machine.access.update policy.forwarding": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",

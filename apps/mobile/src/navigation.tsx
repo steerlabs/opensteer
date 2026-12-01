@@ -65,6 +65,7 @@ import {
   SettingsExternalAgentsScreen,
 } from "./screens/settings-home.js";
 import { SettingsMessagingScreen } from "./screens/settings-messaging.js";
+import { SettingsSetupScreen } from "./screens/settings-setup.js";
 import { AgentAuthorizationScreen } from "./screens/agent-authorization.js";
 import { ConnectedAgentScreen } from "./screens/connected-agent.js";
 import { CloudComputerScreen } from "./screens/cloud-computer.js";
@@ -422,6 +423,7 @@ const RootStack = createNativeStackNavigator({
       screen: RunningNowScreen,
       options: sheet("RunningNow", "Running now"),
     },
+    SettingsSetup: { screen: SettingsSetupScreen, options: { title: "Set up Opensteer" } },
     SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
     SettingsGeneral: { screen: SettingsGeneralScreen, options: { title: "General" } },
     SettingsAccount: { screen: SettingsAccountScreen, options: { title: "Account" } },
@@ -557,6 +559,7 @@ type OpensteerRootParamList = {
     /** One conversation's automations only, from its menu; absent, every one. */
     readonly threadId?: string;
   };
+  readonly SettingsSetup: { readonly deploymentId: string };
   readonly SettingsAiSharing: undefined;
   readonly SettingsGeneral: { readonly deploymentId: string };
   readonly SettingsAccount: { readonly deploymentId: string };

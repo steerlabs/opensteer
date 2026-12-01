@@ -140,6 +140,12 @@ export async function runRunnerDaemon(
      * than reconnecting, so a supervisor hears this once and forgets the slot.
      */
     readonly onRevoked?: () => void;
+    /** Pushed by the Home when a task needs an action physically on this device. */
+    readonly onDeviceAsk?: (
+      ask: Extract<import("@opensteer/protocol").HostToRunnerMessage, { type: "host.device.ask" }>,
+    ) => void;
+    /** Pushed by the Home once a device ask is satisfied, declined, or cancelled. */
+    readonly onDeviceAskClear?: (requestId: import("@opensteer/core").RequestId) => void;
     /** Credentials the supervisor delivered off the environment. */
     readonly secrets?: Readonly<Record<string, string>>;
     readonly phoneScreens?: PhoneScreenDriver;
@@ -262,6 +268,8 @@ export async function runRunnerDaemon(
         options.onDisconnected?.();
       },
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
+      ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
+      ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
       runtimeVersion: RUNTIME_VERSION,
       ...(started.shellModule ? { shellModule: started.shellModule } : {}),
     });

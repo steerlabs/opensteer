@@ -9,6 +9,7 @@ import type {
   AgentSessionEndReason,
   AgentSessionId,
   CommandRequestOutcome,
+  DeviceFacts,
   DeviceId,
   DeviceKind,
   DevicePlatform,
@@ -1124,6 +1125,10 @@ export interface RequestTable {
   >;
   /** The agent session that asked, for a Request about an external agent's direct work. */
   originatingAgentSessionId: Generated<AgentSessionId | null>;
+  /** Home-originated Request key (e.g. signed-out AI, usage limit, Mac Home permissions). */
+  originatingHomeKey: Generated<string | null>;
+  /** Unified settlement descriptor governing how this Request settles. */
+  settlement: Generated<Readonly<Record<string, unknown>> | null>;
   /** The direct operation this Request decides, in its parts (`Request.agentOperation`). */
   agentOperation: Generated<Readonly<Record<string, unknown>> | null>;
   /** The Home command an agent proposed, in its parts (`Request.command`). */
@@ -2591,6 +2596,9 @@ export interface DeviceTable {
   form: DeviceForm | null;
   accessPolicy: JsonColumn<MachineAccessPolicy>;
   accessPolicyRevision: Generated<number>;
+  facts: ColumnType<DeviceFacts, DeviceFacts | undefined, DeviceFacts>;
+  factsReportedAt: NullableTimestamp;
+  asleepSince: NullableTimestamp;
   removedAt: NullableTimestamp;
   createdAt: Timestamp;
   updatedAt: Timestamp;

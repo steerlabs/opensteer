@@ -1203,12 +1203,49 @@ export class DeviceService {
             }
           : undefined);
       if (!problem) throw error;
+      const deviceId = phone?.deviceId ?? machine?.deviceId;
+      const platform = phone ? "android" : "macos";
+      let permission: string | undefined;
+      let permissionState: string | undefined;
+      if (problem.code === "permission_required" || error.code === "permission-required") {
+        const lower = `${error.message} ${problem.message} ${problem.next ?? ""}`.toLowerCase();
+        permission =
+          platform === "android" || lower.includes("phone settings")
+            ? "android-accessibility"
+            : lower.includes("screen recording") && !lower.includes("accessibility")
+              ? "screen-recording"
+              : lower.includes("full disk access")
+                ? "full-disk-access"
+                : lower.includes("automation")
+                  ? "automation"
+                  : lower.includes("screen recording") &&
+                      (operation === "observe" || operation === "windows")
+                    ? "screen-recording"
+                    : "accessibility";
+        permissionState = /restart|reopen/u.test(lower)
+          ? "needs_restart"
+          : /toggle off|stale/u.test(lower)
+            ? "stale"
+            : "denied";
+      }
       throw Object.assign(
         new OpensteerError({
           code: "forbidden",
           reason: problem.code,
           message: problem.message,
           next: problem.next,
+          ...(deviceId
+            ? {
+                details: {
+                  machineId: deviceId,
+                  capability: "apps",
+                  ...(name ? { deviceName: name } : {}),
+                  platform,
+                  ...(permission ? { permission } : {}),
+                  ...(permissionState ? { permissionState } : {}),
+                },
+              }
+            : {}),
         }),
         {
           ...("performed" in error ? { performed: error.performed } : {}),

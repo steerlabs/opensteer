@@ -1,4 +1,4 @@
-import { DeviceKindSchema } from "@opensteer/core";
+import { DeviceFactsSchema, DeviceKindSchema } from "@opensteer/core";
 import { DeviceViewSchema } from "./devices.js";
 import { MachineComputerUseSchema } from "./computer-use.js";
 import { z } from "zod";
@@ -116,6 +116,8 @@ export const MachineSummarySchema = z.object({
    * signed hello. Null until it has said, and for an older Runner.
    */
   device: MachineDeviceSchema.nullable().default(null),
+  /** Last-known signed facts reported by this device (persisted across sleep/offline). */
+  facts: DeviceFactsSchema.nullable().optional(),
   /** Correlates a pending addition with the computer that redeems it. */
   enrollmentId: z.string().min(1).max(256).nullable(),
   expiresAt: z.string().nullable(),

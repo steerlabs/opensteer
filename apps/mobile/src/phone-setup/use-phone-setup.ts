@@ -14,7 +14,25 @@ export async function dismissPhoneSetup(
   deploymentId: string,
 ): Promise<void> {
   const progress = controller.getState().phoneSetups?.[deploymentId];
-  if (progress) await controller.savePhoneSetup(deploymentId, { ...progress, deferred: true });
+  await controller.savePhoneSetup(
+    deploymentId,
+    progress
+      ? { ...progress, deferred: true }
+      : {
+          completed: [],
+          deferred: true,
+          draft: {
+            name: controller.getState().snapshot.deviceName,
+            browser: true,
+            apps: {},
+            notifications: true,
+          },
+          runnerId: null,
+          browser: "waiting",
+          notifications: "waiting",
+          apps: {},
+        },
+  );
   notNow.add(deploymentId);
 }
 

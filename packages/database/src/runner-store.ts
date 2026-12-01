@@ -5,8 +5,13 @@ import {
   clearRemovedDeviceStopsInTransaction,
 } from "./device-removal-store.js";
 import {
+  DeviceFactsSchema,
   DeviceIdSchema,
+  deviceFactsChanged,
+  emptyDeviceFacts,
   isLoopbackHostname,
+  mergeDeviceFacts,
+  type DeviceFacts,
   type DeviceId,
   type DeviceDriverIdentity,
 } from "@opensteer/core";
@@ -92,6 +97,9 @@ export interface RunnerInventoryRecord {
   readonly updateRequired: "agent-phone-outdated" | "runner-outdated" | null;
   readonly accessPolicy: MachineAccessPolicy;
   readonly accessPolicyRevision: number;
+  readonly facts?: DeviceFacts;
+  readonly factsReportedAt?: Date | null;
+  readonly asleepSince?: Date | null;
   readonly allowedModules: readonly RunnerModuleName[];
   readonly capabilities: readonly string[];
   readonly connectionGeneration: number;
@@ -329,7 +337,17 @@ async function activateRunnerConnection(
       "revokedAt",
     ])
     .executeTakeFirstOrThrow(databaseOperationOptions());
-  await upsertSelfDeviceInTransaction(transaction, descriptor.runnerId);
+  await upsertSelfDeviceInTransaction(
+    transaction,
+    descriptor.runnerId,
+    machineAccessPolicyDefault,
+    descriptor.deviceFacts
+      ? {
+          ...descriptor.deviceFacts,
+          runtimeVersion: descriptor.deviceFacts.runtimeVersion ?? descriptor.runtimeVersion,
+        }
+      : undefined,
+  );
   // Capabilities are durable facts derived views read (a task's return hint); connecting is not.
   const before = new Set<string>(existing.capabilities as readonly string[]);
   if (
@@ -817,7 +835,14 @@ export async function listRunners(
     ? await database
         .selectFrom("devices")
         .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
-        .select(["deviceDrivers.runnerId", "devices.accessPolicy", "devices.accessPolicyRevision"])
+        .select([
+          "deviceDrivers.runnerId",
+          "devices.accessPolicy",
+          "devices.accessPolicyRevision",
+          "devices.facts",
+          "devices.factsReportedAt",
+          "devices.asleepSince",
+        ])
         .where("deviceDrivers.role", "=", "self")
         .where(
           "deviceDrivers.runnerId",
@@ -832,6 +857,9 @@ export async function listRunners(
       ...row,
       accessPolicy: device?.accessPolicy ?? machineAccessPolicyDefault,
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
+      facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
+      factsReportedAt: device?.factsReportedAt ?? null,
+      asleepSince: device?.asleepSince ?? null,
     };
   });
   const runnerIds = page.map((runner) => runner.id);
@@ -2187,8 +2215,175 @@ export async function setRunnerShellFullDiskAccess(
     if (connectionGeneration !== undefined)
       update = update.where("connectionGeneration", "=", String(connectionGeneration));
     const result = await update.returning("id").executeTakeFirst(databaseOperationOptions());
-    if (result) mutation.bumpResource("machine");
+    if (result) {
+      const fdaState = fullDiskAccess ? "granted" : "denied";
+      const now = new Date();
+      await tx
+        .updateTable("devices")
+        .set({
+          facts: sql<DeviceFacts>`jsonb_set(
+            coalesce(facts, '{}'::jsonb),
+            '{permissions}',
+            coalesce(facts -> 'permissions', '{}'::jsonb) || ${JSON.stringify({ "full-disk-access": fdaState })}::jsonb,
+            true
+          )`,
+          factsReportedAt: now,
+          updatedAt: now,
+        })
+        .where("id", "in", (eb) =>
+          eb
+            .selectFrom("deviceDrivers")
+            .select("deviceId")
+            .where("runnerId", "=", runnerId)
+            .where("role", "=", "self")
+            .where("detachedAt", "is", null),
+        )
+        .where("removedAt", "is", null)
+        .execute(databaseOperationOptions());
+      mutation.bumpResource("machine");
+    }
     return !!result;
+  });
+}
+
+/**
+ * Persists signed last-known facts reported by a device's Runner (`runner.device.facts`),
+ * fenced by `connectionGeneration` when given. Also keeps `module_descriptors.shell.fullDiskAccess`
+ * synchronized when `full-disk-access` is reported.
+ */
+export async function recordDeviceFacts(
+  database: Kysely<DatabaseSchema>,
+  runnerId: RunnerId,
+  incoming: DeviceFacts,
+  connectionGeneration?: number,
+): Promise<{
+  readonly changed: boolean;
+  readonly deviceId: DeviceId | null;
+  readonly facts: DeviceFacts;
+}> {
+  return commitPersonalMutation(database, async (tx, mutation) => {
+    let runnerQuery = tx
+      .selectFrom("runners")
+      .innerJoin("deviceDrivers", "deviceDrivers.runnerId", "runners.id")
+      .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+      .select([
+        "runners.id as runnerId",
+        "devices.id as deviceId",
+        "devices.facts as existingFacts",
+        "devices.asleepSince as existingAsleepSince",
+      ])
+      .where("runners.id", "=", runnerId)
+      .where("runners.revokedAt", "is", null)
+      .where("deviceDrivers.role", "=", "self")
+      .where("deviceDrivers.detachedAt", "is", null)
+      .where("devices.removedAt", "is", null);
+    if (connectionGeneration !== undefined) {
+      runnerQuery = runnerQuery.where(
+        "runners.connectionGeneration",
+        "=",
+        String(connectionGeneration),
+      );
+    }
+    const row = await runnerQuery.executeTakeFirst(databaseOperationOptions());
+    if (!row) {
+      return { changed: false, deviceId: null, facts: emptyDeviceFacts };
+    }
+    const existing = DeviceFactsSchema.safeParse(row.existingFacts).data ?? emptyDeviceFacts;
+    const now = new Date();
+    const merged = mergeDeviceFacts(existing, {
+      ...incoming,
+      reportedAt: incoming.reportedAt ?? now.toISOString(),
+    });
+    const nextAsleepSince =
+      merged.power === "awake"
+        ? null
+        : merged.asleepSince !== undefined
+          ? merged.asleepSince
+            ? new Date(merged.asleepSince)
+            : null
+          : row.existingAsleepSince;
+    const asleepChanged =
+      (row.existingAsleepSince?.getTime() ?? null) !== (nextAsleepSince?.getTime() ?? null);
+    const changed = deviceFactsChanged(existing, merged) || asleepChanged;
+    await tx
+      .updateTable("devices")
+      .set({
+        facts: jsonValue(merged),
+        factsReportedAt: now,
+        asleepSince: nextAsleepSince,
+        ...(changed ? { updatedAt: now } : {}),
+      })
+      .where("id", "=", row.deviceId)
+      .where("removedAt", "is", null)
+      .execute(databaseOperationOptions());
+
+    const fda = merged.permissions["full-disk-access"];
+    if (fda === "granted" || fda === "denied") {
+      const fdaBool = fda === "granted";
+      await tx
+        .updateTable("runners")
+        .set({
+          moduleDescriptors: sql`jsonb_set(module_descriptors, '{shell,fullDiskAccess}', to_jsonb(${fdaBool}::boolean))`,
+        })
+        .where("id", "=", runnerId)
+        .where("revokedAt", "is", null)
+        .where(sql<boolean>`module_descriptors ? 'shell'`)
+        .where(
+          sql<boolean>`module_descriptors #> '{shell,fullDiskAccess}' IS DISTINCT FROM to_jsonb(${fdaBool}::boolean)`,
+        )
+        .execute(databaseOperationOptions());
+    }
+    if (changed) mutation.bumpResource("machine");
+    return { changed, deviceId: row.deviceId, facts: merged };
+  });
+}
+
+/**
+ * Persists a device's sleep timestamp across Host restarts so phones and web clients
+ * see "Asleep" instead of "Offline" and waiting asks stay truthful.
+ */
+export async function setDeviceAsleep(
+  database: Kysely<DatabaseSchema>,
+  runnerId: RunnerId,
+  asleepSince: Date | null,
+  connectionGeneration?: number,
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx, mutation) => {
+    let query = tx
+      .selectFrom("runners")
+      .innerJoin("deviceDrivers", "deviceDrivers.runnerId", "runners.id")
+      .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+      .select(["devices.id as deviceId", "devices.asleepSince as existingAsleepSince"])
+      .where("runners.id", "=", runnerId)
+      .where("runners.revokedAt", "is", null)
+      .where("deviceDrivers.role", "=", "self")
+      .where("deviceDrivers.detachedAt", "is", null)
+      .where("devices.removedAt", "is", null);
+    if (connectionGeneration !== undefined) {
+      query = query.where("runners.connectionGeneration", "=", String(connectionGeneration));
+    }
+    const row = await query.executeTakeFirst(databaseOperationOptions());
+    if (!row) return false;
+    if ((row.existingAsleepSince?.getTime() ?? null) === (asleepSince?.getTime() ?? null)) {
+      return false;
+    }
+    const now = new Date();
+    const powerPatch = asleepSince
+      ? { power: "asleep", asleepSince: asleepSince.toISOString(), reportedAt: now.toISOString() }
+      : { power: "awake", asleepSince: null, reportedAt: now.toISOString() };
+    await tx
+      .updateTable("devices")
+      .set({
+        asleepSince,
+        facts: sql<DeviceFacts>`coalesce(facts, '{}'::jsonb) || ${JSON.stringify(powerPatch)}::jsonb`,
+        factsReportedAt: now,
+        updatedAt: now,
+      })
+      .where("id", "=", row.deviceId)
+      .where("removedAt", "is", null)
+      .execute(databaseOperationOptions());
+    mutation.bumpResource("machine");
+    return true;
   });
 }
 export async function authenticateRunnerConnection(

@@ -29,22 +29,29 @@ import {
   RequestJsonObjectSchema,
   RequestPresentationSchema,
   RequestResponseSchema,
+  RequestSettlementSchema,
   RunnerIdSchema,
   ThreadIdSchema,
+  areAllDeviceNeedsMet,
   browserSessionClosedReason,
   createId,
+  deviceNeedsKey,
   requestFormAnswersProblem,
   type BrowserProfileId,
   type BrowserSourceId,
+  type DeviceNeed,
+  type DeviceNeedEvaluationState,
   type HeldAssignment,
   type PendingRequest,
   type Request,
   type RequestCancellationReason,
+  type RequestExternalAction,
   type RequestId,
   type RequestPayload,
   type RequestPresentation,
   type RequestRequiredActor,
   type RequestResponse,
+  type RequestSettlement,
   type RunId,
   type RunnerId,
   type ThreadId,
@@ -143,12 +150,14 @@ export type RequestOriginInput =
       readonly originatingOccurrenceId?: never;
       readonly originatingWatchActivationId?: never;
       readonly originatingAgentSessionId?: never;
+      readonly originatingHomeKey?: never;
       readonly originatingRunId: RunId;
     }
   | {
       readonly originatingOccurrenceId: TriggerOccurrenceId;
       readonly originatingWatchActivationId?: never;
       readonly originatingAgentSessionId?: never;
+      readonly originatingHomeKey?: never;
       readonly originatingRunId?: never;
     }
   | {
@@ -156,12 +165,21 @@ export type RequestOriginInput =
       readonly originatingOccurrenceId?: never;
       readonly originatingWatchActivationId: TriggerWatchActivationId;
       readonly originatingAgentSessionId?: never;
+      readonly originatingHomeKey?: never;
     }
   | {
       readonly originatingRunId?: never;
       readonly originatingOccurrenceId?: never;
       readonly originatingWatchActivationId?: never;
       readonly originatingAgentSessionId: AgentSessionId;
+      readonly originatingHomeKey?: never;
+    }
+  | {
+      readonly originatingRunId?: never;
+      readonly originatingOccurrenceId?: never;
+      readonly originatingWatchActivationId?: never;
+      readonly originatingAgentSessionId?: never;
+      readonly originatingHomeKey: string;
     };
 interface CreateRequestFields {
   readonly callId: string;
@@ -172,6 +190,7 @@ interface CreateRequestFields {
   readonly presentation: RequestPresentation;
   readonly requestedBy: UserId;
   readonly requiredActor: RequestRequiredActor;
+  readonly settlement?: RequestSettlement;
   readonly integrationDetail?: IntegrationRequestDetailInput;
 }
 export type CreateRequestInput = CreateRequestFields & RequestOriginInput;
@@ -233,6 +252,10 @@ export class RequestStore {
   readonly #database: Kysely<DatabaseSchema>;
   readonly #links: ChannelLinks;
   readonly #executionNow: () => number;
+  #pendingDeviceNeedsDevices: Set<DeviceId> | null = null;
+  #pendingHomeAuthHarnesses: Set<string> | null = null;
+  readonly #deviceNeedsWriteSeq = new Map<DeviceId, number>();
+  readonly #homeAuthWriteSeq = new Map<string, number>();
   constructor(
     database: Kysely<DatabaseSchema>,
     links: ChannelLinks = threadPathLinks,
@@ -241,6 +264,60 @@ export class RequestStore {
     this.#executionNow = executionNow;
     this.#links = links;
     this.#database = database;
+  }
+
+  /**
+   * Called on a freshly bootstrapped Home with zero prior mutations so hot-path
+   * boot parity (`personal-hot-paths`) stays at zero extra queries.
+   */
+  markNoPendingUnifiedAsks(): void {
+    this.#pendingDeviceNeedsDevices = new Set();
+    this.#pendingHomeAuthHarnesses = new Set();
+  }
+
+  /**
+   * Seeds the in-memory pending unified-ask sets on Home boot with one
+   * lightweight read-only query so subsequent Runner connects and catalog updates
+   * stay O(1) without losing track of asks created before a restart.
+   */
+  async seedPendingUnifiedAsks(): Promise<void> {
+    const rows = await this.#database
+      .selectFrom("requests")
+      .select([
+        sql<string | null>`settlement->>'subjectKind'`.as("subjectKind"),
+        sql<string | null>`settlement->>'deviceId'`.as("deviceId"),
+        sql<string | null>`settlement->>'harnessInstanceId'`.as("harnessInstanceId"),
+      ])
+      .where("status", "=", "pending")
+      .where("settlement", "is not", null)
+      .distinct()
+      .execute();
+    const devices = this.#pendingDeviceNeedsDevices ?? new Set<DeviceId>();
+    const harnesses = this.#pendingHomeAuthHarnesses ?? new Set<string>();
+    for (const row of rows) {
+      if (row.subjectKind === "device-needs" && row.deviceId) {
+        const parsed = DeviceIdSchema.safeParse(row.deviceId);
+        if (parsed.success) devices.add(parsed.data);
+      } else if (row.subjectKind === "home-auth" && row.harnessInstanceId) {
+        harnesses.add(row.harnessInstanceId);
+      }
+    }
+    this.#pendingDeviceNeedsDevices = devices;
+    this.#pendingHomeAuthHarnesses = harnesses;
+  }
+
+  mayHavePendingDeviceAsks(deviceId?: DeviceId): boolean {
+    if (this.#pendingDeviceNeedsDevices === null) return true;
+    return deviceId
+      ? this.#pendingDeviceNeedsDevices.has(deviceId)
+      : this.#pendingDeviceNeedsDevices.size > 0;
+  }
+
+  mayHavePendingHomeAuth(harnessInstanceId?: string): boolean {
+    if (this.#pendingHomeAuthHarnesses === null) return true;
+    return harnessInstanceId
+      ? this.#pendingHomeAuthHarnesses.has(harnessInstanceId)
+      : this.#pendingHomeAuthHarnesses.size > 0;
   }
 
   /**
@@ -275,15 +352,7 @@ export class RequestStore {
       if (!machine)
         throw new OpensteerError({ code: "forbidden", message: "Owned computer not found" });
       const label = { browser: "Browser", apps: "Apps", files: "Files and commands" }[input.access];
-      const origin: RequestOriginInput =
-        "originatingRunId" in input && input.originatingRunId !== undefined
-          ? { originatingRunId: input.originatingRunId }
-          : "originatingOccurrenceId" in input && input.originatingOccurrenceId !== undefined
-            ? { originatingOccurrenceId: input.originatingOccurrenceId }
-            : "originatingWatchActivationId" in input &&
-                input.originatingWatchActivationId !== undefined
-              ? { originatingWatchActivationId: input.originatingWatchActivationId }
-              : { originatingAgentSessionId: input.originatingAgentSessionId! };
+      const origin = requestOriginOf(input);
       return createRequestInTransaction(
         this.#links,
         transaction,
@@ -421,9 +490,16 @@ export class RequestStore {
         });
       assertRequestRevision(row, input.expectedRevision);
       const pending = requestFromRow(row);
-      if (pending.presentation.kind !== "form")
+      if (pending.presentation.kind === "external") {
+        if (!declined)
+          throw new OpensteerError({
+            code: "bad_request",
+            message:
+              "This request resolves automatically once the requirement is met, or can be declined.",
+          });
+      } else if (pending.presentation.kind !== "form") {
         throw new Error("A person question is presented as a form");
-      if (input.response.kind === "form") {
+      } else if (input.response.kind === "form") {
         const problem = requestFormAnswersProblem(
           pending.presentation.fields,
           input.response.answers,
@@ -450,7 +526,12 @@ export class RequestStore {
         .returningAll()
         .executeTakeFirstOrThrow();
       const request = requestFromRow(resolved);
-      await enqueueContinuation(transaction, request, now);
+      const settlement = RequestSettlementSchema.safeParse(row.settlement);
+      const skipContinuation =
+        declined && settlement.success && settlement.data.subjectKind === "home-auth";
+      if (!skipContinuation) {
+        await enqueueContinuation(transaction, request, now);
+      }
       await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
       return { request: await refreshRequestState(transaction, request.id) };
     });
@@ -1428,6 +1509,381 @@ export class RequestStore {
         requests,
       };
     });
+  }
+
+  /**
+   * Opens or coalesces a unified device-needs Request covering one or more unmet
+   * requirements on a device (switch off, app approval, live OS permission, waking
+   * up, or an update). Automatically settles once the Home observes all needs met.
+   */
+  async createDeviceNeedsRequest(
+    input: {
+      readonly callId: string;
+      readonly deviceId: DeviceId;
+      readonly deviceName: string;
+      readonly needs: readonly DeviceNeed[];
+      readonly title: string;
+      readonly detail?: string;
+      readonly externalAction?: RequestExternalAction;
+      readonly originatingThreadId: ThreadId;
+      readonly requestedBy: UserId;
+    } & RequestOriginInput,
+  ): Promise<RequestMutation> {
+    if (input.needs.length === 0)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "A device-needs Request requires at least one unmet need.",
+      });
+    const key = deviceNeedsKey(input.needs);
+    const mode: RequestSettlement["mode"] = input.needs.some(
+      (need) => need.kind === "os-permission" || need.kind === "awake" || need.kind === "update",
+    )
+      ? "device-report"
+      : input.needs.some((need) => need.settledOn === "device")
+        ? "owner-on-device"
+        : "owner-tap";
+    const origin = requestOriginOf(input);
+    const bumpWriteSeq = () => {
+      this.#deviceNeedsWriteSeq.set(
+        input.deviceId,
+        (this.#deviceNeedsWriteSeq.get(input.deviceId) ?? 0) + 1,
+      );
+    };
+    bumpWriteSeq();
+    const created = await commitPersonalMutation(this.#database, async (transaction) => {
+      return createRequestInTransaction(this.#links, transaction, {
+        callId: input.callId,
+        kind: "person.question",
+        mode: "durable",
+        requiredActor: "owner",
+        ...origin,
+        originatingThreadId: input.originatingThreadId,
+        requestedBy: input.requestedBy,
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "external",
+          subject: { kind: "device.needs", id: input.deviceId },
+          title: input.title,
+          ...(input.detail ? { detail: input.detail } : {}),
+        },
+        settlement: {
+          mode,
+          subjectKind: "device-needs",
+          deviceId: input.deviceId,
+          deviceName: input.deviceName,
+          needs: [...input.needs],
+          needsKey: key,
+          ...(input.externalAction ? { externalAction: input.externalAction } : {}),
+        },
+      });
+    });
+    if (created.request.status === "pending") {
+      bumpWriteSeq();
+      this.#pendingDeviceNeedsDevices?.add(input.deviceId);
+    }
+    return created;
+  }
+
+  /**
+   * Evaluates all pending unified device-needs asks targeting `deviceId` against the
+   * latest persisted + live device state, fulfilling every ask whose needs are now met.
+   */
+  async settleDeviceNeedsForDevice(
+    deviceId: DeviceId,
+    evaluationState: DeviceNeedEvaluationState,
+  ): Promise<{ requests: Request[] }> {
+    if (!this.mayHavePendingDeviceAsks(deviceId)) return { requests: [] };
+    const seqBefore = this.#deviceNeedsWriteSeq.get(deviceId) ?? 0;
+    let remainingPending = 0;
+    const result = await commitPersonalMutation(this.#database, async (transaction) => {
+      const pending = transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("status", "=", "pending")
+        .where(sql<string>`settlement->>'subjectKind'`, "=", "device-needs")
+        .where(sql<string>`settlement->>'deviceId'`, "=", deviceId);
+      const parents = await pending
+        .clearSelect()
+        .select("originatingThreadId")
+        .distinct()
+        .execute();
+      if (parents.length === 0) return { requests: [] };
+      await lockRequestThreads(
+        transaction,
+        parents.map(({ originatingThreadId }) => originatingThreadId),
+      );
+      const rows = await pending.orderBy("id").forNoKeyUpdate().execute();
+      const requests: Request[] = [];
+      for (const row of rows) {
+        const parsedSettlement = RequestSettlementSchema.safeParse(row.settlement);
+        if (
+          !parsedSettlement.success ||
+          !parsedSettlement.data.needs?.length ||
+          !areAllDeviceNeedsMet(parsedSettlement.data.needs, evaluationState)
+        ) {
+          remainingPending += 1;
+          continue;
+        }
+        try {
+          await lockActiveDurableRequestAuthority(transaction, requestFromRow(row));
+        } catch (error) {
+          if (error instanceof OpensteerError) {
+            remainingPending += 1;
+            continue;
+          }
+          throw error;
+        }
+        const now = new Date();
+        const resolved = await transaction
+          .updateTable("requests")
+          .set({
+            status: "fulfilled",
+            resolvedAt: now,
+            resolvedBy: row.requestedBy,
+            response: jsonValue({
+              kind: "external",
+              value: { decision: "fulfilled", deviceId },
+            }),
+          })
+          .where("id", "=", row.id)
+          .where("status", "=", "pending")
+          .returningAll()
+          .executeTakeFirst();
+        if (!resolved) continue;
+        const request = requestFromRow(resolved);
+        await enqueueContinuation(transaction, request, now);
+        await refreshRequestState(transaction, request.id);
+        requests.push(request);
+      }
+      return { requests };
+    });
+    if (remainingPending === 0 && (this.#deviceNeedsWriteSeq.get(deviceId) ?? 0) === seqBefore) {
+      this.#pendingDeviceNeedsDevices?.delete(deviceId);
+    }
+    return result;
+  }
+
+  /**
+   * Lists pending owner-originated unified `device-needs` Requests waiting on `deviceId`
+   * (for Mac wake/reconnect replay). Excludes every connected-agent and connection-lineage
+   * origin (Rule 3: nothing leaves the Home for a connection lineage without being in its
+   * Disconnect set).
+   */
+  async listPendingDeviceAsksForDevice(deviceId: DeviceId): Promise<Request[]> {
+    const rows = await this.#database
+      .selectFrom("requests")
+      .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+      .leftJoin("runs", "runs.id", "requests.originatingRunId")
+      .leftJoin("triggerOccurrences", "triggerOccurrences.id", "requests.originatingOccurrenceId")
+      .leftJoin(
+        "triggerWatchActivations",
+        "triggerWatchActivations.id",
+        "requests.originatingWatchActivationId",
+      )
+      .selectAll("requests")
+      .where("requests.status", "=", "pending")
+      .where("requests.originatingAgentSessionId", "is", null)
+      .where("threads.originConnectionId", "is", null)
+      .where("runs.connectionId", "is", null)
+      .where("triggerOccurrences.connectionId", "is", null)
+      .where("triggerWatchActivations.connectionId", "is", null)
+      .where(sql<string>`requests.settlement->>'subjectKind'`, "=", "device-needs")
+      .where(sql<string>`requests.settlement->>'deviceId'`, "=", deviceId)
+      .orderBy("requests.createdAt", "asc")
+      .orderBy("requests.id", "asc")
+      .execute();
+    return rows.map(requestFromRow);
+  }
+
+  /**
+   * Opens or coalesces a Home-originated ask anchored to a task when its AI engine
+   * needs sign-in or hits a usage limit. Settles automatically when the engine signs in.
+   */
+  async createHomeAuthRequest(input: {
+    readonly callId: string;
+    readonly originatingThreadId: ThreadId;
+    readonly requestedBy: UserId;
+    readonly harnessId: string;
+    readonly harnessInstanceId: string;
+    readonly harnessLabel: string;
+    readonly authReason: "signed-out" | "usage-limit";
+    readonly sourceRunId?: RunId | null;
+    readonly detail?: string;
+    readonly fallbackHarnesses?: readonly {
+      readonly harnessId: string;
+      readonly harnessInstanceId: string;
+      readonly label: string;
+    }[];
+  }): Promise<RequestMutation> {
+    const title =
+      input.authReason === "usage-limit"
+        ? `${input.harnessLabel} hit its usage limit`
+        : `Sign in to ${input.harnessLabel} to continue`;
+    const bumpWriteSeq = () => {
+      this.#homeAuthWriteSeq.set(
+        input.harnessInstanceId,
+        (this.#homeAuthWriteSeq.get(input.harnessInstanceId) ?? 0) + 1,
+      );
+    };
+    bumpWriteSeq();
+    const created = await commitPersonalMutation(this.#database, async (transaction) => {
+      return createRequestInTransaction(this.#links, transaction, {
+        callId: input.callId,
+        kind: "person.question",
+        mode: "durable",
+        requiredActor: "owner",
+        originatingHomeKey: `auth:${input.harnessInstanceId}`,
+        originatingThreadId: input.originatingThreadId,
+        requestedBy: input.requestedBy,
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "external",
+          subject: { kind: "home.auth", id: input.harnessInstanceId },
+          title,
+          ...(input.detail ? { detail: input.detail } : {}),
+        },
+        settlement: {
+          mode: "account-link",
+          subjectKind: "home-auth",
+          harnessId: input.harnessId,
+          harnessInstanceId: input.harnessInstanceId,
+          authReason: input.authReason,
+          ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+          ...(input.fallbackHarnesses?.length
+            ? { fallbackHarnesses: [...input.fallbackHarnesses] }
+            : {}),
+          externalAction: {
+            kind: "sign-in-engine",
+            label: `Sign in to ${input.harnessLabel}`,
+            targetId: input.harnessInstanceId,
+          },
+        },
+      });
+    });
+    if (created.request.status === "pending") {
+      bumpWriteSeq();
+      this.#pendingHomeAuthHarnesses?.add(input.harnessInstanceId);
+    }
+    return created;
+  }
+
+  /**
+   * Settles pending Home-originated AI auth asks for `harnessInstanceId` once the
+   * engine is ready again (or once the task switches to another ready engine).
+   *
+   * By default, `usage-limit` asks are NOT fulfilled on a bare `catalog.status === "ready"`
+   * observation because a rate-limited engine still reports `ready` in its catalog. Pass
+   * `switchedToHarnessLabel` (when switching engines) or `includeUsageLimit: true` (when
+   * explicit evidence shows the limit cleared) to settle `usage-limit` asks.
+   */
+  async settleHomeAuthForHarness(
+    harnessInstanceId: string,
+    options?: {
+      readonly threadId?: ThreadId;
+      readonly switchedToHarnessLabel?: string;
+      readonly includeUsageLimit?: boolean;
+      /**
+       * When settling from a catalog observation, require the capture to have started
+       * strictly after the ask was created so a stale pre-failure `ready` catalog
+       * can never settle a freshly opened ask.
+       */
+      readonly inspectedAt?: Date;
+      /**
+       * Skip enqueuing a continuation (e.g. when settling because a Run on the same
+       * thread just completed on this engine).
+       */
+      readonly skipContinuation?: boolean;
+    },
+  ): Promise<{ requests: Request[] }> {
+    if (!this.mayHavePendingHomeAuth(harnessInstanceId)) return { requests: [] };
+    const seqBefore = this.#homeAuthWriteSeq.get(harnessInstanceId) ?? 0;
+    let skipped = 0;
+    const result = await commitPersonalMutation(this.#database, async (transaction) => {
+      let pending = transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("status", "=", "pending")
+        .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
+        .where(sql<string>`settlement->>'harnessInstanceId'`, "=", harnessInstanceId);
+      if (options?.threadId) {
+        pending = pending.where("originatingThreadId", "=", options.threadId);
+      }
+      const parents = await pending
+        .clearSelect()
+        .select("originatingThreadId")
+        .distinct()
+        .execute();
+      if (parents.length === 0) return { requests: [] };
+      await lockRequestThreads(
+        transaction,
+        parents.map(({ originatingThreadId }) => originatingThreadId),
+      );
+      const rows = await pending.orderBy("id").forNoKeyUpdate().execute();
+      const requests: Request[] = [];
+      for (const row of rows) {
+        const parsedSettlement = RequestSettlementSchema.safeParse(row.settlement);
+        const authReason = parsedSettlement.success ? parsedSettlement.data.authReason : undefined;
+        if (
+          authReason === "usage-limit" &&
+          !options?.switchedToHarnessLabel &&
+          !options?.includeUsageLimit
+        ) {
+          skipped += 1;
+          continue;
+        }
+        if (options?.inspectedAt && row.createdAt.getTime() >= options.inspectedAt.getTime()) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await lockActiveDurableRequestAuthority(transaction, requestFromRow(row));
+        } catch (error) {
+          if (error instanceof OpensteerError) {
+            skipped += 1;
+            continue;
+          }
+          throw error;
+        }
+        const now = new Date();
+        const resolved = await transaction
+          .updateTable("requests")
+          .set({
+            status: "fulfilled",
+            resolvedAt: now,
+            resolvedBy: row.requestedBy,
+            response: jsonValue({
+              kind: "external",
+              value: {
+                decision: "fulfilled",
+                harnessInstanceId,
+                ...(options?.switchedToHarnessLabel
+                  ? { switchedTo: options.switchedToHarnessLabel }
+                  : {}),
+              },
+            }),
+          })
+          .where("id", "=", row.id)
+          .where("status", "=", "pending")
+          .returningAll()
+          .executeTakeFirst();
+        if (!resolved) continue;
+        const request = requestFromRow(resolved);
+        if (!options?.skipContinuation) {
+          await enqueueContinuation(transaction, request, now);
+        }
+        await refreshRequestState(transaction, request.id);
+        requests.push(request);
+      }
+      return { requests };
+    });
+    if (
+      !options?.threadId &&
+      skipped === 0 &&
+      (this.#homeAuthWriteSeq.get(harnessInstanceId) ?? 0) === seqBefore
+    ) {
+      this.#pendingHomeAuthHarnesses?.delete(harnessInstanceId);
+    }
+    return result;
   }
   async resolveBrowserRequest(input: {
     readonly requestId: RequestId;
@@ -3042,23 +3498,77 @@ async function createRequestInTransaction(
     }
   }
   if (input.kind === "person.question") {
-    // Asking the same thing again while it waits is the same question, whatever
-    // Run asks it, so a background pass that wakes twice raises one card.
-    const duplicate = await transaction
-      .selectFrom("requests")
-      .selectAll()
-      .where("kind", "=", "person.question")
-      .where("status", "=", "pending")
-      .where("requestedBy", "=", input.requestedBy)
-      .where("originatingThreadId", "=", input.originatingThreadId)
-      .where(
-        sql<boolean>`presentation = ${JSON.stringify(RequestPresentationSchema.parse(input.presentation))}::jsonb`,
-      )
-      .orderBy("createdAt", "asc")
-      .orderBy("id", "asc")
-      .limit(1)
-      .executeTakeFirst();
-    if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
+    // Coalesce equivalent open device-needs or home-auth asks on the same task so
+    // parallel subagents or repeated tool attempts never flood the person's phone.
+    if (
+      input.settlement?.subjectKind === "device-needs" &&
+      input.settlement.deviceId &&
+      input.settlement.needsKey
+    ) {
+      const duplicate = await transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("kind", "=", "person.question")
+        .where("status", "=", "pending")
+        .where("requestedBy", "=", input.requestedBy)
+        .where("originatingThreadId", "=", input.originatingThreadId)
+        .where(sql<string>`settlement->>'subjectKind'`, "=", "device-needs")
+        .where(sql<string>`settlement->>'deviceId'`, "=", input.settlement.deviceId)
+        .where(sql<string>`settlement->>'needsKey'`, "=", input.settlement.needsKey)
+        .orderBy("createdAt", "asc")
+        .orderBy("id", "asc")
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
+    } else if (
+      input.settlement?.subjectKind === "home-auth" &&
+      input.settlement.harnessInstanceId
+    ) {
+      let duplicateQuery = transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("kind", "=", "person.question")
+        .where("status", "=", "pending")
+        .where("requestedBy", "=", input.requestedBy)
+        .where("originatingThreadId", "=", input.originatingThreadId)
+        .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
+        .where(
+          sql<string>`settlement->>'harnessInstanceId'`,
+          "=",
+          input.settlement.harnessInstanceId,
+        );
+      if (input.settlement.authReason) {
+        duplicateQuery = duplicateQuery.where(
+          sql<string>`settlement->>'authReason'`,
+          "=",
+          input.settlement.authReason,
+        );
+      }
+      const duplicate = await duplicateQuery
+        .orderBy("createdAt", "asc")
+        .orderBy("id", "asc")
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
+    } else {
+      // Asking the same thing again while it waits is the same question, whatever
+      // Run asks it, so a background pass that wakes twice raises one card.
+      const duplicate = await transaction
+        .selectFrom("requests")
+        .selectAll()
+        .where("kind", "=", "person.question")
+        .where("status", "=", "pending")
+        .where("requestedBy", "=", input.requestedBy)
+        .where("originatingThreadId", "=", input.originatingThreadId)
+        .where(
+          sql<boolean>`presentation = ${JSON.stringify(RequestPresentationSchema.parse(input.presentation))}::jsonb`,
+        )
+        .orderBy("createdAt", "asc")
+        .orderBy("id", "asc")
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
+    }
   }
   if (input.payload.kind === "computer.app.access") {
     // The same ask for the same app is the same card, whatever call identity
@@ -3107,6 +3617,8 @@ async function createRequestInTransaction(
     ...(input.originatingAgentSessionId
       ? { originatingAgentSessionId: input.originatingAgentSessionId }
       : {}),
+    ...(input.originatingHomeKey ? { originatingHomeKey: input.originatingHomeKey } : {}),
+    ...(input.settlement ? { settlement: input.settlement } : {}),
     originatingRunId: input.originatingRunId ?? null,
     resolvedAt: null,
     resolvedBy: null,
@@ -3119,25 +3631,30 @@ async function createRequestInTransaction(
     // Call identity is unique per origin through a partial index, so the
     // conflict target has to name that index's predicate too.
     .onConflict((conflict) =>
-      input.originatingAgentSessionId !== undefined
+      input.originatingHomeKey !== undefined
         ? conflict
-            .columns(["originatingAgentSessionId", "callId"])
-            .where("originatingAgentSessionId", "is not", null)
+            .columns(["originatingHomeKey", "callId"])
+            .where("originatingHomeKey", "is not", null)
             .doNothing()
-        : input.originatingWatchActivationId !== undefined
+        : input.originatingAgentSessionId !== undefined
           ? conflict
-              .columns(["originatingWatchActivationId", "callId"])
-              .where("originatingWatchActivationId", "is not", null)
+              .columns(["originatingAgentSessionId", "callId"])
+              .where("originatingAgentSessionId", "is not", null)
               .doNothing()
-          : input.originatingRunId === undefined
+          : input.originatingWatchActivationId !== undefined
             ? conflict
-                .columns(["originatingOccurrenceId", "callId"])
-                .where("originatingOccurrenceId", "is not", null)
+                .columns(["originatingWatchActivationId", "callId"])
+                .where("originatingWatchActivationId", "is not", null)
                 .doNothing()
-            : conflict
-                .columns(["originatingRunId", "callId"])
-                .where("originatingRunId", "is not", null)
-                .doNothing(),
+            : input.originatingRunId === undefined
+              ? conflict
+                  .columns(["originatingOccurrenceId", "callId"])
+                  .where("originatingOccurrenceId", "is not", null)
+                  .doNothing()
+              : conflict
+                  .columns(["originatingRunId", "callId"])
+                  .where("originatingRunId", "is not", null)
+                  .doNothing(),
     )
     .returningAll()
     .executeTakeFirst();
@@ -3450,7 +3967,9 @@ type RequestOriginSelector = {
   readonly originatingOccurrenceId?: TriggerOccurrenceId | null;
   readonly originatingWatchActivationId?: TriggerWatchActivationId | null | undefined;
   readonly originatingAgentSessionId?: AgentSessionId | null | undefined;
+  readonly originatingHomeKey?: string | null | undefined;
   readonly originatingRunId?: RunId | null;
+  readonly originatingThreadId?: ThreadId | undefined;
 };
 
 /** Narrows an origin-carrying input back to the exclusive pair `create` takes. */
@@ -3468,9 +3987,10 @@ export function requestOriginOf(input: RequestOriginSelector): RequestOriginInpu
     return { originatingWatchActivationId: input.originatingWatchActivationId };
   if (input.originatingAgentSessionId != null)
     return { originatingAgentSessionId: input.originatingAgentSessionId };
+  if (input.originatingHomeKey != null) return { originatingHomeKey: input.originatingHomeKey };
   throw new OpensteerError({
     code: "bad_request",
-    message: "A Request must originate from a Run or an automation occurrence",
+    message: "A Request must originate from a Run, an automation, an agent session, or the Home",
   });
 }
 
@@ -3498,16 +4018,19 @@ function callIdentityFilter(
   return (expression: ExpressionBuilder<DatabaseSchema, "requests">) =>
     expression.and([
       expression("callId", "=", input.callId),
-      origin.originatingAgentSessionId !== undefined
-        ? expression("originatingAgentSessionId", "=", origin.originatingAgentSessionId)
-        : origin.originatingWatchActivationId !== undefined
-          ? expression("originatingWatchActivationId", "=", origin.originatingWatchActivationId)
-          : origin.originatingRunId === undefined
-            ? expression("originatingOccurrenceId", "=", origin.originatingOccurrenceId)
-            : expression("originatingRunId", "=", origin.originatingRunId),
+      origin.originatingHomeKey !== undefined
+        ? expression("originatingHomeKey", "=", origin.originatingHomeKey)
+        : origin.originatingAgentSessionId !== undefined
+          ? expression("originatingAgentSessionId", "=", origin.originatingAgentSessionId)
+          : origin.originatingWatchActivationId !== undefined
+            ? expression("originatingWatchActivationId", "=", origin.originatingWatchActivationId)
+            : origin.originatingRunId === undefined
+              ? expression("originatingOccurrenceId", "=", origin.originatingOccurrenceId)
+              : expression("originatingRunId", "=", origin.originatingRunId),
     ]);
 }
 function originMismatchMessage(input: RequestOriginSelector): string {
+  if (input.originatingHomeKey != null) return "Request origin does not match its Home task";
   return input.originatingRunId != null
     ? "Request origin does not match its signed Run authority"
     : "Request origin does not match its signed Trigger Occurrence authority";
@@ -3529,6 +4052,25 @@ async function lockRequestOrigin(
   lock = true,
 ): Promise<LockedRequestOrigin | undefined> {
   const origin = requestOriginOf(input);
+  if (origin.originatingHomeKey !== undefined) {
+    if (!input.originatingThreadId) return undefined;
+    if (lock) await lockRequestThreads(transaction, [input.originatingThreadId]);
+    const thread = await transaction
+      .selectFrom("threads")
+      .select(["id", "environmentId", "createdBy", "originConnectionId", "status", "removedAt"])
+      .where("id", "=", input.originatingThreadId)
+      .executeTakeFirst();
+    if (!thread || thread.removedAt !== null || thread.status === "archived") return undefined;
+    return {
+      connectionId: null,
+      environmentId: thread.environmentId,
+      requestedBy: thread.createdBy,
+      runId: null,
+      running: true,
+      threadId: thread.id,
+      threadOriginConnectionId: thread.originConnectionId,
+    };
+  }
   if (origin.originatingAgentSessionId !== undefined) {
     // A session ranks before its task: the session row is held first.
     const parent = await transaction

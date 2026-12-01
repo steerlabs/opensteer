@@ -221,6 +221,7 @@ export const MachineAccessPolicySchema = z
   .strictObject({
     browser: z.boolean().optional(),
     apps: z.boolean().optional(),
+    keepAwakeWhilePluggedIn: z.boolean().optional(),
     reach: MachineAccessReachSchema,
     commands: z.boolean(),
     forwarding: z.boolean(),

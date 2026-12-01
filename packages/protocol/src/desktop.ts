@@ -19,6 +19,8 @@ import {
   BrowserSurfaceIdSchema,
   CanonicalOriginSchema,
   DeploymentIdSchema,
+  DeviceNeedSchema,
+  DevicePermissionKeySchema,
   UserIdSchema,
   MessageIdSchema,
   DeploymentDisplayKindSchema,
@@ -2000,6 +2002,39 @@ export const DesktopCloudComputerActResultSchema = z.discriminatedUnion("ok", [
 ]);
 export type DesktopCloudComputerActResult = z.infer<typeof DesktopCloudComputerActResultSchema>;
 
+export const DesktopDeviceAskSchema = z.strictObject({
+  requestId: RequestIdSchema,
+  homeName: z.string().min(1).max(160),
+  title: z.string().min(1).max(300),
+  detail: z.string().max(4_000).optional(),
+  needs: z.array(DeviceNeedSchema).min(1).max(32),
+});
+export type DesktopDeviceAsk = z.infer<typeof DesktopDeviceAskSchema>;
+
+export const DesktopDeviceAsksResultSchema = z.strictObject({
+  asks: z.array(DesktopDeviceAskSchema),
+});
+export type DesktopDeviceAsksResult = z.infer<typeof DesktopDeviceAsksResultSchema>;
+
+export const DesktopDeviceAskOpenSettingsInputSchema = z.strictObject({
+  permission: DevicePermissionKeySchema,
+});
+export type DesktopDeviceAskOpenSettingsInput = z.infer<
+  typeof DesktopDeviceAskOpenSettingsInputSchema
+>;
+
+export const DesktopDeviceAskOpenSettingsResultSchema = z.strictObject({
+  opened: z.boolean(),
+});
+export type DesktopDeviceAskOpenSettingsResult = z.infer<
+  typeof DesktopDeviceAskOpenSettingsResultSchema
+>;
+
+export const DesktopDeviceAskDismissInputSchema = z.strictObject({
+  requestId: RequestIdSchema.optional(),
+});
+export type DesktopDeviceAskDismissInput = z.infer<typeof DesktopDeviceAskDismissInputSchema>;
+
 export interface OpensteerDesktopBridge {
   readonly passkeys?: {
     available(): Promise<boolean>;
@@ -2089,6 +2124,18 @@ export interface OpensteerDesktopBridge {
   openComputerUsePermissionsPanel(): Promise<DesktopOpenComputerUsePermissionsPanelResult>;
   /** From the panel: done, or not now. */
   closeComputerUsePermissionsPanel(): Promise<void>;
+  /** Active asks pushed from connected Homes to this Mac's floating device-ask panel. */
+  deviceAsksGet?(): Promise<DesktopDeviceAsksResult>;
+  /** Subscribes to changes in the active asks for this Mac's floating device-ask panel. */
+  onDeviceAsksChanged?(listener: (result: DesktopDeviceAsksResult) => void): () => void;
+  /** Opens a macOS Privacy & Security System Settings pane for a permission key. */
+  deviceAskOpenSettings?(
+    input: DesktopDeviceAskOpenSettingsInput,
+  ): Promise<DesktopDeviceAskOpenSettingsResult>;
+  /** Dismisses one active device ask (or all asks) from this Mac's floating guide panel. */
+  deviceAskDismiss?(input?: DesktopDeviceAskDismissInput): Promise<void>;
+  /** Gracefully relaunches Opensteer (for permissions that require an app restart). */
+  relaunchApp?(): Promise<void>;
   addDirect(input: DesktopAddDirectRouteInput): Promise<void>;
   cancel(): Promise<void>;
   /** Abandons one Host request main is forwarding for this renderer. */

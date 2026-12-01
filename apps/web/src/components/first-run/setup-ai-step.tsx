@@ -70,6 +70,13 @@ export function SetupAiStep({
       ? executionSelectionForPlacement(ready[0])
       : null;
   const selected = selection ? (placementForSelection(ready, selection) ?? null) : null;
+  const selectedRow =
+    selected !== null
+      ? (rows.find(
+          (row): row is Extract<SetupAiRow, { kind: "ready" }> =>
+            row.kind === "ready" && row.placement.harnessInstanceId === selected.harnessInstanceId,
+        ) ?? null)
+      : null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -235,6 +242,19 @@ export function SetupAiStep({
         </SetupList>
       ) : (
         <>
+          {selectedRow ? (
+            <p className="setup-frame__note" role="status">
+              Using <strong>{selectedRow.name}</strong>
+              {more.length > 0 ? (
+                <>
+                  {" · "}
+                  <button className="link-btn" onClick={() => setMoreOpen(true)} type="button">
+                    Change
+                  </button>
+                </>
+              ) : null}
+            </p>
+          ) : null}
           <SetupList label="AI on this computer">
             {rows.map(rowView)}
             {more.length > 0 ? (

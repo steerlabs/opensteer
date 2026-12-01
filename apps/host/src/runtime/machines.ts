@@ -1,7 +1,9 @@
 import {
+  hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
   sameStringSet,
+  type DeviceFacts,
 } from "@opensteer/core";
 import {
   RunnerModuleNameSchema,
@@ -40,6 +42,8 @@ export interface MachineRunnerInput {
   readonly connected: boolean;
   /** What the computer said it is in its last signed hello. */
   readonly device: RunnerDevice | null;
+  /** Last-known signed facts reported by the device (persisted across sleep/offline). */
+  readonly facts?: DeviceFacts | null;
   readonly ownedByViewer?: boolean;
   readonly enrollmentId: string;
   readonly id: string;
@@ -244,10 +248,33 @@ function projectComputerUse(
     readonly appApproval: "ask" | "automatic";
   } = { appApproval: "ask" },
   displayStreamSupported = false,
+  facts?: DeviceFacts | null,
+  connected = true,
 ): MachineComputerUse {
   const { appApproval } = policy;
   const entry = apps?.find(({ definitionId }) => definitionId === computerUseDefinitionId);
   if (!entry) {
+    const accessibility = facts?.permissions.accessibility;
+    const screenRecording = facts?.permissions["screen-recording"];
+    const isDefinitive = (value: string | undefined): boolean =>
+      value === "granted" || value === "denied" || value === "needs_restart" || value === "stale";
+    if (isDefinitive(accessibility) && isDefinitive(screenRecording)) {
+      const aGranted = accessibility === "granted";
+      const sGranted = screenRecording === "granted";
+      const anyMissing = !aGranted || !sGranted;
+      return {
+        detail: null,
+        permissions: {
+          accessibility: aGranted ? "granted" : "denied",
+          screenRecording: sGranted ? "granted" : "denied",
+        },
+        sessions: [...sessions],
+        displayStreamSupported,
+        appApproval,
+        // Never project "ready" from stale persisted facts while the Mac is offline.
+        state: anyMissing ? "permission-required" : connected ? "ready" : "unavailable",
+      };
+    }
     return {
       detail: "Computer use needs the Opensteer desktop app on this Mac.",
       permissions: null,
@@ -328,8 +355,17 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       // no live app report. Neither map contains another owner's records.
       computerUse: (() => {
         if (runner.deviceProfile === "iphone") return null;
+        const visibleFacts =
+          runner.ownedByViewer === false && runner.ownerKind === "user"
+            ? null
+            : (runner.facts ?? null);
+        const hasPersistedComputerUseFacts = Boolean(
+          visibleFacts?.permissions.accessibility || visibleFacts?.permissions["screen-recording"],
+        );
         const projected =
-          apps === undefined && !input.computerUsePolicies?.has(runner.id)
+          apps === undefined &&
+          !input.computerUsePolicies?.has(runner.id) &&
+          !hasPersistedComputerUseFacts
             ? null
             : runner.modules.integrations?.platform === "android"
               ? projectPhoneComputerUse(
@@ -342,6 +378,8 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
                   input.computerUseSessions?.get(runner.id),
                   input.computerUsePolicies?.get(runner.id),
                   input.computerUseDisplayStreamSupported?.get(runner.id) ?? false,
+                  visibleFacts,
+                  runner.connected,
                 );
         const views = input.computerViews?.get(runner.id);
         return projected && views
@@ -360,12 +398,22 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
             ? "Runs this deployment."
             : null,
       device: runner.device ? { ...runner.device } : null,
+      ...(hasReportedDeviceFacts(runner.facts) &&
+      !(runner.ownedByViewer === false && runner.ownerKind === "user")
+        ? { facts: runner.facts! }
+        : {}),
       enrollmentId: runner.enrollmentId,
       expiresAt: null,
       fullDiskAccess:
         runner.ownedByViewer === false && runner.ownerKind === "user"
           ? null
-          : (runner.modules.shell?.fullDiskAccess ?? null),
+          : (runner.modules.shell?.fullDiskAccess ??
+            (runner.facts?.permissions["full-disk-access"] === "granted"
+              ? true
+              : runner.facts?.permissions["full-disk-access"] === "denied" ||
+                  runner.facts?.permissions["full-disk-access"] === "needs_restart"
+                ? false
+                : null)),
       id: runner.id,
       kind: personalMain
         ? "home"
@@ -438,7 +486,10 @@ export interface MachineDeviceInput {
   readonly device: Pick<
     import("@opensteer/database").DeviceInventoryRecord,
     "id" | "kind" | "platform" | "form" | "name" | "ownerKind" | "removedAt" | "accessPolicy"
-  >;
+  > & {
+    readonly facts?: DeviceFacts | null;
+    readonly asleepSince?: Date | null;
+  };
   readonly drivers: readonly import("@opensteer/protocol").DeviceDriverView[];
   readonly selfRunnerId: import("@opensteer/core").RunnerId | null;
   readonly screenStatus: import("@opensteer/protocol").RunnerIntegrationsDeviceStatus | null;
@@ -615,6 +666,14 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       device:
         self?.device ??
         (device.platform && device.form ? { platform: device.platform, form: device.form } : null),
+      ...(self?.facts
+        ? { facts: self.facts }
+        : device.facts &&
+            (device.facts.reportedAt !== undefined ||
+              Object.keys(device.facts.permissions).length > 0 ||
+              device.facts.power !== undefined)
+          ? { facts: device.facts }
+          : {}),
       ownership: device.ownerKind === "user" ? "mine" : "deployment",
       selfRunnerId,
       drivers: [...drivers],

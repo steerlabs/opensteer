@@ -7,11 +7,13 @@ import {
   agentGrantAllows,
   type DeviceId,
   formatReferenceLink,
+  hasReportedDeviceFacts,
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
   type EnvironmentId,
 } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
 import { RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
 import { callerLineage, type AgentCaller } from "../agent-caller.js";
@@ -127,10 +129,16 @@ export class AdministrationToolHandlers {
         ...runner,
         asleepSince: runner.revokedAt
           ? null
-          : runners.asleepSince(runner.id, runner.connectionGeneration),
+          : (runners.asleepSince(runner.id, runner.connectionGeneration) ??
+            (!runners.isRunnerConnected(runner.id) &&
+            runner.asleepSince &&
+            Date.now() - runner.asleepSince.getTime() < runnerMaxAsleepDurationMs
+              ? runner.asleepSince
+              : null)),
         agentsStoppedSince: runner.revokedAt
           ? null
           : runners.agentsStoppedSince(runner.id, runner.connectionGeneration),
+        facts: runner.facts ?? null,
         modules: runner.moduleDescriptors,
         ownerName: null,
         connected: runners.isRunnerConnected(runner.id),
@@ -273,6 +281,7 @@ export class AdministrationToolHandlers {
             online: summary?.status === "online",
             asleep: Boolean(summary?.asleepSince),
             ...(summary?.asleepSince ? { asleepSince: summary.asleepSince } : {}),
+            ...(hasReportedDeviceFacts(device.facts) ? { facts: device.facts } : {}),
             hosting: environmentId !== undefined,
             canRunTasks: environmentId !== undefined && this.canExecute(environmentId),
             capabilities: runner?.capabilities ?? [],

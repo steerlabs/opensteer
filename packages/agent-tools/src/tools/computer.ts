@@ -1,4 +1,4 @@
-import { DeviceIdSchema, requestReasonMaxLength } from "@opensteer/core";
+import { DeviceFactsSchema, DeviceIdSchema, requestReasonMaxLength } from "@opensteer/core";
 import { IntegrationAccessSchema } from "@opensteer/integration-core/access";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
@@ -42,6 +42,8 @@ export const computer_list = defineAgentTool({
         name: z.string(),
         kind: z.string(),
         online: z.boolean(),
+        asleep: z.boolean().optional(),
+        facts: DeviceFactsSchema.nullable().optional(),
         hosting: z.boolean(),
         canRunTasks: z.boolean(),
         capabilities: z.array(z.string()),

@@ -10,10 +10,17 @@ export interface TaskStarter {
   readonly title: string;
   readonly detail: string;
   readonly text: string;
+  readonly featured?: boolean;
 }
 
-/** Concrete asks for an empty Home: each names a real errand an agent on this computer can run. */
+/** Concrete asks for an empty Home: featured tour starter plus three safe everyday errands. */
 export const taskStarters: readonly TaskStarter[] = [
+  {
+    title: "Show me what you can do here",
+    detail: "Quick tour of this computer",
+    text: "Show me what you can do here — check what devices, browsers, and tools are ready, and suggest one safe thing we can try together.",
+    featured: true,
+  },
   {
     title: "Find a flight",
     detail: "Kyoto, mid-March",
@@ -23,11 +30,6 @@ export const taskStarters: readonly TaskStarter[] = [
     title: "Tidy Downloads",
     detail: "Sort, bin old installers",
     text: "Clean up my Downloads folder: sort by type, bin installers older than a month",
-  },
-  {
-    title: "Catch school dates",
-    detail: "From my last 20 emails",
-    text: "Read my last 20 emails from school and list every date I need to remember",
   },
   {
     title: "Build a photo site",

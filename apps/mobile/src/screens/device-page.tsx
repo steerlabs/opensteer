@@ -805,6 +805,43 @@ function DevicePage(props: {
       : [screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
     ...(appsCard === null ? [] : [appsCard]),
     ...(reachRows.length === 0 ? [] : [{ key: "reach", title: "", rows: reachRows }]),
+    ...(machine.device?.platform === "macos" &&
+    access !== null &&
+    !thisDevice &&
+    screenMac === null &&
+    !(isHome(machine) && homeKind === "cloud")
+      ? [
+          {
+            key: "power",
+            title: "Power",
+            rows: [
+              {
+                key: "keep-awake",
+                kind: "toggle" as const,
+                label: "Keep this Mac awake for agents while plugged in",
+                detail: "Prevents idle sleep on power so agents can reach it",
+                value: access.policy.keepAwakeWhilePluggedIn === true,
+                onChange: (on: boolean) =>
+                  run(
+                    async () => {
+                      const result = await props.hostClient.updateMachineAccess({
+                        expectedRevision: access.revision,
+                        policy: { ...access.policy, keepAwakeWhilePluggedIn: on },
+                        deviceId: machine.id,
+                      });
+                      if (result.outcome === "conflict")
+                        setNote("It changed on another device. Look again and try once more.");
+                    },
+                    true,
+                    () =>
+                      props.hostClient.getSnapshot().machines.find(({ id }) => id === machine.id)
+                        ?.access?.policy.keepAwakeWhilePluggedIn === on,
+                  ),
+              },
+            ],
+          },
+        ]
+      : []),
     ...(thisDevice
       ? [
           {

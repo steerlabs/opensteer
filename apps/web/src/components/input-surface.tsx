@@ -59,6 +59,7 @@ import {
 } from "./thread-device-access-action.js";
 import { ThreadPasswordSignInAction } from "./thread-password-sign-in-action.js";
 import { ThreadIntegrationAction } from "./thread-integration-action.js";
+import { UnifiedRequestAction } from "./unified-request-card.js";
 import {
   browserSiteLabel,
   deriveSurface,
@@ -907,6 +908,15 @@ function ActionBody({
   if (isPluginRequest(request)) {
     return <ThreadPluginAction disabled={disabled} request={request} />;
   }
+  if (
+    request.settlement &&
+    (request.settlement.subjectKind === "device-needs" ||
+      request.settlement.subjectKind === "home-auth")
+  ) {
+    return (
+      <UnifiedRequestAction disabled={disabled} request={request} settlement={request.settlement} />
+    );
+  }
 
   const respond = (response: RequestResponse, busyId: string) => {
     if (pendingId || disabled) return;
@@ -952,6 +962,8 @@ export function DeniedRequestBody({ denied }: { denied: NonNullable<SurfaceModel
 }
 
 function requestIcon(request: Request): IconName {
+  if (request.settlement?.subjectKind === "device-needs") return "laptop";
+  if (request.settlement?.subjectKind === "home-auth") return "lock";
   if (request.kind === "harness.input" || request.kind === "person.question") return "help-circle";
   // A phone's access Request asks for the phone itself, so it reads as one.
   if (

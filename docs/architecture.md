@@ -810,14 +810,24 @@ generation. A read-only grant allows only read-only tools.
 
 ### Asking the person, saved logins and cards
 
-- **`ask_person`** asks one question with one answer picked from the choices offered; there is no
-  free text. It always asks the person, whatever the mode. The person enters passwords and codes
-  in the page, never in the answer.
+- **`ask_person`** asks a Run's person one or more questions with optional choices (allowing typed
+  answers unless `custom: false` is set alongside choices; a connected agent's `ask_person` keeps
+  choices only with `custom: false`). It always asks the person, whatever the mode. The person
+  enters passwords and codes in the page, never in the answer.
 - **`saved_login_request`** and **`card_request`** name a live tab in a granted profile on the
   site. The person picks and approves; the agent receives a reference (`loginRef`, `cardRef`),
   bound to its session, browser, profile, tab and site. The fill is
   `page.cdp("Opensteer.fillLogin", { loginRef, field })` (or `Opensteer.fillCard`) inside a
   `browser_use` script.
+- **Unified asks and "The Call Asks".** Unmet device prerequisites on `computer_use` (asleep
+  device, off switch, missing OS permission, or outdated device) and Home-level AI auth/usage-limit
+  stops raise one coalesced Request carrying a typed `RequestSettlement` (`requests.settlement`)
+  and, for Home-originated asks, `requests.originating_home_key` (`packages/core/src/requests.ts`,
+  `apps/host/src/devices/device-ask-reconciler.ts`). Devices judge OS permissions live at the moment
+  of use, report signed `DeviceFacts` (`devices.facts`, `devices.asleep_since`), and display active
+  device asks on the target Mac via `host.device.ask` -> `DeviceAskPanel` (`/device-ask`) so asks
+  auto-settle as soon as every need is met. A failed `computer_use` call is auto-retried only when
+  zero prior actions in the script ran (`performed` empty and no earlier mutation completed).
 
 What is promised, from [passwords.md](passwords.md): tool results never carry a saved value, and an
 agent cannot open the vault. Opensteer fills the value into the page and does not return it. After
@@ -946,13 +956,19 @@ The Host listens on loopback. The one signed Opensteer app stays in the menu bar
 window or pressing Cmd+Q hides it, and the Home, the device Runners and the native helpers keep
 running. "Quit Opensteer Completely" exits. It opens at login while the Mac hosts a Home or serves
 one, unless the person turns that off. Before sleeping, the Mac tells the other Homes it serves as
-a device, which then show it as asleep instead of offline.
+a device, which persist `devices.asleep_since` and show it as asleep instead of offline. Each Mac
+also supports a `"Keep this Mac awake while plugged in"` power setting
+(`apps/desktop/src/app/power-keep-awake.ts`), holding `prevent-app-suspension` only on AC power so
+idle Macs stay reachable while plugged in.
 
 **First run.** The Opensteer account is the front door on the Mac, the phone and the account's
 website: one primary action, Sign in. After sign-in the account decides what comes next: one
 Home opens by itself (on the Mac and the phone, never on the website); none asks "Where should
 your Opensteer live?" (this Mac, free while it is awake, or an Opensteer Cloud Computer at the
-price checkout sells now, from the account's `offer`); several are a list. Starting a Home on the
+price checkout sells now, from the account's `offer`); several are a list. From there onboarding
+goes directly to **Your AI** (confirming any detected AI explicitly as `"Using <AI> · Change"`,
+never skipping silently) and straight into Home; OS permissions and adding devices happen on demand
+or from Settings → **Set up Opensteer** (`packages/core/src/setup-view.ts`). Starting a Home on the
 Mac while signed in creates it, links it to the account and turns Remote access on in one step
 (`remoteAccessOnWhenSignedInStart`, `packages/client/src/host/remote-access.ts`). "Use without an
 account" starts the same Home as always and it never has to sign in; such a Home shows one card

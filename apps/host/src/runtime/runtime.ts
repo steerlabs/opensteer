@@ -80,6 +80,7 @@ import { IdleCompactionService } from "../agents/idle-compaction-service.js";
 import { admitIdleCompaction, idleCompactionCandidates } from "@opensteer/database/idle-compaction";
 import { DeviceAccessService } from "../administration/device-access-service.js";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
+import { classifyHomeAuthFailure, DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { DeadlineDrain } from "./deadline-drain.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
@@ -588,6 +589,7 @@ export async function createHostRuntime(
   let localProviders: LocalProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let managedBrowserPool: ManagedBrowserPoolHome | undefined;
+  let deviceAskReconciler: DeviceAskReconciler | undefined;
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
@@ -753,6 +755,14 @@ export async function createHostRuntime(
           if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         browserTabsChanged(notice.changedTabs);
+        if (
+          notice.changedScopes.size > 0 &&
+          [...notice.changedScopes].some(
+            (scope) => scope.startsWith("thread:") || scope.startsWith("needs-you"),
+          )
+        ) {
+          void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
+        }
       },
       suspend: (scopes) => realtime.suspendAuthority(scopes),
       react: (reaction) => {
@@ -770,7 +780,29 @@ export async function createHostRuntime(
       .select("resourceRevisions")
       .where("deploymentId", "=", deployment.id)
       .executeTakeFirst();
-    if (seeded) resourceRevisions.seed(seeded.resourceRevisions);
+    const isFreshDeploymentBoot =
+      !seeded || Object.values(seeded.resourceRevisions).every((revision) => revision === "0");
+    if (seeded) {
+      resourceRevisions.seed(seeded.resourceRevisions);
+    }
+    const lastObservedHarnessCatalogStatus = new Map<string, HarnessInstanceCatalog["status"]>();
+    // Rule 7 (`personal-hot-paths`): a fresh Home with zero committed mutations cannot hold
+    // persisted asks, sleep markers, or catalogs, so skip boot-seeding queries until the Home
+    // has committed state. Any restarted Home seeds all three caches unconditionally.
+    if (isFreshDeploymentBoot) {
+      store.requests.markNoPendingUnifiedAsks();
+    } else {
+      await store.requests.seedPendingUnifiedAsks();
+      if (store.requests.mayHavePendingHomeAuth()) {
+        const existingCatalogs = await database
+          .selectFrom("harnessCatalogs")
+          .select(["harnessInstanceId", "catalog"])
+          .execute();
+        for (const row of existingCatalogs) {
+          lastObservedHarnessCatalogStatus.set(row.harnessInstanceId, row.catalog.status);
+        }
+      }
+    }
     const announceResources = (...kinds: PersonalResourceKind[]) =>
       resourceRevisions.bump(...kinds);
     await recoverAssignmentResultWaits(database);
@@ -807,6 +839,7 @@ export async function createHostRuntime(
       // Disconnect's commit follows it, the cleanup worker driven and woken.
       onRevoked: (userId) => {
         void driveConnectionCleanups();
+        void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
         realtime.publishConnectionsChanged(userId);
       },
       ...(directory ? { directory } : {}),
@@ -2156,6 +2189,7 @@ export async function createHostRuntime(
       void computerViews
         ?.revalidate()
         .catch((error: unknown) => reportComputerUseSweepError(error));
+      void deviceAskReconciler?.reconcilePendingDevices().catch(reportMutationFailure);
       realtime.broadcast({ type: "host.connections-changed" });
       tabs?.changed();
       announceResources("machine", "tab");
@@ -2539,6 +2573,29 @@ export async function createHostRuntime(
           );
           if (changed && value) await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
         },
+        onDeviceFacts: async (identity, facts) => {
+          const result = await store.recordDeviceFacts(
+            identity.runnerId,
+            facts,
+            identity.connectionGeneration,
+          );
+          if (result.changed && facts.permissions["full-disk-access"] === "granted") {
+            await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
+          }
+          await deviceAskReconciler?.reconcileRunner(identity.runnerId);
+          if (result.changed) void runnerChanged(true);
+        },
+        onSleepRecorded: async (identity, asleepSince) => {
+          const changed = await store.setDeviceAsleep(
+            identity.runnerId,
+            asleepSince,
+            identity.connectionGeneration,
+          );
+          if (asleepSince === null) {
+            await deviceAskReconciler?.reconcileRunner(identity.runnerId);
+          }
+          if (changed) void runnerChanged(true);
+        },
         authorize: async (identity) => authorizeRunnerRegistration(store, identity),
         onEvent: async (identity, event) => {
           const commit = () =>
@@ -2567,6 +2624,16 @@ export async function createHostRuntime(
           if (committed.revokedGrants.length) endGrants(committed.revokedGrants);
           if (event.type === "run.started")
             await trackLiveRun(event.runId, event.bindingGeneration).catch(reportMutationFailure);
+          if (event.type === "run.completed" && store.requests.mayHavePendingHomeAuth()) {
+            void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
+          }
+          if (event.type === "run.failed") {
+            void openHomeAuthAskForFailedRun(
+              event.runId,
+              event.data.code,
+              event.data.message,
+            ).catch(reportMutationFailure);
+          }
           return committed.throughOrdinal;
         },
         onEventRefused: async (identity, event, refusal) => {
@@ -2819,8 +2886,9 @@ export async function createHostRuntime(
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
         onHarnessInstallation: async () => runnerChanged(),
         onHarnessInstall: async () => runnerChanged(),
-        onHarnessCatalogInvalidated: (identity, invalidation) =>
-          recaptureInvalidatedHarnessCatalog({
+        onHarnessCatalogInvalidated: (identity, invalidation) => {
+          const captureStartedAt = new Date();
+          return recaptureInvalidatedHarnessCatalog({
             catalogs: harnessCatalogs,
             connectionGeneration: identity.connectionGeneration,
             environmentIds: identity.environmentIds,
@@ -2829,7 +2897,7 @@ export async function createHostRuntime(
             signal: AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
             store,
             onCaptured: (environmentId, captured) => {
-              observeRunnerCatalogs(identity, environmentId, captured);
+              observeRunnerCatalogs(identity, environmentId, captured, false, captureStartedAt);
               // An unsettled answer (preparing, unavailable, error) is looked at again at its deadline.
               catalogConvergence?.wake();
             },
@@ -2839,7 +2907,8 @@ export async function createHostRuntime(
                 HarnessInstanceIdSchema.parse(invalidation.harnessInstanceId),
               );
             },
-          }),
+          });
+        },
         onRegistered: runnerRegistrationHook(
           (identity: RunnerIdentity) => {
             registeringRunners.delete(identity.connectionId);
@@ -2869,6 +2938,9 @@ export async function createHostRuntime(
             if (identity.modules.shell?.fullDiskAccess === true) {
               await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
             }
+            void deviceAskReconciler
+              ?.onRunnerRegistered(identity.runnerId)
+              .catch(reportMutationFailure);
             try {
               // A newer connection may have registered while this one awaited;
               // its follow-up work must not discard what that one recorded.
@@ -2914,6 +2986,7 @@ export async function createHostRuntime(
                 const harnesses = (
                   await store.listHarnessInstances({ environmentIds: [environmentId] })
                 ).filter((harness) => harness.enabled);
+                const captureStartedAt = new Date();
                 const captured = await reconcileAndRecordHarnessCatalogs({
                   catalogs: harnessCatalogs,
                   environmentId,
@@ -2922,7 +2995,7 @@ export async function createHostRuntime(
                   connectionGeneration: identity.connectionGeneration,
                   signal: AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
                 });
-                observeRunnerCatalogs(identity, environmentId, captured, true);
+                observeRunnerCatalogs(identity, environmentId, captured, true, captureStartedAt);
               }
               void naming?.reconcile().catch(reportThreadNamingError);
             } finally {
@@ -2964,12 +3037,169 @@ export async function createHostRuntime(
       },
     });
     runnersRegistry = runners;
+    if (!isFreshDeploymentBoot) {
+      const sleeping = await database
+        .selectFrom("devices")
+        .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+        .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+        .select([
+          "runners.id as runnerId",
+          "runners.connectionGeneration as generation",
+          "devices.asleepSince as asleepSince",
+        ])
+        .where("devices.removedAt", "is", null)
+        .where("devices.asleepSince", "is not", null)
+        .where("deviceDrivers.role", "=", "self")
+        .where("deviceDrivers.detachedAt", "is", null)
+        .where("runners.revokedAt", "is", null)
+        .execute();
+      if (sleeping.length > 0) {
+        runners.seedPersistedSleep(
+          sleeping.flatMap((row) =>
+            row.asleepSince
+              ? [
+                  {
+                    runnerId: row.runnerId,
+                    generation: Number(row.generation),
+                    asleepSince: row.asleepSince,
+                  },
+                ]
+              : [],
+          ),
+        );
+      }
+    }
+    deviceAskReconciler = new DeviceAskReconciler({
+      database,
+      store,
+      runners,
+      isUpdateRequired: (runnerId) => {
+        const integrations = runners.identityForRunner(runnerId)?.modules.integrations;
+        return !(
+          integrations &&
+          "computerUseVersion" in integrations &&
+          integrations.computerUseVersion === 2
+        );
+      },
+      homeName: async () => config.deploymentName?.trim() || "Opensteer",
+      onSettled: () => {
+        notifyIntegrationContinuations();
+        void runnerChanged(true);
+      },
+    });
+    const openHomeAuthAskForFailedRun = async (
+      runId: RunId,
+      code: string,
+      message: string,
+    ): Promise<void> => {
+      const authReason = classifyHomeAuthFailure(code, message);
+      if (!authReason) return;
+      const run = await database
+        .selectFrom("runs")
+        .innerJoin("threads", "threads.id", "runs.threadId")
+        .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
+        .select([
+          "runs.id",
+          "runs.threadId",
+          "runs.requestedBy",
+          "threads.environmentId",
+          "harnessInstances.id as harnessInstanceId",
+          "harnessInstances.driverKind",
+          "harnessInstances.name as harnessName",
+        ])
+        .where("runs.id", "=", runId)
+        .executeTakeFirst();
+      if (!run) return;
+      if (authReason === "signed-out") {
+        const currentCatalog = await store.getHarnessCatalog(
+          run.environmentId,
+          run.harnessInstanceId,
+        );
+        if (currentCatalog && !lastObservedHarnessCatalogStatus.has(run.harnessInstanceId)) {
+          lastObservedHarnessCatalogStatus.set(run.harnessInstanceId, currentCatalog.status);
+        }
+      }
+      const allHarnesses = await store.listHarnessInstances({
+        environmentIds: [run.environmentId],
+      });
+      const fallbackHarnesses: {
+        readonly harnessId: string;
+        readonly harnessInstanceId: string;
+        readonly label: string;
+      }[] = [];
+      for (const candidate of allHarnesses) {
+        if (!candidate.enabled || candidate.id === run.harnessInstanceId) continue;
+        const catalog = await store.getHarnessCatalog(run.environmentId, candidate.id);
+        if (catalog?.status === "ready") {
+          fallbackHarnesses.push({
+            harnessId: candidate.driverKind,
+            harnessInstanceId: candidate.id,
+            label: candidate.name || candidate.driverKind,
+          });
+        }
+      }
+      await store.requests.createHomeAuthRequest({
+        callId: `home-auth:${runId}`,
+        originatingThreadId: run.threadId,
+        requestedBy: run.requestedBy,
+        harnessId: run.driverKind,
+        harnessInstanceId: run.harnessInstanceId,
+        harnessLabel: run.harnessName || run.driverKind,
+        authReason,
+        sourceRunId: runId,
+        detail: message.slice(0, 600),
+        ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
+      });
+      if (authReason === "signed-out") {
+        // Trigger a fresh inspection so local status catches up to authentication-required
+        // if the CLI actually lost its credentials; if it still reports ready, transition
+        // gating below prevents auto-settling into a loop.
+        catalogConvergence?.owe(run.harnessInstanceId);
+      }
+    };
+    const settleHomeAuthForCompletedRun = async (runId: RunId): Promise<void> => {
+      const run = await database
+        .selectFrom("runs")
+        .innerJoin("threads", "threads.id", "runs.threadId")
+        .select(["runs.threadId", "threads.harnessInstanceId"])
+        .where("runs.id", "=", runId)
+        .executeTakeFirst();
+      if (!run || !store.requests.mayHavePendingHomeAuth(run.harnessInstanceId)) return;
+      await store.requests.settleHomeAuthForHarness(run.harnessInstanceId, {
+        threadId: run.threadId,
+        includeUsageLimit: true,
+        skipContinuation: true,
+      });
+    };
     function observeRunnerCatalogs(
       identity: RunnerIdentity,
       environmentId: EnvironmentId,
       catalogs: readonly HarnessInstanceCatalog[],
       afterRegistrationReset = false,
+      captureStartedAt?: Date,
     ): void {
+      for (const catalog of catalogs) {
+        const previousStatus = lastObservedHarnessCatalogStatus.get(catalog.harnessInstanceId);
+        lastObservedHarnessCatalogStatus.set(catalog.harnessInstanceId, catalog.status);
+        // Only settle signed-out asks when the catalog genuinely became ready (never on a
+        // repeated ready observation from a harness whose local check never turned non-ready)
+        // and the capture started after the ask was opened.
+        if (
+          catalog.status === "ready" &&
+          previousStatus !== "ready" &&
+          store.requests.mayHavePendingHomeAuth(catalog.harnessInstanceId)
+        ) {
+          void store.requests
+            .settleHomeAuthForHarness(
+              catalog.harnessInstanceId,
+              captureStartedAt ? { inspectedAt: captureStartedAt } : undefined,
+            )
+            .then(({ requests }) => {
+              if (requests.length > 0) notifyIntegrationContinuations();
+            })
+            .catch(reportMutationFailure);
+        }
+      }
       if (
         !options.onRunnerCatalogsCommitted ||
         runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
@@ -2990,18 +3220,24 @@ export async function createHostRuntime(
     }
     // A capture that failed on connect, an answer still preparing and a ready
     // catalog older than thirty minutes are looked at again at a deadline.
+    let convergencePassStartedAt: Date | undefined;
     catalogConvergence = createHarnessCatalogConvergence({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       catalogs: harnessCatalogs,
       runners,
       captureTimeoutMs: harnessCatalogCaptureTimeoutMs,
-      connectedEnvironmentIds: async () =>
-        (await store.listEnvironments())
+      connectedEnvironmentIds: async () => {
+        convergencePassStartedAt = new Date(
+          options.executionClock ? options.executionClock.now() : Date.now(),
+        );
+        return (await store.listEnvironments())
           .map((environment) => environment.id)
-          .filter((environmentId) => runners.isAvailable(environmentId)),
+          .filter((environmentId) => runners.isAvailable(environmentId));
+      },
       onCommitted: (environmentId, catalogs) => {
         const identity = runners.identityForEnvironment(environmentId);
-        if (identity) observeRunnerCatalogs(identity, environmentId, catalogs);
+        if (identity)
+          observeRunnerCatalogs(identity, environmentId, catalogs, false, convergencePassStartedAt);
       },
       onError: (error) => reportHarnessCatalogConvergenceError(error),
     });
@@ -3352,6 +3588,7 @@ export async function createHostRuntime(
       runners,
       placeContext,
       browser,
+      onIntegrationContinuation: notifyIntegrationContinuations,
     });
     const memoryPasses = new MemoryPassService({
       store,
@@ -3473,6 +3710,15 @@ export async function createHostRuntime(
     harnessAuthenticationCoordinator = new HarnessAuthenticationCoordinator({
       harnesses: store,
       runners,
+    });
+    harnessAuthenticationCoordinator.onAuthenticated((_environmentId, harnessInstanceId) => {
+      if (!store.requests.mayHavePendingHomeAuth(harnessInstanceId)) return;
+      void store.requests
+        .settleHomeAuthForHarness(harnessInstanceId, { includeUsageLimit: true })
+        .then(({ requests }) => {
+          if (requests.length > 0) notifyIntegrationContinuations();
+        })
+        .catch(reportMutationFailure);
     });
     const localBootstrap = localSetupToken
       ? new LocalBootstrapService({
@@ -3642,6 +3888,14 @@ export async function createHostRuntime(
     const connectedAgentActivity = new ConnectedAgentActivityTracker((ownerUserId, notice) =>
       realtime.sendToUsers([ownerUserId], { type: "host.connected-agent-activity", ...notice }),
     );
+    const requestHold = new RequestHold({
+      store,
+      continuations,
+      onStopped: () => {
+        wakeExecutionCoordinator();
+      },
+      onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
+    });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       connectedAgentActivity,
       connectionPasswords: () => {
@@ -3654,14 +3908,7 @@ export async function createHostRuntime(
       },
       savedLogins,
       pluginExecutions,
-      requestHold: new RequestHold({
-        store,
-        continuations,
-        onStopped: () => {
-          wakeExecutionCoordinator();
-        },
-        onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
-      }),
+      requestHold,
       longRequestHold: (caller) => longRequestHold(caller.claims.runId),
       publicUrl: config.runtimeOrigin,
       realtime,
@@ -3730,6 +3977,10 @@ export async function createHostRuntime(
           devices,
           access: accessRequests,
           sessions: agentSessions,
+          store,
+          deviceAsks: deviceAskReconciler,
+          requestHold,
+          longRequestHold: (caller) => longRequestHold(caller.claims.runId),
         }),
         triggers: triggerTools,
       }),
@@ -3943,6 +4194,7 @@ export async function createHostRuntime(
         channels: { relay: messagingRelay, service: channels },
         commands,
         computerApps,
+        deviceAsks: deviceAskReconciler,
         deviceDrivers: {
           screenDriver: (id) => computerApps.screenDriverConnection(id),
           change: (input, commit) => changeDeviceDrivers({ store, computerApps }, input, commit),

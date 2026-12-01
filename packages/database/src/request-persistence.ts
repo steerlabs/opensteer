@@ -162,8 +162,19 @@ export async function requestOriginEnvironment(
     | "originatingRunId"
     | "originatingWatchActivationId"
     | "originatingAgentSessionId"
+    | "originatingHomeKey"
+    | "originatingThreadId"
   >,
 ): Promise<EnvironmentId> {
+  if (request.originatingHomeKey) {
+    return (
+      await database
+        .selectFrom("threads")
+        .select("environmentId")
+        .where("id", "=", request.originatingThreadId)
+        .executeTakeFirstOrThrow()
+    ).environmentId;
+  }
   if (request.originatingAgentSessionId)
     return (
       await database
@@ -217,6 +228,8 @@ export function requestFromRow(row: RequestRow): Request {
     ...(row.originatingAgentSessionId
       ? { originatingAgentSessionId: row.originatingAgentSessionId }
       : {}),
+    ...(row.originatingHomeKey ? { originatingHomeKey: row.originatingHomeKey } : {}),
+    ...(row.settlement ? { settlement: row.settlement as never } : {}),
     ...(row.agentOperation ? { agentOperation: row.agentOperation as never } : {}),
     ...(row.command ? { command: row.command as never } : {}),
     originatingRunId: row.originatingRunId,
@@ -244,6 +257,8 @@ export function requestInsert(request: Request) {
     originatingOccurrenceId: request.originatingOccurrenceId,
     originatingWatchActivationId: request.originatingWatchActivationId ?? null,
     originatingAgentSessionId: request.originatingAgentSessionId ?? null,
+    originatingHomeKey: request.originatingHomeKey ?? null,
+    settlement: request.settlement ? jsonValue(request.settlement) : null,
     originatingRunId: request.originatingRunId,
     originatingThreadId: request.originatingThreadId,
     payload: jsonValue(request.payload),

@@ -550,6 +550,7 @@ export function App({
               <Route index element={<SettingsRedirect from="/settings" to="/settings/general" />} />
               {(
                 [
+                  "setup",
                   "general",
                   "account",
                   "messaging",

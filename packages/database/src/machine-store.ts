@@ -368,10 +368,13 @@ export async function updateDeviceAccessPolicy(
         message: "Home's browser is always available to your agent.",
       });
     const previous = deviceAccess(stored.accessPolicy);
+    const keepAwakeWhilePluggedIn =
+      input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
     const policy = {
       ...input.policy,
       browser: input.policy.browser ?? previous.browser,
       apps: input.policy.apps ?? previous.apps,
+      ...(keepAwakeWhilePluggedIn !== undefined ? { keepAwakeWhilePluggedIn } : {}),
     };
     if (input.requestReview) {
       const request = await transaction
@@ -411,8 +414,18 @@ export async function updateDeviceAccessPolicy(
         code: "bad_request",
         message: "This device supports Apps access only",
       });
-    const { browser: _oldBrowser, apps: _oldApps, ...oldShell } = stored.accessPolicy;
-    const { browser: _browser, apps: _apps, ...newShell } = policy;
+    const {
+      browser: _oldBrowser,
+      apps: _oldApps,
+      keepAwakeWhilePluggedIn: _oldKeepAwake,
+      ...oldShell
+    } = stored.accessPolicy;
+    const {
+      browser: _browser,
+      apps: _apps,
+      keepAwakeWhilePluggedIn: _keepAwake,
+      ...newShell
+    } = policy;
     const changed = {
       shell: !isDeepStrictEqual(oldShell, newShell),
       browser: previous.browser !== deviceAccess(policy).browser,

@@ -48,6 +48,10 @@ import {
   applyConnectedAgentModes,
   connectedAgentModesMigrationName,
 } from "./connected-agent-modes-migration.js";
+import {
+  applyDeviceFactsAndSetup,
+  deviceFactsAndSetupMigrationName,
+} from "./device-facts-and-setup-migration.js";
 import { agentSessionsMigrationName, applyAgentSessions } from "./agent-sessions-migration.js";
 import {
   agentDirectoryMigrationName,
@@ -1210,6 +1214,7 @@ export function migrationProvider(options?: {
               },
               [agentConnectionTokensMigrationName]: { up: applyAgentConnectionTokens },
               [connectedAgentModesMigrationName]: { up: applyConnectedAgentModes },
+              [deviceFactsAndSetupMigrationName]: { up: applyDeviceFactsAndSetup },
             }
           : {}),
       };

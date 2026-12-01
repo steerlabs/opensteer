@@ -1,11 +1,15 @@
 // @vitest-environment happy-dom
-import { act, StrictMode } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClientRequestError, type ThreadPlacementOption } from "@opensteer/client/host";
+import { usePersonalRemoteAccess } from "@opensteer/client/react";
+import { useWebRemoteAccess } from "../../account/remote-access-port.js";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
+import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupPage } from "./setup-page.js";
+import { SetupPhoneStep } from "./setup-phone-step.js";
 import {
   bindRemoteAccessOnStart,
   forgetRemoteAccessOnStart,
@@ -205,11 +209,41 @@ async function mount() {
 /** The app runs under StrictMode; a test opts in where effect replay matters. */
 let strict = false;
 
+function PhoneStepHarness() {
+  const [closed, setClosed] = useState(false);
+  const remote = usePersonalRemoteAccess(shell.hostClient as never);
+  const connect = useWebRemoteAccess(remote);
+  if (closed) return <p>Task home</p>;
+  return (
+    <SetupPhoneStep
+      bridge={shell.desktopBridge as never}
+      connect={connect}
+      onBack={() => setClosed(true)}
+      onFinish={() => setClosed(true)}
+      progress={{ count: 1, index: 0 }}
+      remote={remote}
+    />
+  );
+}
+
 async function render() {
+  const requested = localStorage.getItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`);
+  const entry =
+    requested === "permissions" && shell.desktopBridge ? (
+      <HomeSetupStep
+        bridge={shell.desktopBridge as never}
+        onNext={() => undefined}
+        progress={{ count: 1, index: 0 }}
+      />
+    ) : requested === "phone" && shell.desktopBridge ? (
+      <PhoneStepHarness />
+    ) : (
+      <SetupPage />
+    );
   const tree = (
     <MemoryRouter initialEntries={["/get-started"]}>
       <Routes>
-        <Route element={<SetupPage />} path="/get-started" />
+        <Route element={entry} path="/get-started" />
         <Route element={<p>Task home</p>} path="/" />
         <Route element={<p>AI settings</p>} path="/settings/ai" />
       </Routes>
@@ -512,35 +546,19 @@ it("keeps the step open with the reason when the choice cannot be saved", async 
   expect(button("Continue").disabled).toBe(false);
 });
 
-it("walks a Mac through AI, this Mac and phone, remembering the step until Finish", async () => {
+it("goes straight from Your AI into Home on a Mac without up-front permissions or phone steps", async () => {
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
   const key = `opensteer.setup.v1:${shell.snapshot.deploymentId}`;
   await mount();
-  expect(container.querySelector(".setup-progress")?.getAttribute("aria-label")).toBe(
-    "Step 1 of 3",
-  );
-  await act(async () => button("Continue").click());
-  expect(container.textContent).toContain("Your agent on this Mac");
-  expect(localStorage.getItem(key)).toBe("permissions");
+  expect(container.textContent).toContain("Using Claude");
+  expect(localStorage.getItem(key)).toBe("ai");
 
-  // A setup left here resumes here.
-  act(() => root?.unmount());
-  await mount();
-  expect(container.textContent).toContain("Your agent on this Mac");
-
-  // Apps is on, so macOS's grants for it come next; they can wait.
+  // Continuing on Your AI finishes onboarding directly into Home.
   await act(async () => button("Continue").click());
-  expect(container.textContent).toContain("Let macOS allow it");
-  await act(async () => button("Do this later").click());
-  expect(container.textContent).toContain("Connect your phone");
-  await act(async () => button("Back").click());
-  expect(container.textContent).toContain("Your agent on this Mac");
-  await act(async () => button("Continue").click());
-  await act(async () => button("Continue").click());
-  // Nothing on the phone step is on yet, so leaving it is skipping it.
-  await act(async () => button("Skip for now").click());
   expect(container.textContent).toContain("Task home");
+  expect(container.textContent).not.toContain("Let macOS allow it");
+  expect(container.textContent).not.toContain("Connect your phone");
   expect(localStorage.getItem(key)).toBeNull();
 });
 

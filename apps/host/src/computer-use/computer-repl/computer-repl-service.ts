@@ -1,6 +1,12 @@
 import { DeviceAccessRefusal } from "../../administration/device-access.js";
 import { deviceRefusalSentence } from "../../devices/target-blocked.js";
-import { agentOperationEndingOf, utf8Prefix, OpensteerError } from "@opensteer/core";
+import {
+  agentOperationEndingOf,
+  utf8Prefix,
+  OpensteerError,
+  type DevicePermissionKey,
+  type DevicePermissionState,
+} from "@opensteer/core";
 import { computerUseRequestMayHaveEffect } from "@opensteer/protocol";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { delay } from "@opensteer/shared/delay";
@@ -69,6 +75,16 @@ interface Call<Request> {
   actionsCompleted?: number;
   lastAction?: string;
   actionFailed?: true;
+  /** True once any mutating operation in this script has completed or may have taken effect. */
+  scriptHadEffect: boolean;
+  lastDeviceNeedError?: {
+    readonly code: string;
+    readonly deviceName?: string;
+    readonly platform?: "macos" | "android" | "ios" | "linux";
+    readonly permission?: DevicePermissionKey;
+    readonly permissionState?: DevicePermissionState;
+    readonly minVersion?: string;
+  };
   uncertainty: ReplFailure | undefined;
   operationsInFlight: number;
   abandonedRead: boolean;
@@ -111,8 +127,23 @@ type ReplEvents = {
 
 const settledDeadlineErrors = new WeakSet<ReplFailure>();
 
+export interface ReplFailureContext {
+  readonly hadEffect: boolean;
+  readonly deviceName?: string;
+  readonly platform?: "macos" | "android" | "ios" | "linux";
+  readonly permission?: DevicePermissionKey;
+  readonly permissionState?: DevicePermissionState;
+  readonly minVersion?: string;
+}
+
+const replFailureContexts = new WeakMap<ReplFailure, ReplFailureContext>();
+
 export function isSettledScriptDeadline(error: ReplFailure): boolean {
   return settledDeadlineErrors.has(error);
+}
+
+export function replFailureContextOf(error: ReplFailure): ReplFailureContext | undefined {
+  return replFailureContexts.get(error);
 }
 
 export class ReplService<Request extends AnyReplRequest> {
@@ -258,6 +289,7 @@ export class ReplService<Request extends AnyReplRequest> {
         },
         started: false,
         mutationsInFlight: new Map(),
+        scriptHadEffect: false,
         uncertainty: undefined,
         operationsInFlight: 0,
         abandonedRead: false,
@@ -403,6 +435,9 @@ export class ReplService<Request extends AnyReplRequest> {
               }),
             );
       if (this.#contexts.get(call.key)?.call !== call) return;
+      if (computerUseRequestMayHaveEffect(request.operation, request.args)) {
+        call.scriptHadEffect = true;
+      }
       if (
         (mutation || markSubmitted) &&
         call.mutationsInFlight.delete(message.id) &&
@@ -449,7 +484,18 @@ export class ReplService<Request extends AnyReplRequest> {
                 : "failed",
         ...(error instanceof DeviceAccessRefusal
           ? { machineId: error.machineId, capability: error.capability }
-          : {}),
+          : error instanceof OpensteerError &&
+              error.details &&
+              typeof error.details.machineId === "string"
+            ? {
+                machineId: error.details.machineId as DeviceAccessRefusal["machineId"],
+                ...(error.details.capability === "browser" ||
+                error.details.capability === "apps" ||
+                error.details.capability === "files"
+                  ? { capability: error.details.capability }
+                  : {}),
+              }
+            : {}),
         message:
           error instanceof DeviceAccessRefusal
             ? (deviceRefusalSentence(error, call.context.connectedAgent === true) ??
@@ -463,6 +509,70 @@ export class ReplService<Request extends AnyReplRequest> {
             ? record.performed.filter((value): value is string => typeof value === "string")
             : [],
       };
+      if (failure.performed.length > 0) {
+        call.scriptHadEffect = true;
+      } else if (
+        computerUseRequestMayHaveEffect(request.operation, request.args) &&
+        !(error instanceof DeviceAccessRefusal) &&
+        !(
+          error instanceof OpensteerError &&
+          error.reason &&
+          [
+            "permission_required",
+            "permission-required",
+            "update_required",
+            "incompatible-version",
+            "device-asleep",
+            "device-access-off",
+            "device-offline",
+            "device-stopped",
+            "computer_offline",
+            "unavailable",
+          ].includes(error.reason)
+        )
+      ) {
+        call.scriptHadEffect = true;
+      }
+      if (error instanceof DeviceAccessRefusal) {
+        call.lastDeviceNeedError = {
+          code: failure.code,
+          ...(error.machineName ? { deviceName: error.machineName } : {}),
+        };
+      } else if (error instanceof OpensteerError && error.details) {
+        const details = error.details;
+        const deviceName =
+          typeof details.deviceName === "string"
+            ? details.deviceName
+            : typeof details.machineName === "string"
+              ? details.machineName
+              : undefined;
+        const platform =
+          details.platform === "macos" ||
+          details.platform === "android" ||
+          details.platform === "ios" ||
+          details.platform === "linux"
+            ? details.platform
+            : undefined;
+        const permission =
+          typeof details.permission === "string"
+            ? (details.permission as DevicePermissionKey)
+            : undefined;
+        const permissionState =
+          typeof details.permissionState === "string"
+            ? (details.permissionState as DevicePermissionState)
+            : undefined;
+        const minVersion = typeof details.minVersion === "string" ? details.minVersion : undefined;
+        if (deviceName || platform || permission || permissionState || minVersion) {
+          call.lastDeviceNeedError = {
+            code: failure.code,
+            ...(deviceName ? { deviceName } : {}),
+            ...(platform ? { platform } : {}),
+            ...(permission ? { permission } : {}),
+            ...(permissionState ? { permissionState } : {}),
+            ...(minVersion ? { minVersion } : {}),
+          };
+        }
+      }
       if (call.context.reportUnknownEffects && failure.code === "outcome-unknown") {
         this.#rememberUncertainty(call, failure, request.operation);
       }
@@ -813,6 +923,26 @@ export class ReplService<Request extends AnyReplRequest> {
     }
     if (call.started) this.#executing--;
     const failure = error ? boundedReplFailure(error) : undefined;
+    if (failure) {
+      const hadEffect =
+        call.scriptHadEffect ||
+        (call.actionsCompleted ?? 0) > 0 ||
+        call.mutationsInFlight.size > 0 ||
+        call.uncertainty !== undefined ||
+        failure.performed.length > 0;
+      const meta =
+        call.lastDeviceNeedError && call.lastDeviceNeedError.code === failure.code
+          ? call.lastDeviceNeedError
+          : undefined;
+      replFailureContexts.set(failure, {
+        hadEffect,
+        ...(meta?.deviceName ? { deviceName: meta.deviceName } : {}),
+        ...(meta?.platform ? { platform: meta.platform } : {}),
+        ...(meta?.permission ? { permission: meta.permission } : {}),
+        ...(meta?.permissionState ? { permissionState: meta.permissionState } : {}),
+        ...(meta?.minVersion ? { minVersion: meta.minVersion } : {}),
+      });
+    }
     if (settledDeadline && failure?.code === "deadline") settledDeadlineErrors.add(failure);
     call.resolve({
       content: call.content,

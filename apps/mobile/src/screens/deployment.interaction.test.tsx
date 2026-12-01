@@ -172,6 +172,7 @@ describe("a Home's own page", () => {
     ]);
     expect(rowsOf("on-its-own").map(({ label }) => label)).toEqual(["Automations", "Apps"]);
     expect(rowsOf("settings").map(({ label }) => label)).toEqual([
+      "Set up Opensteer",
       "General",
       "Account",
       "AI sharing",
@@ -214,6 +215,7 @@ describe("a Home's own page", () => {
       Messaging: { name: "SettingsMessaging", params: { deploymentId: "dep_1" } },
       Automations: { name: "Schedules", params: { deploymentId: "dep_1" } },
       Apps: { name: "Apps", params: { deploymentId: "dep_1" } },
+      "Set up Opensteer": { name: "SettingsSetup", params: { deploymentId: "dep_1" } },
       General: { name: "SettingsGeneral", params: { deploymentId: "dep_1" } },
       Account: { name: "SettingsAccount", params: { deploymentId: "dep_1" } },
       "AI sharing": { name: "SettingsAiSharing", params: undefined },
