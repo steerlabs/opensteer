@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
+  accessModeOptions,
   connectionModeDescriptions,
   threadPlacementOptions,
   executionAccounts,
@@ -862,6 +863,17 @@ describe("Expo engine/account/model journeys", () => {
       expect.objectContaining({ harnessInstanceId: codex.harnessInstanceId }),
       { expectedProviderSessionId: "session-1" },
     );
+  });
+
+  it("offers the person's own task all four modes, Auto-accept edits among them", async () => {
+    await mount();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    for (const option of accessModeOptions) {
+      expect(document.body.textContent).toContain(option.label);
+      expect(document.body.textContent).toContain(option.description);
+    }
   });
 
   it("uses connectionModeDescriptions when the task was started by a connected agent or a chat", async () => {

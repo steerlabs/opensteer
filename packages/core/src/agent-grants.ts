@@ -407,6 +407,41 @@ export function minThreadAccessMode(
 }
 
 /**
+ * The modes a connection may hold, the one rule (the Home refuses by it, and the screens and the
+ * preview Home offer only it). A connected agent is Supervised, Auto or Full access: Auto-accept
+ * edits would ask before each of its own direct actions exactly as Supervised does. A chat has no
+ * direct actions, and each mode means something of its own for the tasks it starts, so a chat may
+ * hold all four. The person's own tasks are not connections and keep all four.
+ */
+export const connectedAgentAccessModes: readonly ThreadAccessMode[] = [
+  "approval-required",
+  "auto",
+  "full-access",
+];
+export function connectionAccessModes(kind: "agent" | "chat"): readonly ThreadAccessMode[] {
+  return kind === "chat" ? ThreadAccessModeSchema.options : connectedAgentAccessModes;
+}
+
+/**
+ * Why a connection may not hold this mode, or why a task in a connected agent's lineage may not be
+ * set to it by that lineage, in the Home's words; null when it may.
+ */
+export function connectionModeRefusal(
+  kind: "agent" | "chat",
+  mode: ThreadAccessMode,
+  of: "connection" | "task" = "connection",
+): { readonly reason: "connection-mode-unavailable"; readonly message: string } | null {
+  if (connectionAccessModes(kind).includes(mode)) return null;
+  return {
+    reason: "connection-mode-unavailable",
+    message:
+      of === "connection"
+        ? "A connected agent can be Supervised, Auto or Full access."
+        : "A connected agent’s tasks can be Supervised, Auto or Full access.",
+  };
+}
+
+/**
  * What a chat's grant may contain, the one rule (the Home refuses by it, sends it with each chat,
  * and the screens offer only it): Tasks always, since a chat can only ask your own agents to
  * work; where anyone in its one channel may speak, only Tasks and the plugins chosen; otherwise

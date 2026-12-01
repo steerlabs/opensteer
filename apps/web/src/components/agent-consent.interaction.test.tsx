@@ -201,6 +201,12 @@ describe("agent consent with grants", () => {
       ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked'),
     ];
     expect(checked.map((input) => input.value)).toEqual(["selected", "approval-required"]);
+    // Supervised, Auto or Full access: a connected agent is never offered Auto-accept edits.
+    expect(
+      [...container.querySelectorAll<HTMLInputElement>('input[name="agent-consent-mode"]')].map(
+        (input) => input.value,
+      ),
+    ).toEqual(["approval-required", "auto", "full-access"]);
     expect(summary(container)).toBe("Shared: New dedicated profile");
     // The Home's computer is open, its new dedicated profile on; the other device closed.
     const cloud = device(container, cloudDevice)!;
@@ -328,7 +334,7 @@ describe("agent consent with grants", () => {
     );
     expect(container.textContent).not.toContain("Opensteer checks each action");
     expect(detail(container, "Tasks")).toBe(
-      "Lets it run tasks on Cloud Computer: read and change files and run commands there. The tasks it starts work in your Agent home. From Auto-accept edits up, they can change files there without asking you, including your agent instructions and skills.",
+      "Lets it run tasks on Cloud Computer: read and change files and run commands there. The tasks it starts work in your Agent home. In Auto and Full access, they can change files there without asking you, including your agent instructions and skills.",
     );
     await act(async () => tasks.click());
     expect(container.textContent).toContain(

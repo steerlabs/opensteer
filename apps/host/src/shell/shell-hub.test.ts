@@ -1844,7 +1844,7 @@ describe("ShellHub under a selected grant", () => {
       ]),
     );
     // Below Full access a shell is refused whatever the grant holds, as for everything.
-    for (const mode of ["approval-required", "auto-accept-edits", "auto"] as const) {
+    for (const mode of ["approval-required", "auto"] as const) {
       const below = selectedHarness(whole, mode);
       await expect(open(below)).rejects.toMatchObject(denied);
       expect(below.store.state.reservations).toEqual([]);

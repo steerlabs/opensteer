@@ -1,6 +1,6 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
-  accessModeOptions,
+  connectionAccessModeOptions,
   connectionModeDescriptions,
   agentClaim,
   agentConsentHeading,
@@ -408,7 +408,7 @@ function AgentAuthorization(props: {
         mode={mode}
         // A connected agent's work never runs with the person's engine settings,
         // so each mode reads as it does for a connection.
-        modes={accessModeOptions.map((option) => ({
+        modes={connectionAccessModeOptions("agent").map((option) => ({
           ...option,
           description: connectionModeDescriptions[option.mode],
         }))}

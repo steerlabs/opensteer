@@ -634,6 +634,7 @@ export function connectedAgentSections(props: {
       agentModeSection({
         mode: detail.accessMode,
         descriptions: detail.modeDescriptions,
+        options: detail.modeOptions,
         disabled: props.busy,
         onMode: props.onMode,
       }),

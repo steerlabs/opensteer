@@ -45,6 +45,11 @@ const shopHelper = "mcn_00000000-0000-4000-8000-000000000004";
 const oldNotes = "mcn_00000000-0000-4000-8000-000000000005";
 const oldSearch = "mcn_00000000-0000-4000-8000-000000000009";
 const base = "/settings/external-agents";
+/** The safety modes a connection's page offers, in order. */
+const modeChoices = (page: HTMLElement) =>
+  [...page.querySelectorAll<HTMLInputElement>('input[name="agent-consent-mode"]')].map(
+    (input) => input.value,
+  );
 let path = "";
 
 function Where() {
@@ -491,6 +496,8 @@ describe("one connected agent", () => {
       page.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.checked,
     ).toBe(true);
     expect(page.querySelector<HTMLInputElement>('input[value="auto"]')!.checked).toBe(true);
+    // A connected agent is offered the three modes it may hold.
+    expect(modeChoices(page)).toEqual(["approval-required", "auto", "full-access"]);
   });
 
   it("saves an edit against the revision it was made on", async () => {
@@ -997,6 +1004,13 @@ describe("a chat, as a connected agent", () => {
     expect(
       page.querySelector<HTMLInputElement>('input[aria-labelledby="agent-grant-tasks"]'),
     ).toMatchObject({ checked: true, disabled: true });
+    // A chat has no direct actions: each of the four modes means something for its tasks.
+    expect(modeChoices(page)).toEqual([
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+      "full-access",
+    ]);
   });
 
   it("says why an ended chat ended and offers nothing that pretends to resume it", async () => {

@@ -1,4 +1,4 @@
-import type { ThreadAccessMode } from "@opensteer/core";
+import { connectionAccessModes, type ThreadAccessMode } from "@opensteer/core";
 
 export interface AccessModeOption {
   description: string;
@@ -35,6 +35,15 @@ export const accessModeOptions: readonly AccessModeOption[] = [
     mode: "full-access",
   },
 ];
+
+/**
+ * The choices a connection's mode is chosen from: the modes it may hold (`connectionAccessModes`),
+ * in the same words and order. A connected agent has three; a chat has all four.
+ */
+export function connectionAccessModeOptions(kind: "agent" | "chat"): readonly AccessModeOption[] {
+  const modes = connectionAccessModes(kind);
+  return accessModeOptions.filter((option) => modes.includes(option.mode));
+}
 
 /**
  * Why this engine cannot be held to this mode, or null when it can. An engine

@@ -3,6 +3,7 @@ import { outsideName } from "@opensteer/shared/outsideName";
 import { hostApi, type AgentConnection, type PluginsInstalledView } from "@opensteer/protocol";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { describe, expect, it } from "vitest";
+import { accessModeOptions, connectionAccessModeOptions } from "./access-modes.js";
 import { agentClaim } from "./agent-identity.js";
 import { chatFacts, chatTasksNow, messagingAccountView } from "./chat-view.js";
 import { isolatedPlainSentence, plainSentence, type SentencePart } from "./sentence-parts.js";
@@ -219,6 +220,32 @@ describe("connected agents list", () => {
     expect(detail.row.phase).toBe("unknown");
     expect(detail.status.label).toBe("Not known to this app");
     expect(detail.editable).toBe(false);
+  });
+
+  it("offers a connected agent three safety modes and a chat all four, in the task picker's words", () => {
+    const options = (detail: ReturnType<typeof connectedAgentDetail>) =>
+      detail.modeOptions.map(({ mode, label }) => [mode, label]);
+    expect(
+      options(connectedAgentDetail(connection(), names, { grantsAvailable: true, now })),
+    ).toEqual([
+      ["approval-required", "Supervised"],
+      ["auto", "Auto"],
+      ["full-access", "Full access"],
+    ]);
+    const chat = mockConnectedAgents("chats", now).connections.find(({ bridge }) => bridge)!;
+    expect(options(connectedAgentDetail(chat, names, { grantsAvailable: true, now }))).toEqual(
+      accessModeOptions.map(({ mode, label }) => [mode, label]),
+    );
+    // The person's own tasks are offered all four.
+    expect(accessModeOptions.map(({ mode }) => mode)).toEqual([
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+      "full-access",
+    ]);
+    expect(connectionAccessModeOptions("agent")).toEqual(
+      accessModeOptions.filter(({ mode }) => mode !== "auto-accept-edits"),
+    );
   });
 
   it("says what each active agent can use and its mode, in a few words", () => {

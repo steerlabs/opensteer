@@ -1195,10 +1195,10 @@ async function proveChromeShares(
       await deniedRepl.close();
     }
 
-    const allowed = await session("First Chrome agent", true, "auto-accept-edits");
+    const allowed = await session("First Chrome agent", true, "auto");
     await expect(
       fixture.store.admitExecution({ ownerUserId: ownerId, subject: allowed.subject }),
-    ).resolves.toMatchObject({ mode: "auto-accept-edits" });
+    ).resolves.toMatchObject({ mode: "auto" });
     const isolated = await session("Second Chrome agent", true);
     expect(await liveTabs.tabPlaces(ownerId, allowed.subject)).toEqual(
       expect.arrayContaining([

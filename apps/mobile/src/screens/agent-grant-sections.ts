@@ -1,5 +1,6 @@
 import {
-  accessModeOptions,
+  connectionAccessModeOptions,
+  type AccessModeOption,
   agentGrantDevicesView,
   type ChromeTabGrantCatalog,
   agentWords,
@@ -318,26 +319,30 @@ function drawnDescription(description: ConnectionModeDescription): string {
   return typeof description === "string" ? description : phoneSentence(description);
 }
 
-/** The four safety modes, in the words a connection's mode is chosen by. */
+/** The safety modes a connection may hold, in the words its mode is chosen by. */
 export function agentModeSection(props: {
   readonly mode: ThreadAccessMode;
   /** What each mode means for this connection (a chat for anyone has its own). */
   readonly descriptions?: Readonly<Record<ThreadAccessMode, ConnectionModeDescription>>;
+  /** The modes it may hold: a connected agent's three unless a chat's four are given. */
+  readonly options?: readonly AccessModeOption[];
   readonly disabled: boolean;
   readonly onMode: (mode: ThreadAccessMode) => void;
 }): NativeSettingsSection {
   return {
     key: "mode",
     title: agentWords("consent.safety.title"),
-    rows: accessModeOptions.map((option): NativeSettingsRow => ({
-      key: option.mode,
-      kind: "choice",
-      label: option.label,
-      detail: drawnDescription((props.descriptions ?? connectionModeDescriptions)[option.mode]),
-      selected: props.mode === option.mode,
-      disabled: props.disabled,
-      onPress: () => props.onMode(option.mode),
-    })),
+    rows: (props.options ?? connectionAccessModeOptions("agent")).map(
+      (option): NativeSettingsRow => ({
+        key: option.mode,
+        kind: "choice",
+        label: option.label,
+        detail: drawnDescription((props.descriptions ?? connectionModeDescriptions)[option.mode]),
+        selected: props.mode === option.mode,
+        disabled: props.disabled,
+        onPress: () => props.onMode(option.mode),
+      }),
+    ),
   };
 }
 

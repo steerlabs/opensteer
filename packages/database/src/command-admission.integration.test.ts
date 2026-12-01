@@ -288,6 +288,57 @@ describeStore("one admission for Home commands", (it) => {
     ).toBe("ask");
   });
 
+  it("never lets a connected agent's lineage take a task to a mode the agent may not hold", async ({
+    storeFixture,
+  }) => {
+    const { f, database, setMode, connect, workFor } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" }, "auto");
+    const admit = (callerKey: string, command: Command) =>
+      admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: commandSubject(callerKey),
+        command,
+      });
+    const create = (accessMode: ThreadAccessMode) =>
+      ({ ...sample("thread.create"), accessMode }) as Command;
+    const change = (accessMode: ThreadAccessMode) =>
+      ({ ...sample("thread.access.update"), threadId: f.threadId, accessMode }) as Command;
+    const refused = {
+      code: "forbidden",
+      reason: "connection-mode-unavailable",
+      message: "A connected agent’s tasks can be Supervised, Auto or Full access.",
+    };
+    const self = `connection:${agent.id}`;
+    const run = `run:${f.run.id}`;
+    // The agent itself: neither a new task nor its task's mode, not even to ask the person. A mode
+    // below its own would otherwise be its own task work.
+    await expect(admit(self, create("auto-accept-edits"))).rejects.toMatchObject(refused);
+    await expect(admit(self, change("auto-accept-edits"))).rejects.toMatchObject(refused);
+    expect((await admit(self, create("approval-required"))).answer).toBe("now");
+    expect((await admit(self, change("approval-required"))).answer).toBe("ask");
+    // A Run working for it, in a Full access task: the lowest mode of the lineage is the agent's.
+    await workFor(agent.id);
+    await expect(admit(run, create("auto-accept-edits"))).rejects.toMatchObject(refused);
+    await expect(admit(run, change("auto-accept-edits"))).rejects.toMatchObject(refused);
+    expect((await admit(run, create("auto"))).answer).toBe("now");
+    // A task from before keeps its mode, and what its work starts may keep it with it.
+    await setMode("auto-accept-edits");
+    expect((await admit(run, create("auto-accept-edits"))).answer).toBe("now");
+    // The person's own agents and the person keep every mode.
+    await workFor(null);
+    await setMode("full-access");
+    expect((await admit(run, create("auto-accept-edits"))).answer).toBe("now");
+    expect(
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: { kind: "person" },
+          command: change("auto-accept-edits"),
+        })
+      ).answer,
+    ).toBe("now");
+  });
+
   it("decides a task row's reach before it answers: inside, outside and missing", async ({
     storeFixture,
   }) => {

@@ -6,7 +6,8 @@ import {
   agentSentence,
   connectionModeDescriptions,
   type ConnectionModeDescription,
-  accessModeOptions,
+  connectionAccessModeOptions,
+  type AccessModeOption,
   draftNewProfileHome,
   draftSharedProfiles,
   profileTint,
@@ -835,16 +836,19 @@ function sentenceOrWords(description: ConnectionModeDescription): ReactNode {
   return typeof description === "string" ? description : <SentenceText parts={description} />;
 }
 
-/** The four safety modes, in the words a connection's mode is chosen by. */
+/** The safety modes a connection may hold, in the words its mode is chosen by. */
 export function ConnectionModeChoices({
   descriptions = connectionModeDescriptions,
   disabled,
   mode,
   onChange,
+  options = connectionAccessModeOptions("agent"),
   showSettingsNote,
 }: {
   /** What each mode means for this connection (a chat for anyone has its own). */
   readonly descriptions?: Readonly<Record<ThreadAccessMode, ConnectionModeDescription>>;
+  /** The modes it may hold: a connected agent's three unless a chat's four are given. */
+  readonly options?: readonly AccessModeOption[];
   readonly disabled: boolean;
   readonly mode: ThreadAccessMode;
   readonly onChange: (mode: ThreadAccessMode) => void;
@@ -854,7 +858,7 @@ export function ConnectionModeChoices({
     <fieldset className="settings-group agent-grant__part" disabled={disabled}>
       <legend className="settings-group__title">{agentWords("consent.safety.title")}</legend>
       <div className="card">
-        {accessModeOptions.map((option) => (
+        {options.map((option) => (
           <Choice
             checked={mode === option.mode}
             detail={sentenceOrWords(descriptions[option.mode])}

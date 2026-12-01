@@ -1,4 +1,4 @@
-import { connectionModeDescriptions } from "@opensteer/client/host";
+import { accessModeOptions, connectionModeDescriptions } from "@opensteer/client/host";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AccessModePanel } from "./access-mode-control.js";
@@ -30,6 +30,14 @@ describe("AccessModeControl", () => {
 
     expect(html).not.toContain('aria-disabled="true"');
     expect(html).not.toContain("cannot enforce this mode");
+    // The person's own task keeps all four modes, Auto-accept edits among them.
+    for (const option of accessModeOptions) expect(html).toContain(option.description);
+    expect(accessModeOptions.map(({ label }) => label)).toEqual([
+      "Supervised",
+      "Auto-accept edits",
+      "Auto",
+      "Full access",
+    ]);
   });
 
   it("uses connectionModeDescriptions when the task was started by a connected agent or a chat", () => {

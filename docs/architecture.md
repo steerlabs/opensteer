@@ -37,7 +37,12 @@ The rule is resolved in one module, `packages/database/src/resource-access.ts`:
   (`grantAsHeld`). Every reader of where a connection stands is a view of that statement.
 - The effective mode is the lowest mode in the lineage (connection, task and Run;
   `minThreadAccessMode`), read at the moment of the effect. The modes from lowest to highest are
-  `approval-required` (shown as Supervised), `auto-accept-edits`, `auto` and `full-access`.
+  `approval-required` (shown as Supervised), `auto-accept-edits`, `auto` and `full-access`. A
+  connected agent holds only Supervised, Auto or Full access (`connectedAgentAccessModes` in
+  `packages/core/src/agent-grants.ts`): Auto-accept edits would ask before each of its own direct
+  actions exactly as Supervised does. The Home refuses it at consent and on an edit, and its lineage
+  may not set a task to it unless its work already runs at it. A chat has no direct actions and may
+  hold any of the four, as the person's own tasks may.
 - `authorizeTarget` checks one concrete target against the grant. The device's switch
   (Browser, Apps, Files) and the person's own approval of an app are checked by the services that
   own them (`apps/host/src/administration/device-access.ts`, the app and device services) as the
@@ -120,7 +125,8 @@ for approvals by `grantedDeviceApprovals`.
   the Home holds them now (`connectionGrantsAsHeld`, `agentGrantNarrowed`): removing or replacing a
   covering resource narrows, replacing named things with one that covers them does not.
 
-A connection also has a label, the mode ceiling the person chose (default Supervised), a consent
+A connection also has a label, the mode ceiling the person chose (default Supervised; Supervised,
+Auto or Full access for a connected agent, any of the four for a chat), a consent
 version, when its sign-in finished, an idle deadline (90 days after its last use) and a revocation
 time with its cause (the person, or a reused refresh token). Connections made before direct
 work existed have `everything` at consent version 1; direct tools need a consent made on the
@@ -393,7 +399,7 @@ not a button.
    `browser_connect`, every CDP command, every frame from the browser and a timer once a second
    re-check the same facts; any change closes the socket.
 3. **Held when the mode says so.** A read runs in any mode. An effect runs at once in Full
-   access. In Supervised, Auto-accept edits and Auto the person is asked. The person sees a page
+   access. Below Full access the person is asked. The person sees a page
    title or an app's own name as a labelled plain line ("The app calls itself: …").
 4. **The answer applies only to what the person saw.** The Request shows the exact script or
    calls; a script longer than a Request's plain text can show in full (18,956 characters, which

@@ -8,6 +8,7 @@ import {
   agentGrantAllowsTasks,
   chatAddRefusals,
   chatConsentRefusal,
+  connectionModeRefusal,
   chatGrantShape,
   OpensteerError,
   agentGrantNarrowed,
@@ -149,6 +150,7 @@ export class AgentConnectionStore {
       }
       const grant = input.grant ? AgentGrantSchema.parse(input.grant) : everythingAgentGrant;
       const { accessMode } = input;
+      assertConnectionMode("agent", accessMode);
       if (input.grant) await assertGrantable(tx, input.userId, grant);
       const row = await tx
         .insertInto("agentConnections")
@@ -210,6 +212,7 @@ export class AgentConnectionStore {
           message: chatAddRefusals.accountGone,
         });
       const { accessMode } = input;
+      assertConnectionMode("chat", accessMode);
       await assertGrantable(tx, input.userId, grant);
       const provider = bridgeProviderLabel(account.provider);
       const conversationName = input.conversation
@@ -673,6 +676,7 @@ export class AgentConnectionStore {
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)
       assertBridgeGrant(current.bridgeSenders, current.bridgeConversationId !== null, grant);
     const accessMode = input.accessMode ?? current.accessMode;
+    assertConnectionMode(current.bridgeAccountId === null ? "agent" : "chat", accessMode);
     // What each grant covers now, read together: removing or replacing a covering resource
     // withdraws what it covered, and replacing named things with one that covers them does not.
     const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
@@ -1072,6 +1076,15 @@ function bridgeProviderLabel(provider: string): string {
 
 function bridgeLabel(provider: string, conversation: string | undefined): string {
   return conversation ? `${provider} · ${conversation}` : provider;
+}
+
+/**
+ * The modes a connection may hold: the rule lives once, in core (`connectionModeRefusal`), and
+ * the screens offer only what it allows.
+ */
+function assertConnectionMode(kind: "agent" | "chat", mode: AgentConnection["accessMode"]): void {
+  const refusal = connectionModeRefusal(kind, mode);
+  if (refusal) throw new OpensteerError({ code: "bad_request", ...refusal });
 }
 
 /**

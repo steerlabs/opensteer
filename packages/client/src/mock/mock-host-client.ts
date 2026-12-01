@@ -58,6 +58,7 @@ import {
   chatConsentRefusal,
   chatGrantRefusal,
   chatGrantShape,
+  connectionModeRefusal,
   DeviceIdSchema,
   isPhoneDisplayDefinitionId,
 } from "@opensteer/core";
@@ -6560,6 +6561,7 @@ class MockHostState {
         throw mockConflict("This connection request has already been answered.");
     } else {
       if (command.decision.kind === "approve") {
+        throwModeRefusal(connectionModeRefusal("agent", command.decision.accessMode));
         this.connections.push({
           id: `mcn_${crypto.randomUUID()}`,
           userId: this.snapshot.user!.id,
@@ -6764,6 +6766,13 @@ class MockHostState {
         message: refusal.message,
         status: 400,
       });
+    // The modes it may hold, by the Home's own rule.
+    throwModeRefusal(
+      connectionModeRefusal(
+        current.bridge ? "chat" : "agent",
+        command.accessMode ?? current.accessMode,
+      ),
+    );
     const next = {
       ...current,
       ...(command.label !== undefined
@@ -16261,4 +16270,15 @@ function mockConsent(
 ): import("@opensteer/protocol").AgentConnectionConsent | null {
   if (!consent) return null;
   return { ...consent, clientName: outsideName(consent.clientName, 100) || "Agent" };
+}
+
+/** The Home's refusal of a mode a connection may not hold, as the Home answers it. */
+function throwModeRefusal(refusal: ReturnType<typeof connectionModeRefusal>): void {
+  if (refusal)
+    throw new HostClientRequestError({
+      code: "bad_request",
+      reason: refusal.reason,
+      message: refusal.message,
+      status: 400,
+    });
 }

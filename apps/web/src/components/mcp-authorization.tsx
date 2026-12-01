@@ -14,7 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icon.js";
 import { SectionHeader, SettingsRow } from "./settings/primitives.js";
 import {
-  accessModeOptions,
+  connectionAccessModeOptions,
   agentClaim,
   agentConsentHeading,
   workWords,
@@ -640,7 +640,7 @@ function ConsentForm({
         <fieldset className="settings-group" disabled={disabled}>
           <legend className="settings-group__title">What it can change</legend>
           <div className="card">
-            {accessModeOptions.map((option) => (
+            {connectionAccessModeOptions("agent").map((option) => (
               <label className="card__row agent-consent__mode" key={option.mode}>
                 <input
                   checked={mode === option.mode}

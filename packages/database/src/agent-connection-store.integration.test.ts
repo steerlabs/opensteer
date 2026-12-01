@@ -469,3 +469,97 @@ describeStore("changing a grant with covering resources", (it) => {
     );
   });
 });
+
+describeStore("the modes a connection may hold", (it) => {
+  const refused = {
+    code: "bad_request",
+    reason: "connection-mode-unavailable",
+    message: "A connected agent can be Supervised, Auto or Full access.",
+  };
+
+  it("never gives a connected agent Auto-accept edits, at consent or on an edit", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.createRunFixture("connection-modes");
+    const { database } = storeFixture;
+    const connections = new AgentConnectionStore(database);
+    const consent = {
+      userId: f.userId,
+      label: "Modes",
+      clientName: "Modes",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    } as const;
+    const count = async () =>
+      (
+        await database
+          .selectFrom("agentConnections")
+          .select(sql<number>`count(*)::integer`.as("count"))
+          .where("userId", "=", f.userId)
+          .executeTakeFirstOrThrow()
+      ).count;
+    const before = await count();
+    await expect(
+      connections.create({ ...consent, accessMode: "auto-accept-edits" }),
+    ).rejects.toMatchObject(refused);
+    expect(await count()).toBe(before);
+
+    const created = await connections.create({ ...consent, accessMode: "approval-required" });
+    await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+    const row = () =>
+      database
+        .selectFrom("agentConnections")
+        .select(["accessMode", "grantRevision", "cleanupReason"])
+        .where("id", "=", created.id)
+        .executeTakeFirstOrThrow();
+    const held = await row();
+    await expect(
+      connections.update(f.userId, {
+        connectionId: created.id,
+        expectedRevision: held.grantRevision,
+        accessMode: "auto-accept-edits",
+      }),
+    ).rejects.toMatchObject(refused);
+    expect(await row()).toEqual(held);
+    // Each mode it may hold is still given.
+    for (const accessMode of ["auto", "full-access", "approval-required"] as const) {
+      await connections.update(f.userId, {
+        connectionId: created.id,
+        expectedRevision: (await row()).grantRevision,
+        accessMode,
+      });
+      expect((await row()).accessMode).toBe(accessMode);
+    }
+  });
+
+  it("lets a chat hold Auto-accept edits: the tasks it starts edit files without asking", async ({
+    storeFixture,
+  }) => {
+    const { configured, fixture } = await storeFixture.createChannelDeliveryFixture("chat-modes", {
+      bridge: false,
+    });
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const chat = await connections.createBridge({
+      userId: fixture.userId,
+      accountId: configured.account.id,
+      senders: "owner",
+      accessMode: "auto-accept-edits",
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    expect(chat.accessMode).toBe("auto-accept-edits");
+    const edited = await connections.update(fixture.userId, {
+      connectionId: chat.id,
+      expectedRevision: chat.grantRevision!,
+      accessMode: "auto",
+    });
+    expect(edited.connection.accessMode).toBe("auto");
+    await expect(
+      connections.update(fixture.userId, {
+        connectionId: chat.id,
+        expectedRevision: edited.connection.grantRevision!,
+        accessMode: "auto-accept-edits",
+      }),
+    ).resolves.toMatchObject({ connection: { accessMode: "auto-accept-edits" } });
+  });
+});

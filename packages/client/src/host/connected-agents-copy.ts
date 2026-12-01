@@ -114,7 +114,7 @@ export const connectedAgentsCopy = {
   "consent.plugins.more": "Only your first plugins are listed here.",
   "consent.tasks.title": "Tasks",
   "consent.tasks.detail":
-    "Lets it run tasks on {home}: read and change files and run commands there. The tasks it starts work in your Agent home. From Auto-accept edits up, they can change files there without asking you, including your agent instructions and skills.",
+    "Lets it run tasks on {home}: read and change files and run commands there. The tasks it starts work in your Agent home. In Auto and Full access, they can change files there without asking you, including your agent instructions and skills.",
   "consent.tasks.warning":
     "This is the most powerful choice. Work it starts can change anything on {home} that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
   "consent.safety.title": "Safety mode",
@@ -501,7 +501,9 @@ export function agentText(
 
 /**
  * How the safety mode reads where a connection's mode is chosen: for a connected agent, and for
- * a chat that answers only you, whose tasks work in your Agent home. Task composers keep
+ * a chat that answers only you, whose tasks work in your Agent home. A connected agent is offered
+ * only the modes it may hold (`connectionAccessModeOptions`); Auto-accept edits stays described
+ * for a task it started on that mode before, whose picker reads these words. Task composers keep
  * `accessModeOptions`. A safety check is the engine's own, never Opensteer's.
  */
 export const connectionModeDescriptions: Readonly<Record<ThreadAccessMode, string>> = {

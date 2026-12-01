@@ -150,7 +150,7 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
       database,
       fixture.deploymentId,
       "active",
-      { ...open, externalMaxMode: "auto-accept-edits" },
+      { ...open, externalMaxMode: "auto" },
       async () => {
         const ids = [
           await connected(database, fixture.userId, tasks, "full-access"),
@@ -183,14 +183,14 @@ describeStore("a Home that was a work Home becomes an ordinary Home of its one p
     expect(await leftovers(database)).toEqual([]);
     expect(await connection(database, above)).toEqual({
       ...aboveBefore,
-      accessMode: "auto-accept-edits",
+      accessMode: "auto",
       grantRevision: aboveBefore.grantRevision + 1,
       cleanupReason: "narrowed",
-      cleanupMaximumMode: "auto-accept-edits",
+      cleanupMaximumMode: "auto",
     });
     expect(await admit(database, fixture.userId, above)).toMatchObject({
-      mode: "auto-accept-edits",
-      agentConnection: { grant: tasks, accessMode: "auto-accept-edits" },
+      mode: "auto",
+      agentConnection: { grant: tasks, accessMode: "auto" },
     });
     expect(await connection(database, within)).toEqual(withinBefore);
     expect(await admit(database, fixture.userId, within)).toMatchObject({

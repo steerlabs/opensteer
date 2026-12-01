@@ -273,6 +273,7 @@ export function ConnectedAgentPage({
               disabled={busy}
               mode={mode}
               onChange={(next) => change({ mode: next })}
+              options={detail.modeOptions}
               showSettingsNote={draft.scope === "everything"}
             />
             {dirty ? (

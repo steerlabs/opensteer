@@ -449,6 +449,12 @@ describe("one connected agent on the phone", () => {
   it("saves each change against the revision it was made on", async () => {
     const client = await open(grok);
     const dispatch = vi.spyOn(client, "dispatch");
+    // A connected agent is offered the three modes it may hold.
+    expect(section("mode")?.rows.map(({ key }) => key)).toEqual([
+      "approval-required",
+      "auto",
+      "full-access",
+    ]);
     const tasks = row("tasks", "tasks");
     if (tasks.kind !== "toggle") throw new Error("Tasks is a switch");
     await act(async () => tasks.onChange(true));
@@ -871,6 +877,13 @@ describe("a chat on the phone", () => {
     host?.dispose();
     act(() => root?.unmount());
     await open(chat(1), chats());
+    // A chat has no direct actions: each of the four modes means something for its tasks.
+    expect(section("mode")?.rows.map(({ key }) => key)).toEqual([
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+      "full-access",
+    ]);
     expect(row("mode", "full-access")).toMatchObject({
       detail:
         "Never asks. It can change anything in your Agent home, and anything else on that computer that your user account can.",

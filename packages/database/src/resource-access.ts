@@ -20,6 +20,7 @@ import {
   agentGrantAllowsTasks,
   agentGrantResourceKey,
   chatEndedMessage,
+  connectionModeRefusal,
   isAgentGrantCoveringResource,
   phoneDisplayDefinitionIds,
   requestOptionDeclines,
@@ -1677,6 +1678,26 @@ export async function admitCommand(
     !isAllowedConnectionPageUrl(input.command.target.url)
   )
     throw forbidden("Use about:blank or an HTTP(S) URL without credentials.");
+  // A connected agent's lineage never takes a task to a mode the agent may not hold
+  // (`connectionModeRefusal`). Work that already runs at such a mode (a task from before, kept as it
+  // was) is not moved into it, so what it starts may keep it.
+  const taskMode =
+    row.scope === "task"
+      ? (input.command as { readonly accessMode?: unknown }).accessMode
+      : undefined;
+  if (connection && typeof taskMode === "string" && taskMode !== execution.mode) {
+    const refusal = connectionModeRefusal(
+      connection.bridgeSenders == null ? "agent" : "chat",
+      taskMode as ThreadAccessMode,
+      "task",
+    );
+    if (refusal)
+      throw new OpensteerError({
+        code: "forbidden",
+        ...refusal,
+        next: 'Send accessMode "approval-required", "auto" or "full-access".',
+      });
+  }
   // The same holding rule the listing reads, where it is admitted (and readmitted at the effect).
   if (connection && !lineageAllowsPersonalContext(connection) && anyoneChatHoldsNo(row))
     return { answer: "not_found", face: undefined, execution };

@@ -13,7 +13,11 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
-import { accessModeOptions } from "./access-modes.js";
+import {
+  accessModeOptions,
+  connectionAccessModeOptions,
+  type AccessModeOption,
+} from "./access-modes.js";
 import { coveringResourceLabel, type GrantDevice } from "./agent-grant-coverage.js";
 import { agentWithdrawnLine, type AgentWho } from "./agent-identity.js";
 import type { ThreadSummary } from "./client.js";
@@ -171,6 +175,8 @@ export interface ConnectedAgentDetail {
   readonly grant: AgentGrant;
   readonly revision: number;
   readonly accessMode: ThreadAccessMode;
+  /** The safety modes it may hold, offered where its mode is chosen (web and phone). */
+  readonly modeOptions: readonly AccessModeOption[];
   /** What each safety mode means for it, where its mode is chosen (web and phone). */
   readonly modeDescriptions: Readonly<Record<ThreadAccessMode, ConnectionModeDescription>>;
   readonly live: ConnectedAgentLive | null;
@@ -622,6 +628,7 @@ export function connectedAgentDetail(
     grant: connectionGrant(connection),
     revision: connection.grantRevision ?? 1,
     accessMode: connection.accessMode,
+    modeOptions: connectionAccessModeOptions(connection.bridge ? "chat" : "agent"),
     modeDescriptions:
       connection.bridge?.senders === "anyone"
         ? anyoneChatModeDescriptions(

@@ -13,11 +13,6 @@ const HOME = "Mac mini";
 const MODES = [
   ["approval-required", "Supervised", "Asks you before anything that changes something."],
   [
-    "auto-accept-edits",
-    "Auto-accept edits",
-    "Its tasks edit files in their own folder without asking, and the engine asks before what it counts as riskier. Its own direct actions ask you before anything that changes something.",
-  ],
-  [
     "auto",
     "Auto",
     "Its tasks run under the engine’s own safety check. Its own direct actions ask you before anything that changes something.",

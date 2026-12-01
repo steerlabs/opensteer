@@ -359,6 +359,12 @@ describe("agent consent on the phone", () => {
       selected: true,
       detail: "Asks you before anything that changes something.",
     });
+    // Supervised, Auto or Full access: a connected agent is never offered Auto-accept edits.
+    expect(section("mode").rows.map(({ key }) => key)).toEqual([
+      "approval-required",
+      "auto",
+      "full-access",
+    ]);
     // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
     expect(form.finePrint).toBe(
       "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
@@ -380,6 +386,7 @@ describe("agent consent on the phone", () => {
     expect(modes.find(({ mode }) => mode === "approval-required")?.description).toBe(
       "Asks you before anything that changes something.",
     );
+    expect(modes.map(({ mode }) => mode)).toEqual(["approval-required", "auto", "full-access"]);
     expect(JSON.stringify(modes)).not.toContain("a rule you set in the engine");
     expect(ready().finePrint).toBe(
       "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",

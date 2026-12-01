@@ -14,6 +14,9 @@ import {
   agentGrantMaxResources,
   chatGrantRefusal,
   chatGrantShape,
+  connectedAgentAccessModes,
+  connectionAccessModes,
+  connectionModeRefusal,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
   type AgentGrant,
@@ -226,6 +229,30 @@ describe("agent grants", () => {
     expect(minThreadAccessMode("full-access", "auto", undefined)).toBe("auto");
     expect(minThreadAccessMode(null, "approval-required", "full-access")).toBe("approval-required");
     expect(() => minThreadAccessMode(null)).toThrow();
+  });
+
+  it("lets a connected agent hold Supervised, Auto or Full access, and a chat every mode", () => {
+    expect(connectedAgentAccessModes).toEqual(["approval-required", "auto", "full-access"]);
+    expect(connectionAccessModes("agent")).toBe(connectedAgentAccessModes);
+    expect(connectionAccessModes("chat")).toEqual([
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+      "full-access",
+    ]);
+    for (const mode of connectedAgentAccessModes) {
+      expect(connectionModeRefusal("agent", mode)).toBeNull();
+      expect(connectionModeRefusal("agent", mode, "task")).toBeNull();
+    }
+    expect(connectionModeRefusal("chat", "auto-accept-edits")).toBeNull();
+    expect(connectionModeRefusal("agent", "auto-accept-edits")).toEqual({
+      reason: "connection-mode-unavailable",
+      message: "A connected agent can be Supervised, Auto or Full access.",
+    });
+    expect(connectionModeRefusal("agent", "auto-accept-edits", "task")).toEqual({
+      reason: "connection-mode-unavailable",
+      message: "A connected agent’s tasks can be Supervised, Auto or Full access.",
+    });
   });
 });
 

@@ -82,6 +82,52 @@ describe("Settings connected agents", () => {
       host.dispose();
     }
   });
+  it("mock consent and edit refuse Auto-accept edits for a connected agent, as the Home does", async () => {
+    const requestId = "m".repeat(43);
+    const host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: {
+        requestId,
+        clientName: "Example",
+        redirectUri: "https://example.test/cb",
+        resource: "https://host.test/internal/v1/mcp",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    const refused = {
+      code: "bad_request",
+      reason: "connection-mode-unavailable",
+      message: "A connected agent can be Supervised, Auto or Full access.",
+    };
+    try {
+      const approve = (accessMode: "auto-accept-edits" | "approval-required", key: string) =>
+        host.dispatch({
+          type: "connection.authorize",
+          requestId,
+          idempotencyKey: key,
+          decision: { kind: "approve", label: "My agent", accessMode },
+        });
+      await expect(approve("auto-accept-edits", "refused")).rejects.toMatchObject(refused);
+      expect(unwrapRpcResult(await host.rpc["connections.list"]({})).connections).toEqual([]);
+      // The person chooses again, and that answer stands.
+      await approve("approval-required", "approved");
+      const [connection] = unwrapRpcResult(await host.rpc["connections.list"]({})).connections;
+      await expect(
+        host.dispatch({
+          type: "connection.update",
+          connectionId: connection!.id,
+          expectedRevision: connection!.grantRevision ?? 1,
+          accessMode: "auto-accept-edits",
+          idempotencyKey: "edit",
+        }),
+      ).rejects.toMatchObject(refused);
+      expect(unwrapRpcResult(await host.rpc["connections.list"]({})).connections).toEqual([
+        connection,
+      ]);
+    } finally {
+      host.dispose();
+    }
+  });
   it("adds no construction or attach reads; lists only when observed and revokes through commands", async () => {
     const row = connectionFixture();
     const host = new MockHostClient({

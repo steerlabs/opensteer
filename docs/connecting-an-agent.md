@@ -220,14 +220,15 @@ const probe = await client.callTool({ name: "discover", arguments: { id: "bpr_do
 
 ## 3. Access Modes
 
-Every connected agent has a mode ceiling chosen at consent (editable later):
+Every connected agent has one of three mode ceilings, chosen at consent (editable later):
 
-| Mode                | Tasks run by the person's own agents                                | Connected agent's direct tool calls                                                 |
-| :------------------ | :------------------------------------------------------------------ | :---------------------------------------------------------------------------------- |
-| `approval-required` | Asks the person before actions with side effects.                   | Reads run directly. Every write asks the person first.                              |
-| `auto-accept-edits` | Edits files in its tasks without asking; asks before anything else. | Same as `approval-required`: reads run directly; every write asks the person first. |
-| `auto`              | Automatic review; asks the person when unsure.                      | Reads run directly. Every write asks the person first.                              |
-| `full-access`       | Never asks for routine actions.                                     | Reads and writes inside the grant run without asking.                               |
+| Mode                | Tasks run by the person's own agents              | Connected agent's direct tool calls                    |
+| :------------------ | :------------------------------------------------ | :----------------------------------------------------- |
+| `approval-required` | Asks the person before actions with side effects. | Reads run directly. Every write asks the person first. |
+| `auto`              | Automatic review; asks the person when unsure.    | Reads run directly. Every write asks the person first. |
+| `full-access`       | Never asks for routine actions.                   | Reads and writes inside the grant run without asking.  |
+
+The person's own tasks also have `auto-accept-edits`; a connected agent never holds it. A task you create or change through `opensteer_command` (`thread.create`, `thread.access.update`) may not be set to it: the Home answers `forbidden` with reason `connection-mode-unavailable`, unless your work already runs in it (a task from before keeps its mode).
 
 Two rules always hold:
 
