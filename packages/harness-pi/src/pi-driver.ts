@@ -96,7 +96,7 @@ import {
   assertEngineMayRun,
   checkPiOthersAuthFile,
   checkPiOthersHome,
-  engineConfiguration,
+  isolateEngineHome,
 } from "@opensteer/harness";
 import { z } from "zod";
 import { PiHarnessConfigSchema, TESTED_PI_VERSION, type PiHarnessConfig } from "./config.js";
@@ -813,10 +813,7 @@ class PiHarnessSession implements HarnessSession {
         this.#publishTerminal(active, "interrupted");
         return;
       }
-      if (
-        engineConfiguration(this.#context) === "stripped" &&
-        this.#context.providerState.kind !== "isolated"
-      ) {
+      if (isolateEngineHome(this.#context) && this.#context.providerState.kind !== "isolated") {
         const authCheck = checkPiOthersAuthFile({
           environment: this.#context.environment,
           providerState: this.#context.providerState,
@@ -865,10 +862,7 @@ class PiHarnessSession implements HarnessSession {
     this.#assertUsable();
     const active = this.#activeTurn;
     if (!active || active.terminal || active.interruptRequested) throw steerConflict();
-    if (
-      engineConfiguration(this.#context) === "stripped" &&
-      this.#context.providerState.kind !== "isolated"
-    ) {
+    if (isolateEngineHome(this.#context) && this.#context.providerState.kind !== "isolated") {
       const authCheck = checkPiOthersAuthFile({
         environment: this.#context.environment,
         providerState: this.#context.providerState,
@@ -964,18 +958,27 @@ class PiHarnessSession implements HarnessSession {
       context.environment,
       context.providerState,
     );
-    // An isolated profile's home is Opensteer's already; the person's own is
-    // not handed to a task a connected agent or a chat started.
-    const environment =
-      engineConfiguration(context) === "stripped" && context.providerState.kind !== "isolated"
-        ? {
-            ...processEnvironment,
-            PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
-              processEnvironment,
-              join(resolve(context.threadStateDirectory), "pi-agent"),
-            ),
-          }
-        : processEnvironment;
+    // An isolated profile's home is Opensteer's already. On an ambient profile,
+    // use a clean Opensteer-owned Pi agent directory whenever `checkPiOthersHome`
+    // succeeds (keeping ambient `settings.json` / `shellCommandPrefix` out of
+    // Opensteer Runs too), falling back to the ambient directory only for
+    // personal Runs whose `models.json`/`auth.json` uses a `!` credential command.
+    const useManagedAgentDir =
+      context.providerState.kind !== "isolated" &&
+      (isolateEngineHome(context) ||
+        checkPiOthersHome({
+          environment: processEnvironment,
+          providerState: context.providerState,
+        }).ok);
+    const environment = useManagedAgentDir
+      ? {
+          ...processEnvironment,
+          PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
+            processEnvironment,
+            join(resolve(context.threadStateDirectory), "pi-agent"),
+          ),
+        }
+      : processEnvironment;
     if (context.providerState.kind === "isolated" && this.#row.sourceId === piCompatibleSourceId) {
       const apiKey = optionalString(
         (await readPiCredential(context.providerState, this.#row.authKey))?.key,
@@ -2055,9 +2058,10 @@ export function piProcessArguments(options: {
     "--append-system-prompt",
     options.instructionsPath,
     // Pi replaces its own system prompt with the person's `SYSTEM.md` unless
-    // one is given (Pi 0.87.1); an empty one keeps Pi's own. A task a
-    // connected agent or a chat started must not read the person's.
-    ...(engineConfiguration(options.context) === "stripped" ? ["--system-prompt", ""] : []),
+    // one is given (Pi 0.87.1); an empty one keeps Pi's own so Opensteer
+    // always supplies instructions uniformly through `--append-system-prompt`.
+    "--system-prompt",
+    "",
     "--model",
     piModelSelectionId(options.context.modelSelection),
     ...(thinking ? ["--thinking", thinking] : []),

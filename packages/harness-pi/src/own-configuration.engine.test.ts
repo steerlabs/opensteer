@@ -284,7 +284,7 @@ it("starts a task a connected agent or a chat started with none of the person's 
   expect(run.body).toContain("OPENSTEER-INSTRUCTIONS-MARKER");
 }, 120_000);
 
-it("still reads the person's own configuration in their own task, as Pi did before", async () => {
+it("enforces the Opensteer runtime boundary on personal Pi tasks too", async () => {
   const run = await piRun({
     accessMode: "approval-required",
     commands: ["touch ran.txt"],
@@ -294,13 +294,10 @@ it("still reads the person's own configuration in their own task, as Pi did befo
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
   expect(run.requests).toHaveLength(1);
   expect(run.commandRan).toBe(true);
-  // Non-vacuous control: Pi's driver always passes --no-context-files,
-  // --no-prompt-templates, --no-approve, and --append-system-prompt, so
-  // shellCommandPrefix and ~/.pi/agent/SYSTEM.md are the exact two person
-  // settings Pi loads in their own task (both stay off in stripped mode above).
-  expect(run.userPrefixRan).toBe(true);
+  expect(run.userPrefixRan).toBe(false);
   expect(run.projectPrefixRan).toBe(false);
-  expect(run.body).toContain("PERSON-SYSTEM-MD-MARKER");
+  expect(run.body).not.toContain("PERSON-SYSTEM-MD-MARKER");
+  expect(run.body).toContain("OPENSTEER-INSTRUCTIONS-MARKER");
 }, 120_000);
 
 it("refuses others' tasks and background text before spawning Pi when models.json contains a ! credential command", async () => {

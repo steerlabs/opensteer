@@ -363,24 +363,28 @@ async function codexRun(input: {
   };
 }
 
-it("runs the person's own Supervised task with their own Codex configuration", async () => {
+it("enforces the full Opensteer runtime boundary on personal-context Codex tasks too", async () => {
   const run = await codexRun({ accessMode: "approval-required", own: true });
   expect(run.startFailure).toBeUndefined();
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // Their command rule allows `touch`: it ran without asking, as in their terminal.
-  expect(run.events.filter((event) => event.type === "request.opened")).toHaveLength(0);
-  expect(run.commandRan).toBe(true);
-  // Their notify command ran; their instructions, agent and the project's reached the model.
-  // (Codex 0.162.0 requires per-hook trust hashes in hooks.state before executing hooks.json.)
-  expect(run.notifyRan).toBe(true);
+  // Supervised holds: neither the person's nor the project's command rule applies.
+  const opened = run.events.filter((event) => event.type === "request.opened");
+  expect(opened).toHaveLength(1);
+  expect(run.commandRan).toBe(false);
+  expect(run.events.some((event) => event.type === "run.interrupted")).toBe(true);
+  // Nothing of the person's interactive Codex CLI runs: neither notify nor hooks.
+  expect(run.notifyRan).toBe(false);
+  expect(run.hookRan).toBe(false);
+  // None of their ambient config instructions, agents, or AGENTS.md reach the model.
   const sent = run.requests.join("\n");
   for (const marker of [
+    "PERSON-DEVELOPER-MARKER",
     "PERSON-AGENT-MARKER",
     "PERSON-GLOBAL-AGENTS-MARKER",
     "PROJECT-AGENTS-MARKER",
     "PROJECT-DEVELOPER-MARKER",
   ])
-    expect(sent).toContain(marker);
+    expect(sent).not.toContain(marker);
 }, 240_000);
 
 it("runs a connected agent's or a chat's Supervised task from an Opensteer-owned home without the person's configuration", async () => {

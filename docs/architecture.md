@@ -468,69 +468,75 @@ no operation variant, by design.
 
 For the agent builder's view of this contract, see [connecting-an-agent.md](connecting-an-agent.md).
 
-## How your own agents start
+## How Opensteer starts engines
 
-A task carrying personal context — the person's own tasks, their `"me"`-only chats, their connected
-agents, and their automations — starts its engine with the engine's own configuration (`own`), as if
-the person had started it in Agent home themselves: their user, project and local settings, the
-folder's `CLAUDE.md` or `AGENTS.md`, the engine's own tools (web search included), and their own
-MCP servers, hooks and skills. Opensteer adds its MCP server, its instructions and its skills, and
-overrides only what it needs, each with its reason beside it in the driver. A server of theirs named
-`opensteer` is replaced by Opensteer's in Claude Code, and a Run of Claude Code that has not loaded
-Opensteer's fails. Codex merges the two, Opensteer's fields winning, so their `enabled_tools` cannot
-hide Opensteer's tools; when theirs runs a command, the Run fails with one sentence asking them to
-rename it.
+Every Opensteer Run starts its engine inside Opensteer's bounded runtime contract: only Opensteer's
+MCP server(s), allowlisted engine features, and Opensteer's own instructions, skills, plugins, and
+approval enforcement. Engines never load ambient CLI MCP servers, provider cloud connectors
+(`codex_apps`, `claude.ai` connectors), ambient hooks, `notify` commands, auto-memory, workflows,
+or competing engine-owned browser/computer-use surfaces. Third-party integrations live in one place
+— Opensteer Plugins — so every engine behaves identically and cannot loop back into Opensteer
+through a connected agent. Outside Opensteer (Codex desktop/TUI, Claude CLI, ChatGPT, Claude.ai),
+the person's own engine configuration stays untouched and connects to Opensteer one-directionally
+as a connected agent.
 
 For connected agents and `"me"` chats, authority is enforced by the connection's access mode ceiling
 and grant scope (`everything` vs `selected`) at admission and dispatch — not by permanently tainting
 the task or refusing engines. Every engine runs every task that carries personal context, and
 provider sessions stay live across owner and connected-agent turns instead of rotating.
 
-A task without personal context (an `"anyone"` chat where other people besides the owner can speak)
-starts its engine with none of the person's own configuration (`stripped`). `runContextLineage`
-(`packages/database/src/run-personal-context.ts`) decides `personalContext` across the task's
-ancestry, excluding inputs that were cancelled before any Run started (`run-ended-before-start`).
-When `personalContext` narrows (`true -> false`), the provider session rotates so a non-personal
-Run never resumes a native conversation made with personal context. `engineConfiguration`
-(`packages/harness/src/engine-configuration.ts`) is the one place that chooses (`personalContext ?
-"own" : "stripped"`).
+`runContextLineage` (`packages/database/src/run-personal-context.ts`) decides `personalContext`
+across the task's ancestry, excluding inputs that were cancelled before any Run started
+(`run-ended-before-start`). When `personalContext` narrows (`true -> false`, e.g. an `"anyone"`
+chat where other people besides the owner can speak), the provider session rotates so a
+non-personal Run never resumes a native conversation made with personal context.
+`isolateEngineHome` (`packages/harness/src/engine-configuration.ts`) decides whether the engine
+must also isolate its process home (`!personalContext`).
 
-In `stripped` mode, the Run keeps its mode, runs nothing of the person's (hooks, notify commands,
-command prefixes, credential commands, MCP servers) and reads none of their instructions or memory;
-what the engine needs to sign in stays. If an engine cannot start without the person's own
-configuration in `stripped` mode, `assertEngineMayRun`, in the same file, refuses it before any
-process starts, with code `forbidden` and two audiences (`EngineUnavailableForTaskError`): external
-callers and chat replies read only the neutral sentence `"This engine is not available for this
-task."`, while the person on their own screens reads `ownerMessage` with the exact reason.
-Background text (task naming and Auto-mode review) always starts without the person's configuration
-on every engine, using the Opensteer-owned home on Codex (refusing as unavailable when no file login
-is present or the active provider runs a credential program) and the others'-tasks folder on Pi
+When `isolateEngineHome` is true, the Run additionally isolates engine home and `$HOME` paths so
+untrusted senders cannot read personal files or invoke credential commands from the person's home.
+If an engine cannot start with an isolated home, `assertEngineMayRun`, in the same file, refuses it
+before any process starts, with code `forbidden` and two audiences (`EngineUnavailableForTaskError`):
+external callers and chat replies read only the neutral sentence `"This engine is not available for
+this task."`, while the person on their own screens reads `ownerMessage` with the exact reason.
+Background text (task naming and Auto-mode review) always runs with an isolated home on every
+engine, using the Opensteer-owned home on Codex (refusing as unavailable when no file login is
+present or the active provider runs a credential program) and the others'-tasks folder on Pi
 (refusing as unavailable when `models.json` or `auth.json` contains a `"!"` shell command).
 
-- **Claude Code** runs both. With personal context it gets the person's settings, instructions,
-  auto-memory, plugins, tools and MCP servers. Without personal context it loads no settings source,
-  no auto-memory, no user plugins, only Opensteer's MCP server, and no web tools (`WebSearch`,
-  `WebFetch`), and gates shell commands through Opensteer's hook
+- **Claude Code** runs both. On every Run it loads no ambient settings sources, no auto-memory, no
+  user plugins, no `claude.ai` connectors, no ambient hooks, only Opensteer's MCP server
+  (`strictMcpConfig: true`), no unmanaged tools (`WebSearch`, `WebFetch`), and gates shell commands
+  through Opensteer's `PreToolUse` hook in Supervised and Auto-accept edits
   (`packages/harness-claude/src/own-configuration.engine.test.ts`).
 - **Antigravity** runs both. Every profile starts from an isolated Runner-owned `GEMINI_HOME`
-  (keeping credentials, hooks, and MCP isolated from `~/.gemini`). Without personal context,
+  (keeping credentials, hooks, and MCP isolated from `~/.gemini`). When `isolateEngineHome` is true,
   `HOME`, `CLOUDSDK_CONFIG`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` are also isolated inside a
   private stripped home and the workspace has no Agent home files.
 - **OpenCode** runs both. It starts with a per-session configuration home Opensteer writes and with
   project configuration and Claude Code's prompt and skills switched off.
-- **Pi** runs all personal-context tasks, and runs `stripped` tasks when its `models.json` and
-  `auth.json` contain no `"!"`-prefixed shell command values (or on an isolated profile). In
-  `stripped` mode it starts with an agent folder of Opensteer's that links only `auth.json` and
-  `models.json` (when present) and with an empty system prompt
-  (`packages/harness-pi/src/own-configuration.engine.test.ts`).
-- **Codex** runs all personal-context tasks (including keyring sign-ins), and runs `stripped` tasks
-  when the person's sign-in is in `auth.json` or on an isolated profile. In `stripped` mode it runs
-  from an Opensteer-owned `CODEX_HOME` holding only a symlink to `auth.json` and reach-the-model
-  settings from `config.toml`, with `cli_auth_credentials_store = "file"` and
-  `project_doc_max_bytes = 0` (`packages/harness-codex/src/own-configuration.engine.test.ts`).
+- **Pi** runs all personal-context tasks, and runs isolated-home tasks when its `models.json` and
+  `auth.json` contain no `"!"`-prefixed shell command values (or on an isolated profile). Every Run
+  disables Pi extensions, skills, prompt templates, context files, and ambient `SYSTEM.md`
+  (`--system-prompt ""`), and whenever `models.json`/`auth.json` carry no `"!"` shell commands, Pi
+  runs from an Opensteer-owned agent folder linking only `auth.json` and `models.json` (keeping
+  ambient `settings.json` / `shellCommandPrefix` out of personal Runs too;
+  `packages/harness-pi/src/own-configuration.engine.test.ts`).
+- **Codex** runs all personal-context tasks (including keyring sign-ins), and runs isolated-home
+  tasks when the person's sign-in is in `auth.json` or on an isolated profile. On every Run, Codex
+  starts under Opensteer's full feature allowlist (`codexApprovedFeatures`, keeping `apps`,
+  `browser_use`, `computer_use`, `plugins`, and `daemon_auto_start` off), clears `notify=[]` and
+  `developer_instructions=""`, disables `web_search`, `update_plan`, bundled/user skills, and every
+  ambient MCP server, sets `project_doc_max_bytes = 0`, and fails closed if any unmanaged MCP
+  server appears (`packages/harness-codex/src/own-configuration.engine.test.ts`). When an ambient
+  profile has a file login (`auth.json`), personal Runs execute in an Opensteer-owned
+  `codex-personal-home` linking `auth.json`, `sessions`, and `archived_sessions` (so existing
+  rollouts resume while keeping `~/.codex/rules/`, `~/.codex/agents/`, and `~/.codex/AGENTS.md`
+  out); when `isolateEngineHome` is true (`"anyone"` chats), Codex uses `codex-others-home` linking
+  only `auth.json` and reach-the-model settings (never the person's `sessions`).
 - **Cursor**, **Grok** and **Muse Code** run all personal-context tasks (including connected agents,
-  `"me"` chats, and automations), and are refused only in `stripped` mode (`"anyone"` chats) where
-  they cannot start without reading the person's own settings.
+  `"me"` chats, and automations), and are refused only when `isolateEngineHome` is true (`"anyone"`
+  chats) where they cannot start without reading the person's own settings.
 
 Every task's engine gets the person's proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
 `NO_PROXY` and their lowercase spellings) and certificate variables (`NODE_EXTRA_CA_CERTS`,
@@ -542,16 +548,10 @@ recorded Run failures, Runner log lines, Runner command rejections and inspectio
 the desktop supervisor's child logs and status details
 (`redactNetworkCredentials`, `packages/shared/src/safeMessage.ts`).
 
-In the person's own task the mode is the task's and the rules are the person's. The engine is
-started in the task's mode (Claude Code's permission mode on its command line, Codex's approval
-policy and sandbox on every turn), and a default mode in the person's settings does not replace it.
-What the person allowed in their engine is allowed, as in their terminal started in that mode: an
-allow rule, a hook, a command rule or an MCP tool's approval of theirs applies, and so do a
-project folder's own engine settings, as they would in a terminal opened there. Opensteer adds no
-prompt of its own on top. Opensteer's own tools are decided by the Home from the task's mode, not
-by the engine. A task started by a connected agent or a chat shows the connection mode descriptions
-in its mode picker; a person-started task later written into by another keeps the own-task sentence
-for now (safe side: the engine asks more than the sentence says).
+Opensteer's task mode is always authoritative: Claude Code runs with Opensteer's permission mode
+and `PreToolUse` approval guard in Supervised and Auto-accept edits; Codex runs with Opensteer's
+approval policy and sandbox on every turn and disables ambient MCP servers and rules; Opensteer's
+own tools are decided by the Home from the task's mode, not by the engine.
 
 ## Stop and Disconnect
 

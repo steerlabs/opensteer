@@ -2699,7 +2699,7 @@ describe("Codex app-server harness", () => {
       await fixture.adapter.close();
     });
 
-    it("starts a Run with personal context with Codex's own configuration", async () => {
+    it("enforces the Opensteer runtime boundary on Runs with personal context too", async () => {
       const fixture = await setup("ambient-extensions", {
         accessMode: "approval-required",
         personalContext: true,
@@ -2707,27 +2707,37 @@ describe("Codex app-server harness", () => {
       const session = await fixture.adapter.startSession(fixture.context);
       const { argv, config } = await threadStartOf(fixture);
       const turn = await firstTurnOf(true);
-      expect(argv).not.toContain("tools.update_plan.enabled=false");
-      expect(argv).not.toContain('web_search="disabled"');
-      // Only the features Opensteer needs are set; the rest are the person's.
-      expect(argv).toContain('features={"multi_agent"=false,"multi_agent_v2"=true}');
-      for (const key of [
-        "project_doc_max_bytes",
-        "web_search",
-        "tools.update_plan.enabled",
-        "skills.bundled.enabled",
-        "skills.config",
-      ]) {
-        expect(config).not.toHaveProperty(key);
-      }
-      expect(config.features).toEqual({ multi_agent: false, multi_agent_v2: true });
-      expect(config.allow_login_shell).toBe(false);
-      // The person's servers stay on, approved as their own configuration says.
-      expect(config).not.toHaveProperty('mcp_servers."company.docs".enabled');
-      expect(config).not.toHaveProperty('mcp_servers."company.docs".default_tools_approval_mode');
-      expect(config).not.toHaveProperty("mcp_servers.github.default_tools_approval_mode");
-      // Opensteer's own server, exactly as without personal context.
+      expect(argv).toContain("notify=[]");
+      expect(argv).toContain('developer_instructions=""');
+      expect(argv).toContain("tools.update_plan.enabled=false");
+      expect(argv).toContain('web_search="disabled"');
+      // Full feature allowlist: `apps` (codex_apps), `plugins`, etc. stay off.
+      const featureArg = argv.find((arg) => arg.startsWith("features={"));
+      expect(featureArg).toContain('"apps"=false');
+      expect(featureArg).toContain('"plugins"=false');
+      expect(featureArg).toContain('"multi_agent"=false');
+      expect(featureArg).toContain('"multi_agent_v2"=true');
       expect(config).toMatchObject({
+        allow_login_shell: false,
+        project_doc_max_bytes: 0,
+        "skills.bundled.enabled": false,
+        "tools.update_plan.enabled": false,
+        web_search: "disabled",
+        features: expect.objectContaining({
+          apps: false,
+          browser_use: false,
+          code_mode_host: true,
+          memories: false,
+          multi_agent: false,
+          multi_agent_v2: true,
+          plugins: false,
+          release_default_on: false,
+          shell_tool: true,
+          unified_exec: true,
+        }),
+        // Every ambient MCP server is switched off; only Opensteer's stays on.
+        'mcp_servers."company.docs".enabled': false,
+        "mcp_servers.github.enabled": false,
         "mcp_servers.opensteer.default_tools_approval_mode": "approve",
         "mcp_servers.opensteer.enabled": true,
         "mcp_servers.opensteer.http_headers": {
@@ -2736,12 +2746,9 @@ describe("Codex app-server harness", () => {
         "mcp_servers.opensteer.url": fixture.context.agentTools.url,
       });
       expect(config).not.toHaveProperty("mcp_servers.opensteer.disabled_tools");
-      // Codex reads Agent home's AGENTS.md itself; Opensteer does not repeat it.
-      expect(JSON.stringify(turn?.additionalContext)).not.toContain(
+      // Opensteer always supplies Agent home instructions because project_doc_max_bytes is 0.
+      expect(JSON.stringify(turn?.additionalContext)).toContain(
         "Follow the workspace instructions.",
-      );
-      expect(JSON.stringify(turn?.additionalContext)).not.toContain(
-        "There are no current task instructions",
       );
       // The task's mode, on every turn, whatever the person's config.toml says.
       expect(turn).toMatchObject({
@@ -2842,6 +2849,54 @@ describe("Codex app-server harness", () => {
       expect(generatedConfig).not.toContain("notify");
       expect(generatedConfig).not.toContain("PRIVATE-MARKER");
       expect(generatedConfig).not.toContain("PRIVATE-AGENT");
+      // Non-personal isolated homes must never expose the person's own session store.
+      await expect(lstat(join(codexHome!, "sessions"))).rejects.toThrow();
+      await session.stop();
+      await fixture.adapter.close();
+    });
+
+    it("starts personal file-login tasks from an Opensteer-owned CODEX_HOME linking auth.json and sessions without ambient config", async () => {
+      const root = await mkdtemp(join(tmpdir(), "opensteer-codex-personal-home-"));
+      temporaryDirectories.push(root);
+      const personCodexHome = join(root, "person-codex");
+      await mkdir(join(personCodexHome, "sessions"), { recursive: true });
+      const personAuth = join(personCodexHome, "auth.json");
+      await writeFile(
+        personAuth,
+        JSON.stringify({ OPENAI_API_KEY: "sk-stub", auth_mode: "apikey" }),
+      );
+      await writeFile(
+        join(personCodexHome, "config.toml"),
+        [
+          'notify = ["touch", "/tmp/should-not-run"]',
+          'developer_instructions = "PRIVATE-MARKER"',
+          "[mcp_servers.ambient]",
+          'url = "https://ambient.invalid/mcp"',
+        ].join("\n"),
+      );
+      const fixture = await setup("ambient-extensions", {
+        environmentOverrides: { CODEX_HOME: personCodexHome },
+        personalContext: true,
+        personLineage: true,
+      });
+      const session = await fixture.adapter.startSession(fixture.context);
+      const captured = await fixture.capture();
+      const processRecord = captured.find((message) => message.fakeCodexProcess)
+        ?.fakeCodexProcess as { environment?: Record<string, string | null> } | undefined;
+      const codexHome = processRecord?.environment?.CODEX_HOME ?? undefined;
+      expect(codexHome).toBeDefined();
+      expect(codexHome).not.toBe(personCodexHome);
+      expect(codexHome).toContain("codex-personal-home");
+      expect((await lstat(join(codexHome!, "auth.json"))).isSymbolicLink()).toBe(true);
+      expect(await readlink(join(codexHome!, "auth.json"))).toBe(personAuth);
+      expect((await lstat(join(codexHome!, "sessions"))).isSymbolicLink()).toBe(true);
+      expect(await readlink(join(codexHome!, "sessions"))).toBe(join(personCodexHome, "sessions"));
+      expect((await lstat(join(codexHome!, "archived_sessions"))).isSymbolicLink()).toBe(true);
+      const generatedConfig = await readFile(join(codexHome!, "config.toml"), "utf8");
+      expect(generatedConfig).toContain('cli_auth_credentials_store = "file"');
+      expect(generatedConfig).not.toContain("notify");
+      expect(generatedConfig).not.toContain("PRIVATE-MARKER");
+      expect(generatedConfig).not.toContain("mcp_servers");
       await session.stop();
       await fixture.adapter.close();
     });
@@ -2915,6 +2970,20 @@ describe("Codex app-server harness", () => {
     });
     await fixture.adapter.close();
   });
+
+  it.each([
+    ["managed-extension", "feature boundary"],
+    ["mcp-boundary-leak", "unmanaged MCP servers"],
+  ] as const)(
+    "fails closed when %s defeats the runtime boundary on a personal-context Run too",
+    async (scenario, message) => {
+      const fixture = await setup(scenario, { personalContext: true, personLineage: true });
+      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
+        message: expect.stringContaining(message),
+      });
+      await fixture.adapter.close();
+    },
+  );
 
   it.each([
     ["managed-notify", /notify/iu],

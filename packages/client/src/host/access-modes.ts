@@ -13,14 +13,12 @@ export interface AccessModeOption {
  */
 export const accessModeOptions: readonly AccessModeOption[] = [
   {
-    description:
-      "Ask before commands and file changes, unless a rule you set in the engine already allows it.",
+    description: "Ask before commands and file changes.",
     label: "Supervised",
     mode: "approval-required",
   },
   {
-    description:
-      "Auto-approve edits, ask before other actions, unless a rule you set in the engine already allows it.",
+    description: "Auto-approve edits, ask before other actions.",
     label: "Auto-accept edits",
     mode: "auto-accept-edits",
   },

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { assertEngineMayRun, engineConfiguration } from "./engine-configuration.js";
+import { assertEngineMayRun, isolateEngineHome } from "./engine-configuration.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
@@ -21,13 +21,14 @@ async function makeCodexHome(files: { readonly auth?: string; readonly config?: 
   return { codexHome, root };
 }
 
-it("gives the engine's own configuration to tasks with personal context and strips only non-personal tasks", () => {
-  expect(engineConfiguration({ personalContext: true, personLineage: true })).toBe("own");
-  // Connected agents and "me"-only chats keep personal context and run with own configuration.
-  expect(engineConfiguration({ personalContext: true, personLineage: false })).toBe("own");
-  // Chats where anyone can write drop personal context and run stripped.
-  expect(engineConfiguration({ personalContext: false, personLineage: false })).toBe("stripped");
-  expect(engineConfiguration({ personalContext: false, personLineage: true })).toBe("stripped");
+it("isolates the engine home only for non-personal tasks", () => {
+  expect(isolateEngineHome({ personalContext: true, personLineage: true })).toBe(false);
+  // Connected agents and "me"-only chats keep personal context and normal login homes
+  // while still running inside Opensteer's bounded engine contract.
+  expect(isolateEngineHome({ personalContext: true, personLineage: false })).toBe(false);
+  // Chats where anyone can write drop personal context and isolate the engine home.
+  expect(isolateEngineHome({ personalContext: false, personLineage: false })).toBe(true);
+  expect(isolateEngineHome({ personalContext: false, personLineage: true })).toBe(true);
 });
 
 it("allows every engine when personal context is present, and refuses only engines that cannot strip in anyone-chats", () => {
@@ -47,7 +48,10 @@ it("allows every engine when personal context is present, and refuses only engin
     "muse",
   ]) {
     expect(() => assertEngineMayRun(engine, own), `${engine} own`).not.toThrow();
-    expect(() => assertEngineMayRun(engine, connectedPersonal), `${engine} connected`).not.toThrow();
+    expect(
+      () => assertEngineMayRun(engine, connectedPersonal),
+      `${engine} connected`,
+    ).not.toThrow();
   }
 
   // Claude, OpenCode, Antigravity, and isolated Pi run in stripped (personalContext: false) mode.

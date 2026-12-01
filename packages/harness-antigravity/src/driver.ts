@@ -32,7 +32,7 @@ import {
 import {
   Deferred,
   assertEngineMayRun,
-  engineConfiguration,
+  isolateEngineHome,
   profileHarnessProviderStoreScope,
   providerSecretFile,
   reasoningEffortLabel,
@@ -1282,7 +1282,7 @@ class AntigravityAdapter implements HarnessAdapter {
       authMethod: this.#authMethod,
       baseEnvironment: context.environment,
       config: this.#config,
-      configuration: engineConfiguration(context),
+      isolateHome: isolateEngineHome(context),
       nodeExecutable: this.#options.nodeExecutable,
       providerState: context.providerState,
       runtime: this.#runtime,

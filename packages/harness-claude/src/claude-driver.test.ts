@@ -5187,7 +5187,7 @@ describe("whose configuration Claude Code starts with", () => {
     await fixture.adapter.close();
   });
 
-  it("starts a Run with personal context with Claude Code's own configuration", async () => {
+  it("enforces the Opensteer runtime boundary on Runs with personal context too", async () => {
     const sdk = doneSdk();
     const fixture = await openSession(sdk, {
       accessMode: "approval-required",
@@ -5199,35 +5199,35 @@ describe("whose configuration Claude Code starts with", () => {
     await send(session, "Hello");
     await session.stop();
     const options = sdk.calls.at(-1)!.options;
-    expect(options.settingSources).toEqual(["user", "project", "local"]);
-    expect(options.projectConfigRoot).toBeUndefined();
-    expect(options.strictMcpConfig).toBe(false);
-    expect(options.tools).toEqual({ preset: "claude_code", type: "preset" });
-    // No skill filter: the person's own skills stay beside Opensteer's.
-    expect(options).not.toHaveProperty("skills");
+    expect(options.settingSources).toEqual(["project"]);
+    expect(options.projectConfigRoot).toBeDefined();
+    expect(options.strictMcpConfig).toBe(true);
+    expect(Array.isArray(options.tools)).toBe(true);
+    expect(options.tools).not.toContain("WebSearch");
+    expect(options.tools).not.toContain("WebFetch");
+    expect(options.skills).toEqual(["alpha:review", "beta:review", "review"]);
     expect(options.plugins).toHaveLength(2);
-    // Agent home's loose skills arrive in an added directory.
-    const added = options.additionalDirectories?.at(-1);
-    expect(await realpath(join(added!, ".claude", "skills", "review"))).toBe(
-      await realpath(skills.skills[2]!.path),
-    );
     expect(options.mcpServers?.opensteer).toMatchObject({ url: fixture.context.agentTools.url });
-    expect(options.managedSettings).toEqual({ disableRemoteControl: true });
-    expect(options.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBeUndefined();
-    expect(options.env?.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS).toBeUndefined();
-    expect(options.env?.CLAUDE_CODE_DISABLE_WORKFLOWS).toBeUndefined();
-    expect(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBeUndefined();
+    expect(options.managedSettings).toEqual({
+      disableAllHooks: true,
+      disableBundledSkills: true,
+      disableClaudeAiConnectors: true,
+      disableRemoteControl: true,
+    });
+    expect(options.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+    expect(options.env?.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS).toBe("1");
+    expect(options.env?.CLAUDE_CODE_DISABLE_WORKFLOWS).toBe("1");
+    expect(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false");
     expect(options.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     expect(options.env?.DISABLE_LOGIN_COMMAND).toBe("1");
     expect(options.permissionMode).toBe("default");
     expect(options.allowDangerouslySkipPermissions).toBeUndefined();
-    // Agent home's AGENTS.md is still appended: Claude Code reads a project's
-    // AGENTS.md only when it has no CLAUDE.md.
     expect(options.systemPrompt).toMatchObject({
       append: "Opensteer platform guide.\n\nFollow workspace policy.",
     });
-    // The person's own rules decide; Opensteer adds no hook of its own.
-    expect(options.hooks).toBeUndefined();
+    // Opensteer enforces the task's approval mode through its PreToolUse shell guard.
+    expect(options.hooks?.PreToolUse).toHaveLength(1);
+    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
     await fixture.adapter.close();
   });
 
@@ -5244,12 +5244,16 @@ describe("whose configuration Claude Code starts with", () => {
     expect(options.settingSources).toEqual(["project"]);
     expect(options.strictMcpConfig).toBe(true);
     expect(Array.isArray(options.tools)).toBe(true);
-    expect(options.managedSettings).toMatchObject({ disableAllHooks: true });
+    expect(options.managedSettings).toMatchObject({
+      disableAllHooks: true,
+      disableClaudeAiConnectors: true,
+      disableRemoteControl: true,
+    });
     expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
     await fixture.adapter.close();
   });
 
-  it("keeps the person's configuration for a connected-agent task that carries personal context", async () => {
+  it("enforces the Opensteer runtime boundary for a connected-agent task that carries personal context", async () => {
     const sdk = doneSdk();
     const fixture = await openSession(sdk, {
       accessMode: "approval-required",
@@ -5259,13 +5263,18 @@ describe("whose configuration Claude Code starts with", () => {
     await send(fixture.session, "Hello");
     await fixture.session.stop();
     const options = sdk.calls[0]!.options;
-    expect(options.settingSources).toEqual(["user", "project", "local"]);
-    expect(options.strictMcpConfig).toBe(false);
-    expect(options.hooks).toBeUndefined();
+    expect(options.settingSources).toEqual(["project"]);
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.managedSettings).toMatchObject({
+      disableAllHooks: true,
+      disableClaudeAiConnectors: true,
+      disableRemoteControl: true,
+    });
+    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
     await fixture.adapter.close();
   });
 
-  it("adds no hook of Opensteer's in Full access either", async () => {
+  it("adds no hook of Opensteer's in Full access", async () => {
     const sdk = doneSdk();
     const fixture = await openSession(sdk, { accessMode: "full-access", personalContext: true });
     await send(fixture.session, "Hello");
@@ -5275,11 +5284,14 @@ describe("whose configuration Claude Code starts with", () => {
     await fixture.adapter.close();
   });
 
-  it("fails a Run of the person's own task in which Opensteer's server is missing", async () => {
+  it("fails a personal-context Run when Claude exposes an unmanaged MCP server such as a claude.ai connector", async () => {
     const sdk = new FakeSdk((parameters) =>
       scriptedQuery([
         initMessage(providerSessionId(parameters.options), {
-          mcp_servers: [{ name: "person-server", source: "user", status: "connected" }],
+          mcp_servers: [
+            { name: "opensteer", source: "dynamic", status: "connected" },
+            { name: "claude.ai Opensteer", source: "user", status: "connected" },
+          ],
         }),
         successMessage(providerSessionId(parameters.options), "Done."),
       ]),
@@ -5290,21 +5302,18 @@ describe("whose configuration Claude Code starts with", () => {
     await fixture.session.stop();
     await observer.done;
     expect(JSON.stringify(observer.events.find((event) => event.type === "run.failed"))).toContain(
-      "did not load Opensteer's own MCP server",
+      "Claude exposed MCP servers outside the Opensteer runtime boundary: claude.ai Opensteer",
     );
     await fixture.adapter.close();
   });
 
-  it("accepts the person's own servers and tools, but not one replacing Opensteer's", async () => {
-    const own = (source: string) =>
+  it("rejects an ambient MCP server replacing Opensteer's own, and accepts Opensteer's dynamic server", async () => {
+    const build = (source: string) =>
       new FakeSdk((parameters) =>
         scriptedQuery([
           initMessage(providerSessionId(parameters.options), {
-            mcp_servers: [
-              { name: "opensteer", source, status: "connected" },
-              { name: "person-server", source: "user", status: "connected" },
-            ],
-            tools: ["Bash", "WebSearch", "WebFetch", "mcp__person-server__lookup"],
+            mcp_servers: [{ name: "opensteer", source, status: "connected" }],
+            tools: ["Bash", "mcp__opensteer__opensteer_task_read"],
           }),
           successMessage(providerSessionId(parameters.options), "Done."),
         ]),
@@ -5313,7 +5322,7 @@ describe("whose configuration Claude Code starts with", () => {
       ["dynamic", false],
       ["user", true],
     ] as const) {
-      const fixture = await openSession(own(source), { personalContext: true });
+      const fixture = await openSession(build(source), { personalContext: true });
       const observer = observe(fixture.session.events);
       await send(fixture.session, "Hello").catch(() => undefined);
       await fixture.session.stop();

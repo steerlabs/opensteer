@@ -158,8 +158,7 @@ export const RunExecutionContextSchema = z.strictObject({
   personalContext: z.boolean(),
   /**
    * The task and every task it descends from are the person's own: no
-   * connected agent's lineage and no chat in it. Only such a Run starts its
-   * engine with the engine's own configuration.
+   * connected agent's lineage and no chat in it.
    */
   personLineage: z.boolean(),
   accessMode: ThreadAccessModeSchema,

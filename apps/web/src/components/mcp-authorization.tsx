@@ -652,8 +652,7 @@ function ConsentForm({
                 />
                 <span className="card__row-body">
                   <span className="card__row-title">{option.label}</span>
-                  {/* A connected agent's work never runs with the person's engine
-                      settings, so the own-task sentence would not be true here. */}
+                  {/* Describe what a connected agent's direct actions and tasks may change. */}
                   <span className="card__row-detail">
                     {connectionModeDescriptions[option.mode]}
                   </span>

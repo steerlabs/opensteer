@@ -2,7 +2,7 @@ import { ensurePrivateDirectory, setFileMode } from "@opensteer/shared/privateFi
 import { access, copyFile, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, resolve } from "node:path";
-import type { HarnessEngineConfiguration, HarnessProviderState } from "@opensteer/harness";
+import type { HarnessProviderState } from "@opensteer/harness";
 import type { AntigravityHarnessConfig, AntigravityAuthMethod } from "./config.js";
 import type { PreparedAntigravityRuntime } from "./runtime.js";
 
@@ -79,7 +79,7 @@ export async function prepareAntigravityLaunch(input: {
   readonly authMethod: AntigravityAuthMethod;
   readonly baseEnvironment: Readonly<Record<string, string>>;
   readonly config: AntigravityHarnessConfig;
-  readonly configuration?: HarnessEngineConfiguration;
+  readonly isolateHome?: boolean;
   readonly nodeExecutable: string;
   readonly providerState: HarnessProviderState;
   readonly runtime: Pick<PreparedAntigravityRuntime, "executable">;
@@ -111,10 +111,13 @@ export async function prepareAntigravityLaunch(input: {
       environment[key] = value;
     }
   }
-  if (input.configuration === "stripped") {
+  if (input.isolateHome) {
     // Isolate HOME and XDG paths so an anyone-chat Run cannot read personal files from $HOME.
     const strippedHome = resolve(input.providerState.privateStateRoot, "antigravity-stripped-home");
-    await ensurePrivateDirectory(strippedHome, "Antigravity stripped home must be a real directory");
+    await ensurePrivateDirectory(
+      strippedHome,
+      "Antigravity stripped home must be a real directory",
+    );
     environment.CLOUDSDK_CONFIG = join(strippedHome, "gcloud");
     environment.HOME = strippedHome;
     environment.XDG_CONFIG_HOME = join(strippedHome, "config");

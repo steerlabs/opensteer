@@ -148,8 +148,7 @@ import {
   assertEngineMayRun,
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
-  engineConfiguration,
-  type HarnessEngineConfiguration,
+  isolateEngineHome,
 } from "@opensteer/harness";
 import { z } from "zod";
 import { CodexHarnessConfigSchema, type CodexHarnessConfig } from "./config.js";
@@ -157,7 +156,6 @@ import {
   assertCodexFeatureBoundary,
   codexFeatureBoundary,
   codexFeatureBoundaryArgument,
-  codexOwnFeatureOverrides,
   type CodexFeatureBoundary,
 } from "./features.js";
 import {
@@ -1003,7 +1001,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
               signal,
               workingDirectory: directory,
             },
-            "stripped",
+            "others",
           )),
         };
         // 0.162.0 normalizes unified_exec back on unless managed policy pins
@@ -1037,15 +1035,12 @@ class CodexHarnessAdapter implements HarnessAdapter {
               ...codexProcessBoundaryArgs(
                 features,
                 context.providerState,
-                "stripped",
                 context.providerState.kind === "ambient",
               ),
               "-c",
               `log_dir=${JSON.stringify(directory)}`,
               "-c",
               "project_doc_max_bytes=0",
-              "-c",
-              'developer_instructions=""',
             ],
             signal,
             wrapProcessLaunch: context.wrapProcessLaunch,
@@ -1210,28 +1205,27 @@ class CodexHarnessAdapter implements HarnessAdapter {
         AbortSignal.any([lifetime, this.#lifetime.signal]),
       );
     }
-    const configuration = engineConfiguration(context);
-    const othersCheck =
-      configuration === "stripped" && context.providerState.kind === "ambient"
+    const isolateHome = isolateEngineHome(context);
+    const managedHomeCheck =
+      context.providerState.kind === "ambient"
         ? checkCodexOthersHome({
             environment: shared.environment,
             providerState: context.providerState,
           })
         : undefined;
-    if (othersCheck && !othersCheck.ok) {
-      throw new OpensteerError({ code: "forbidden", message: othersCheck.message });
+    if (isolateHome && managedHomeCheck && !managedHomeCheck.ok) {
+      throw new OpensteerError({ code: "forbidden", message: managedHomeCheck.message });
     }
+    const usesManagedHome =
+      managedHomeCheck !== undefined && managedHomeCheck.ok && managedHomeCheck.mode === "ambient";
     const key = JSON.stringify([
       shared.environment,
       shared.workingDirectory,
       context.providerState.providerHomeDirectory ?? null,
       context.providerState.kind,
-      // A process runs one kind of configuration: its flags and the settings
-      // it loaded are the person's own, or none of theirs.
-      configuration,
-      othersCheck?.ok && othersCheck.mode === "ambient"
-        ? [othersCheck.sourceHome, othersCheck.configTomlText]
-        : null,
+      // Personal tasks and non-personal chats never share a Codex process or home.
+      isolateHome,
+      usesManagedHome ? [managedHomeCheck.sourceHome, managedHomeCheck.configTomlText] : null,
     ]);
     const current = this.#shared;
     if (current?.key === key) {
@@ -1272,17 +1266,26 @@ class CodexHarnessAdapter implements HarnessAdapter {
     shared: HarnessSharedEngineLaunch | undefined,
     lifetime: AbortSignal,
   ): Promise<CodexAppServer> {
-    const configuration = engineConfiguration(context);
-    const boundary = await codexFeatureBoundary(this.#launch);
-    const features = configuration === "own" ? codexOwnFeatureOverrides(boundary) : boundary;
+    const isolateHome = isolateEngineHome(context);
+    const features = await codexFeatureBoundary(this.#launch);
     const workingDirectory = shared?.workingDirectory ?? context.workspacePath;
     if (shared) await mkdir(shared.workingDirectory, { recursive: true, mode: 0o700 });
+    const baseEnvironment = shared?.environment ?? context.environment;
+    const managedHomeCheck =
+      context.providerState.kind === "ambient"
+        ? checkCodexOthersHome({
+            environment: baseEnvironment,
+            providerState: context.providerState,
+          })
+        : undefined;
+    const usesManagedFileHome =
+      managedHomeCheck !== undefined && managedHomeCheck.ok && managedHomeCheck.mode === "ambient";
     const environment = await codexProcessEnvironment(
-      shared?.environment ?? context.environment,
+      baseEnvironment,
       context.providerState,
       this.#source,
       { ...context, config: this.#config, launch: this.#launch, workingDirectory },
-      configuration,
+      isolateHome ? "others" : usesManagedFileHome ? "personal-managed" : "ambient",
     );
     // A call's text log can hold its session descriptions, so it lives in the
     // call's private directory, removed when the call ends. Codex also keeps a
@@ -1291,12 +1294,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
     if (callLog) await mkdir(callLog, { recursive: true, mode: 0o700 });
     const server = await CodexAppServer.start({
       appServerArgs: [
-        ...codexProcessBoundaryArgs(
-          features,
-          context.providerState,
-          configuration,
-          configuration === "stripped",
-        ),
+        ...codexProcessBoundaryArgs(features, context.providerState, usesManagedFileHome),
         // A conversation no session holds unloads at once, so its next load
         // takes that Run's configuration and nothing it ran outlives it.
         "-c",
@@ -1307,7 +1305,6 @@ class CodexHarnessAdapter implements HarnessAdapter {
       cwd: workingDirectory,
       environment,
       features,
-      featureScope: configuration === "own" ? "named" : "every",
       launch: this.#launch,
       ...(this.#log ? { log: this.#log } : {}),
       onEnded: (ended) => this.#servers.delete(ended),
@@ -1630,17 +1627,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const families: Record<string, string> = {
       opensteer_computers: this.#context.machineAccessNotice,
       opensteer_current_instructions: [
-        // With its own configuration Codex reads the task's instructions,
-        // Agent home's AGENTS.md, itself; only Opensteer's follow here.
-        engineConfiguration(this.#context) === "own"
-          ? "Current Opensteer instructions for this Run follow. They replace their counterparts from earlier Runs."
-          : "Current Opensteer and task instructions for this Run follow. They replace their counterparts from earlier Runs.",
+        "Current Opensteer and task instructions for this Run follow. They replace their counterparts from earlier Runs.",
         this.#context.platformGuide,
-        engineConfiguration(this.#context) === "own"
-          ? undefined
-          : this.#context.instructions?.trim()
-            ? this.#context.instructions
-            : "(There are no current task instructions.)",
+        this.#context.instructions?.trim()
+          ? this.#context.instructions
+          : "(There are no current task instructions.)",
         durableHistoryWindowNotice(this.#context),
       ]
         .filter(Boolean)
@@ -4289,16 +4280,21 @@ function identityString(value: unknown): string | undefined {
 function codexProcessBoundaryArgs(
   features: CodexFeatureBoundary,
   providerState: HarnessProviderState,
-  configuration: HarnessEngineConfiguration = "stripped",
   usesOthersHome = false,
 ): string[] {
   return [
     "-c",
     codexFeatureBoundaryArgument(features),
-    // Codex's own plan tool and web search stay with its own configuration.
-    ...(configuration === "own"
-      ? []
-      : ["-c", "tools.update_plan.enabled=false", "-c", 'web_search="disabled"']),
+    // Never fire a user's interactive Codex CLI `notify` command or inherit
+    // ambient `developer_instructions` on Opensteer turns.
+    "-c",
+    "notify=[]",
+    "-c",
+    'developer_instructions=""',
+    "-c",
+    "tools.update_plan.enabled=false",
+    "-c",
+    'web_search="disabled"',
     // An engine that updates itself while a Run uses it can end that Run.
     "-c",
     "check_for_update_on_startup=false",
@@ -4742,69 +4738,106 @@ export function codexOthersHomeDirectory(
   return join(resolve(providerState.privateStateRoot), "codex-others-home", digest);
 }
 
+/**
+ * The Opensteer-owned `CODEX_HOME` for personal Runs on an ambient Codex profile
+ * with a file login (`auth.json`). Links `auth.json` plus `sessions` and
+ * `archived_sessions` so existing personal rollouts resume seamlessly while
+ * keeping ambient `config.toml` hooks, MCPs, `rules/`, `agents/`, and global
+ * `AGENTS.md` completely out of Opensteer Runs.
+ */
+export function codexPersonalHomeDirectory(
+  providerState: Pick<HarnessProviderState, "privateStateRoot">,
+  sourceHome: string,
+): string {
+  const digest = createHash("sha256").update(resolve(sourceHome)).digest("hex").slice(0, 16);
+  return join(resolve(providerState.privateStateRoot), "codex-personal-home", digest);
+}
+
 const othersHomeMaterializations = new Map<string, Promise<void>>();
 
-async function materializeCodexOthersHome(
+async function materializeCodexManagedHome(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
+  options: { readonly shareSessions: boolean },
 ): Promise<Readonly<Record<string, string>>> {
   const check = checkCodexOthersHome({ environment, providerState });
   if (!check.ok) {
     throw new EngineUnavailableForTaskError(check.message);
   }
   if (check.mode !== "ambient") return environment;
-  const othersHome = codexOthersHomeDirectory(providerState, check.sourceHome);
-  const previous = othersHomeMaterializations.get(othersHome) ?? Promise.resolve();
+  const managedHome = options.shareSessions
+    ? codexPersonalHomeDirectory(providerState, check.sourceHome)
+    : codexOthersHomeDirectory(providerState, check.sourceHome);
+  const previous = othersHomeMaterializations.get(managedHome) ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
     .then(async () => {
-      await mkdir(othersHome, { mode: 0o700, recursive: true });
-      await mkdir(codexSqliteHome(othersHome), { mode: 0o700, recursive: true });
-      await replacePrivateFileAtomically(join(othersHome, "config.toml"), check.configTomlText);
-      const authLink = join(othersHome, "auth.json");
+      await mkdir(managedHome, { mode: 0o700, recursive: true });
+      await mkdir(codexSqliteHome(managedHome), { mode: 0o700, recursive: true });
+      await replacePrivateFileAtomically(join(managedHome, "config.toml"), check.configTomlText);
+      const authLink = join(managedHome, "auth.json");
       const existing = await lstat(authLink).catch((error: unknown) => {
         if (nodeErrorCode(error) === "ENOENT") return undefined;
         throw error;
       });
       if (existing) {
-        if (existing.isSymbolicLink() && (await linkNames(authLink, check.authPath))) return;
-        await rm(authLink, { force: true, recursive: true });
+        if (!existing.isSymbolicLink() || !(await linkNames(authLink, check.authPath))) {
+          await rm(authLink, { force: true, recursive: true });
+          await linkAuthFile(check.authPath, authLink);
+        }
+      } else {
+        await linkAuthFile(check.authPath, authLink);
       }
-      try {
-        await symlink(check.authPath, authLink);
-      } catch (error) {
-        if (nodeErrorCode(error) !== "EEXIST") throw error;
-        const winner = await lstat(authLink);
-        if (!winner.isSymbolicLink() || !(await linkNames(authLink, check.authPath))) {
-          throw error;
+      if (options.shareSessions) {
+        for (const entry of codexStoreLinkedEntries) {
+          const target = join(check.sourceHome, entry);
+          await mkdir(target, { mode: 0o700, recursive: true });
+          await linkCodexStoreEntry(join(managedHome, entry), target);
         }
       }
     });
-  othersHomeMaterializations.set(othersHome, current);
+  othersHomeMaterializations.set(managedHome, current);
   try {
     await current;
   } finally {
-    if (othersHomeMaterializations.get(othersHome) === current) {
-      othersHomeMaterializations.delete(othersHome);
+    if (othersHomeMaterializations.get(managedHome) === current) {
+      othersHomeMaterializations.delete(managedHome);
     }
   }
   return {
     ...environment,
-    CODEX_HOME: othersHome,
-    CODEX_SQLITE_HOME: codexSqliteHome(othersHome),
+    CODEX_HOME: managedHome,
+    CODEX_SQLITE_HOME: codexSqliteHome(managedHome),
   };
 }
+
+async function linkAuthFile(target: string, linkPath: string): Promise<void> {
+  try {
+    await symlink(target, linkPath);
+  } catch (error) {
+    if (nodeErrorCode(error) !== "EEXIST") throw error;
+    const winner = await lstat(linkPath);
+    if (!winner.isSymbolicLink() || !(await linkNames(linkPath, target))) {
+      throw error;
+    }
+  }
+}
+
+type CodexAmbientHomeMode = "ambient" | "personal-managed" | "others";
 
 async function codexProcessEnvironment(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
   source: CodexSourceSelection | undefined,
   preparation: CodexHomePreparation,
-  configuration: HarnessEngineConfiguration = "own",
+  ambientHomeMode: CodexAmbientHomeMode = "ambient",
 ): Promise<Readonly<Record<string, string>>> {
   if (providerState.kind === "ambient") {
-    if (configuration === "stripped") {
-      return materializeCodexOthersHome(environment, providerState);
+    if (ambientHomeMode === "others") {
+      return materializeCodexManagedHome(environment, providerState, { shareSessions: false });
+    }
+    if (ambientHomeMode === "personal-managed") {
+      return materializeCodexManagedHome(environment, providerState, { shareSessions: true });
     }
     return environment;
   }
@@ -4855,8 +4888,8 @@ async function codexThreadRuntimeConfig(
     "config/read result",
   );
   const effectiveConfig = requireObject(configRead.config, "config/read result.config");
-  const own = engineConfiguration(context) === "own";
-  assertCodexProcessBoundary(configRead, effectiveConfig, own ? "own" : "stripped");
+  const isolateHome = isolateEngineHome(context);
+  assertCodexProcessBoundary(configRead, effectiveConfig, isolateHome);
   const configuredMcpServers = requireObject(
     effectiveConfig.mcp_servers,
     "config/read result.config.mcp_servers",
@@ -4871,7 +4904,19 @@ async function codexThreadRuntimeConfig(
     }
   }
 
-  if (own) return codexOwnThreadRuntimeConfig(context, features, configuredMcpServers);
+  // Codex merges thread MCP config into an ambient server with the same name
+  // (e.g. a user who connected Codex TUI to Opensteer under `opensteer`). A
+  // command-based entry cannot take Opensteer's HTTP URL, so fail clearly.
+  for (const name of codexMcpTools(context.agentTools.tools).keys()) {
+    const theirs = configuredMcpServers[name];
+    if (typeof theirs === "object" && theirs !== null && "command" in theirs) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: `Your Codex configuration has an MCP server named ${name} that runs a command. Opensteer's own server uses that name, so rename yours (codex mcp remove ${name}, then add it again under another name).`,
+      });
+    }
+  }
+
   const runtimeConfig: JsonObject = {
     allow_login_shell: false,
     project_doc_max_bytes: 0,
@@ -4886,50 +4931,6 @@ async function codexThreadRuntimeConfig(
   for (const name of ambientMcpNames) {
     runtimeConfig[codexMcpConfigPath(name, "enabled")] = false;
   }
-  setOpensteerMcpServers(runtimeConfig, context);
-  return runtimeConfig;
-}
-
-/**
- * A conversation with Codex's own configuration: the person's settings, the
- * project's `AGENTS.md`, Codex's own skills, plan tool and web search, and the
- * person's MCP servers all stay. Opensteer sets only what it needs.
- */
-function codexOwnThreadRuntimeConfig(
-  context: HarnessSessionContext,
-  features: CodexFeatureBoundary,
-  configuredMcpServers: JsonObject,
-): JsonObject {
-  const runtimeConfig: JsonObject = {
-    // The Runner owns the command environment; see codexProcessBoundaryArgs.
-    allow_login_shell: false,
-    // The Run's browser endpoint, Agent home and machine-access variables;
-    // Codex applies them after its exclusions, and none is a credential.
-    "shell_environment_policy.set": { ...context.commandEnvironment },
-    features: { ...features },
-  };
-  // The person's own MCP servers keep what their configuration says about
-  // approving their tools: in their own task that is their answer, given in
-  // advance. Opensteer sets the turn's mode and adds no prompt on top.
-
-  // Codex merges these into a server of the person's with the same name
-  // (Opensteer's own connection instructions name one `opensteer`): every
-  // field set here wins, and a field only theirs sets stays, since a thread's
-  // configuration can neither replace nor remove it (Codex 0.162.0). If what
-  // stays keeps Opensteer's server from connecting, the Run fails closed.
-  for (const name of codexMcpTools(context.agentTools.tools).keys()) {
-    const theirs = configuredMcpServers[name];
-    // A server that runs a command cannot take Opensteer's address: Codex
-    // would refuse the merged entry with a transport error nobody can read.
-    if (typeof theirs === "object" && theirs !== null && "command" in theirs) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: `Your Codex configuration has an MCP server named ${name} that runs a command. Opensteer's own server uses that name, so rename yours (codex mcp remove ${name}, then add it again under another name).`,
-      });
-    }
-  }
-  // `enabled_tools` and every other field set here replace theirs, so their
-  // own list cannot filter Opensteer's tools.
   setOpensteerMcpServers(runtimeConfig, context);
   for (const name of codexMcpTools(context.agentTools.tools).keys()) {
     if (name in configuredMcpServers) {
@@ -4964,7 +4965,7 @@ function setOpensteerMcpServers(runtimeConfig: JsonObject, context: HarnessSessi
 function assertCodexProcessBoundary(
   configRead: JsonObject,
   config: JsonObject,
-  configuration: HarnessEngineConfiguration,
+  isolateHome: boolean,
 ): void {
   if (!Array.isArray(configRead.layers)) {
     throw protocolError("Codex config/read did not return configuration layers");
@@ -4979,17 +4980,6 @@ function assertCodexProcessBoundary(
     throw protocolError("Codex config/read did not return its session override layer");
   }
   const sessionConfig = requireObject(sessionLayer.config, "Codex session override config");
-  if (configuration === "own") {
-    if (
-      sessionConfig.check_for_update_on_startup !== false ||
-      sessionConfig.allow_login_shell !== false ||
-      !codexShellEnvironmentPolicyApplied(sessionConfig.shell_environment_policy)
-    ) {
-      throw protocolError("Codex did not apply the complete Opensteer process boundary");
-    }
-    assertCodexCommandEnvironment(config);
-    return;
-  }
   const sessionTools = requireObject(sessionConfig.tools, "Codex session override config.tools");
   const sessionUpdatePlan = requireObject(
     sessionTools.update_plan,
@@ -5023,9 +5013,22 @@ function assertCodexProcessBoundary(
         "Local Codex configuration contains native model instructions that Opensteer cannot isolate",
     });
   }
-  const effectiveCheck = checkCodexEffectiveConfig(config);
-  if (!effectiveCheck.ok) {
-    throw new EngineUnavailableForTaskError(effectiveCheck.message);
+  const notify = config.notify;
+  const hasNotify = Array.isArray(notify)
+    ? notify.length > 0
+    : typeof notify === "string"
+      ? notify.trim().length > 0
+      : notify !== undefined && notify !== null && notify !== false;
+  if (hasNotify) {
+    throw new EngineUnavailableForTaskError(
+      "Your Codex configuration enforces a notify command (for example in system or managed configuration), which Opensteer does not run.",
+    );
+  }
+  if (isolateHome) {
+    const effectiveCheck = checkCodexEffectiveConfig(config);
+    if (!effectiveCheck.ok) {
+      throw new EngineUnavailableForTaskError(effectiveCheck.message);
+    }
   }
 }
 
@@ -5175,8 +5178,7 @@ async function assertCodexMcpBoundary(
       details: { missingServers },
     });
   }
-  // With Codex's own configuration the person's servers are expected.
-  if (unexpected.length > 0 && engineConfiguration(context) === "stripped") {
+  if (unexpected.length > 0) {
     throw new OpensteerError({
       code: "forbidden",
       message: `Codex exposed unmanaged MCP servers inside the Opensteer runtime boundary: ${unexpected.join(", ")}`,
@@ -5202,20 +5204,11 @@ function harnessModelId(selection: ModelSelection): string {
   return selection.nativeModelId ?? selection.modelId;
 }
 
-/**
- * Agent home's `AGENTS.md`, unless Codex reads it itself: with its own
- * configuration Codex starts in Agent home and reads that file as the
- * project's, so Opensteer does not hand it over a second time.
- */
-function codexAgentHomeInstructions(context: HarnessSessionContext): string | undefined {
-  return engineConfiguration(context) === "own" ? undefined : context.instructions;
-}
-
 function threadStartupOptions(context: HarnessSessionContext): JsonObject {
   const access = codexAccessModeConfiguration(context.accessMode, context.writableRoots);
   const developerInstructions = [
     context.platformGuide,
-    codexAgentHomeInstructions(context),
+    context.instructions,
     durableHistoryWindowNotice(context),
     ...(context.voiceCall ? [context.machineAccessNotice] : []),
   ]

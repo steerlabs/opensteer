@@ -456,7 +456,7 @@ const exists = (path: string) =>
   );
 const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
 
-it("runs a person's own Supervised task with their engine's own rules, adding no guard", async () => {
+it("enforces the Opensteer runtime boundary on a personal-context Supervised task too", async () => {
   const { api, events, init, requests, servers, setup } = await runOnce({
     accessMode: "approval-required",
     allow: ["Bash(git status)"],
@@ -473,40 +473,31 @@ it("runs a person's own Supervised task with their engine's own rules, adding no
     ],
   });
   expect(events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // The task's mode, not the person's default mode.
   expect(init?.permissionMode).toBe("default");
-  // `git status` ran without asking, by the person's own rule; the other
-  // command asked, as Supervised does in their terminal.
-  expect(requests).toHaveLength(1);
-  expect(requests[0]).toContain("Second, with no rule");
-  expect(requests[0]).not.toContain("First, by a rule");
-  // Their user, project and local settings reached the command; both hooks ran.
-  expect(await read(join(setup.project, "marker.txt"))).toBe(
-    "person-setting-applied|project-setting-applied|local-setting-applied",
-  );
-  expect(await exists(setup.hookMarker)).toBe(true);
-  expect(await exists(setup.projectHookMarker)).toBe(true);
-  // Their memory, auto-memory, the project's CLAUDE.md/CLAUDE.local.md/rules,
-  // and Agent home's AGENTS.md reached the model.
+  // Opensteer's PreToolUse shell guard asks for both commands; ambient allow rules do not bypass Supervised.
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toContain("First, by a rule");
+  expect(requests[1]).toContain("Second, with no rule");
+  // None of the person's user/project/local settings or hooks ran.
+  expect(await read(join(setup.project, "marker.txt"))).toBe("||");
+  expect(await exists(setup.hookMarker)).toBe(false);
+  expect(await exists(setup.projectHookMarker)).toBe(false);
+  // Only Opensteer's Agent home instructions reach the model, never ambient Claude settings/memory/CLAUDE.md.
   const sent = api.requests.join("\n");
-  expect(sent).toContain("Person user CLAUDE.md marker 41c8.");
-  expect(sent).toContain("Person auto-memory marker 6a1e.");
-  expect(sent).toContain("Project CLAUDE.md marker 7f3a.");
-  expect(sent).toContain("Project CLAUDE.local.md marker 8c4d.");
-  expect(sent).toContain("Project rule marker 3e9b.");
+  expect(sent).not.toContain("Person user CLAUDE.md marker 41c8.");
+  expect(sent).not.toContain("Person auto-memory marker 6a1e.");
+  expect(sent).not.toContain("Project CLAUDE.md marker 7f3a.");
+  expect(sent).not.toContain("Project CLAUDE.local.md marker 8c4d.");
+  expect(sent).not.toContain("Project rule marker 3e9b.");
   expect(sent).toContain("Agent home AGENTS.md marker 2c9d.");
-  // Claude Code's own web tools, the person's skill, agent, command, plugin and
-  // MCP servers, and Opensteer's server replacing the one of theirs bearing its name.
-  expect(init?.tools).toEqual(expect.arrayContaining(["WebSearch", "WebFetch", "Bash"]));
-  expect(init?.slash_commands).toEqual(expect.arrayContaining(["person-skill", "person-command"]));
-  expect(init?.agents).toContain("person-agent");
-  expect(init?.plugins.some(({ name }) => name === "person-plugin")).toBe(true);
-  expect(servers?.map(({ name, source }) => ({ name, source }))).toEqual(
-    expect.arrayContaining([
-      { name: "opensteer", source: "dynamic" },
-      { name: "person-server", source: "user" },
-    ]),
-  );
+  // Only Opensteer's dynamic MCP server and bounded tools are exposed.
+  expect(init?.tools).not.toContain("WebSearch");
+  expect(init?.tools).not.toContain("WebFetch");
+  expect(init?.slash_commands).not.toContain("person-skill");
+  expect(init?.slash_commands).not.toContain("person-command");
+  expect(init?.agents ?? []).not.toContain("person-agent");
+  expect(init?.plugins.filter(({ path }) => path !== "builtin")).toEqual([]);
+  expect(servers?.map(({ name }) => name)).toEqual(["opensteer"]);
   expect(servers?.find(({ name }) => name === "opensteer")?.config).toMatchObject({
     url: "http://127.0.0.1:9/internal/v1/mcp",
   });

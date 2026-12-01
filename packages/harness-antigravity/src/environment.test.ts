@@ -94,7 +94,7 @@ describe("Antigravity launch environment", () => {
     );
   });
 
-  it("isolates HOME and XDG directories in stripped configuration", async () => {
+  it("isolates HOME and XDG directories when isolateHome is true", async () => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-antigravity-stripped-"));
     temporaryDirectories.push(root);
     const launch = await prepareAntigravityLaunch({
@@ -107,7 +107,7 @@ describe("Antigravity launch environment", () => {
         XDG_DATA_HOME: "/Users/person/.local/share",
       },
       config: { gcpLocation: "", gcpProject: "" },
-      configuration: "stripped",
+      isolateHome: true,
       nodeExecutable: "/opt/Opensteer Runtime/bin/node",
       providerState: {
         continuationKey: "profile-1",

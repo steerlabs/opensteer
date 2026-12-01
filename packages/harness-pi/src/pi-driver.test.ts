@@ -651,27 +651,24 @@ describe("Pi sessions", () => {
   });
 
   it.each([
-    ["a connected agent's or a chat's task", false, true],
-    ["the person's own task", true, false],
-  ] as const)(
-    "keeps the person's own SYSTEM.md out of %s",
-    async (_label, own, emptySystemPrompt) => {
-      const fixture = await setup();
-      const session = await fixture.adapter.startSession({
-        ...fixture.context,
-        personalContext: own,
-        personLineage: own,
-      });
-      await session.execute(fixture.turn("Say something"));
-      await session.stop();
-      const launch = (await fixture.capture()).find((entry) => entry.fakePiProcess)
-        ?.fakePiProcess as Record<string, unknown> | undefined;
-      const argv = (launch?.argv ?? []) as string[];
-      const at = argv.indexOf("--system-prompt");
-      expect(at >= 0 && argv[at + 1] === "").toBe(emptySystemPrompt);
-      await fixture.adapter.close();
-    },
-  );
+    ["a non-personal chat task", false],
+    ["a personal task", true],
+  ] as const)("keeps the person's own SYSTEM.md out of %s", async (_label, personalContext) => {
+    const fixture = await setup();
+    const session = await fixture.adapter.startSession({
+      ...fixture.context,
+      personalContext,
+      personLineage: personalContext,
+    });
+    await session.execute(fixture.turn("Say something"));
+    await session.stop();
+    const launch = (await fixture.capture()).find((entry) => entry.fakePiProcess)?.fakePiProcess as
+      Record<string, unknown> | undefined;
+    const argv = (launch?.argv ?? []) as string[];
+    const at = argv.indexOf("--system-prompt");
+    expect(at >= 0 && argv[at + 1] === "").toBe(true);
+    await fixture.adapter.close();
+  });
 
   it("keeps the person's auth.json symlink intact when Pi writes credentials and skips absent files", async () => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-pi-others-dir-"));
