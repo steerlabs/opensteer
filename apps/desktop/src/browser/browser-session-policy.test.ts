@@ -381,6 +381,26 @@ it("appends the honest Opensteer product token on accounts.google.com without to
   expect(other).toHaveBeenCalledWith({});
 });
 
+it("disables FedCm on the Electron command line while preserving existing disabled features", async () => {
+  const { configureElectronBrowserCommandLine } = await import("./browser-session-policy.js");
+  const { vi } = await import("vitest");
+
+  const empty = { getSwitchValue: () => "", appendSwitch: vi.fn() };
+  configureElectronBrowserCommandLine(empty);
+  expect(empty.appendSwitch).toHaveBeenCalledWith("disable-features", "FedCm");
+
+  const existing = { getSwitchValue: () => "AutofillServerCommunication", appendSwitch: vi.fn() };
+  configureElectronBrowserCommandLine(existing);
+  expect(existing.appendSwitch).toHaveBeenCalledWith(
+    "disable-features",
+    "AutofillServerCommunication,FedCm",
+  );
+
+  const alreadySet = { getSwitchValue: () => "FedCm,OtherFeature", appendSwitch: vi.fn() };
+  configureElectronBrowserCommandLine(alreadySet);
+  expect(alreadySet.appendSwitch).toHaveBeenCalledWith("disable-features", "FedCm,OtherFeature");
+});
+
 it("immediately cancels every request at a closed restoration gate, including service workers", async () => {
   const { BrowserSessionRequestGate, applyBrowserSessionPolicy } =
     await import("./browser-session-policy.js");

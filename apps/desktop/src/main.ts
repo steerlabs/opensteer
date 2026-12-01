@@ -37,6 +37,7 @@ import { createMacosNativePasskeys } from "./passkeys/macos-native-passkeys.js";
 import { DesktopDownloads } from "./downloads/desktop-downloads.js";
 
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
+import { configureElectronBrowserCommandLine } from "./browser/browser-session-policy.js";
 import { randomBytes } from "node:crypto";
 import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
@@ -235,17 +236,7 @@ import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi } from "./connections/desktop-host-api.js";
 
 registerDesktopAppScheme(protocol);
-// Electron has no native FedCM dialog UI, so sites offering Google One Tap
-// stall waiting for a prompt that never appears unless FedCm is disabled.
-{
-  const disabledFeatures = app.commandLine.getSwitchValue("disable-features");
-  const merged = disabledFeatures
-    ? disabledFeatures.split(",").includes("FedCm")
-      ? disabledFeatures
-      : `${disabledFeatures},FedCm`
-    : "FedCm";
-  app.commandLine.appendSwitch("disable-features", merged);
-}
+configureElectronBrowserCommandLine(app.commandLine);
 keepDesktopAliveWithoutWindows(app);
 const embeddedRelease = readEmbeddedDesktopRelease(
   fileURLToPath(new URL("./desktop-release.json", import.meta.url)),

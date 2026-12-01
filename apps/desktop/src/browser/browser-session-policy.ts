@@ -2,6 +2,7 @@ import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
 import type { Session } from "electron";
 import {
   AcceptChStore,
+  applyBrowserRequestIdentityHeaders,
   browserIdentity,
   clientHintHeaderMap,
   isExtensionUrl,
@@ -107,16 +108,28 @@ export function browserAcceptLanguages(preferred: readonly string[]): string {
   return languages.join(",");
 }
 
+/**
+ * Configures Chromium command-line switches required by Opensteer's desktop
+ * browser before `app.whenReady()`. Electron has no native FedCM dialog UI, so
+ * disabling `FedCm` prevents sites offering Google One Tap from stalling while
+ * preserving any caller-supplied `--disable-features` values.
+ */
+export function configureElectronBrowserCommandLine(
+  commandLine: Pick<Electron.CommandLine, "getSwitchValue" | "appendSwitch">,
+): void {
+  const existing = commandLine.getSwitchValue("disable-features").trim();
+  const features = existing
+    ? existing
+        .split(",")
+        .map((feature) => feature.trim())
+        .filter((feature) => feature.length > 0)
+    : [];
+  if (!features.includes("FedCm")) features.push("FedCm");
+  commandLine.appendSwitch("disable-features", features.join(","));
+}
+
 const requestGates = new WeakMap<Session, BrowserSessionRequestGate>();
 const sessionHeaderStates = new WeakMap<Session, { provider: boolean; acceptCh: AcceptChStore }>();
-/**
- * Origins that reject Chromium-based browsers claiming exact official Google
- * Chrome in `User-Agent` while honestly advertising `"Chromium"` in `Sec-CH-UA`.
- * Appending the honest `Opensteer/<version>` browser product token identifies
- * this browser as an independent Chromium derivative (like `Edg/`, `OPR/`,
- * `Vivaldi/`, `Surf/`, `Flow/`) without leaking `Electron/`.
- */
-const chromiumDerivativeAuthOrigins = new Set(["https://accounts.google.com"]);
 export function bindBrowserSessionRequestGate(
   session: Session,
   gate: BrowserSessionRequestGate,
@@ -215,58 +228,47 @@ export function applyBrowserSessionPolicy(
   const acceptCh = new AcceptChStore();
   const headerState = { provider: options.provider === true, acceptCh };
   sessionHeaderStates.set(session, headerState);
-  // Electron has no ClientHintsControllerDelegate, so it drops navigation
-  // low-entropy hints and never persists Accept-CH high-entropy hints. Supply
-  // both from the single JS identity so wire hints and navigator.userAgentData
-  // always agree, and append the honest Opensteer browser token on Google
-  // sign-in origins so we do not falsely impersonate official Google Chrome.
+  // Delegate all browser request identity headers (RFC 8942 Accept-CH Client
+  // Hints + honest Opensteer product token on Chromium-derivative auth origins)
+  // to the single `@opensteer/browser-core` identity authority.
   if (identity.userAgentMetadata || options.browserProductToken) {
     const hintMap = identity.userAgentMetadata
       ? clientHintHeaderMap(identity.userAgentMetadata)
       : undefined;
-    const productToken = options.browserProductToken;
     session.webRequest.onBeforeSendHeaders?.((details, callback) => {
       const origin = secureHintOrigin(details.url);
       if (!origin) {
         callback({});
         return;
       }
-      let updated: Record<string, string> | null = null;
-      if (hintMap) {
-        // RFC 8942: send persisted high-entropy hints only on top-level
-        // navigations and same-origin requests, never leaking cross-origin.
-        let includeHighEntropy = details.resourceType === "mainFrame";
-        if (!includeHighEntropy) {
-          const contents = details.webContents;
-          const topUrl =
-            (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
-          if (!topUrl) {
-            includeHighEntropy = true;
-          } else {
-            try {
-              includeHighEntropy = new URL(topUrl).origin === origin;
-            } catch {
-              includeHighEntropy = false;
-            }
+      // RFC 8942: send persisted high-entropy hints only on top-level
+      // navigations and same-origin requests, never leaking cross-origin.
+      let includeHighEntropy = details.resourceType === "mainFrame";
+      if (!includeHighEntropy && hintMap) {
+        const contents = details.webContents;
+        const topUrl =
+          (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
+        if (!topUrl) {
+          includeHighEntropy = true;
+        } else {
+          try {
+            includeHighEntropy = new URL(topUrl).origin === origin;
+          } catch {
+            includeHighEntropy = false;
           }
         }
-        updated = acceptCh.applyRequestHeaders(
-          origin,
-          details.requestHeaders,
-          hintMap,
-          includeHighEntropy,
-        );
       }
-      if (productToken && chromiumDerivativeAuthOrigins.has(origin)) {
-        const source = updated ?? details.requestHeaders;
-        const uaKey =
-          Object.keys(source).find((key) => key.toLowerCase() === "user-agent") ?? "User-Agent";
-        const currentUa = source[uaKey] ?? identity.userAgent;
-        if (currentUa && !currentUa.includes(productToken)) {
-          updated = updated ?? { ...details.requestHeaders };
-          updated[uaKey] = `${currentUa} ${productToken}`;
-        }
-      }
+      const updated = applyBrowserRequestIdentityHeaders({
+        origin,
+        requestHeaders: details.requestHeaders,
+        acceptCh,
+        ...(hintMap ? { hintMap } : {}),
+        includeHighEntropy,
+        fallbackUserAgent: identity.userAgent,
+        ...(options.browserProductToken
+          ? { browserProductToken: options.browserProductToken }
+          : {}),
+      });
       callback(updated ? { requestHeaders: updated } : {});
     });
   }

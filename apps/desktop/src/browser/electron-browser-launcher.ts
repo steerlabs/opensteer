@@ -262,10 +262,10 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     // lists label it "Opensteer app" from the Electron token, so the default
     // session keeps the branded agent explicitly.
     const brandedFallback = app.userAgentFallback;
-    this.#browserProductToken = opensteerProductToken(
-      brandedFallback,
-      typeof app.getVersion === "function" ? app.getVersion() : undefined,
-    );
+    this.#browserProductToken = opensteerProductToken(brandedFallback, {
+      ...(typeof app.getName === "function" ? { name: app.getName() } : {}),
+      ...(typeof app.getVersion === "function" ? { version: app.getVersion() } : {}),
+    });
     app.userAgentFallback = chromeUserAgent(brandedFallback);
     electronSession.defaultSession.setUserAgent(brandedFallback);
     this.#localProfileRoot = options.localProfileRoot;

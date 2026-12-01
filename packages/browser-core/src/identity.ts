@@ -266,16 +266,74 @@ export function chromeUserAgent(userAgent: string): string {
 }
 
 /**
- * Extracts a sanitized `Opensteer/<version>` product token for origins (like
- * `https://accounts.google.com`) that reject Chromium-based browsers whose UA
- * impersonates exact official Google Chrome without `"Google Chrome"` Client
- * Hints or Chrome-only binary APIs. Never emits `Electron/...`.
+ * Origins that reject Chromium-based browsers claiming exact official Google
+ * Chrome in `User-Agent` while honestly advertising `"Chromium"` in `Sec-CH-UA`.
+ * Appending the honest `Opensteer/<version>` product token after `Safari/537.36`
+ * identifies this browser as an independent Chromium derivative (without
+ * breaking strict UA regexes like WhatsApp Web on other sites and without ever
+ * leaking `Electron/`).
  */
-export function opensteerProductToken(brandedUserAgent: string, appVersion?: string): string {
+const chromiumDerivativeAuthOrigins = new Set(["https://accounts.google.com"]);
+
+/**
+ * Extracts a sanitized `Opensteer/<version>` product token from Electron's
+ * branded fallback UA or Opensteer app metadata. Never emits `Electron/...` or
+ * falls back to Electron's own version string in dev builds.
+ */
+export function opensteerProductToken(
+  brandedUserAgent: string,
+  appInfo?: { readonly name?: string; readonly version?: string },
+): string {
   const fromUa = /\bOpensteer\/([0-9]+(?:\.[0-9]+)*)\b/u.exec(brandedUserAgent)?.[1];
   if (fromUa) return `Opensteer/${fromUa}`;
-  const fromVersion = appVersion
-    ? /^([0-9]+(?:\.[0-9]+)*)/u.exec(appVersion.trim())?.[1]
-    : undefined;
+  const isOpensteerApp = appInfo?.name ? /^opensteer\b/iu.test(appInfo.name.trim()) : false;
+  const fromVersion =
+    isOpensteerApp && appInfo?.version
+      ? /^([0-9]+(?:\.[0-9]+)*)/u.exec(appInfo.version.trim())?.[1]
+      : undefined;
   return `Opensteer/${fromVersion ?? "0.1.0"}`;
+}
+
+/**
+ * Single wire-header transform for Electron browser sessions: combines RFC 8942
+ * Client Hints (`AcceptChStore`) with the honest Chromium-derivative product
+ * token on auth origins that enforce UA-vs-brand consistency. Returns `null` on
+ * the zero-allocation fast path when no header needs modification.
+ */
+export function applyBrowserRequestIdentityHeaders(input: {
+  readonly origin: string;
+  readonly requestHeaders: Readonly<Record<string, string>>;
+  readonly acceptCh?: AcceptChStore;
+  readonly hintMap?: ReadonlyMap<string, readonly [name: string, value: string]>;
+  readonly includeHighEntropy?: boolean;
+  readonly fallbackUserAgent?: string;
+  readonly browserProductToken?: string;
+}): Record<string, string> | null {
+  let updated =
+    input.acceptCh && input.hintMap
+      ? input.acceptCh.applyRequestHeaders(
+          input.origin,
+          input.requestHeaders,
+          input.hintMap,
+          input.includeHighEntropy ?? true,
+        )
+      : null;
+  if (input.browserProductToken && chromiumDerivativeAuthOrigins.has(input.origin)) {
+    const source = updated ?? input.requestHeaders;
+    let uaKey = "User-Agent";
+    let currentUa: string | undefined;
+    for (const key in source) {
+      if (key.toLowerCase() === "user-agent") {
+        uaKey = key;
+        currentUa = source[key];
+        break;
+      }
+    }
+    const baseUa = currentUa ?? input.fallbackUserAgent;
+    if (baseUa && !baseUa.includes(input.browserProductToken)) {
+      updated = updated ?? { ...input.requestHeaders };
+      updated[uaKey] = `${baseUa} ${input.browserProductToken}`;
+    }
+  }
+  return updated;
 }

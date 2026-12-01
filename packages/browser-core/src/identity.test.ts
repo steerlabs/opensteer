@@ -127,8 +127,15 @@ it("extracts a sanitized Opensteer product token without leaking Electron", asyn
   expect(
     opensteerProductToken(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36",
-      "0.1.764-beta.1",
+      { name: "Opensteer", version: "0.1.764-beta.1" },
     ),
   ).toBe("Opensteer/0.1.764");
+  // Dev Electron binaries report name="Electron" and version="45.5.0"; never adopt Electron's version.
+  expect(
+    opensteerProductToken("Mozilla/5.0 Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36", {
+      name: "Electron",
+      version: "45.5.0",
+    }),
+  ).toBe("Opensteer/0.1.0");
   expect(opensteerProductToken("Mozilla/5.0 Electron/45.5.0")).toBe("Opensteer/0.1.0");
 });
