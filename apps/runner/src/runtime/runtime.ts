@@ -679,14 +679,10 @@ export class RunnerRuntime {
         .prepare({ agentHome: home.agentHome, personalContext: false, signal: home.signal })
         .catch(() => undefined);
       if (this.#settingsObserver !== observer) return;
-      if (workspace) {
-        this.#settingsHome = workspace.path;
-        if (this.#deploymentShape.kind === "personal") {
-          await this.#syncMemoryPassPrompts(workspace.path);
-        }
-      }
+      if (workspace) this.#settingsHome = workspace.path;
     }
     if (!this.#settingsHome) return;
+    await this.#syncMemoryPassPrompts(this.#settingsHome);
     if (!this.#stopSettingsWatch) this.#watchAgentHomeSettings(this.#settingsHome);
     return this.#settingsReports;
   }
