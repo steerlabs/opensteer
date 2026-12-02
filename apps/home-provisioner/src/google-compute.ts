@@ -1184,7 +1184,11 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
     if (found)
       return googlePoolHostVm(verifyNamedPoolHostInstance(found, id, generation), generation);
 
-    const localSsds = Array.from({ length: input.localSsdCount }, () => ({
+    // A machine type named `…lssd` comes with its Local SSDs (c4-standard-16-lssd with two) and
+    // is refused with any other number: it is given none here and brings its own, under the
+    // same device names the host's setup looks for.
+    const addedLocalSsds = bundlesLocalSsds(input.machineType) ? 0 : input.localSsdCount;
+    const localSsds = Array.from({ length: addedLocalSsds }, () => ({
       type: "SCRATCH",
       autoDelete: true,
       interface: "NVME",
@@ -1239,7 +1243,7 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
               autoDelete: true,
               initializeParams: {
                 sourceImage: input.image,
-                diskType: `${this.#zone}/diskTypes/${this.#options.diskType}`,
+                diskType: `${this.#zone}/diskTypes/${input.bootDiskType}`,
                 diskSizeGb: String(input.bootDiskSizeGb),
               },
             },
@@ -1621,6 +1625,11 @@ function googleVm(vm: Instance, generation?: number): VmServer<GoogleComputeServ
     bootstrapMetadata: bootstrapMetadata(vm),
     firewalls: vm.tags?.items.includes(firewallTag) ? [{ id: firewallId, status: "applied" }] : [],
   };
+}
+
+/** Google names a machine type that comes with Local SSDs `…lssd` (`-lssd`, `-highlssd`). */
+function bundlesLocalSsds(machineType: string) {
+  return machineType.endsWith("lssd");
 }
 
 function poolHostInstanceName(id: BrowserPoolHostId, generation: number) {

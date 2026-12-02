@@ -102,7 +102,13 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       stripeWebhookSecret: files.OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET,
       releaseManifestUrl: files.OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL,
       region: "europe-west3-a",
-      browserPool: { slotsPerHost: 10 },
+      // The pool's default host and guest are the measured ones (a C4 with its own Local SSDs).
+      browserPool: {
+        slotsPerHost: 10,
+        machineType: "c4-standard-16-lssd",
+        guestVcpus: 3,
+        guestMemoryMib: 3072,
+      },
       notReadyAfterMinutes: 30,
     });
     // Review S4: pool ports the Home's firewall would refuse (equal, or the mail ports it rejects

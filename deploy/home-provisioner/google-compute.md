@@ -263,10 +263,16 @@ still warn if the provisioner holding the lease reported no pool key.
 
 ### Additional Google Cloud prerequisites
 
-1. **Nested virtualization & Local SSDs:** Pool host VMs default to `n2-standard-8` with
-   `enableNestedVirtualization: true`, `threadsPerCore: 1`, `onHostMaintenance: "TERMINATE"`, and
-   NVMe Local SSD scratch disks (`OPENSTEER_POOL_LOCAL_SSD_COUNT`, default `1`). Confirm your
-   project has N2 CPU and Local SSD quota in the configured zone.
+1. **Nested virtualization, Local SSDs & disk types:** Pool host VMs default to
+   `c4-standard-16-lssd` with `enableNestedVirtualization: true`, `threadsPerCore: 1` and
+   `onHostMaintenance: "TERMINATE"`. A machine type named `…lssd` comes with its Local SSDs
+   (this one with two) and is given none more; any other machine type is given
+   `OPENSTEER_POOL_LOCAL_SSD_COUNT` NVMe Local SSD scratch disks (default `1`). The C4 series
+   takes Hyperdisk only and the N2 series Persistent Disk only, so
+   `OPENSTEER_POOL_BOOT_DISK_TYPE` and `OPENSTEER_POOL_PROFILE_DISK_TYPE` (both default
+   `hyperdisk-balanced`) must be of a type the pool machine type takes: Google refuses the host
+   otherwise. Confirm your project has C4 CPU, Hyperdisk and Local SSD quota in the configured
+   zone.
 2. **Cloud NAT on the VPC:** Pool host VMs are created with `--no-address` (internal VPC IPv4
    only). Configure a Cloud Router and Cloud NAT covering the pool subnet so pool hosts can reach
    HTTPS origins (release artifacts, Ubuntu updates, Account's `/boot`, `/boot-complete`, and
@@ -314,34 +320,66 @@ Each port is configured in one place: `agentPort` and `relayPort` live in Accoun
 publishes them in each Home's target and forwards them to the provisioner), and `adminPort` lives
 in `home-provisioner`.
 
-| Variable                                             | Where       | Value                                                                                                                                                                         |
-| ---------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST`       | Account     | Required positive integer: browsers placed on one pool host.                                                                                                                  |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON`         | Account     | Required: pool host installer URL/SHA-256 and pinned agent/relay/rootfs/kernel/egress artifacts.                                                                              |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_MACHINE_TYPE`         | Account     | Defaults to `n2-standard-8` (32 GiB RAM, nested-virt-capable Intel Ice Lake/Cascade Lake).                                                                                    |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_PROFILE_MIB`          | Account     | Per-slot profile size in MiB (`64`–`1048576`, default `2048`).                                                                                                                |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_PROFILE_DISK_SIZE_GB` | Account     | Durable profile disk size in GiB (default `500`). Account refuses configurations where `slotsPerHost * profileMib` exceeds 90% of disk size (10% reserved for ext4 overhead). |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_AGENT_PORT`           | Account     | Optional Home-to-agent port (default `7310`).                                                                                                                                 |
-| `OPENSTEER_CLOUD_COMPUTER_POOL_RELAY_PORT`           | Account     | Optional Home-to-relay port (default `7312`).                                                                                                                                 |
-| `OPENSTEER_POOL_PROVISIONER_KEY` (`_FILE`)           | Provisioner | Required Ed25519 private key (base64 PKCS8 DER or PEM) used to sign admin requests to pool hosts.                                                                             |
-| `OPENSTEER_POOL_HOME_CIDR`                           | Provisioner | Required subnet CIDR of Cloud Computer Home VMs (for host-side `nftables` on agent/relay ports).                                                                              |
-| `OPENSTEER_POOL_PROVISIONER_CIDR`                    | Provisioner | Required provisioner CIDR (for VPC firewall and host-side `nftables` on the admin port).                                                                                      |
-| `OPENSTEER_POOL_ADMIN_PORT`                          | Provisioner | Optional provisioner-to-agent admin port (default `7311`).                                                                                                                    |
-| `OPENSTEER_POOL_LOCAL_SSD_COUNT`                     | Provisioner | NVMe Local SSDs attached per pool host (`1`–`24`, default `1`).                                                                                                               |
-| `OPENSTEER_POOL_PROFILE_DISK_TYPE`                   | Provisioner | Durable profile disk type (`pd-ssd`, `pd-balanced`, `pd-standard`; default `pd-ssd`).                                                                                         |
+| Variable                                             | Where       | Value                                                                                                                                                                          |
+| ---------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST`       | Account     | Required positive integer: browsers placed on one pool host.                                                                                                                   |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON`         | Account     | Required: pool host installer URL/SHA-256 and pinned agent/relay/rootfs/kernel/egress artifacts.                                                                               |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_MACHINE_TYPE`         | Account     | Defaults to `c4-standard-16-lssd` (8 cores at one thread each, 60 GiB RAM, two Local SSDs of its own, nested-virt-capable). Kept per host: a host made earlier keeps its type. |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_GUEST_VCPUS`          | Account     | vCPUs of each browser's micro-VM (`1`–`32`, default `3`).                                                                                                                      |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_GUEST_MEMORY_MIB`     | Account     | Memory of each browser's micro-VM in MiB (`256`–`65536`, default `3072`).                                                                                                      |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_PROFILE_MIB`          | Account     | Per-slot profile size in MiB (`64`–`1048576`, default `2048`).                                                                                                                 |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_PROFILE_DISK_SIZE_GB` | Account     | Durable profile disk size in GiB (default `500`). Account refuses configurations where `slotsPerHost * profileMib` exceeds 90% of disk size (10% reserved for ext4 overhead).  |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_AGENT_PORT`           | Account     | Optional Home-to-agent port (default `7310`).                                                                                                                                  |
+| `OPENSTEER_CLOUD_COMPUTER_POOL_RELAY_PORT`           | Account     | Optional Home-to-relay port (default `7312`).                                                                                                                                  |
+| `OPENSTEER_POOL_PROVISIONER_KEY` (`_FILE`)           | Provisioner | Required Ed25519 private key (base64 PKCS8 DER or PEM) used to sign admin requests to pool hosts.                                                                              |
+| `OPENSTEER_POOL_HOME_CIDR`                           | Provisioner | Required subnet CIDR of Cloud Computer Home VMs (for host-side `nftables` on agent/relay ports).                                                                               |
+| `OPENSTEER_POOL_PROVISIONER_CIDR`                    | Provisioner | Required provisioner CIDR (for VPC firewall and host-side `nftables` on the admin port).                                                                                       |
+| `OPENSTEER_POOL_ADMIN_PORT`                          | Provisioner | Optional provisioner-to-agent admin port (default `7311`).                                                                                                                     |
+| `OPENSTEER_POOL_LOCAL_SSD_COUNT`                     | Provisioner | NVMe Local SSDs added to a pool host whose machine type brings none (`1`–`24`, default `1`). Not used for an `…lssd` machine type, which brings its own.                       |
+| `OPENSTEER_POOL_BOOT_DISK_TYPE`                      | Provisioner | Pool host boot disk type (`hyperdisk-balanced`, `pd-ssd`, `pd-balanced`, `pd-standard`; default `hyperdisk-balanced`). Its own setting, not the Homes' disk type.              |
+| `OPENSTEER_POOL_PROFILE_DISK_TYPE`                   | Provisioner | Durable profile disk type (same choices; default `hyperdisk-balanced`). A profile disk keeps its type: it cannot follow its host to a series that does not take it.            |
+
+#### Why this machine and this guest
+
+Measured on the real stack (Firecracker under nested virtualization, the product's huge-page
+backing and cgroup limits), Speedometer 3.1 in a browser that is busy while its neighbours are in
+use:
+
+| Pool host             | Guests            | Busy browser's score | Cost per browser-hour (us-east4, on demand) |
+| --------------------- | ----------------- | -------------------- | ------------------------------------------- |
+| `n2-standard-8`       | 10 × 2 vCPU/2 GiB | 5.4                  | $0.048                                      |
+| `c4-standard-8-lssd`  | 10 × 2 vCPU/2 GiB | 11.8–13.8            | $0.048                                      |
+| `c4-standard-16-lssd` | 15 × 3 vCPU/3 GiB | 23.5–25.8            | $0.064                                      |
+| `c4-standard-16-lssd` | 10 × 4 vCPU/4 GiB | 26.4–27.2            | $0.096                                      |
+
+A page's script runs on a C4 core at twice the speed of an N2 core; a 2 vCPU / 2 GiB guest runs
+it at about two thirds of the speed of a 3 vCPU / 3 GiB one even alone on its host; and a busy
+browser needs several free cores at once, so a host of 8 cores shares far better than one of 4.
+Two Local SSDs halve the time to save a browser to disk.
 
 #### Simultaneous memory capacity and oversubscription
 
-On the default `n2-standard-8` (32 GiB RAM) with 2048 MiB guests, the host reserves 10% for the
-host OS (~3.2 GiB) and 1536 MiB for the egress proxy slice (up to 12 proxies at 128 MiB each),
-leaving ~27.3 GiB for guests. At 2560 MiB per in-memory guest (`2048 + 512 MiB` cgroup ceiling),
-**10 browsers fit in memory at the same time** (`OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST=10`
-for zero oversubscription).
+On the default `c4-standard-16-lssd` (60 GiB RAM) with 3072 MiB guests, the host reserves 10% for
+the host OS (~6 GiB) and 1536 MiB for the egress proxy slice (up to 12 proxies at 128 MiB each),
+leaving ~51.5 GiB for guests. At 3584 MiB per in-memory guest (`3072 + 512 MiB` cgroup ceiling)
+memory holds 14, and the proxy slice holds 12, so **12 browsers fit in memory at the same time**
+(`OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST=12` for zero oversubscription).
 
-Setting `OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST` above 10 oversubscribes host RAM: inactive
-browsers park to Local SSD so more people can share one host, but if more than 10 browsers on the
-same host try to run at once, waking a sleeping browser can be refused until memory frees. Ensure
-the durable profile disk fits every assigned slot with at least 10% ext4 filesystem headroom.
+Setting `OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST` above 12 oversubscribes the host: inactive
+browsers park to Local SSD so more people can share one host (15 is the measured point at which
+a busy browser still keeps over 80% of its speed alone), but if more than 12 browsers on the same
+host try to run at once, waking a sleeping browser can be refused until memory frees. Ensure the
+durable profile disk fits every assigned slot with at least 10% ext4 filesystem headroom.
+
+#### Moving a pool to another machine series
+
+A pool host keeps the machine type it was made with, and its profile disk keeps its disk type. A
+series that takes Hyperdisk only (C4) cannot attach a Persistent Disk and the reverse, so an
+existing `n2-standard-8` host cannot become a C4 host in place: retire the old hosts (their
+browsers' profiles go with their profile disks) and let Account place browsers on new ones, with
+both pool disk types set to what the new series takes. To keep an N2 pool instead, set
+`OPENSTEER_CLOUD_COMPUTER_POOL_MACHINE_TYPE=n2-standard-8`,
+`OPENSTEER_POOL_BOOT_DISK_TYPE=pd-balanced` and `OPENSTEER_POOL_PROFILE_DISK_TYPE=pd-ssd`.
 
 #### Failed hosts, replacement, and profile disks
 
