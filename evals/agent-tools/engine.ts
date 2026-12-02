@@ -32,6 +32,7 @@ import {
 } from "../../apps/runner/src/skills/agent-skills.js";
 import { resolveSkillPlan } from "../../apps/runner/src/skills/skill-plan.js";
 import { discoverAgentHomeSkills } from "../../apps/runner/src/skills/agent-home-skills.js";
+import { syncMemoryPassPrompts } from "../../apps/runner/src/settings/memory-pass-prompts.js";
 import { voiceGuide } from "../../apps/host/src/agents/voice-tools.js";
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
 import type { startFakeHost } from "./host.js";
@@ -110,6 +111,13 @@ export async function runEngine(input: {
   const bundlePath = join(p.privateRoot, "bundled-skills");
   await cp(join(input.checkout, "apps/runner/agent-skills"), bundlePath, { recursive: true });
   const bundle = await loadAgentSkillBundle(bundlePath);
+  if (c.area === "memory" && c.purpose === "background-job") {
+    await syncMemoryPassPrompts({
+      agentHomePath: p.workspace,
+      memorySkillPath: bundle.paths["opensteer:memory"],
+      stateDirectory: p.privateRoot,
+    });
+  }
   const selected = await Promise.all(
     planAgentSkills(
       bundle,

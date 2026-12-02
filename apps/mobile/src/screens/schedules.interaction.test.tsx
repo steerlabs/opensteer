@@ -831,6 +831,24 @@ describe("Managed memory passes", () => {
     await vi.waitFor(() => expect(button(screen, "Pause").disabled).toBe(false), { timeout: 2000 });
   });
 
+  it("lets the person run an active memory pass now", async () => {
+    const f = host("active");
+    const light = (await f.summaries()).find((t) => t.systemRole === "memory-light")!;
+    const screen = detailScreen(light.id);
+    await shown(screen, "Pause", "detail missing");
+    press(button(screen, "Run now"));
+    await vi.waitFor(
+      () =>
+        expect(f.dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "trigger.run",
+            triggerId: light.id,
+          }),
+        ),
+      { timeout: 2000 },
+    );
+  });
+
   it("refreshes stopped-worker recovery from another device without streaming reads", async () => {
     const f = host("active");
     const light = (await f.summaries()).find((t) => t.systemRole === "memory-light")!;

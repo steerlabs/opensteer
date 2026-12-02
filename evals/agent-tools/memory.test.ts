@@ -105,7 +105,7 @@ it("uses production worker wakes and requires a brief outcome for task wakes", a
       expect(label, `${c.id} wakes like a managed memory pass`).toBeDefined();
       const [wake, activity] = turn.text.split("\n\n");
       expect(wake).toBe(
-        `${label} pass due (${timestamp}). Load opensteer:memory and follow its ${label === "Light" ? "light-pass" : "nightly"} reference.`,
+        `${label} pass due (${timestamp}). Load opensteer:memory and follow memory/prompts/${label === "Light" ? "light" : "nightly"}.md.`,
       );
       expect(activity, `${c.id} carries the Host's list`).toMatch(
         /^(?:No new tasks since |New since )/u,
@@ -127,7 +127,7 @@ it("keeps a meeting ongoing at the actual Run time rather than a stale wake time
   const [wake] = inputForCaseTurn(shifted.turns[0]!).content;
   expect(wake).toMatchObject({ type: "text" });
   expect((wake as { text: string }).text).toMatch(
-    /^Light pass due \(2026-11-16T20:00:00\.000Z\)\. Load opensteer:memory and follow its light-pass reference\.\n\n/u,
+    /^Light pass due \(2026-11-16T20:00:00\.000Z\)\. Load opensteer:memory and follow memory\/prompts\/light\.md\.\n\n/u,
   );
   expect(JSON.stringify(shifted.mocks.plugin_call)).toContain("2026-11-16T19:35:00.000Z");
   expect(JSON.stringify(shifted.mocks.plugin_call)).toContain("2026-11-16T21:00:00.000Z");

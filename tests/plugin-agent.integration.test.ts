@@ -2601,6 +2601,13 @@ test("folder build errors are data; a fixed draft deploys a version and can roll
   } finally {
     await rename(join(directory, "draft-moved"), join(directory, folder));
   }
+  await expect(
+    call(caller, "opensteer_plugin_install", {
+      source: "folder",
+      directory: folder,
+      name: "Opensteer",
+    }),
+  ).rejects.toThrow("The plugin name opensteer is reserved");
   const deployed = record.parse(first.plugin);
   const version = record.parse(first.version);
   await writeFile(

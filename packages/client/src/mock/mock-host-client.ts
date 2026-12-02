@@ -10318,8 +10318,9 @@ class MockHostState {
    */
   runTrigger(triggerId: string, payload: unknown): TriggerOccurrence {
     const record = this.getTrigger(triggerId);
-    if (record.trigger.systemRole) throw mockConflict(MANAGED_MEMORY_REFUSAL);
     if (record.trigger.status === "archived") throw mockConflict("Archived Trigger cannot run");
+    if (record.trigger.systemRole && record.trigger.status !== "active")
+      throw mockConflict("Resume this memory pass before running it now.");
     const thread = this.snapshot.threads.find(({ id }) => id === record.trigger.anchorThreadId);
     if (!thread) throw new Error("Anchor Thread not found.");
     const now = this.now().toISOString();
@@ -10332,7 +10333,7 @@ class MockHostState {
       error: null,
       event: {
         id: occurrenceId,
-        payload,
+        payload: record.trigger.systemRole ? null : payload,
         receivedAt: now,
         source: { kind: "manual" },
         trigger: {

@@ -185,7 +185,7 @@ describe("memoryPassScript real execution (AA1)", () => {
         {
           arguments: {
             delivery: "queue",
-            message: `Light pass due (${lightScheduledFor}). Load opensteer:memory and follow its light-pass reference.`,
+            message: `Light pass due (${lightScheduledFor}). Load opensteer:memory and follow memory/prompts/light.md.`,
             taskId: lightTaskId,
           },
           name: "opensteer_task_send",
@@ -193,7 +193,7 @@ describe("memoryPassScript real execution (AA1)", () => {
         {
           arguments: {
             delivery: "queue",
-            message: `Nightly pass due (${nightlyFiredAt}). Load opensteer:memory and follow its nightly reference.`,
+            message: `Nightly pass due (${nightlyFiredAt}). Load opensteer:memory and follow memory/prompts/nightly.md.`,
             taskId: nightlyTaskId,
           },
           name: "opensteer_task_send",

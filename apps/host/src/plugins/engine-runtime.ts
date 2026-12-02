@@ -19,7 +19,7 @@ import {
   scheduledRunPage,
   workflowRunPage,
 } from "./engine-storage.js";
-import { isLocalProviderId, pluginNamespace } from "./provider-names.js";
+import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
 import { folderSkills } from "apps/skills";
 import { oauthReviewDigest } from "./oauth-review.js";
@@ -1002,6 +1002,10 @@ export async function startEngine(
                   warnings = imported.warnings;
                   name = input.name;
                 }
+                if (app === undefined && slugify(name ?? "Plugin") === "opensteer")
+                  return yield* Effect.fail(
+                    new PluginServiceError("invalid", "The plugin name opensteer is reserved"),
+                  );
                 const validSkills = yield* packagedSkills(files).pipe(Effect.result);
                 if (Result.isFailure(validSkills))
                   return {

@@ -138,6 +138,19 @@ it("keeps managed background workers out of task Done controls", async () => {
   );
   expect(button(node, "Reopen worker")).toBeUndefined();
   expect(button(node, "Pause")).toBeDefined();
+  expect(button(node, "Run now")).toBeDefined();
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(
+    () =>
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "trigger.run",
+          triggerId: trigger.id,
+        }),
+      ),
+    { timeout: 2000 },
+  );
 });
 
 it("offers Resume worker for a stopped managed worker", async () => {

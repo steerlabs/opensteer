@@ -282,7 +282,8 @@ function AutomationView({
 
   const canResume = trigger.status === "paused" && !(shape === "once" && elapsed);
   const canPause = trigger.status === "active" && shape !== "once";
-  const canRun = !managed && shape !== "watch";
+  const canRun =
+    shape !== "watch" && (!managed || (trigger.status === "active" && !trigger.waitingReason));
 
   return (
     <>

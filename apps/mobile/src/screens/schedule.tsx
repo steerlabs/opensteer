@@ -411,7 +411,7 @@ function ScheduleBody(props: {
                 onPress={() => props.onAct("pause")}
               />
             )}
-            {managed ? null : (
+            {managed && (item.status !== "active" || item.waitingReason) ? null : (
               <ActionButton
                 busy={pending === "run"}
                 disabled={pending !== null && pending !== "run"}
