@@ -288,3 +288,36 @@ describe("nextRequestSubmission", () => {
     });
   });
 });
+
+describe("optional form fields", () => {
+  const optionalText: RequestFormField = { ...text, id: "note", required: false };
+  const optionalChoice: RequestFormField = { ...one, id: "choice", required: false };
+
+  it("treats empty optional fields as complete and omits them from submitted answers", () => {
+    expect(isRequestFieldAnswered(optionalText, [])).toBe(true);
+    expect(isRequestFieldAnswered(optionalChoice, [])).toBe(true);
+    expect(requestFormProgress([text, optionalText], {})).toEqual({
+      answered: 1,
+      complete: false,
+      total: 2,
+      unavailable: 0,
+    });
+    const draft = withRequestDraftValues({}, "text", ["Hello"]);
+    expect(requestFormProgress([text, optionalText], draft)).toEqual({
+      answered: 2,
+      complete: true,
+      total: 2,
+      unavailable: 0,
+    });
+    expect(requestFormAnswers([text, optionalText], draft)).toEqual({ text: ["Hello"] });
+    expect(requestFormAnswers([optionalText, optionalChoice], {})).toEqual({});
+  });
+
+  it("still rejects invalid non-empty values on optional fields", () => {
+    expect(isRequestFieldAnswered(optionalChoice, ["invalid"])).toBe(false);
+    expect(isRequestFieldAnswered(optionalText, ["   "])).toBe(false);
+    expect(
+      requestFormAnswers([optionalChoice], withRequestDraftValues({}, "choice", ["invalid"])),
+    ).toBeNull();
+  });
+});

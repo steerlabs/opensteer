@@ -88,14 +88,24 @@ export function isQuestionOptionChosen(draft: QuestionDraft, value: string): boo
   return draft.typed.trim() === "" && draft.selected.includes(value);
 }
 
-/** What this question's answer would be sent as, or null while it has none the Host would take. */
+/** What this question's answer would be sent as, or null while a required question has none. */
 export function questionAnswer(field: RequestFormField, draft: QuestionDraft): string[] | null {
   const typed = draft.typed.trim();
   const values = typed !== "" && questionTakesTyping(field) ? [typed] : [...draft.selected];
   return requestFieldAnswerProblem(field, values) === null ? values : null;
 }
 
-/** Every question's answer, or null while any is unanswered. */
+/** Whether the person has chosen or typed a valid answer for this question. */
+export function questionHasAnswer(field: RequestFormField, draft: QuestionDraft): boolean {
+  const answer = questionAnswer(field, draft);
+  return answer !== null && answer.length > 0;
+}
+
+/**
+ * Every question's answer, or null while any required question is unanswered.
+ * Optional questions left blank are omitted so harnesses can distinguish a skip
+ * from an explicit selection.
+ */
 export function questionFormAnswers(
   fields: readonly RequestFormField[],
   drafts: QuestionDrafts,
@@ -104,6 +114,7 @@ export function questionFormAnswers(
   for (const field of fields) {
     const answer = questionAnswer(field, questionDraft(drafts, field.id));
     if (answer === null) return null;
+    if (answer.length === 0 && field.required === false) continue;
     Object.defineProperty(answers, field.id, { enumerable: true, value: answer });
   }
   return answers;
@@ -111,8 +122,9 @@ export function questionFormAnswers(
 
 /**
  * Where answering goes from the question at `index`: on to the next, or the
- * whole form sent once every question has its answer. With one still empty
- * further back, it goes there instead of sending a form the Host would refuse.
+ * whole form sent once every later question has been seen and every required
+ * question has its answer. With a required one still empty further back, it
+ * goes there instead of sending a form the Host would refuse.
  */
 export type QuestionStep =
   | { readonly kind: "blocked" }
@@ -127,17 +139,17 @@ export function questionStep(
   const field = fields[index];
   if (field === undefined || questionAnswer(field, questionDraft(drafts, field.id)) === null)
     return { kind: "blocked" };
-  const answers = questionFormAnswers(fields, drafts);
-  if (answers !== null) return { kind: "send", answers };
+  // Step forward to any later unanswered question (including optional ones) before
+  // sending so answering question 1 never jumps past an unseen optional question 2.
   const later = fields.findIndex(
     (candidate, position) =>
-      position > index && questionAnswer(candidate, questionDraft(drafts, candidate.id)) === null,
+      position > index && !questionHasAnswer(candidate, questionDraft(drafts, candidate.id)),
   );
-  const unanswered =
-    later >= 0
-      ? later
-      : fields.findIndex(
-          (candidate) => questionAnswer(candidate, questionDraft(drafts, candidate.id)) === null,
-        );
-  return { kind: "next", index: unanswered };
+  if (later >= 0) return { kind: "next", index: later };
+  const answers = questionFormAnswers(fields, drafts);
+  if (answers !== null) return { kind: "send", answers };
+  const earlier = fields.findIndex(
+    (candidate) => questionAnswer(candidate, questionDraft(drafts, candidate.id)) === null,
+  );
+  return { kind: "next", index: earlier };
 }

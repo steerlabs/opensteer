@@ -492,7 +492,7 @@ describe("ACP boundaries", () => {
     });
     const client = createAcpProtocolClient({
       handlers: {
-        elicitation: async () => null,
+        elicitation: async () => ({ action: "decline" }),
         permission: async () => null,
         readTextFile: async () => "",
         update: () => undefined,
@@ -4131,5 +4131,723 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     expect(firstReasoningIdx).toBeGreaterThanOrEqual(0);
     expect(firstReasoningIdx).toBeLessThan(toolStartedIdx);
     expect(postSteerReasoningIdx).toBeLessThan(assistantIdx);
+  });
+});
+
+describe("ACP elicitation and permission questions", () => {
+  async function writeElicitationAgent(options: {
+    readonly protocolVersion: 1 | 2;
+    readonly mode:
+      | "typed-form"
+      | "allow-other"
+      | "decline-unsupported"
+      | "decline-url"
+      | "cancel-on-abort"
+      | "child-elicitation"
+      | "permission-question";
+  }): Promise<string> {
+    const directory = await temporaryDirectory();
+    const agent = join(directory, "elicitation-agent.mjs");
+    await writeFile(
+      agent,
+      `
+import { createInterface } from "node:readline";
+const sessionId = "elicit-session";
+const protocolVersion = ${options.protocolVersion};
+const mode = ${JSON.stringify(options.mode)};
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+let pendingPromptId;
+let pendingElicitId;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === undefined && message.id === pendingElicitId) {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "msg-1",
+          content: { type: "text", text: JSON.stringify(message.result ?? message.error) },
+        },
+      },
+    });
+    if (pendingPromptId !== undefined) {
+      const promptId = pendingPromptId;
+      pendingPromptId = undefined;
+      if (protocolVersion === 2) {
+        send({ jsonrpc: "2.0", id: promptId, result: {} });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId, update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" } },
+        });
+      } else {
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+      }
+    }
+    return;
+  }
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result:
+        protocolVersion === 2
+          ? { protocolVersion: 2, info: { name: "test-v2", version: "1.0.0" }, capabilities: {} }
+          : { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId, configOptions: [] } });
+  } else if (message.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: message.id, result: { configOptions: [] } });
+  } else if (message.method === "session/cancel") {
+    if (pendingPromptId !== undefined) {
+      if (protocolVersion === 2) {
+        send({ jsonrpc: "2.0", id: pendingPromptId, result: {} });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId, update: { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" } },
+        });
+      } else {
+        send({ jsonrpc: "2.0", id: pendingPromptId, result: { stopReason: "cancelled" } });
+      }
+      pendingPromptId = undefined;
+    }
+  } else if (message.method === "session/prompt") {
+    pendingPromptId = message.id;
+    pendingElicitId = "req-1";
+    if (protocolVersion === 2) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "state_update", state: "running" } },
+      });
+    }
+    if (mode === "typed-form") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          mode: "form",
+          message: "Configure release",
+          requestedSchema: {
+            type: "object",
+            required: ["targets", "confirm", "retries"],
+            properties: {
+              env: {
+                type: "string",
+                title: "Target environment",
+                oneOf: [
+                  { const: "prod", title: "Production" },
+                  { const: "stage", title: "Staging" },
+                ],
+              },
+              env_other: {
+                type: "string",
+                title: "Other environment",
+              },
+              targets: {
+                type: "array",
+                title: "Platforms",
+                minItems: 1,
+                items: {
+                  anyOf: [
+                    { const: "ios", title: "iOS" },
+                    { const: "web", title: "Web" },
+                  ],
+                },
+              },
+              confirm: {
+                type: "boolean",
+                title: "Notify subscribers?",
+              },
+              retries: {
+                type: "integer",
+                title: "Retry count",
+              },
+              note: {
+                type: "string",
+                title: "Release note",
+              },
+            },
+          },
+        },
+      });
+    } else if (mode === "allow-other") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          mode: "form",
+          message: "Pick a branch",
+          _meta: { "cognition.ai/allowOther": true },
+          requestedSchema: {
+            type: "object",
+            required: ["branch"],
+            properties: {
+              branch: {
+                type: "string",
+                title: "Branch",
+                enum: ["main", "next"],
+              },
+            },
+          },
+        },
+      });
+    } else if (mode === "decline-unsupported") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          mode: "form",
+          message: "Nested",
+          requestedSchema: {
+            type: "object",
+            properties: { nested: { type: "object" } },
+          },
+        },
+      });
+    } else if (mode === "decline-url") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          elicitationId: "elicit-url-1",
+          mode: "url",
+          message: "Open OAuth URL",
+          url: "https://example.com/auth",
+        },
+      });
+    } else if (mode === "cancel-on-abort") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          mode: "form",
+          message: "Wait forever",
+          requestedSchema: {
+            type: "object",
+            required: ["name"],
+            properties: { name: { type: "string", title: "Name" } },
+          },
+        },
+      });
+    } else if (mode === "child-elicitation") {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "child-started" } },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "elicitation/create",
+        params: {
+          sessionId: "child-session",
+          mode: "form",
+          message: "Subagent question",
+          requestedSchema: {
+            type: "object",
+            required: ["answer"],
+            properties: { answer: { type: "string", title: "Subagent prompt" } },
+          },
+        },
+      });
+    } else if (mode === "permission-question") {
+      send({
+        jsonrpc: "2.0",
+        id: pendingElicitId,
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          toolCall: {
+            toolCallId: "ask_perm_1",
+            title: "Choose deployment mode",
+            rawInput: { prompt: "How should I deploy?" },
+          },
+          options: [
+            { optionId: "canary", name: "Canary rollout", kind: "allow_once" },
+            { optionId: "full", name: "Full rollout", kind: "allow_always" },
+          ],
+        },
+      });
+    }
+  } else if (message.id !== undefined) {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`,
+    );
+    return agent;
+  }
+
+  async function openRealAdapter(input: {
+    readonly agent: string;
+    readonly protocolVersion: 1 | 2;
+    readonly withChildSubagent?: boolean;
+    readonly withPermissionQuestion?: boolean;
+  }) {
+    const directory = await temporaryDirectory();
+    const workspacePath = join(directory, "workspace");
+    await mkdir(workspacePath);
+    const instanceId = createId("harnessInstance") as HarnessInstanceId;
+    const adapter = new AcpHarnessAdapter(instanceId, {
+      capabilities: {
+        approvals: true,
+        attachments: true,
+        interruption: true,
+        mcpImageContent: true,
+        resume: true,
+        steering: false,
+        toolCalls: true,
+        userInput: true,
+      },
+      engineLabel: "Test ACP",
+      hooks: {
+        classifyError: (error) =>
+          error instanceof OpensteerError
+            ? error
+            : new OpensteerError({
+                code: "harness_error",
+                message: error instanceof Error ? error.message : "ACP failed",
+              }),
+        permissionChoices: (request: AcpPermissionRequest) =>
+          request.options.map((option) => ({
+            hint: "allow-once",
+            label: option.label,
+            optionId: option.id,
+          })),
+        ...(input.withChildSubagent
+          ? {
+              normalizeUpdate: (update: unknown) =>
+                typeof update === "object" &&
+                update !== null &&
+                "sessionUpdate" in update &&
+                update.sessionUpdate === "child-started"
+                  ? [
+                      {
+                        key: "child",
+                        kind: "subagent" as const,
+                        state: "started" as const,
+                        sessionReference: "child-session",
+                      },
+                    ]
+                  : undefined,
+            }
+          : {}),
+        ...(input.withPermissionQuestion
+          ? {
+              // Prove permission-backed user questions take precedence over auto-allow disposition.
+              permissionDisposition: () => "allow" as const,
+              extractPermissionQuestion: (request: AcpPermissionRequest) =>
+                request.toolCall.id.startsWith("ask_perm_")
+                  ? {
+                      title: request.toolCall.title ?? "Question",
+                      field: {
+                        id: "choice",
+                        prompt: "How should I deploy?",
+                        choices: request.options.map((option) => ({
+                          value: option.id,
+                          label: option.label,
+                        })),
+                        custom: false,
+                        multiSelect: false,
+                        secret: false,
+                      },
+                      respond: (answers: Readonly<Record<string, readonly string[]>>) =>
+                        answers.choice?.[0] ?? null,
+                    }
+                  : undefined,
+            }
+          : {}),
+      },
+      launch: ({ context }) => ({
+        args: [input.agent],
+        cwd: context.workspacePath,
+        environment: context.environment,
+        executable: process.execPath,
+      }),
+      maxEventBytes: 1_000_000,
+      maxEventItems: 1_000,
+      policy: {
+        accessModeIds: {
+          "approval-required": "auto",
+          "auto-accept-edits": "auto",
+          auto: "auto",
+          "full-access": "full",
+        },
+        cancel: { behavior: "wait-for-prompt" },
+        clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+        clientInfo: { name: "opensteer_test", version: "0.0.0" },
+        eagerAuthentication: false,
+        initializeDeadlineMs: 1_000,
+        model: { type: "set-model" },
+        protocolVersion: input.protocolVersion,
+        resume: { method: "load", suppressReplay: true },
+      },
+    });
+    const environment = { PATH: process.env.PATH ?? "" };
+    const context: HarnessSessionContext = {
+      accessMode: "full-access",
+      agentTools: {
+        tools: [],
+        toolsRevision: "test",
+        instructions: "",
+        skills: [],
+        token: "token",
+        url: "https://host/mcp",
+      },
+      commandEnvironment: {},
+      environment,
+      environmentId: createId("environment"),
+      harnessInstanceId: instanceId,
+      history: [],
+      historyWindow: { byteCount: 0, hasEarlier: false, itemCount: 0 },
+      instructions: undefined,
+      machineAccessNotice: "No other computers are reachable.",
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "model",
+        options: {},
+        providerId: "test",
+      }),
+      personalContext: true,
+      personLineage: true,
+      platformGuide: "Guide.",
+      providerState: {
+        continuationKey: "test-store",
+        kind: "ambient",
+        providerHomeDirectory: undefined,
+        privateStateRoot: directory,
+        store: { directory, id: "test-store" },
+      },
+      signal: new AbortController().signal,
+      skills: undefined,
+      threadId: createId("thread"),
+      threadStateDirectory: join(directory, "thread-state"),
+      workspacePath,
+      wrapProcessLaunch: (launch) => launch,
+      writableRoots: [workspacePath],
+    };
+    const turn = (text: string, signal = new AbortController().signal): HarnessRunInput => ({
+      context: {
+        assignment: null,
+        threadState: { previousAssignment: null, previousRun: null },
+        startedAt: "2026-08-22T00:00:00.000Z",
+      },
+      environment,
+      inputs: [
+        {
+          author: {
+            displayName: "Person",
+            kind: "human",
+            principalId: "person:test",
+            userId: createId("user"),
+          },
+          content: [{ text, type: "text" }],
+          createdAt: new Date().toISOString(),
+          kind: "input",
+          messageId: createId("message"),
+        },
+      ],
+      reports: { messages: [], omittedCount: 0, throughSequence: null },
+      requestedBy: createId("user"),
+      runId: createId("run"),
+      signal,
+    });
+    return { adapter, context, turn };
+  }
+
+  it.each([1, 2] as const)(
+    "round-trips typed elicitation forms and rejects invalid answers before settling (ACP v%i)",
+    async (protocolVersion) => {
+      const agent = await writeElicitationAgent({ mode: "typed-form", protocolVersion });
+      const { adapter, context, turn } = await openRealAdapter({ agent, protocolVersion });
+      const session = await adapter.startSession(context);
+      const observed = observe(session.events);
+      try {
+        const execution = session.execute(turn("Ask me"));
+        await vi.waitFor(() =>
+          expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+        );
+        const opened = observed.events.find((event) => event.type === "request.opened");
+        if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+        expect(opened.data.request.kind).toBe("harness.input");
+        expect(opened.data.request.presentation).toMatchObject({
+          kind: "form",
+          title: "Configure release",
+          fields: [
+            {
+              id: "env",
+              prompt: "Target environment",
+              custom: true,
+              multiSelect: false,
+              required: false,
+              choices: [
+                { value: "prod", label: "Production" },
+                { value: "stage", label: "Staging" },
+              ],
+            },
+            {
+              id: "targets",
+              prompt: "Platforms",
+              custom: false,
+              multiSelect: true,
+              choices: [
+                { value: "ios", label: "iOS" },
+                { value: "web", label: "Web" },
+              ],
+            },
+            {
+              id: "confirm",
+              prompt: "Notify subscribers?",
+              custom: false,
+              multiSelect: false,
+              choices: [
+                { value: "true", label: "Yes" },
+                { value: "false", label: "No" },
+              ],
+            },
+            {
+              id: "retries",
+              prompt: "Retry count",
+              custom: false,
+              multiSelect: false,
+            },
+            {
+              id: "note",
+              prompt: "Release note",
+              custom: false,
+              multiSelect: false,
+              required: false,
+            },
+          ],
+        });
+
+        await expect(
+          session.resolveRequest(opened.data.request.id, {
+            kind: "form",
+            answers: {
+              env: ["qa-cluster"],
+              targets: ["ios"],
+              confirm: ["true"],
+              retries: ["not-a-number"],
+            },
+          }),
+        ).rejects.toMatchObject({ code: "bad_request" });
+
+        await session.resolveRequest(opened.data.request.id, {
+          kind: "form",
+          answers: {
+            env: ["qa-cluster"],
+            targets: ["ios"],
+            confirm: ["true"],
+            retries: ["3"],
+          },
+        });
+        await execution;
+        const assistantText = observed.events
+          .flatMap((event) =>
+            event.type === "assistant.message"
+              ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+              : [],
+          )
+          .join("");
+        expect(JSON.parse(assistantText)).toEqual({
+          action: "accept",
+          content: {
+            env_other: "qa-cluster",
+            targets: ["ios"],
+            confirm: true,
+            retries: 3,
+          },
+        });
+      } finally {
+        await session.stop();
+        await observed.done;
+        await adapter.close();
+      }
+    },
+  );
+
+  it("propagates _meta['cognition.ai/allowOther'] through protocol.ts into custom choice input", async () => {
+    const agent = await writeElicitationAgent({ mode: "allow-other", protocolVersion: 1 });
+    const { adapter, context, turn } = await openRealAdapter({ agent, protocolVersion: 1 });
+    const session = await adapter.startSession(context);
+    const observed = observe(session.events);
+    try {
+      const execution = session.execute(turn("Pick branch"));
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const opened = observed.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened" || opened.data.request.presentation.kind !== "form")
+        throw new Error("Expected form request");
+      expect(opened.data.request.presentation.fields[0]?.custom).toBe(true);
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "form",
+        answers: { branch: ["feature/custom"] },
+      });
+      await execution;
+      const assistantText = observed.events
+        .flatMap((event) =>
+          event.type === "assistant.message"
+            ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("");
+      expect(JSON.parse(assistantText)).toEqual({
+        action: "accept",
+        content: { branch: "feature/custom" },
+      });
+    } finally {
+      await session.stop();
+      await observed.done;
+      await adapter.close();
+    }
+  });
+
+  it.each(["decline-unsupported", "decline-url"] as const)(
+    "declines %s elicitation without opening a Request",
+    async (mode) => {
+      const agent = await writeElicitationAgent({ mode, protocolVersion: 1 });
+      const { adapter, context, turn } = await openRealAdapter({ agent, protocolVersion: 1 });
+      const session = await adapter.startSession(context);
+      const observed = observe(session.events);
+      try {
+        await session.execute(turn("Decline me"));
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(false);
+        const assistantText = observed.events
+          .flatMap((event) =>
+            event.type === "assistant.message"
+              ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+              : [],
+          )
+          .join("");
+        expect(JSON.parse(assistantText)).toEqual({ action: "decline" });
+      } finally {
+        await session.stop();
+        await observed.done;
+        await adapter.close();
+      }
+    },
+  );
+
+  it("cancels a pending elicitation cleanly when the Run is interrupted", async () => {
+    const agent = await writeElicitationAgent({ mode: "cancel-on-abort", protocolVersion: 1 });
+    const { adapter, context, turn } = await openRealAdapter({ agent, protocolVersion: 1 });
+    const session = await adapter.startSession(context);
+    const observed = observe(session.events);
+    try {
+      const controller = new AbortController();
+      const execution = session.execute(turn("Interrupt me", controller.signal));
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      controller.abort(new Error("user stopped"));
+      await execution;
+      expect(observed.events.some((event) => event.type === "run.interrupted")).toBe(true);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await adapter.close();
+    }
+  });
+
+  it("attributes a subagent session elicitation to its originatingNodeId", async () => {
+    const agent = await writeElicitationAgent({ mode: "child-elicitation", protocolVersion: 1 });
+    const { adapter, context, turn } = await openRealAdapter({
+      agent,
+      protocolVersion: 1,
+      withChildSubagent: true,
+    });
+    const session = await adapter.startSession(context);
+    const observed = observe(session.events);
+    try {
+      const execution = session.execute(turn("Subagent ask"));
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const started = observed.events.find((event) => event.type === "node.started");
+      const opened = observed.events.find((event) => event.type === "request.opened");
+      if (started?.type !== "node.started" || opened?.type !== "request.opened")
+        throw new Error("Expected node.started and request.opened");
+      expect(opened.data.request.originatingNodeId).toBe(started.data.nodeId);
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "form",
+        answers: { answer: ["Go ahead"] },
+      });
+      await execution;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await adapter.close();
+    }
+  });
+
+  it("routes permission-backed questions through extractPermissionQuestion ahead of permissionDisposition", async () => {
+    const agent = await writeElicitationAgent({ mode: "permission-question", protocolVersion: 1 });
+    const { adapter, context, turn } = await openRealAdapter({
+      agent,
+      protocolVersion: 1,
+      withPermissionQuestion: true,
+    });
+    const session = await adapter.startSession(context);
+    const observed = observe(session.events);
+    try {
+      const execution = session.execute(turn("Ask permission question"));
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const opened = observed.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      expect(opened.data.request.kind).toBe("harness.input");
+      expect(opened.data.request.presentation).toMatchObject({
+        kind: "form",
+        title: "Choose deployment mode",
+        fields: [
+          {
+            id: "choice",
+            prompt: "How should I deploy?",
+            custom: false,
+            choices: [
+              { value: "canary", label: "Canary rollout" },
+              { value: "full", label: "Full rollout" },
+            ],
+          },
+        ],
+      });
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "form",
+        answers: { choice: ["canary"] },
+      });
+      await execution;
+      const assistantText = observed.events
+        .flatMap((event) =>
+          event.type === "assistant.message"
+            ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("");
+      expect(JSON.parse(assistantText)).toEqual({
+        outcome: { outcome: "selected", optionId: "canary" },
+      });
+    } finally {
+      await session.stop();
+      await observed.done;
+      await adapter.close();
+    }
   });
 });

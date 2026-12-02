@@ -155,6 +155,11 @@ const requestFormFieldShape = {
   label: z.string().trim().min(1).max(requestLabelMaxLength).optional(),
   multiSelect: z.boolean().default(false),
   prompt: z.string().max(requestTextMaxLength),
+  /**
+   * Whether the field needs a non-empty answer. Omitted means required so
+   * existing callers and older clients stay unchanged; optional fields carry `false`.
+   */
+  required: z.boolean().optional(),
   secret: z.boolean().default(false),
 } as const;
 export const RequestFormFieldSchema = z.strictObject(requestFormFieldShape);
@@ -173,12 +178,13 @@ export type RequestFormAnswers = z.infer<typeof RequestFormAnswersSchema>;
 /**
  * Why one field's answer would be refused, or null when it fits. A typed
  * answer stands alone: it replaces the choices rather than joining them.
+ * An optional field (`required: false`) may be left empty or omitted.
  */
 export function requestFieldAnswerProblem(
-  field: Pick<RequestFormField, "choices" | "custom" | "multiSelect">,
+  field: Pick<RequestFormField, "choices" | "custom" | "multiSelect" | "required">,
   values: readonly string[],
 ): string | null {
-  if (values.length === 0) return "is not answered";
+  if (values.length === 0) return field.required === false ? null : "is not answered";
   const offered = field.choices?.map((choice) => choice.value);
   const typed = offered === undefined || values.some((value) => !offered.includes(value));
   if (typed) {

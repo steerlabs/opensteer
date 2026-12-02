@@ -3929,10 +3929,10 @@ function claudeMessageOrigin(input: HarnessInput, body: string): SDKMessageOrigi
 }
 
 function parseQuestions(input: Readonly<Record<string, unknown>>): readonly ParsedQuestion[] {
-  if (!Array.isArray(input.questions) || input.questions.length < 1 || input.questions.length > 3) {
+  if (!Array.isArray(input.questions) || input.questions.length < 1 || input.questions.length > 4) {
     throw new OpensteerError({
       code: "harness_error",
-      message: "Claude AskUserQuestion must contain between one and three questions",
+      message: "Claude AskUserQuestion must contain between one and four questions",
     });
   }
   return input.questions.map((candidate, index) => {

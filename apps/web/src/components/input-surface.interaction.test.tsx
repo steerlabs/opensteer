@@ -711,6 +711,78 @@ describe("answering a question", () => {
     await act(async () => dismiss(asked)!.click());
     expect(sent()).toEqual([{ kind: "external", value: { decision: "declined" } }]);
   });
+
+  it("steps through optional multi-question forms, skips unanswered fields, and omits them", async () => {
+    const node = mount([
+      question([field("q1", { required: false }), field("q2", { required: false })]),
+    ]);
+    expect(node.textContent).toContain("Question 1 of 2 · Optional");
+    expect(answerButton(node).textContent).toBe("Skip");
+    expect(answerButton(node).disabled).toBe(false);
+
+    // Answering optional Q1 must advance to optional Q2 instead of prematurely sending.
+    await act(async () => option(node, "Batches").click());
+    expect(sent()).toEqual([]);
+    expect(node.textContent).toContain("Question 2 of 2 · Optional");
+    expect(answerButton(node).textContent).toBe("Skip");
+
+    // Skipping optional Q2 sends only the answered Q1 field.
+    await act(async () => answerButton(node).click());
+    expect(sent()).toEqual([{ kind: "form", answers: { q1: ["Batches"] } }]);
+  });
+
+  it("keeps Stop accessible alongside Skip on an active Run's optional question", async () => {
+    const onStop = vi.fn(async () => undefined);
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <InputSurface
+            disabled={false}
+            onStop={onStop}
+            placeholder="Reply…"
+            requests={[question([field("q1", { required: false })])]}
+            running={true}
+            threadId="thread"
+          />
+        </MemoryRouter>,
+      ),
+    );
+    const stopButton = node.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!;
+    expect(stopButton).not.toBeNull();
+    expect(answerButton(node).textContent).toBe("Skip");
+    await act(async () => stopButton.click());
+    expect(onStop).toHaveBeenCalledOnce();
+    await act(async () => answerButton(node).click());
+    expect(sent()).toEqual([{ kind: "form", answers: {} }]);
+  });
+
+  it("submits ActionForm when an optional field is left empty and omits that key", async () => {
+    const asked = request({
+      kind: "form",
+      title: "Configure credentials",
+      fields: [
+        field("token", { choices: undefined, prompt: "API token", secret: true }),
+        field("note", { choices: undefined, prompt: "Optional note", required: false }),
+      ],
+    });
+    const node = mount([asked]);
+    expect(node.textContent).toContain("(optional)");
+    const tokenInput = node.querySelector<HTMLInputElement>('input[type="password"]')!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(tokenInput, "secret-value");
+      tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sendButton = [...node.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Send",
+    )!;
+    expect(sendButton.disabled).toBe(false);
+    await act(async () => sendButton.click());
+    expect(sent()).toEqual([{ kind: "form", answers: { token: ["secret-value"] } }]);
+  });
 });
 
 it.each(["live", "durable"] as const)(

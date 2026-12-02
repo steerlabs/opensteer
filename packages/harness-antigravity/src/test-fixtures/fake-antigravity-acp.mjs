@@ -5,6 +5,7 @@ const sessionId = "11111111-1111-4111-8111-111111111111";
 const foreignSessionId = "22222222-2222-4222-8222-222222222222";
 let promptCount = 0;
 let delayedDiagnostic;
+let pendingInteraction;
 
 function send(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -41,6 +42,74 @@ function prompt(id, params) {
   if (scenario === "skills") {
     emitChunk(JSON.stringify(params));
     emitResult();
+    return;
+  }
+  if (scenario === "ask-question-video-launch") {
+    const requestId = `elicit-${id}`;
+    pendingInteraction = { promptId: id, requestId };
+    send({
+      id: requestId,
+      jsonrpc: "2.0",
+      method: "elicitation/create",
+      params: {
+        message: "The agent has 2 questions.",
+        mode: "form",
+        requestedSchema: {
+          properties: {
+            q1: {
+              oneOf: [
+                { const: "Use the uploaded file as-is", title: "Use the uploaded file as-is" },
+                { const: "Re-encode at 1080p", title: "Re-encode at 1080p" },
+              ],
+              title: "How should we handle the video asset?",
+              type: "string",
+            },
+            q1_other: {
+              description: "Custom answer if none of the options above apply",
+              title: "Other",
+              type: "string",
+            },
+            q2: {
+              oneOf: [
+                { const: "Post immediately", title: "Post immediately" },
+                { const: "Schedule for 9am PT", title: "Schedule for 9am PT" },
+              ],
+              title: "When should the launch post go live?",
+              type: "string",
+            },
+            q2_other: {
+              description: "Custom answer if none of the options above apply",
+              title: "Other",
+              type: "string",
+            },
+          },
+          type: "object",
+        },
+        sessionId,
+      },
+    });
+    return;
+  }
+  if (scenario === "ask-question-permission") {
+    const requestId = `perm-${id}`;
+    pendingInteraction = { promptId: id, requestId };
+    send({
+      id: requestId,
+      jsonrpc: "2.0",
+      method: "session/request_permission",
+      params: {
+        options: [
+          { kind: "allow_once", name: "Continue with draft", optionId: "continue" },
+          { kind: "reject_once", name: "Pause and review", optionId: "pause" },
+        ],
+        sessionId,
+        toolCall: {
+          rawInput: { question: "How should I proceed?" },
+          title: "Ready to publish?",
+          toolCallId: "interaction_42",
+        },
+      },
+    });
     return;
   }
   if (scenario.startsWith("exit-")) {
@@ -168,6 +237,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
   if (request.method === undefined) {
+    if (pendingInteraction?.requestId === request.id) {
+      const { promptId } = pendingInteraction;
+      pendingInteraction = undefined;
+      update({
+        content: { text: JSON.stringify(request.result ?? request.error), type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      send({ id: promptId, jsonrpc: "2.0", result: { stopReason: "end_turn" } });
+      return;
+    }
     if (delayedDiagnostic?.barrierId === request.id) {
       const { close, promptId } = delayedDiagnostic;
       delayedDiagnostic = undefined;

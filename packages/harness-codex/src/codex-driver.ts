@@ -5633,20 +5633,21 @@ function parseInputQuestions(value: unknown): RequestFormField[] {
     const question = requireObject(raw, `Codex input question ${index}`);
     const id = requireString(question.id, `Codex input question ${index}.id`);
     const prompt = requireString(question.question, `Codex input question ${index}.question`);
-    const choices = Array.isArray(question.options)
-      ? question.options.map((rawOption, optionIndex) => {
-          const option = requireObject(
-            rawOption,
-            `Codex input question ${index} option ${optionIndex}`,
-          );
-          const label = requireString(
-            option.label,
-            `Codex input question ${index} option ${optionIndex}.label`,
-          );
-          const description = optionalString(option.description);
-          return { ...(description ? { description } : {}), label, value: label };
-        })
-      : undefined;
+    const choices =
+      Array.isArray(question.options) && question.options.length > 0
+        ? question.options.map((rawOption, optionIndex) => {
+            const option = requireObject(
+              rawOption,
+              `Codex input question ${index} option ${optionIndex}`,
+            );
+            const label = requireString(
+              option.label,
+              `Codex input question ${index} option ${optionIndex}.label`,
+            );
+            const description = optionalString(option.description);
+            return { ...(description ? { description } : {}), label, value: label };
+          })
+        : undefined;
     return {
       ...(choices ? { choices } : {}),
       custom: question.isOther === true,

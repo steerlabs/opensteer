@@ -13,6 +13,9 @@ import { parseAcpToolCall } from "./tool-calls.js";
 import type {
   AcpClientCapabilities,
   AcpClientInfo,
+  AcpElicitationContentValue,
+  AcpElicitationRequest,
+  AcpElicitationResponse,
   AcpInspectionSnapshot,
   AcpPermissionRequest,
   AcpProtocolVersion,
@@ -22,8 +25,13 @@ import type {
   AcpToolCall,
 } from "./types.js";
 
+export type { AcpElicitationRequest } from "./types.js";
+
 export interface AcpProtocolHandlers {
-  readonly elicitation: (request: AcpElicitationRequest, signal: AbortSignal) => Promise<unknown>;
+  readonly elicitation: (
+    request: AcpElicitationRequest,
+    signal: AbortSignal,
+  ) => Promise<AcpElicitationResponse>;
   readonly permission: (
     request: AcpPermissionRequest,
     signal: AbortSignal,
@@ -34,14 +42,6 @@ export interface AcpProtocolHandlers {
     limit?: number | null,
   ) => Promise<string>;
   readonly update: (sessionId: string, update: unknown) => void;
-}
-
-export interface AcpElicitationRequest {
-  readonly message: string;
-  readonly mode: string;
-  readonly requestedSchema?: unknown;
-  readonly sessionId?: string;
-  readonly toolCallId?: string;
 }
 
 export interface AcpMcpServer {
@@ -200,18 +200,9 @@ function createV1Client(
     .onRequest(acpV1.methods.client.fs.writeTextFile, () => {
       throw new OpensteerError({ code: "forbidden", message: "ACP file writes are disabled" });
     })
-    .onRequest(acpV1.methods.client.elicitation.create, async ({ params, signal }) => {
-      const result = await handlers.elicitation(elicitationRequest(params), signal);
-      if (result === null) return { action: "cancel" };
-      if (!isRecord(result)) return { action: "decline" };
-      const content = Object.fromEntries(
-        Object.entries(result).filter(
-          (entry): entry is [string, string | number | boolean | string[]] =>
-            isElicitationValue(entry[1]),
-        ),
-      );
-      return { action: "accept", content };
-    });
+    .onRequest(acpV1.methods.client.elicitation.create, async ({ params, signal }) =>
+      sanitizeElicitationResponse(await handlers.elicitation(elicitationRequest(params), signal)),
+    );
   const pendingPromptWrites: (() => void)[] = [];
   const stdinSink = createStdinSink(process.child.stdin);
   const stream = acpV1.ndJsonStream(
@@ -392,12 +383,9 @@ function createV2Client(
         outcome: optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId },
       };
     })
-    .onRequest(acpV2.methods.client.elicitation.create, async ({ params, signal }) => {
-      const result = await handlers.elicitation(elicitationRequest(params), signal);
-      return result === null || !isRecord(result)
-        ? { action: "cancel" }
-        : { action: "accept", content: result };
-    });
+    .onRequest(acpV2.methods.client.elicitation.create, async ({ params, signal }) =>
+      sanitizeElicitationResponse(await handlers.elicitation(elicitationRequest(params), signal)),
+    );
   const pendingPromptWrites: (() => void)[] = [];
   const stdinSink = createStdinSink(process.child.stdin);
   const rawStream = acpV2.ndJsonStream(
@@ -832,13 +820,30 @@ function elicitationRequest(
     "toolCallId" in request && typeof request.toolCallId === "string"
       ? request.toolCallId
       : undefined;
+  const meta = "_meta" in request && isRecord(request._meta) ? request._meta : undefined;
   return {
     message: request.message,
+    ...(meta ? { meta } : {}),
     mode: request.mode,
     ...(request.mode === "form" ? { requestedSchema: request.requestedSchema } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(toolCallId ? { toolCallId } : {}),
   };
+}
+
+function sanitizeElicitationResponse(
+  response: AcpElicitationResponse,
+):
+  | { readonly action: "accept"; readonly content: Record<string, AcpElicitationContentValue> }
+  | { readonly action: "decline" }
+  | { readonly action: "cancel" } {
+  if (response.action !== "accept") return { action: response.action };
+  const content = Object.fromEntries(
+    Object.entries(response.content).filter(
+      (entry): entry is [string, AcpElicitationContentValue] => isElicitationValue(entry[1]),
+    ),
+  );
+  return { action: "accept", content };
 }
 
 function promptUsage(usage: acpV1.Usage): NonNullable<AcpPromptResult["usage"]> {

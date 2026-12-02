@@ -125,9 +125,13 @@ export function requestFormAnswers(
   draft: RequestFormDraft,
 ): RequestFormAnswers | null {
   if (!requestFormProgress(fields, draft).complete) return null;
-  return Object.fromEntries(
-    fields.map((field) => [field.id, [...requestDraftValues(draft, field.id)]]),
-  );
+  const answers: Record<string, string[]> = {};
+  for (const field of fields) {
+    const values = [...requestDraftValues(draft, field.id)];
+    if (values.length === 0 && field.required === false) continue;
+    Object.defineProperty(answers, field.id, { enumerable: true, value: values });
+  }
+  return answers;
 }
 
 /** Whether two responses say the same thing. */

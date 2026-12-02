@@ -32,13 +32,13 @@ export function AnswerBar(props: {
     hostClient: props.hostClient,
     surface: props.surface,
   });
-  const { draft, field, finishes, responder, step } = question;
+  const { actionLabel, draft, field, finishes, hasAnswer, responder, step } = question;
   const { session } = responder;
   const typing = questionTakesTyping(field);
   return (
     <ComposerBar
       action={
-        step.kind === "blocked" && draft.typed.trim() === "" && props.onStop !== null ? (
+        !hasAnswer && draft.typed.trim() === "" && props.onStop !== null ? (
           <ComposerAction
             busy={props.stopBusy}
             disabled={props.stopBusy}
@@ -51,7 +51,7 @@ export function AnswerBar(props: {
             busy={session.pendingId === "form"}
             disabled={step.kind === "blocked" || session.pendingId !== null}
             kind={finishes ? "send" : "next"}
-            label={finishes ? "Answer" : "Next"}
+            label={actionLabel}
             onPress={question.advance}
           />
         )

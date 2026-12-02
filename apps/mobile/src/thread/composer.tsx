@@ -639,6 +639,7 @@ export function Composer(props: {
             hostClient={hostClient}
             key={question.request.id}
             mutationGate={props.mutationGate}
+            running={props.running}
             {...(answering
               ? holdsDraft
                 ? { onBackToMessage: () => setAnswerInstead(null) }

@@ -2,6 +2,7 @@ import {
   chooseQuestionOption,
   isQuestionOptionChosen,
   questionDraft,
+  questionHasAnswer,
   questionStep,
   questionTakesTyping,
   sessionQuestionShare,
@@ -103,11 +104,12 @@ export function QuestionBody({
     }
   };
   const prompt = field.prompt.trim();
+  const optional = field.required === false;
   // Where the composer isn't this question's answer, the card gives it: its
-  // own field when nothing else on screen takes words, and Next or Answer
-  // whenever a tap alone can't finish the question.
+  // own field when nothing else on screen takes words, and Next, Skip or Answer
+  // whenever a tap alone can't finish or skip the question.
   const ownField = !composer && questionTakesTyping(field);
-  const ownButton = (!composer || !inComposer) && !ownField && field.multiSelect;
+  const ownButton = (!composer || !inComposer) && !ownField && (field.multiSelect || optional);
   const switchable = composer && !inComposer && questionTakesTyping(field);
   return (
     <div className="question">
@@ -115,6 +117,7 @@ export function QuestionBody({
         <div className="question__step">
           <span aria-live="polite">
             Question {index + 1} of {fields.length}
+            {optional ? " · Optional" : ""}
           </span>
           <span className="question__step-nav">
             <button
@@ -136,6 +139,10 @@ export function QuestionBody({
               <Icon name="chevron-right" />
             </button>
           </span>
+        </div>
+      ) : optional ? (
+        <div className="question__step">
+          <span>Optional</span>
         </div>
       ) : null}
       {prompt !== "" && prompt !== title ? <p className="question__prompt">{prompt}</p> : null}
@@ -222,14 +229,24 @@ export function QuestionBody({
   );
 }
 
-/** Next, or Answer once every question has one: the control that moves a question on. */
+/** Next, Skip, or Answer once every question has one: the control that moves a question on. */
 function AnswerButton({ disabled, request }: { disabled: boolean; request: RequestView }) {
   const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
+  const field = fields[index];
   const step = questionStep(fields, session.drafts, index);
+  const hasAnswer =
+    field !== undefined && questionHasAnswer(field, questionDraft(session.drafts, field.id));
+  const label = session.sending
+    ? "Sending…"
+    : step.kind !== "blocked" && !hasAnswer
+      ? "Skip"
+      : step.kind === "next"
+        ? "Next"
+        : "Answer";
   return (
     <button
       className="composer__answer"
@@ -237,7 +254,7 @@ function AnswerButton({ disabled, request }: { disabled: boolean; request: Reque
       onClick={() => advanceQuestion(hostClient, request, sessionKey, session.drafts, index)}
       type="button"
     >
-      {session.sending ? "Sending…" : step.kind === "next" ? "Next" : "Answer"}
+      {label}
     </button>
   );
 }
@@ -283,6 +300,7 @@ export function AnswerField({
   const types = questionTakesTyping(field);
   const step = questionStep(fields, session.drafts, index);
   const blank = draft.typed.trim() === "";
+  const hasAnswer = questionHasAnswer(field, draft);
   const busy = disabled || session.sending;
   const submit = () => {
     if (busy || step.kind === "blocked") return;
@@ -293,7 +311,7 @@ export function AnswerField({
     : field.choices === undefined
       ? "Type your answer…"
       : "Type your own answer…";
-  const showStop = composer && running && onStop !== undefined && blank && step.kind === "blocked";
+  const showStop = composer && running && onStop !== undefined && blank && !hasAnswer;
   return (
     <div className={composer ? "composer composer--answer" : "question__field"}>
       <div className="composer__entry">
@@ -337,9 +355,10 @@ export function AnswerField({
             >
               <Icon name="stop" />
             </button>
-          ) : (
+          ) : null}
+          {!showStop || step.kind !== "blocked" ? (
             <AnswerButton disabled={disabled} request={request} />
-          )}
+          ) : null}
         </div>
       </div>
     </div>

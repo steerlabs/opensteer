@@ -5,6 +5,8 @@ import {
   emptyQuestionDraft,
   isQuestionOptionChosen,
   questionAnswer,
+  questionFormAnswers,
+  questionHasAnswer,
   questionStep,
   typeQuestionAnswer,
   withQuestionDraft,
@@ -83,6 +85,64 @@ describe("question answers", () => {
     expect(questionStep(fields, drafts, 1)).toEqual({
       kind: "send",
       answers: { a: ["Batches"], b: ["Tuesday"], c: ["Batches"] },
+    });
+  });
+
+  it("walks through optional questions without prematurely sending, and omits skipped ones", () => {
+    const fields = [field("q1", { required: false }), field("q2", { required: false })];
+    let drafts: QuestionDrafts = {};
+
+    expect(questionAnswer(fields[0]!, emptyQuestionDraft)).toEqual([]);
+    expect(questionHasAnswer(fields[0]!, emptyQuestionDraft)).toBe(false);
+    // Skipping q1 moves to q2 rather than sending immediately.
+    expect(questionStep(fields, drafts, 0)).toEqual({ kind: "next", index: 1 });
+    // Answering q1 still moves to unseen optional q2.
+    drafts = withQuestionDraft(
+      drafts,
+      "q1",
+      chooseQuestionOption(fields[0]!, emptyQuestionDraft, "Batches"),
+    );
+    expect(questionHasAnswer(fields[0]!, drafts.q1!)).toBe(true);
+    expect(questionStep(fields, drafts, 0)).toEqual({ kind: "next", index: 1 });
+    // Skipping q2 on the last step sends only q1.
+    expect(questionStep(fields, drafts, 1)).toEqual({
+      kind: "send",
+      answers: { q1: ["Batches"] },
+    });
+    // Answering q2 sends both.
+    drafts = withQuestionDraft(
+      drafts,
+      "q2",
+      typeQuestionAnswer(fields[1]!, emptyQuestionDraft, "Keep it tight"),
+    );
+    expect(questionStep(fields, drafts, 1)).toEqual({
+      kind: "send",
+      answers: { q1: ["Batches"], q2: ["Keep it tight"] },
+    });
+    // Going back to edit q1 when q2 is already answered sends right away.
+    expect(questionStep(fields, drafts, 0)).toEqual({
+      kind: "send",
+      answers: { q1: ["Batches"], q2: ["Keep it tight"] },
+    });
+  });
+
+  it("still blocks on an earlier unanswered required question when skipping an optional later one", () => {
+    const fields = [field("req"), field("opt", { custom: false, required: false })];
+    const drafts: QuestionDrafts = {};
+
+    expect(questionStep(fields, drafts, 0)).toEqual({ kind: "blocked" });
+    expect(questionStep(fields, drafts, 1)).toEqual({ kind: "next", index: 0 });
+    expect(questionFormAnswers(fields, drafts)).toBeNull();
+    const answered = withQuestionDraft(
+      drafts,
+      "req",
+      chooseQuestionOption(fields[0]!, emptyQuestionDraft, "Batches"),
+    );
+    expect(questionFormAnswers(fields, answered)).toEqual({ req: ["Batches"] });
+    expect(questionStep(fields, answered, 0)).toEqual({ kind: "next", index: 1 });
+    expect(questionStep(fields, answered, 1)).toEqual({
+      kind: "send",
+      answers: { req: ["Batches"] },
     });
   });
 });
