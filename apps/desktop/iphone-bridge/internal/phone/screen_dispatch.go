@@ -28,24 +28,7 @@ func (m *Manager) screenCall(ctx context.Context, ref wire.ScreenRef, control bo
 			}
 			return nil
 		}
-		result, err := call(ctx, session.screenState(), guard)
-		switch observation := result.(type) {
-		case *Observation:
-			session.recordScreenState(observation.State, "")
-		case *ScreenStatus:
-			session.recordScreenState(observation.State, "")
-		default:
-			// Cancellation, stale geometry, and capture errors are call outcomes.
-			// They do not establish a different lock or display state.
-			return result, err
-		}
-		m.mu.Lock()
-		m.revision++
-		m.mu.Unlock()
-		if m.publish != nil {
-			m.publish(m.roster())
-		}
-		return result, err
+		return call(ctx, session.screenState(), guard)
 	})
 }
 func (m *Manager) installedApps(ctx context.Context, p *wire.AppsParams) (interface{}, error) {
@@ -60,20 +43,21 @@ func (m *Manager) installedApps(ctx context.Context, p *wire.AppsParams) (interf
 	return m.withPhone(ctx, ref, func(ctx context.Context, phone *localPhone) (interface{}, error) {
 		m.mu.Lock()
 		valid := phone.binding == p.BindingToken
+		session := phone.session
 		m.mu.Unlock()
 		if !valid {
 			return nil, wire.Fail(wire.NoSession)
 		}
-		session, err := m.ensureTransport(ctx, phone)
+		readySession, err := m.ensureReady(ctx, phone, ref, p.BindingToken, inventoryService)
 		if err != nil {
-			return nil, err
-		}
-		refreshed := false
-		if !servicePresent(session, inventoryService) {
-			if err := m.ensureDeveloperServices(ctx, phone, session); err != nil && !servicePresent(session, inventoryService) {
+			m.mu.Lock()
+			session = phone.session
+			m.mu.Unlock()
+			if session == nil || !servicePresent(session, inventoryService) {
 				return nil, err
 			}
-			refreshed = developerServicesPresent(session)
+		} else {
+			session = readySession
 		}
 		apps, err := readInstalledApps(ctx, session)
 		if err != nil {
@@ -84,9 +68,6 @@ func (m *Manager) installedApps(ctx context.Context, p *wire.AppsParams) (interf
 		defer m.mu.Unlock()
 		if phone.binding != p.BindingToken || phone.epoch != p.NativeEpoch || ctx.Err() != nil {
 			return nil, wire.Fail(wire.StaleEpoch)
-		}
-		if refreshed {
-			phone.readinessReason = ""
 		}
 		return result, nil
 	})
@@ -241,15 +222,12 @@ func (m *Manager) displayOperation(ctx context.Context, method string, params in
 			return nil, wire.Fail(wire.StaleEpoch)
 		}
 		var err error
-		if method == "display.start" && session == nil {
+		if method == "display.start" {
 			if factory == nil {
 				return nil, wire.Fail(wire.Unsupported)
 			}
-			session, err = m.ensureTransport(ctx, phone)
+			session, err = m.ensureReady(ctx, phone, local, ref.BindingToken, DisplayService)
 			if err != nil {
-				return nil, err
-			}
-			if err = m.ensureDeveloperServices(ctx, phone, session); err != nil {
 				return nil, err
 			}
 		}

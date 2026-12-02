@@ -1,4 +1,5 @@
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
+import { mockBrowserPoolReport } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
@@ -13,7 +14,8 @@ import {
   type PlaceActivity,
   type PlaceOccupant,
 } from "@opensteer/client/host";
-import { Alert } from "react-native";
+import { AccessibilityInfo, Alert } from "react-native";
+import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
 import {
@@ -38,6 +40,7 @@ import {
 } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
+import { addressWords } from "../ui/address-words.js";
 
 /*
  * One tab, app or phone, by route. What can go wrong: a link's tab is swapped
@@ -103,7 +106,8 @@ const state = vi.hoisted(() => ({
   /** The Host has sent its whole tab list. */
   tabsComplete: true,
   /** What the Host's activation answers for a tab, when a test decides it. */
-  activate: null as null | ((tabId: string) => Promise<TabViewer>),
+  activate: null as
+    null | ((tabId: string, options?: { answered?: (tab: Tab) => void }) => Promise<TabViewer>),
   /** Told on every render, as the native stack tells a screen its focus changed. */
   focusListeners: new Set<() => void>(),
   focusEpoch: 0,
@@ -155,6 +159,7 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 88 }));
+vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy" },
   impactAsync: vi.fn(async () => undefined),
@@ -269,16 +274,19 @@ vi.mock("react-native", () => ({
     children,
     disabled,
     onPress,
+    testID,
   }: {
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     disabled?: boolean;
     onPress?: () => void;
+    testID?: string;
   }) => (
     <button
       aria-label={accessibilityLabel}
       aria-pressed={accessibilityState?.selected}
+      data-testid={testID}
       disabled={disabled}
       onClick={onPress}
     >
@@ -458,6 +466,7 @@ vi.mock("../ui/primitives.js", () => ({
   SecondaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
   ),
+  StatusDot: ({ tone }: { tone: string }) => <i data-dot={tone} />,
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
@@ -485,10 +494,7 @@ vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p data-gate="deployment">Deployment gate</p>,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../team/team-marks.js", async (load) => ({
-  ...(await load<typeof import("../team/team-marks.js")>()),
-  AgentOrb: () => null,
-}));
+vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 interface MenuOption {
   readonly disabled?: boolean;
@@ -534,8 +540,6 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   BrowserStream: ({
     onPresentedGeometry,
     onPointerDown,
-    dragSelect,
-    onDragEnd,
     session,
     active,
     onTap,
@@ -543,8 +547,6 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   }: {
     onPresentedGeometry?: (revision: number | null) => void;
     onPointerDown?: () => void;
-    dragSelect?: boolean;
-    onDragEnd?: () => void;
     session: BrowserSessionSummary;
     active: boolean;
     onTap?: () => void;
@@ -553,11 +555,7 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     useEffect(() => onPresentedGeometry?.(7), [onPresentedGeometry]);
     return (
       <PageProbe>
-        <div
-          data-drag-select={dragSelect}
-          data-active={active}
-          data-expected-surface={tabId ?? "current"}
-        >
+        <div data-active={active} data-expected-surface={tabId ?? "current"}>
           Viewing {session.id}
           {/* Stands in for a tap the page took. */}
           <button
@@ -569,22 +567,31 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
             Tap the page
           </button>
           <button onClick={onPointerDown}>Contact the page</button>
-          {dragSelect ? <button onClick={onDragEnd}>Finish selection</button> : null}
         </div>
       </PageProbe>
     );
   },
 }));
 vi.mock("../computers/phone-display.js", async () => {
-  const { ToolbarAsk } =
+  const { PlaceAgentPill } = await vi.importActual<typeof import("../browser/place-agent-pill.js")>(
+    "../browser/place-agent-pill.js",
+  );
+  const { ToolbarTabs } =
     await vi.importActual<typeof import("../browser/place-bar.js")>("../browser/place-bar.js");
   return {
     ComputerDisplay: () => null,
-    ComputerOwnerView: (props: { appKey: string | null; viewId: string; generation: number }) => (
-      <div>
+    ComputerOwnerView: (props: {
+      appKey: string | null;
+      hostClient: import("@opensteer/client/host").HostClient;
+      viewId: string;
+      generation: number;
+      tabId: string;
+    }) => (
+      <div data-tab={props.tabId}>
         {props.appKey === null ? "Phone" : `Mac app ${props.appKey}`} view {props.viewId}:
         {props.generation}
-        <ToolbarAsk />
+        <PlaceAgentPill hostClient={props.hostClient} tabId={props.tabId} />
+        <ToolbarTabs width={null} />
       </div>
     ),
   };
@@ -818,7 +825,8 @@ function pageTab(page: Page): Tab {
   const usedBy = [...new Set(occupants.map(({ threadId }) => threadId))]
     .sort()
     .map((taskId) => ({ taskId }));
-  return { ...tab, usedBy } as unknown as Tab;
+  const listedState = (page as { tabState?: "asleep" }).tabState;
+  return { ...tab, usedBy, ...(listedState ? { state: listedState } : {}) } as unknown as Tab;
 }
 /** A Mac window or a phone the person opened as a tab. */
 function nativeTab(phone: boolean, extra: Partial<Tab> = {}): Tab {
@@ -895,6 +903,9 @@ function viewerSurface(sessionId: string, tabId: string): BrowserViewerSurface |
     loading: false,
     navigationFailed: false,
     sizedByAgent: page.sizedByAgent ?? false,
+    ...((page as { reopenedAt?: number }).reopenedAt
+      ? { reopenedAt: (page as { reopenedAt?: number }).reopenedAt }
+      : {}),
     favicon: null,
   } as unknown as BrowserViewerSurface;
   surfaces.set(page, surface);
@@ -904,14 +915,19 @@ function viewerSurface(sessionId: string, tabId: string): BrowserViewerSurface |
 const liveFeed = { status: "live", error: null, frame: null } as const;
 
 /** Test route params: a tab's route, plus the browser a page test seeds it in. */
-type TestRoute = Omit<Partial<TabRoute>, "tabId"> & {
+type TestRoute = Omit<Partial<TabRoute>, "tabId" | "threadId"> & {
   readonly sessionId?: string;
   readonly tabId?: string;
+  /** Undefined says Tabs opened it: no conversation, not the default one. */
+  readonly threadId?: string | undefined;
 };
 
 /** The Host's activation: a page in the browser listing it, an app as itself. */
-async function activate(tabId: string): Promise<TabViewer> {
-  if (state.activate) return state.activate(tabId);
+async function activate(
+  tabId: string,
+  options?: { answered?: (tab: Tab) => void },
+): Promise<TabViewer> {
+  if (state.activate) return state.activate(tabId, options);
   const tab = tabs.get(tabId);
   if (tab?.kind === "app") return { appId: tab.appId!, kind: "app" };
   const held = pagesOf(state.snapshot).find(({ page }) => page.id === tabId);
@@ -1047,10 +1063,12 @@ function menu(): HTMLElement {
   return more;
 }
 
-/** Ask and who is here, on the place's own bar. */
+/** The inline Ask / Agent pill inside the place's capsule. */
 function askMenu(): HTMLElement {
-  const ask = document.querySelector<HTMLElement>('[aria-label="Ask"], [aria-label$=". Ask"]');
-  if (ask === null) throw new Error("The place's bar has no Ask.");
+  const ask = document.querySelector<HTMLElement>(
+    '[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]',
+  );
+  if (ask === null) throw new Error("The place's capsule has no Ask / Agent pill.");
   return ask;
 }
 
@@ -1142,6 +1160,17 @@ function headerShown(): boolean {
     .map(([value]) => value as { headerShown?: boolean })
     .findLast((value) => value.headerShown !== undefined);
   return set?.headerShown ?? true;
+}
+
+/** What a sheet over the tab hands back as it closes, as the tab's route then carries it. */
+async function choose(
+  opened: Awaited<ReturnType<typeof setup>>,
+  chosen: { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string },
+) {
+  opened.route.params = { ...opened.route.params, chosen } as TestRoute;
+  await opened.render();
+  // As the native stack does once the tab clears it.
+  opened.route.params = { ...opened.route.params, chosen: undefined } as TestRoute;
 }
 
 /** Close, from the menu of the pill over the Thread beside the page. */
@@ -1312,9 +1341,12 @@ describe("mobile pages", () => {
     type("x");
     const surfaceId = chosen.pages[0]!.id;
     expect(sendBrowserCommand.mock.calls).toEqual([
-      [chosen.id, { type: "clipboard.paste", surfaceId, text: "saved" }],
-      [chosen.id, { type: "clipboard.paste", surfaceId, text: "!" }],
-      [chosen.id, { type: "clipboard.paste", surfaceId, text: "x" }],
+      [
+        chosen.id,
+        { type: "clipboard.paste", surfaceId, text: "saved", contextId: expect.any(String) },
+      ],
+      [chosen.id, { type: "clipboard.paste", surfaceId, text: "!", contextId: expect.any(String) }],
+      [chosen.id, { type: "clipboard.paste", surfaceId, text: "x", contextId: expect.any(String) }],
     ]);
   });
 
@@ -1373,6 +1405,86 @@ describe("mobile pages", () => {
     await render();
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the tab it shows is not open, so a sleep under the Home's answer never leaves it on Opening… (TS10)", async () => {
+    const { container, render } = await setup({ sessionId: "chosen" });
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    const shown = container.textContent;
+    expect(shown).not.toContain("Opening…");
+    // The Home answered with the page; the runtime had just put the tab to sleep.
+    const asleep = { ...firstPage, tabState: "asleep" } as PageInput;
+    state.snapshot = snapshot([session("chosen", "ready", [asleep])]);
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    // Asking again spends no Open: it wakes the tab, not a phone.
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+    // The wake lands: the page shows, and nothing is asked a third time.
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    expect(container.textContent).toBe(shown);
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * V8: an ask has an identity, and its answer and the tab's row decide what follows, never
+   * timing. The old rule asked again whenever the row said asleep under a shown page: an answer
+   * that beat the row's own news asked twice, and a tab that slept again under the answer was
+   * left on a dead page.
+   */
+  it.each(["open", "asleep"] as const)(
+    "decides what follows an answer that found the tab %s from that answer and the row (V8)",
+    async (found) => {
+      const asleep = { ...firstPage, tabState: "asleep" } as PageInput;
+      state.activate = async (tabId, options) => {
+        options?.answered?.({ ...tabs.get(tabId as TabId)!, state: found });
+        return { kind: "page", sessionId: "chosen" as never, surfaceId: tabId as TabId };
+      };
+      // The row this phone holds says asleep when the answer lands.
+      const { container, render } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: snapshot([session("chosen", "ready", [asleep])]) },
+      );
+      await settle();
+      expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+      if (found === "open") {
+        // The answer is the newer word: nothing is asked again, and the page is shown.
+        expect(container.textContent).not.toContain("went back to sleep");
+        state.snapshot = snapshot([session("chosen")]);
+        await render();
+        expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+        expect(container.textContent).toContain("Viewing chosen");
+        return;
+      }
+      // Slept again under the answer: its status with Try again, and nothing asked by itself.
+      expect(container.textContent).toContain("This tab went back to sleep before it opened.");
+      await render();
+      await settle();
+      expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+      state.activate = null;
+      await pressAsync(container, "Try again");
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(true));
+      state.snapshot = snapshot([session("chosen")]);
+      await render();
+      expect(container.textContent).toContain("Viewing chosen");
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("says a sleeping tab is waking, with its address, while its wake has not answered (V10)", async () => {
+    const asleep = { ...firstPage, tabState: "asleep" } as PageInput;
+    state.activate = () => new Promise(() => {});
+    const { container } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen", "ready", [asleep])]) },
+    );
+    await settle();
+    expect(container.textContent).toContain("Waking this tab…");
+    expect(container.textContent?.replace(/[\u2060\u200B]/gu, "")).toContain(firstPage.url);
+    expect(container.textContent).not.toContain("Opening…");
   });
 
   it("keeps its selection by tabId through a catalog replacement, and asks the Host only once", async () => {
@@ -1500,7 +1612,9 @@ describe("mobile pages", () => {
       type: "navigation.reload",
       surfaceId: "srf_00000000-0000-4000-8000-000000000001",
     });
-    expect(container.textContent).toContain("Signed in to example.com with Chrome on Mac.");
+    expect(container.textContent).toContain(
+      `Signed in to ${addressWords("example.com")} with Chrome on Mac.`,
+    );
   });
 
   it("asks which Chrome when several are signed in, and says how to fix an offline one", async () => {
@@ -1551,17 +1665,23 @@ describe("mobile pages", () => {
 
     press(menu(), "Sign in with Chrome");
     // The site is remembered for the Workspace, which the action says before any tap.
-    expect(container.textContent).toContain("Your agent will be able to use example.com as you.");
+    expect(container.textContent).toContain(
+      `Your agent will be able to use ${addressWords("example.com")} as you.`,
+    );
     await pressAsync(container, "Sign in with Chrome");
     expect(inspect).toHaveBeenCalledWith({ url: "https://mail.example.com/inbox" });
-    expect(container.textContent).toContain("Choose the Chrome to use for example.com");
+    expect(container.textContent).toContain(
+      `Choose the Chrome to use for ${addressWords("example.com")}`,
+    );
 
     await pressAsync(container, "Work Chrome");
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ sourceId: "bsr_work", type: "browser.session.sign-in" }),
     );
-    expect(container.textContent).toContain("Work Chrome is offline");
-    expect(container.textContent).toContain("Open that browser on its computer.");
+    expect(container.textContent).toContain("Work Chrome isn’t connected");
+    expect(container.textContent).toContain(
+      "Check that it’s open with the Opensteer extension on, or reconnect it.",
+    );
     expect(sendBrowserCommand).not.toHaveBeenCalled();
   });
 
@@ -1577,7 +1697,7 @@ describe("mobile pages", () => {
     await pressAsync(container, "Open again");
     // Open again is the person's own Open.
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
-    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", { wake: true });
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(true));
     expect(container.textContent).not.toContain("Viewing other");
     expect(state.dispatch).not.toHaveBeenCalled();
   });
@@ -1635,10 +1755,19 @@ describe("the page's bar", () => {
     return opened;
   }
 
-  it("opens the one agent's Thread, and goes back to it when it is the screen under the page", async () => {
-    const { container } = await openPage([{ acting: true, threadId: "thread-trip" }]);
-    expect(container.querySelector('[data-testid="conversation-slot"]')).toBeNull();
-    press(askMenu(), "Tokyo trip · Working here");
+  it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
+    const opened = await openPage([{ acting: true, threadId: "thread-trip" }]);
+    expect(opened.container.querySelector('[data-testid="conversation-slot"]')).toBeNull();
+    act(() => askMenu().click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "PlaceAgents",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
+    state.dispatch.mockClear();
+    // The sheet closes and hands its choice back: the agent's task opens as the bar opens it.
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    expect(state.setParams).toHaveBeenCalledWith({ chosen: undefined });
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "Thread",
       params: { deploymentId: "deployment-a", threadId: "thread-trip" },
@@ -1650,29 +1779,45 @@ describe("the page's bar", () => {
       { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
       { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
-    press(askMenu(), "Tokyo trip · Working here");
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("offers several agents as a menu, working first, then most recent", async () => {
-    await openPage([
+  it("pushes the page of the device a tab runs on from the first choice in More, not a slot of the bar", async () => {
+    const opened = await setup({ sessionId, tabId: "page-1" } as Partial<TestRoute>);
+    state.snapshot = {
+      ...withAgents([occupied(sessionId, [])]),
+      machines: [{ id: "runner-a", kind: "computer", name: "Studio", status: "online" }],
+    } as unknown as HostSnapshot;
+    await opened.render();
+    expect(element(opened.container, "Runs on Studio")).toBeNull();
+    expect(menu().querySelector("button")?.textContent).toBe("Runs on Studio");
+    press(menu(), "Runs on Studio");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "SettingsDeviceDetail",
+      params: { deploymentId: "deployment-a", machineId: "runner-a" },
+      type: "PUSH",
+    });
+  });
+
+  it("names everyone in the agent pill's accessible name, and Ask about this page from the sheet asks in a new task", async () => {
+    const opened = await openPage([
       { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-trip" },
       { acting: true, lastActiveAt: "2026-10-13T00:01:00.000Z", threadId: "thread-agent" },
     ]);
     const ask = askMenu();
-    expect(ask.getAttribute("aria-label")).toBe("2 agents, 1 working. Ask");
-    expect([...ask.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Compare hotels · Working here",
-      "Tokyo trip · Idle",
-      "New task",
+    expect(ask.getAttribute("aria-label")).toBe(
+      "Compare hotels, Working here, and 1 more. In this tab",
+    );
+    expect(ask.textContent).toBe("2 agents");
+    // A button, not a menu: who is here is the sheet's to list.
+    expect(ask.tagName).toBe("BUTTON");
+    await choose(opened, { kind: "ask" });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP_TO_TOP" });
+    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { tabId: "page-1", type: "browser-page" },
     ]);
-    press(ask, "Tokyo trip · Idle");
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      name: "Thread",
-      params: { deploymentId: "deployment-a", threadId: "thread-trip" },
-      type: "PUSH",
-    });
   });
 
   it("updates live occupants while keeping the companion after its agent departs", async () => {
@@ -1704,10 +1849,11 @@ describe("the page's bar", () => {
     expect(container.querySelector('[data-testid="conversation-slot"]')?.textContent).toContain(
       "Thread thread-trip beside",
     );
+    // The list opens on the conversation the page was opened from, whoever is beside it.
     press(container, "Tabs, 1");
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "BrowserTabs",
-      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-trip" },
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-parent" },
       type: "PUSH",
     });
     closeBeside(container, "thread-trip");
@@ -1715,19 +1861,19 @@ describe("the page's bar", () => {
     press(container, "Tabs, 1");
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "BrowserTabs",
-      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-parent" },
       type: "PUSH",
     });
   });
 
   it("pushes an agent deeper in the stack", async () => {
-    await openPage([{ threadId: "thread-trip" }]);
+    const opened = await openPage([{ threadId: "thread-trip" }]);
     state.routes = [
       { name: "Thread", params: { threadId: "thread-trip" } },
       { name: "Thread", params: { threadId: "thread-agent" } },
       { name: "WorkspaceBrowser" },
     ];
-    press(askMenu(), "Tokyo trip · Idle");
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PUSH" }));
   });
@@ -1736,27 +1882,23 @@ describe("the page's bar", () => {
     const { render } = await openPage([]);
     state.snapshot = { ...state.snapshot!, network: "offline" };
     await render();
-    const ask = askMenu();
-    press(ask, "New task");
+    act(() => askMenu().click());
     expect(state.dispatch).toHaveBeenCalledWith({ type: "POP_TO_TOP" });
   });
 
-  it("names nobody in an empty tab, and leaves Ask", async () => {
+  it("names nobody in an empty tab, and offers a direct Ask pill", async () => {
     const { container } = await openPage([]);
     expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
     // A streamed page keeps its bar standing; only a page on this phone floats one.
     expect(container.querySelector('[data-testid="local-page"]')).toBeNull();
     const ask = askMenu();
     expect(ask.getAttribute("aria-label")).toBe("Ask");
-    expect([...ask.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "New task",
-    ]);
+    expect(ask.tagName).toBe("BUTTON");
+    expect(ask.textContent).toBe("Ask");
   });
 
   it("asks in Home's new task with the page on its one draft, this reader's alone", async () => {
     await openPage([]);
-    const ask = askMenu();
-    expect(ask.dataset["menuTitle"]).toBe("Ask about this page");
     const page = {
       sessionId,
       tabId: "page-1",
@@ -1765,12 +1907,61 @@ describe("the page's bar", () => {
       url: "https://example.com",
     };
     const drafts = state.drafts!;
-    press(ask, "New task");
+    act(() => askMenu().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
-    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)).toMatchObject({ page });
+    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)).toMatchObject({
+      places: [page],
+    });
     // Whoever signs in next on this Deployment has drafts of their own.
     expect(drafts.readDraft("deployment-a", "user-b", homeDraft)).toBeNull();
   });
+
+  it("puts the asked-about page first on Home's draft, beside the places already on it", async () => {
+    await openPage([]);
+    const drafts = state.drafts!;
+    const picked = BrowserPageContentPartSchema.parse({
+      auto: false,
+      sessionId,
+      tabId: "page-picked",
+      title: "Picked from a list",
+      type: "browser-page",
+      url: "https://picked.example.com",
+    });
+    const stale = BrowserPageContentPartSchema.parse({
+      sessionId,
+      tabId: "page-1",
+      title: "Page, as it was",
+      type: "browser-page",
+      url: "https://example.com/before",
+    });
+    await act(async () => {
+      await drafts.writeDraftPlaces("deployment-a", "user-a", homeDraft, [picked, stale]);
+    });
+    act(() => askMenu().click());
+    // The same tab asked about again is the one place, now as it is; a pick stays.
+    expect(drafts.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { tabId: "page-1", title: "Page", url: "https://example.com" },
+      { tabId: "page-picked" },
+    ]);
+  });
+
+  it.each([false, true])(
+    "gives a native surface the same Tabs button, counting its list (phone: %s)",
+    async (phone) => {
+      state.extraTabs = [nativeTab(phone)];
+      state.activate = async () => nativeViewer(phone);
+      const opened = await setup({ tabId: "tab_native", threadId: undefined });
+      state.snapshot = withAgents([occupied(sessionId, [])]);
+      await opened.render();
+      expect(opened.container.querySelector('[data-tab="tab_native"]')).not.toBeNull();
+      press(opened.container, "Tabs, 2");
+      expect(state.dispatch).toHaveBeenLastCalledWith({
+        name: "BrowserTabs",
+        params: { deploymentId: "deployment-a", tabId: "tab_native" },
+        type: "PUSH",
+      });
+    },
+  );
 
   it.each([false, true])(
     "Ask on a native surface includes no invented web page (phone: %s)",
@@ -1791,14 +1982,14 @@ describe("the page's bar", () => {
       });
       await act(async () => {
         await state.drafts!.writeDraft("deployment-a", "user-a", homeDraft, "Earlier words");
-        await state.drafts!.writeDraftPage("deployment-a", "user-a", homeDraft, earlier);
+        await state.drafts!.writeDraftPlaces("deployment-a", "user-a", homeDraft, [earlier]);
       });
-      press(askMenu(), "New task");
+      act(() => askMenu().click());
       expect(state.dispatch).toHaveBeenCalledWith({ type: "POP_TO_TOP" });
       await vi.waitFor(
         () =>
           expect(
-            state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page,
+            state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places,
             "the earlier page never came off Home's draft",
           ).toBeUndefined(),
         { timeout: 2_000 },
@@ -1819,7 +2010,7 @@ describe("the page's bar", () => {
     } as unknown as Partial<TestRoute>);
     expect(fromTabs.container.innerHTML).toBe(fromTask.container.innerHTML);
     // Who is here is the page's occupant, never the conversation the route names.
-    expect(element(fromTabs.container, "Tokyo trip, working here. Ask")).not.toBeNull();
+    expect(element(fromTabs.container, "Tokyo trip, Working here. In this tab")).not.toBeNull();
     expect(fromTabs.container.textContent).not.toContain("Compare hotels");
   });
 });
@@ -1872,6 +2063,19 @@ describe("an app open as a tab", () => {
     expect(JSON.parse(webView()!.getAttribute("data-style")!)).toMatchObject({ flex: 1 });
     expect(document.querySelector("[data-testid='page-toolbar']")).toBeNull();
     expect(webView()?.getAttribute("data-uri")).toContain(appId);
+  });
+
+  it("carries the Tabs button in its bar, as every tab's bar does", async () => {
+    await openApp();
+    const bar = header();
+    const tabs = [...bar.querySelectorAll("button")].find((each) =>
+      each.getAttribute("aria-label")?.startsWith("Tabs, "),
+    );
+    expect(tabs).toBeDefined();
+    act(() => tabs!.click());
+    expect(state.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "BrowserTabs", type: "PUSH" }),
+    );
   });
 
   it("asks in and opens the conversation that made it, as its record says, and neither once that is gone", async () => {
@@ -1995,17 +2199,16 @@ describe("any kind of tab, by its tabId", () => {
         `${phone ? "Phone" : "Mac app com.apple.notes"} view owner-view:7`,
       );
       // Only the person's Open may wake a phone: asking again on return to the foreground may not.
-      expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith("tab_native", {
-        wake: true,
-      });
+      expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith(
+        "tab_native",
+        asked(true),
+      );
       state.foreground = false;
       await render();
       state.foreground = true;
       await render();
       expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
-      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", {
-        wake: false,
-      });
+      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", asked(false));
       expect(container.textContent).toContain("view owner-view:7");
     },
   );
@@ -2046,9 +2249,10 @@ describe("any kind of tab, by its tabId", () => {
         { snapshot: withAgents([]) },
       );
       if (openFirst) {
-        expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith("tab_native", {
-          wake: true,
-        });
+        expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith(
+          "tab_native",
+          asked(true),
+        );
         // Its computer drops off and the viewer goes with it.
         state.extraTabs = [offline];
         await render();
@@ -2059,9 +2263,7 @@ describe("any kind of tab, by its tabId", () => {
       await render();
       expect(container.textContent).toContain("Phone view owner-view:7");
       expect(state.hostClient.activateTab).toHaveBeenCalledTimes(openFirst ? 2 : 1);
-      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", {
-        wake: false,
-      });
+      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", asked(false));
     },
   );
 
@@ -2085,12 +2287,13 @@ describe("any kind of tab, by its tabId", () => {
     expect(container.textContent).toContain("Close tab");
     expect(state.hostClient.activateTab).not.toHaveBeenCalled();
     await pressAsync(container, "Try again");
+    // The unavailable tab's own Try again asks the Home itself.
     expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith("tab_native", {
       wake: true,
     });
     await render();
     expect(container.textContent).toContain("Phone view owner-view:2");
-    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", { wake: false });
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", asked(false));
   });
 
   it("says why an unavailable tab cannot open, and asks the Host nothing", async () => {
@@ -2241,8 +2444,8 @@ describe("a page beside its agent's thread", () => {
   it("draws one bar with the way out, on a phone and beside a thread", async () => {
     const { container, render } = await openPage();
     expect(headerShown()).toBe(false);
-    // Ask stands in a phone's bar; the way out is its one chevron, the page's history is in More.
-    expect(askMenu().textContent).toContain("New task");
+    // The agent pill stands inside a phone's capsule; the way out is its one chevron, page history is in More.
+    expect(askMenu().getAttribute("aria-label")).toBe("Compare hotels, Working here. In this tab");
     expect(menu().textContent).not.toContain("New task");
     expect(element(container, "Previous page")).toBeNull();
     press(menu(), "Back");
@@ -2253,11 +2456,21 @@ describe("a page beside its agent's thread", () => {
     state.pair = { height: 1000, width: 744 };
     await render();
     expect(headerShown()).toBe(false);
-    // Beside a Thread, Ask is in More, and the row keeps the page's address room.
-    expect(document.querySelector('[aria-label$=". Ask"]')).toBeNull();
+    // Beside a Thread, the pill hides and Ask moves to More, keeping the address capsule clean.
+    expect(
+      document.querySelector('[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]'),
+    ).toBeNull();
     expect(menu().textContent).toContain("New task");
     press(container, "Back");
     expect(state.goBack).toHaveBeenCalledTimes(2);
+  });
+
+  it("leads with Back alone where the page was opened from inside the app, the sidebar one Back away", async () => {
+    const { container } = await openPage();
+    expect(element(container, "Back")).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Menu"]')).toBeNull();
+    press(container, "Back");
+    expect(state.goBack).toHaveBeenCalledOnce();
   });
 
   it("leads with the Menu where the page was chosen from the sidebar, which has nothing to go back to", async () => {
@@ -2269,7 +2482,7 @@ describe("a page beside its agent's thread", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("leaves Back and Ask to the vertical bar, with no row over the page, and only there", async () => {
+  it("leaves Back to the vertical bar with no row over the page, keeping the inline pill in the capsule", async () => {
     const lastOptions = () =>
       Object.assign({}, ...state.setOptions.mock.calls.map(([value]) => value as object)) as {
         readonly headerTitle: () => ReactNode;
@@ -2281,17 +2494,13 @@ describe("a page beside its agent's thread", () => {
     expect(headerShown()).toBe(true);
     expect(lastOptions().headerTransparent).toBe(true);
     expect(lastOptions().headerTitle()).toBeNull();
-    expect(
-      lastOptions()
-        .unstable_headerRightItems()
-        .map(({ label }) => label),
-    ).toEqual(["Ask"]);
-    // Back here is the vertical bar's; the page's history stays in its own More.
+    expect(lastOptions().unstable_headerRightItems()).toEqual([]);
+    // Back here is the vertical bar's; the page's history stays in its own More, and the pill stays in the capsule.
     expect(element(container, "Back")).toBeNull();
-    expect(document.querySelector('[aria-label="Ask"], [aria-label$=". Ask"]')).toBeNull();
+    expect(askMenu()).not.toBeNull();
     expect(menu().textContent).toContain("Back");
 
-    // A notch insets both sides, and the page's own bar carries them again.
+    // A notch insets both sides, and the page's own bar carries Back again.
     state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
     await render();
     expect(headerShown()).toBe(false);
@@ -2369,7 +2578,8 @@ describe("a page beside its agent's thread", () => {
 
   it("keeps the automatic companion across in-place tab changes and departure, until closed", async () => {
     state.pair = { height: 1000, width: 744 };
-    const { container, render, route } = await openPage();
+    const opened = await openPage();
+    const { container, render, route } = opened;
     const mounts = state.conversationMounts;
     route.params = {
       deploymentId: "deployment-a",
@@ -2394,7 +2604,8 @@ describe("a page beside its agent's thread", () => {
     ]);
     await render();
     expect(second(container)).toBeNull();
-    press(askMenu(), "Tokyo trip · Working here");
+    // Chosen in the tab's sheet, beside the page where two fit.
+    await choose(opened, { kind: "agent", threadId: "thread-trip" });
     expect(second(container)).toContain("Thread thread-trip beside");
   });
 
@@ -2411,10 +2622,12 @@ describe("a page beside its agent's thread", () => {
     expect(second(container)).toBeNull();
     expect(slot(container, "page").style).toMatchObject({ flex: 1, minHeight: 0 });
 
-    press(askMenu(), "New task");
+    act(() => askMenu().click());
     expect(second(container)).toContain("New task beside");
     // Beside the page is Home's own draft, not another one.
-    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.page?.title).toBe("Page");
+    expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
+      { title: "Page" },
+    ]);
     press(container, "Start the task");
     expect(second(container)).toContain("Thread thread-started beside with Page");
     expect(state.dispatch).not.toHaveBeenCalled();
@@ -2503,44 +2716,25 @@ describe("a page beside its agent's thread", () => {
 });
 
 /*
- * The status row under a page opened from a conversation. What can go wrong:
- * it speaks for whichever agent ranks first in the tab rather than the
- * conversation the page was opened from; its Stop reaches another Run; it
- * shows on a page opened from Tabs, or with nothing to say; it repeats a
- * conversation already on screen beside the page; Answer answers anything
- * itself rather than returning to the conversation.
+ * Who the tab speaks for. What can go wrong: it describes the conversation it was opened from
+ * though that conversation is not in the tab; it describes one agent while others hold the tab
+ * and says nothing of them; it takes a row of the page while nobody waits on the person; its
+ * announcement is repeated, missing for a screen reader, or moves with Reduce Motion on; the
+ * Tabs button counts other tabs than the list it opens shows.
  */
-describe("the status row", () => {
+describe("the tab's own agents", () => {
   const sessionId = "browser-child";
 
-  /** The page, opened from `thread-agent`, with both agents in it and these at work. */
-  async function openWatched(
-    working: readonly string[],
+  /** The page with these occupants, these Threads at work and these waiting on the person. */
+  async function openHeld(
+    occupants: readonly Occupant[],
     params: Partial<TestRoute> = { threadId: "thread-agent" },
     waiting: readonly string[] = [],
   ) {
-    state.hostClient.stopRun = vi.fn(async () => undefined);
     const opened = await setup({ sessionId, tabId: "page-1", ...params } as Partial<TestRoute>);
-    const base = withAgents([
-      occupied(sessionId, [
-        { acting: true, lastActiveAt: "2026-10-13T00:00:02.000Z", threadId: "thread-trip" },
-        { threadId: "thread-agent" },
-      ]),
-    ]);
+    const base = withAgents([occupied(sessionId, occupants)]);
     state.snapshot = {
       ...base,
-      runQueue: working.map((threadId) => ({
-        createdAt: agentAt,
-        id: `run-${threadId}`,
-        runOrdinal: 1,
-        status: "running",
-        threadId,
-      })),
-      threads: base.threads.map((thread) => ({
-        ...thread,
-        role: "work",
-        status: working.includes(thread.id) ? "running" : "idle",
-      })),
       waitingRequests: waiting.map((threadId) => ({
         assignments: [],
         request: { id: `request-${threadId}`, originatingThreadId: threadId },
@@ -2550,53 +2744,182 @@ describe("the status row", () => {
     return opened;
   }
 
-  const row = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-testid="place-status"]');
+  const pill = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="place-agent-pill"]');
+  const banner = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="place-banner"]');
+  const announced = () =>
+    vi.mocked(AccessibilityInfo.announceForAccessibility).mock.calls.map(([words]) => words);
 
-  it("speaks only for the conversation it was opened from, and stops that conversation's Run", async () => {
-    const { container } = await openWatched(["thread-agent", "thread-trip"]);
-    // Tokyo trip is acting and ranks first in the tab; the row is still Compare hotels'.
-    expect(row(container)?.querySelector('[aria-label="Compare hotels: Working"]')).not.toBeNull();
-    press(row(container)!, "Stop this run");
-    expect(state.hostClient.stopRun).toHaveBeenCalledExactlyOnceWith("thread-agent");
+  afterEach(() => {
+    vi.mocked(AccessibilityInfo.announceForAccessibility).mockClear();
+    motion.reduced = true;
   });
 
-  it("says nothing on a page opened from Tabs, or while its conversation has nothing to say", async () => {
-    const fromTabs = await openWatched(["thread-agent"], {});
-    expect(row(fromTabs.container)).toBeNull();
+  it("speaks for the tab's own agent, not the conversation it was opened from", async () => {
+    // Opened from Compare hotels, which is not in the tab; Tokyo trip is.
+    const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(pill(container)?.getAttribute("aria-label")).toBe(
+      "Tokyo trip, Working here. In this tab",
+    );
+    expect(container.textContent).not.toContain("Compare hotels");
+    // No row of the page is taken while nobody waits on the person.
+    expect(banner(container)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "acting here",
+      occupants: [{ acting: true, threadId: "thread-trip" }],
+      waiting: [],
+      dot: "green",
+      words: "Agent",
+      accessible: "Tokyo trip, Working here. In this tab",
+    },
+    {
+      name: "waiting on the person, first whoever else acts",
+      occupants: [{ acting: true, threadId: "thread-agent" }, { threadId: "thread-trip" }],
+      waiting: ["thread-trip"],
+      dot: "amber",
+      words: "Needs you",
+      accessible: "Tokyo trip, Needs you, and 1 more. In this tab",
+    },
+    {
+      name: "only holding the tab",
+      occupants: [{ threadId: "thread-trip" }],
+      waiting: [],
+      dot: "muted",
+      words: "Agent",
+      accessible: "Tokyo trip, Holds this tab. In this tab",
+    },
+    {
+      name: "with another agent holding it too",
+      occupants: [
+        { acting: true, lastActiveAt: "2026-10-13T00:01:00.000Z", threadId: "thread-trip" },
+        { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-agent" },
+      ],
+      waiting: [],
+      dot: "green",
+      words: "2 agents",
+      accessible: "Tokyo trip, Working here, and 1 more. In this tab",
+    },
+  ])("shows the lead agent's standing in the capsule pill while it is $name", async (held) => {
+    const { container } = await openHeld(held.occupants, { threadId: undefined }, held.waiting);
+    const shown = pill(container)!;
+    expect(shown.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe(held.dot);
+    expect(shown.textContent).toBe(held.words);
+    expect(shown.getAttribute("aria-label")).toBe(held.accessible);
+  });
+
+  it("shows the Ask pill with nobody in the tab", async () => {
+    const { container } = await openHeld([], { threadId: undefined });
+    expect(pill(container)).toBeNull();
+    expect(container.querySelector('[data-testid="place-ask-pill"]')?.textContent).toBe("Ask");
+    expect(element(container, "Address, example.com")).not.toBeNull();
+    expect(announced()).toEqual([]);
+  });
+
+  it("announces once to a screen reader when a new agent comes to lead the tab", async () => {
+    motion.reduced = false;
+    const opened = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(pill(opened.container)?.textContent).toBe("Agent");
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+    // The same lead says nothing again.
+    await opened.render();
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+    // Another agent leading is said once more.
+    const base = withAgents([
+      occupied(sessionId, [{ threadId: "thread-trip" }, { threadId: "thread-agent" }]),
+    ]);
+    state.snapshot = {
+      ...base,
+      waitingRequests: [
+        { assignments: [], request: { id: "request-a", originatingThreadId: "thread-agent" } },
+      ],
+    } as unknown as HostSnapshot;
+    await opened.render();
+    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels needs you"]);
+    expect(pill(opened.container)?.textContent).toBe("Needs you");
+  });
+
+  it("still announces to a screen reader with Reduce Motion on", async () => {
+    const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(pill(container)?.textContent).toBe("Agent");
+    expect(announced()).toEqual(["Tokyo trip is working here"]);
+  });
+
+  it("stands a banner at the foot only while an agent waits, and Answer goes to its task", async () => {
+    const quiet = await openHeld([{ acting: true, threadId: "thread-trip" }]);
+    expect(banner(quiet.container)).toBeNull();
     for (const root of roots.splice(0)) act(() => root.unmount());
-    // Another agent at work in the tab is not this conversation at work.
-    const idle = await openWatched(["thread-trip"]);
-    expect(row(idle.container)).toBeNull();
-  });
-
-  it("says when the conversation needs the person, and Answer returns to it to answer there", async () => {
-    const { container } = await openWatched([], { threadId: "thread-agent" }, ["thread-agent"]);
-    expect(row(container)?.textContent).toContain("Needs you");
-    expect(element(row(container)!, "Stop this run")).toBeNull();
+    const { container } = await openHeld([{ threadId: "thread-trip" }], undefined, ["thread-trip"]);
+    expect(banner(container)?.textContent).toContain("Tokyo trip needs you");
+    press(banner(container)!, "Answer");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "Thread",
+      params: { deploymentId: "deployment-a", threadId: "thread-trip" },
+      type: "PUSH",
+    });
+    // With that task under the page, Answer goes back to it.
+    state.dispatch.mockClear();
     state.routes = [
-      { name: "Home" },
-      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-agent" } },
+      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
       { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
-    press(row(container)!, "Answer");
+    press(banner(container)!, "Answer");
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("leaves the row out while its conversation is beside the page, and only then", async () => {
-    state.pair = { height: 1000, width: 744 };
-    const working = ["thread-trip", "thread-agent"];
-    const { container } = await openWatched(working, { threadId: "thread-trip" });
-    // Tokyo trip, first in the tab, is the conversation beside the page.
-    expect(container.querySelector('[data-testid="beside-thread"]')?.textContent).toContain(
-      "thread-trip",
-    );
-    expect(row(container)).toBeNull();
-    for (const root of roots.splice(0)) act(() => root.unmount());
-    // Opened from Compare hotels, whose conversation is not the one beside the page.
-    const other = await openWatched(working);
-    expect(row(other.container)).not.toBeNull();
+  /** A browser with three pages: this one, one the conversation uses, and one nobody does. */
+  async function openThree(params: Partial<TestRoute>) {
+    const opened = await setup({ sessionId, tabId: "page-1", ...params } as Partial<TestRoute>);
+    state.snapshot = withAgents([
+      session(sessionId, "ready", [
+        { ...firstPage, occupants: [{ threadId: "thread-trip" }] } as PageInput,
+        {
+          id: "page-2",
+          occupants: [{ threadId: "thread-agent" }],
+          title: "Second",
+          url: "https://example.com/2",
+        } as PageInput,
+        { id: "page-3", title: "Third", url: "https://example.com/3" },
+      ]),
+    ]);
+    await opened.render();
+    return opened;
+  }
+
+  it("counts the tabs its list opens on: the conversation's own, with this one", async () => {
+    const { container } = await openThree({ threadId: "thread-agent" });
+    press(container, "Tabs, 2");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1", threadId: "thread-agent" },
+      type: "PUSH",
+    });
+  });
+
+  it("keeps Tabs in More on the narrowest phones, so the address keeps its room", async () => {
+    state.layout = { height: 568, width: 320 };
+    const { container } = await openThree({ threadId: undefined });
+    expect(element(container, "Tabs, 3")).toBeNull();
+    press(menu(), "Tabs");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
+  });
+
+  it("counts every tab, and offers no conversation's, when no conversation opened it", async () => {
+    const { container } = await openThree({ threadId: undefined });
+    press(container, "Tabs, 3");
+    expect(state.dispatch).toHaveBeenLastCalledWith({
+      name: "BrowserTabs",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+      type: "PUSH",
+    });
   });
 });
 
@@ -2931,11 +3254,9 @@ describe("native page layout and controls", () => {
     expect(container.querySelector('[data-testid="page-typing"]')).toBeNull();
     press(container, "Release page keyboard");
     expect(input()?.dataset.focused).toBe("false");
-    press(container, "Drag/select");
     press(container, "Contact the page");
     expect(input()?.dataset.focused).toBe("true");
     expect(input()?.dataset.softKeyboard).toBe("false");
-    press(container, "Finish selection");
     press(container, "Release page keyboard");
     expect(input()?.dataset.focused).toBe("false");
     press(container, "Tap the page");
@@ -2988,9 +3309,84 @@ describe("native page layout and controls", () => {
     expect(container.querySelector('[data-testid="page-typing"]')).not.toBeNull();
     expect(element(container, "Keyboard")).toBeNull();
   });
+
+  it("keeps the keyboard up when tapping from one field to another across a transient blur", async () => {
+    const editing = new BrowserEditingStore(vi.fn());
+    editing.negotiate("chosen", 1);
+    state.hostClient = { browserFrames: { editing, subscribe: () => () => undefined } };
+    const chosen = mailSession("chosen");
+    const surfaceId = chosen.pages[0]!.id;
+    const { container, render } = await setup({
+      sessionId: chosen.id,
+      tabId: surfaceId,
+    });
+    state.snapshot = snapshot([chosen]);
+    await render();
+    const input = () => container.querySelector<HTMLElement>("[data-page-input]");
+    press(container, "Tap the page");
+    act(() =>
+      editing.receive(chosen.id, {
+        type: "browser.editing",
+        surfaceId,
+        context: {
+          contextId: "00000000-0000-4000-8000-000000000001",
+          field: { kind: "text", multiline: false, sensitive: false },
+          caret: null,
+        },
+      }),
+    );
+    expect(input()?.dataset.focused).toBe("true");
+    expect(input()?.dataset.softKeyboard).toBe("true");
+    expect(container.querySelector('[data-testid="page-typing"]')).not.toBeNull();
+
+    // Tap a second field: even if a transient focusout (field: null) arrives before the second
+    // field's focusin, the keyboard must come back up for the second field without a second tap.
+    press(container, "Tap the page");
+    act(() =>
+      editing.receive(chosen.id, {
+        type: "browser.editing",
+        surfaceId,
+        context: {
+          contextId: "00000000-0000-4000-8000-000000000002",
+          field: null,
+          caret: null,
+        },
+      }),
+    );
+    act(() =>
+      editing.receive(chosen.id, {
+        type: "browser.editing",
+        surfaceId,
+        context: {
+          contextId: "00000000-0000-4000-8000-000000000003",
+          field: { kind: "text", multiline: false, sensitive: false },
+          caret: null,
+        },
+      }),
+    );
+    expect(input()?.dataset.focused).toBe("true");
+    expect(input()?.dataset.softKeyboard).toBe("true");
+    expect(container.querySelector('[data-testid="page-typing"]')).not.toBeNull();
+
+    // Tapping outside any field still puts the keyboard away.
+    press(container, "Tap the page");
+    act(() =>
+      editing.receive(chosen.id, {
+        type: "browser.editing",
+        surfaceId,
+        context: {
+          contextId: "00000000-0000-4000-8000-000000000004",
+          field: null,
+          caret: null,
+        },
+      }),
+    );
+    expect(input()?.dataset.softKeyboard).toBe("false");
+    expect(container.querySelector('[data-testid="page-typing"]')).toBeNull();
+  });
 });
 
-it("opens controller page actions only from matching streamed facts and offers one-shot Drag/select", async () => {
+it("opens controller page actions only from matching streamed facts", async () => {
   const wire = vi.fn();
   const editing = new BrowserEditingStore(wire);
   editing.negotiate("chosen", 1);
@@ -3004,10 +3400,15 @@ it("opens controller page actions only from matching streamed facts and offers o
   state.snapshot = snapshot([chosen]);
   await render();
   expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
-  press(container, "Drag/select");
-  expect(container.querySelector('[data-drag-select="true"]')).not.toBeNull();
-  press(container, "Finish selection");
-  expect(container.querySelector('[data-drag-select="true"]')).toBeNull();
+  // The page's context, with no field focused: a page publishes one from the start.
+  const contextId = "00000000-0000-4000-8000-000000000002";
+  act(() =>
+    editing.receive(chosen.id, {
+      type: "browser.editing",
+      surfaceId,
+      context: { contextId, field: null, caret: null },
+    }),
+  );
   const menu = {
     type: "browser.contextmenu" as const,
     surfaceId,
@@ -3025,6 +3426,7 @@ it("opens controller page actions only from matching streamed facts and offers o
     type: "input.command",
     surfaceId,
     command: "selectAll",
+    contextId,
   });
   expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
   act(() => editing.receive(chosen.id, { ...menu, geometryRevision: 7 }));
@@ -3042,6 +3444,18 @@ it("fences a menu clipboard read when another page contact changes its destinati
   const { container, render } = await setup({ sessionId: chosen.id, tabId: surfaceId });
   state.snapshot = snapshot([chosen]);
   await render();
+  // The page's own context, as a page publishes one from the start: what its paste is made for.
+  act(() =>
+    editing.receive(chosen.id, {
+      type: "browser.editing",
+      surfaceId,
+      context: {
+        contextId: "00000000-0000-4000-8000-000000000003",
+        field: { kind: "text", multiline: false, sensitive: false },
+        caret: null,
+      },
+    }),
+  );
   const menu = () =>
     act(() =>
       editing.receive(chosen.id, {
@@ -3070,7 +3484,143 @@ it("fences a menu clipboard read when another page contact changes its destinati
     type: "clipboard.paste",
     surfaceId,
     text: "clipboard",
+    contextId: "00000000-0000-4000-8000-000000000003",
   });
 });
 
 vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));
+
+describe("a Cloud Computer's browser", () => {
+  /** What the Home reports about the browser holding the first page. */
+  function pooled(scene: Parameters<typeof mockBrowserPoolReport>[0]): HostSnapshot {
+    const raw = snapshot([session("chosen")]);
+    const tab = tabs.get(TabIdSchema.parse(firstPage.id));
+    if (tab?.kind !== "page") throw new Error("The first page is not listed");
+    return {
+      ...raw,
+      browserPools: [mockBrowserPoolReport(scene, tab.computer.computerId, firstPage.id)],
+    } as HostSnapshot;
+  }
+  const lastAlert = () => vi.mocked(Alert.alert).mock.calls.at(-1);
+
+  it("stands in for its page when it could not start", async () => {
+    vi.mocked(Alert.alert).mockClear();
+    const { container, render } = await setup({ sessionId: "chosen" });
+    // The page is listed first, as a Home lists it before reporting its browser.
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    state.snapshot = pooled("failed");
+    await render();
+    expect(container.textContent).toContain("Your browser couldn’t start");
+    expect(container.textContent).toContain("Try again in a moment.");
+    expect(container.textContent).not.toContain("Your tabs and sign-ins are kept.");
+    expect(container.textContent).not.toContain("Contact support");
+    await pressAsync(container, "Try again");
+    expect(lastAlert()?.slice(0, 2)).toEqual([
+      "Your browser couldn’t start",
+      "Your Cloud Computer can’t restart its browser yet. Nothing was changed.",
+    ]);
+    state.snapshot = pooled("failed-again");
+    await render();
+    expect(container.textContent).toContain("If this keeps happening, contact support.");
+    expect(container.textContent).not.toContain("Your tabs and sign-ins are kept.");
+    expect(container.textContent).toContain("Contact support");
+  });
+
+  it("offers Restart browser in More, asks once with exactly what it does, and is refused plainly", async () => {
+    vi.mocked(Alert.alert).mockClear();
+    const { container, render } = await setup({ sessionId: "chosen" });
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    expect(menu().textContent).not.toContain("Restart browser");
+    state.snapshot = pooled("awake");
+    await render();
+    await pressAsync(menu(), "Restart browser");
+    const [title, body, buttons] = lastAlert() ?? [];
+    expect([title, body]).toEqual([
+      "Restart browser?",
+      "Every page in your Cloud Computer’s browser closes and opens again from its address. Your tabs and sign-ins stay. Anything typed and not sent may be lost.",
+    ]);
+    expect(buttons?.map(({ text, style }) => [text, style])).toEqual([
+      ["Cancel", "cancel"],
+      ["Restart browser", "destructive"],
+    ]);
+    await act(async () => buttons?.[1]?.onPress?.());
+    expect(lastAlert()?.slice(0, 2)).toEqual([
+      "Couldn’t restart your browser",
+      "Your Cloud Computer can’t restart its browser yet. Nothing was changed.",
+    ]);
+    expect(container.textContent).not.toContain("Restarting");
+  });
+
+  it("says once that a page reloaded, and the note leaves when dismissed", async () => {
+    const { container, render } = await setup({ sessionId: "chosen" });
+    // The page is listed first, as a Home lists it before reporting its browser.
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    state.snapshot = pooled("reloaded-typed");
+    await render();
+    expect(container.textContent).toContain("This page reloaded");
+    expect(container.textContent).toContain(
+      "Your browser restarted, so text you hadn’t sent may be gone.",
+    );
+    await pressAsync(container, "Dismiss");
+    expect(container.textContent).not.toContain("This page reloaded");
+  });
+
+  it("says once that a tab put to sleep by closing reloaded, on a Home with no pooled browser (TS7)", async () => {
+    const reopened = { ...firstPage, reopenedAt: Date.parse("2026-11-22T10:00:00Z") };
+    const { container, render } = await setup({ sessionId: "chosen" });
+    state.snapshot = snapshot([session("chosen", "ready", [reopened as PageInput])]);
+    await render();
+    expect(container.textContent).toContain("This page reloaded");
+    expect(container.textContent).toContain(
+      "It was closed to free memory and opened again from its address.",
+    );
+    await pressAsync(container, "Dismiss");
+    expect(container.textContent).not.toContain("This page reloaded");
+  });
+
+  it("tells a page that could not be restored apart from one that reloaded", async () => {
+    const { container, render } = await setup({ sessionId: "chosen" });
+    // The page is listed first, as a Home lists it before reporting its browser.
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    state.snapshot = pooled("lost");
+    await render();
+    expect(container.textContent).toContain("This page couldn’t be restored");
+    expect(container.textContent).toContain(
+      "It didn’t come back as you left it. Reload to open it again.",
+    );
+  });
+
+  it("shows an unconfirmed-closing replaced-browser session and lets the person remove it from the list (X2)", async () => {
+    const dismissBrowserSession = vi.fn(async () => {});
+    const { container, render } = await setup({ sessionId: "chosen" });
+    state.hostClient.dismissBrowserSession = dismissBrowserSession;
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    const raw = snapshot([session("chosen")]);
+    const tab = tabs.get(TabIdSchema.parse(firstPage.id));
+    if (tab?.kind !== "page") throw new Error("The first page is not listed");
+    state.snapshot = {
+      ...raw,
+      browserPools: [
+        {
+          ...mockBrowserPoolReport("awake", tab.computer.computerId, firstPage.id),
+          unconfirmedClosings: [{ sessionId: "chosen", surfaceIds: [firstPage.id] }],
+        },
+      ],
+    } as HostSnapshot;
+    await render();
+    expect(container.textContent).toContain("This page didn't confirm it closed");
+    expect(container.textContent).toContain(
+      "Its browser was replaced before it answered, and Opensteer can no longer ask it. Nothing more is sent to this page.",
+    );
+    await pressAsync(container, "Remove from list");
+    expect(dismissBrowserSession).toHaveBeenCalledWith("chosen");
+  });
+});
+
+/** An ask as the viewer sends it: the person's Open or not, and its answer's reader (V8). */
+const asked = (wake: boolean) => ({ wake, answered: expect.any(Function) });

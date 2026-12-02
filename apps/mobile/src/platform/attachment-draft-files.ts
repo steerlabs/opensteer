@@ -206,7 +206,7 @@ export async function copyFirstMessageDraftFileToThread(
   const source = scopedChatDraftFile(intro, localUri);
   const directory = draftDirectory(thread);
   if (intro.deploymentId !== thread.deploymentId || intro.userId !== thread.userId) {
-    throw new Error("This draft file cannot move to another account or deployment.");
+    throw new Error("This draft file cannot move to another account or Home.");
   }
   // The pending command already holds an uploaded attachment reference.
   if (!source.exists) return null;

@@ -63,16 +63,15 @@ export interface EngineUpdateRow {
   readonly updating: boolean;
 }
 
-/** The open Deployment's pages for what agents use, which belong to it. */
+/** The open Deployment's pages for the browsers agents sign in with, which belong to it. */
 export interface SignInsSettingsActions {
   readonly onBrowserProfiles: () => void;
   readonly onChrome: () => void;
-  readonly onConnectedApps: () => void;
-  readonly onPlugins: () => void;
 }
 
 export interface SettingsFormActionHandlers {
   readonly onChooseModel?: (() => void) | undefined;
+  readonly onSetUpAi?: (() => void) | undefined;
   readonly onDeploymentAction: () => void;
   readonly onEngineUpdate?: ((environmentId: string, driverKind: string) => void) | undefined;
   readonly onNotificationAction: () => void;

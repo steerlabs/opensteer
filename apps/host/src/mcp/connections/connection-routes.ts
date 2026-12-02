@@ -1,8 +1,15 @@
+import type { AgentCommandActivity } from "@opensteer/core";
+import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
+import { agentOperationCursor, listAgentOperations } from "@opensteer/database";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
+import type { UserId } from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import {
+  AgentConnectionConsentSchema,
   rpcSuccess,
+  type AgentConnection,
+  type AgentConnectionConsent,
   type HostApiHandlers,
   type HostApiCommand,
   type HostApiServerContext,
@@ -10,14 +17,21 @@ import {
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { exchangeRouteOrigin } from "../../access/session-exchange-routes.js";
+import { edgeRouteClientAddress } from "../../identity/anonymous-client-address.js";
 import {
   ConnectionOAuth,
   ConnectionOAuthError,
   ConnectionOAuthRedirectError,
+  mcpBrowserCookie,
+  mcpBrowserCookieSeconds,
+  mcpSecureBrowserCookie,
   mcpIssuerPath,
+  mcpScopes,
+  mcpStatusPath,
   mcpResourcePath,
   mcpResourceMetadataPath,
   mcpServerMetadataPath,
+  presentIdentity,
 } from "./connection-oauth.js";
 import { connectionCredentialPrefix } from "./connection-authenticator.js";
 
@@ -26,7 +40,20 @@ export interface ConnectionRoutesOptions {
   readonly canonicalOrigin: string;
   readonly loopbackOriginAliases: boolean;
   readonly remoteOrigin?: (() => Promise<string | null>) | undefined;
+  /**
+   * Whether one more unauthenticated sign-in request from this client address fits its limit
+   * (`signInClientAddress`). Absent, nothing is limited (tests).
+   */
+  readonly admit?: (kind: ConnectionRouteLimit, address: string) => Promise<boolean>;
 }
+/** The unauthenticated sign-in endpoints that are limited per client address. */
+export type ConnectionRouteLimit = "authorize" | "register" | "token";
+/** Requests per minute from one client address. */
+export const connectionRouteLimits: Readonly<Record<ConnectionRouteLimit, number>> = {
+  authorize: 20,
+  register: 20,
+  token: 60,
+};
 
 /** Headers select an allowed route, never the owner or their consent. */
 export async function connectionRequestOrigin(
@@ -51,6 +78,20 @@ export async function connectionRequestOrigin(
     return origin;
   if (url.protocol === "https:" && origin === (await options.remoteOrigin?.())) return origin;
   throw forbiddenRoute();
+}
+/**
+ * The client address a sign-in request counts against, as far as the route it arrived by vouches
+ * for it: the tunnel's edge writes `cf-connecting-ip` only on the account route (Remote access),
+ * so only there is it believed; a request on the Home's own origin is counted by its socket.
+ */
+async function signInClientAddress(
+  request: FastifyRequest,
+  origin: string,
+  options: ConnectionRoutesOptions,
+): Promise<string> {
+  const throughEdge =
+    origin !== options.canonicalOrigin && origin === (await options.remoteOrigin?.());
+  return edgeRouteClientAddress(request, throughEdge);
 }
 function forbiddenRoute() {
   return new OpensteerError({
@@ -96,6 +137,16 @@ export function registerConnectionRoutes(
         ...connection,
         kind: "connection",
         key: `connection:${connection.connectionId}`,
+        // Its row as every authenticated connection carries it: the consent it gave decides what
+        // it is listed and what it may call, by one predicate (B5).
+        agentConnection: {
+          agentConnectionId: connection.connectionId,
+          grant: connection.grant,
+          grantRevision: connection.grantRevision,
+          consentVersion: connection.consentVersion,
+          accessMode: connection.accessMode,
+          bridgeSenders: null,
+        },
       };
       (request.raw as typeof request.raw & { auth?: AuthInfo }).auth = {
         token: header.slice(7),
@@ -110,11 +161,15 @@ export function registerConnectionRoutes(
         .send({ error: "unauthorized" });
     }
   });
+  const rootMetadataPath = "/.well-known/oauth-authorization-server";
+  const serverMetadataPaths = [mcpServerMetadataPath];
+  if (!app.hasRoute({ method: "GET", url: rootMetadataPath }))
+    serverMetadataPaths.push(rootMetadataPath);
   app.addHook("onSend", async (request, reply, payload) => {
     const path = request.url.split("?", 1)[0];
     if (
       path === mcpResourceMetadataPath ||
-      path === mcpServerMetadataPath ||
+      serverMetadataPaths.includes(path ?? "") ||
       path === "/.well-known/oauth-protected-resource" ||
       path === `${mcpIssuerPath}/register` ||
       path === `${mcpIssuerPath}/token`
@@ -133,24 +188,25 @@ export function registerConnectionRoutes(
         authorization_servers: [origin + mcpIssuerPath],
         bearer_methods_supported: ["header"],
         resource_name: "Opensteer",
-        scopes_supported: ["opensteer"],
+        scopes_supported: [...mcpScopes],
       });
     });
-  app.get(mcpServerMetadataPath, async (request, reply) => {
-    const issuer = (await getOrigin(request)) + mcpIssuerPath;
-    return reply.header("cache-control", "no-store").send({
-      issuer,
-      authorization_endpoint: `${issuer}/authorize`,
-      token_endpoint: `${issuer}/token`,
-      registration_endpoint: `${issuer}/register`,
-      response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
-      code_challenge_methods_supported: ["S256"],
-      token_endpoint_auth_methods_supported: ["none"],
-      scopes_supported: ["opensteer"],
-      authorization_response_iss_parameter_supported: true,
+  for (const path of serverMetadataPaths)
+    app.get(path, async (request, reply) => {
+      const issuer = (await getOrigin(request)) + mcpIssuerPath;
+      return reply.header("cache-control", "no-store").send({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        registration_endpoint: `${issuer}/register`,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
+        scopes_supported: [...mcpScopes],
+        authorization_response_iss_parameter_supported: true,
+      });
     });
-  });
   // Keep OAuth errors and responses away from generic error serializers and logs.
   app.register(async (routes) => {
     for (const path of [`${mcpIssuerPath}/register`, `${mcpIssuerPath}/token`])
@@ -181,35 +237,81 @@ export function registerConnectionRoutes(
         .header("referrer-policy", "no-referrer")
         .send({ error: error instanceof ConnectionOAuthError ? error.error : "invalid_request" });
     });
-    routes.post(`${mcpIssuerPath}/register`, { bodyLimit: 16_384 }, async (request, reply) =>
-      reply
+    const admit = async (kind: ConnectionRouteLimit, address: string) => {
+      if (options.admit && !(await options.admit(kind, address)))
+        throw new ConnectionOAuthError("temporarily_unavailable", 429);
+    };
+    const addressOf = (request: FastifyRequest, origin: string) =>
+      signInClientAddress(request, origin, options);
+    routes.post(`${mcpIssuerPath}/register`, { bodyLimit: 16_384 }, async (request, reply) => {
+      const origin = await getOrigin(request);
+      await admit("register", await addressOf(request, origin));
+      return reply
         .code(201)
         .header("cache-control", "no-store")
-        .send(oauth.register(await getOrigin(request), request.body)),
-    );
+        .send(oauth.register(origin, request.body));
+    });
     routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
-      const path = oauth.authorize(
-        await getOrigin(request),
-        uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams),
-      );
+      const parameters = new URL(request.url, options.canonicalOrigin).searchParams;
+      const origin = await getOrigin(request);
+      const address = await addressOf(request, origin);
+      await admit("authorize", address);
+      // A new binding for each sign-in: a value this browser already sends is never reused.
+      const started = await oauth.authorize(origin, uniqueParameters(parameters), address);
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
-        .redirect(path, 303);
+        .header("set-cookie", setBrowserCookie(origin, started.browser))
+        .redirect(started.location, 303);
     });
-    // The browser need not hold a Host login. This nonce only finishes an
-    // owner-approved request to its registered callback; redemption still needs PKCE.
+    // Only the browser that started a sign-in, by its cookie, reads it or finishes it: a request
+    // id alone (from a link, a QR code or a log) learns nothing and gets no code. Redemption
+    // still needs PKCE.
     routes.get(`${mcpIssuerPath}/complete`, async (request, reply) => {
       const input = z
         .object({ request: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
         .parse(uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams));
-      const redirect = oauth.complete(input.request, await getOrigin(request));
+      const origin = await getOrigin(request);
+      const redirect = oauth.complete(input.request, origin, browserCookie(request, origin) ?? "");
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
         .redirect(redirect, 303);
     });
+    // The page that started a sign-in reads its code here, and waits here for the person's
+    // answer on any device; each request is held a bounded while by a bounded number of waiters.
+    routes.get(mcpStatusPath, async (request, reply) => {
+      const input = z
+        .object({
+          request: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+          wait: z.literal("1").optional(),
+        })
+        .parse(uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams));
+      const origin = await getOrigin(request);
+      const gone = new AbortController();
+      const abandon = () => gone.abort();
+      // The response closing before it was written means the page went away.
+      reply.raw.once("close", abandon);
+      try {
+        const status = await oauth.status(
+          input.request,
+          origin,
+          browserCookie(request, origin) ?? "",
+          input.wait === "1",
+          await addressOf(request, origin),
+          gone.signal,
+        );
+        return reply
+          .header("cache-control", "no-store")
+          .header("referrer-policy", "no-referrer")
+          .send(status);
+      } finally {
+        reply.raw.off("close", abandon);
+      }
+    });
     routes.post(`${mcpIssuerPath}/token`, { bodyLimit: 24_576 }, async (request, reply) => {
+      const origin = await getOrigin(request);
+      await admit("token", await addressOf(request, origin));
       const media = request.headers["content-type"]?.split(";", 1)[0];
       const body: unknown =
         media === "application/x-www-form-urlencoded" && Buffer.isBuffer(request.body)
@@ -222,9 +324,42 @@ export function registerConnectionRoutes(
       return reply
         .header("cache-control", "no-store")
         .header("pragma", "no-cache")
-        .send(await oauth.exchange(await getOrigin(request), body));
+        .send(await oauth.exchange(origin, body));
     });
   });
+}
+/** The binding cookie's name on this origin: `__Host-` on HTTPS, the path-scoped one on HTTP. */
+function browserCookieName(origin: string): string {
+  return new URL(origin).protocol === "https:" ? mcpSecureBrowserCookie : mcpBrowserCookie;
+}
+/** The sign-in browser cookie this request carries on its origin, if it carries exactly one. */
+function browserCookie(request: FastifyRequest, origin: string): string | undefined {
+  const header = request.headers.cookie;
+  if (typeof header !== "string") return undefined;
+  const name = browserCookieName(origin);
+  const values = header
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(`${name}=`))
+    .map((part) => part.slice(name.length + 1));
+  return values.length === 1 ? values[0] : undefined;
+}
+/**
+ * The browser binding: HttpOnly so no page script reads it, SameSite=Lax so another site's page
+ * never sends it with a request of its own, kept for as long as its sign-in can still be finished
+ * (`mcpBrowserCookieSeconds`). On HTTPS a `__Host-` cookie: Secure, `Path=/`, no Domain, so only
+ * this exact host sets it. On a loopback Home, which is plain HTTP, scoped to the sign-in path.
+ */
+function setBrowserCookie(origin: string, value: string): string {
+  const secure = new URL(origin).protocol === "https:";
+  return [
+    `${browserCookieName(origin)}=${value}`,
+    `Path=${secure ? "/" : mcpIssuerPath}`,
+    `Max-Age=${mcpBrowserCookieSeconds}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    ...(secure ? ["Secure"] : []),
+  ].join("; ");
 }
 function challenge(origin: string) {
   return `Bearer resource_metadata="${origin}${mcpResourceMetadataPath}"`;
@@ -240,25 +375,200 @@ function uniqueParameters(parameters: URLSearchParams): Record<string, string> {
 
 export function createConnectionRpcHandlers(
   oauth: ConnectionOAuth,
-): Pick<HostApiHandlers, "connections.list" | "connections.authorization.get"> {
-  return {
-    "connections.list": async (_input, context) =>
-      rpcSuccess({ connections: await oauth.store.list(requireOwner(context).user.id) }),
-    "connections.authorization.get": async (input, context) =>
-      rpcSuccess(await oauth.consent(input.requestId, requireOwner(context).user.id)),
+  chromeTabGrantCatalog?: (
+    ownerId: UserId,
+  ) => Promise<
+    Pick<AgentConnectionConsent, "chromeTabs" | "chromeTabsNeedPairing" | "chromeTabsRepairNames">
+  >,
+  /** The commands agents sent through the door: activity's second source (C5). */
+  commandActivityOf?: (
+    input: { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan,
+  ) => Promise<readonly AgentCommandActivity[]>,
+): Pick<
+  HostApiHandlers,
+  | "connections.list"
+  | "connections.authorization.get"
+  | "connections.authorizations.list"
+  | "connections.activity"
+  | "threads.activity"
+> {
+  // One page of operations, with the door's commands of the same span beside them.
+  const page = async (userId: UserId, of: CommandActivityOf, before: string | undefined) => {
+    const cursor = optionalBefore(before);
+    const operations = await listAgentOperations(oauth.store.database, {
+      userId,
+      ...of,
+      limit: 50,
+      ...cursor,
+    });
+    if (!commandActivityOf) return { ...operations, commands: [] };
+    // A page that goes on stops at its oldest operation: older commands come with the next page.
+    const oldest = operations.nextBefore ? operations.operations.at(-1)?.createdAt : undefined;
+    const commands = await commandActivityOf({
+      userId,
+      ...of,
+      ...cursor,
+      ...(oldest ? { since: new Date(oldest) } : {}),
+    } as { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan);
+    return { ...operations, commands: [...commands] };
   };
+  return {
+    "connections.activity": async (input, context) =>
+      rpcSuccess(
+        await page(
+          requireOwner(context).user.id,
+          { connectionId: input.connectionId },
+          input.before,
+        ),
+      ),
+    "threads.activity": async (input, context) =>
+      rpcSuccess(
+        await page(requireOwner(context).user.id, { threadId: input.threadId }, input.before),
+      ),
+    "connections.list": async (input, context) => {
+      const connections = (
+        await oauth.store.list(requireOwner(context).user.id, { includeRevoked: true })
+      ).map(withIdentity);
+      return rpcSuccess(
+        input.includeRevoked
+          ? { connections, endedConnections: [] }
+          : {
+              // A paused chat is still connected: it waits, and comes back with what it holds.
+              connections: connections.filter(
+                (connection) => connection.state === "active" || connection.state === "paused",
+              ),
+              endedConnections: connections.filter(
+                (connection) => connection.state !== "active" && connection.state !== "paused",
+              ),
+            },
+      );
+    },
+    "connections.authorizations.list": async (_input, context) =>
+      rpcSuccess({ authorizations: await oauth.pending(requireOwner(context).user.id) }),
+    "connections.authorization.get": async (input, context) => {
+      const ownerId = requireOwner(context).user.id;
+      const consent = await oauth.consent(input.requestId, ownerId);
+      return rpcSuccess(
+        AgentConnectionConsentSchema.parse({
+          ...consent,
+          grantsAvailable: true,
+          ...(await chromeTabGrantCatalog?.(ownerId)),
+        }),
+      );
+    },
+  };
+}
+/** A connection with how the Home words who asked, from what it recorded at consent. */
+function withIdentity(connection: AgentConnection): AgentConnection {
+  return connection.identityAtConsent
+    ? { ...connection, identity: presentIdentity(connection.identityAtConsent) }
+    : connection;
+}
+export type ConnectionCommand = Extract<
+  HostApiCommand,
+  {
+    type:
+      | "connection.revoke"
+      | "connection.authorize"
+      | "connection.update"
+      | "connection.remove"
+      | "connection.uncertain.acknowledge"
+      | "connection.intent.create";
+  }
+>;
+export function isConnectionCommand(command: HostApiCommand): command is ConnectionCommand {
+  return (
+    command.type === "connection.revoke" ||
+    command.type === "connection.authorize" ||
+    command.type === "connection.update" ||
+    command.type === "connection.remove" ||
+    command.type === "connection.uncertain.acknowledge" ||
+    command.type === "connection.intent.create"
+  );
+}
+/** What a connection change leaves for the runtime once it committed. */
+export interface ConnectionCommandEffects {
+  /** Stops the lineage's durable work: Requests, queued inputs, Runs and automations. */
+  readonly stopLineage?: (
+    userId: UserId,
+    connectionId: string,
+    reason: "disconnect" | "narrowed",
+  ) => Promise<void>;
+}
+export function connectionCommandEffects(options: {
+  readonly store: Pick<import("@opensteer/database").OpensteerStore, "driveConnectionCleanups">;
+  readonly closeLineage: (connectionId: string, revision?: number) => Promise<void>;
+  readonly stopper?: NonNullable<
+    Parameters<import("@opensteer/database").OpensteerStore["driveConnectionCleanups"]>[0]
+  >["stopper"];
+  readonly onFailure: (error: unknown, connectionId?: string) => void;
+  /**
+   * After a lineage was stopped: abort this process's work for sessions that ended. `cause` is
+   * the cleanup's own reason, which the work it cuts reads (a Disconnect, an expiry, a narrowing).
+   */
+  readonly afterStop?: (
+    connectionId: string,
+    reason: "disconnect" | "narrowed",
+    cause: "revoked" | "expired" | "narrowed",
+  ) => Promise<void>;
+}): ConnectionCommandEffects & { readonly driveCleanups: () => Promise<void> } {
+  const driveCleanups = async () => {
+    const { failures } = await options.store.driveConnectionCleanups({
+      ...(options.stopper ? { stopper: options.stopper } : {}),
+      onCleanup: async ({ connectionId, reason, minimumGrantRevision }) => {
+        const narrowed = reason === "narrowed";
+        await options.closeLineage(connectionId, narrowed ? minimumGrantRevision : undefined);
+        await options.afterStop?.(connectionId, narrowed ? "narrowed" : "disconnect", reason);
+      },
+    });
+    for (const error of failures) options.onFailure(error);
+  };
+  return { driveCleanups, stopLineage: driveCleanups };
 }
 export async function handleConnectionCommand(
   oauth: ConnectionOAuth,
-  command: Extract<HostApiCommand, { type: "connection.revoke" | "connection.authorize" }>,
+  command: ConnectionCommand,
   context: HostApiServerContext,
+  effects: ConnectionCommandEffects = {},
 ) {
   const session = requireOwner(context);
-  if (command.type === "connection.revoke") {
-    await oauth.store.revoke(session.user.id, command.connectionId);
-    return { type: "connection.revoke" as const };
+  switch (command.type) {
+    case "connection.revoke":
+      // Authority ends when this commits; a retry still finishes stopping the lineage.
+      await oauth.store.revoke(session.user.id, command.connectionId);
+      await effects.stopLineage?.(session.user.id, command.connectionId, "disconnect");
+      return { type: "connection.revoke" as const };
+    case "connection.update": {
+      const { connection, narrowed } = await oauth.store.update(session.user.id, {
+        connectionId: command.connectionId,
+        expectedRevision: command.expectedRevision,
+        ...(command.label !== undefined ? { label: command.label } : {}),
+        ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
+        ...(command.grant !== undefined ? { grant: command.grant } : {}),
+      });
+      if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");
+      // The connection as the list draws it (a chat with its account, who is you, its tasks), so
+      // a screen that keeps this answer loses nothing until its next read.
+      const listed = (await oauth.store.list(session.user.id, { includeRevoked: true })).find(
+        ({ id }) => id === connection.id,
+      );
+      return { type: "connection.update" as const, connection: withIdentity(listed ?? connection) };
+    }
+    case "connection.remove":
+      await oauth.store.remove(session.user.id, command.connectionId);
+      await effects.stopLineage?.(session.user.id, command.connectionId, "disconnect");
+      return { type: "connection.remove" as const };
+    case "connection.uncertain.acknowledge":
+      await oauth.store.acknowledgeUncertain(session.user.id, command.connectionId);
+      return { type: "connection.uncertain.acknowledge" as const };
+    case "connection.authorize":
+      return oauth.decide(command, session.user.id, session.id);
+    case "connection.intent.create":
+      return {
+        type: "connection.intent.create" as const,
+        ...(await oauth.expect(session.user.id, command.agent)),
+      };
   }
-  return oauth.decide(command, session.user.id, session.id);
 }
 function requireOwner(context: HostApiServerContext) {
   if (!context.session || context.session.user.disabledAt !== null)
@@ -267,4 +577,9 @@ function requireOwner(context: HostApiServerContext) {
       message: "Sign in to manage connected agents.",
     });
   return context.session;
+}
+
+function optionalBefore(before: string | undefined) {
+  const cursor = agentOperationCursor(before);
+  return cursor ? { before: cursor } : {};
 }

@@ -1,7 +1,6 @@
 import { personalRouteInvalid } from "../side-memory-validity.js";
 import { sideMemory } from "../side-memory.js";
 import { layoutRoute } from "../navigation-presentations.js";
-import type { TabId } from "@opensteer/core";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
@@ -48,7 +47,7 @@ import {
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useVerticalBar } from "../ui/vertical-bar.js";
-import { paramsTabId, tabRoute } from "../browser/surface-route.js";
+import { paramsTabId } from "../browser/surface-route.js";
 import {
   deriveShell,
   edgesAround,
@@ -66,6 +65,7 @@ import {
   SidebarControlContext,
   SidebarDockedContext,
   SidebarVisibleContext,
+  sidebarDockedRef,
   sidebarRef,
   type SidebarControl,
 } from "./sidebar-context.js";
@@ -75,9 +75,6 @@ import {
   type SidebarActions,
   type SidebarDestination,
 } from "./sidebar-panel.js";
-import { chooseSide, type SidebarSides } from "@opensteer/client/team";
-import { sideOfScreen, type SidebarSide } from "./sidebar-side.js";
-import type { TeamPlace } from "./team-side.js";
 
 /**
  * The sidebar around the app's one native stack.
@@ -89,7 +86,7 @@ import type { TeamPlace } from "./team-side.js";
  * itself.
  *
  * Where the window has room, the sidebar docks as a column beside the stack,
- * so a task, a team or a destination is always one press from another; there is
+ * so a task or a destination is always one press from another; there is
  * no hiding it. A page in front takes the sidebar's side instead, for itself
  * and its agent's Thread: never three panes. Elsewhere it is Gesture Handler's
  * Reanimated drawer, whose drag and settle run on the UI thread and honour the
@@ -106,21 +103,15 @@ import type { TeamPlace } from "./team-side.js";
 /** The narrowest drawer worth opening: past a fold nearer than this it may cross it. */
 const sidebarMinimumWidth = 260;
 
-/** The top-level screens the sidebar marks as current by name rather than by a row of their own. */
-const destinations: ReadonlySet<string> = new Set<SidebarDestination>([
-  "Apps",
-  "Home",
-  "Schedules",
-  "Tabs",
-]);
-
-/** Team places a team's side presents over the screen in front rather than making top-level. */
-const presentedTeamPlaces: ReadonlySet<TeamPlace["name"]> = new Set([
-  "TeamInvites",
-  "TeamNewChannel",
-  "TeamNewMessage",
-  "TeamSettings",
-]);
+/**
+ * The sidebar row each top-level screen other than a task belongs to: a tab
+ * opened alone is one of Tabs, and the Home's own page is its footer row.
+ */
+const destinations: Readonly<Partial<Record<string, SidebarDestination>>> = {
+  Deployment: "Deployment",
+  Tabs: "Tabs",
+  WorkspaceBrowser: "Tabs",
+};
 
 /**
  * Each platform's own sidebar. iOS moves the screen aside to show what is
@@ -200,15 +191,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // it: a subagent opened from a task leaves that task the one marked open.
   const topLevel = topLevelRoute(props.state);
   const destination =
-    deploymentId !== null && topLevel !== undefined && destinations.has(topLevel.name)
-      ? (topLevel.name as SidebarDestination)
-      : null;
+    deploymentId !== null && topLevel !== undefined ? (destinations[topLevel.name] ?? null) : null;
   const topParams = isRecord(topLevel?.params) ? topLevel.params : null;
   const selectedThreadId =
     topLevel?.name === "Thread" && typeof topParams?.["threadId"] === "string"
       ? topParams["threadId"]
       : null;
-  const openTeamId = typeof topParams?.["teamId"] === "string" ? topParams["teamId"] : null;
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
   const frontParams = isRecord(front?.params) ? front.params : null;
@@ -216,47 +204,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     front?.name === "Thread" && typeof frontParams?.["threadId"] === "string"
       ? frontParams["threadId"]
       : null;
-  const channelRoute = props.state.routes
-    .slice(0, props.state.index + 1)
-    .findLast((route) => route.name === "TeamChannel");
-  const channelParams = isRecord(channelRoute?.params) ? channelRoute.params : null;
-  const openChannelId =
-    channelRoute?.name === "TeamChannel" && typeof channelParams?.["channelId"] === "string"
-      ? channelParams["channelId"]
-      : null;
-  // The side follows the screen in front each time that changes, including back
-  // to one shown before; in between, only the person moves it. Kept here, so the
-  // drawer and the column agree. The panel shows Tasks for a team it no longer lists.
-  const frontSide = sideOfScreen(topLevel);
-  const [sides, setSides] = useState<SidebarSides>(() =>
-    chooseSide({ side: "tasks", recent: null }, frontSide ?? "tasks"),
-  );
-  const setSide = useCallback(
-    (side: SidebarSide) => setSides((held) => chooseSide(held, side)),
-    [],
-  );
-  const frontKey = topLevel?.key ?? null;
-  const [sideFront, setSideFront] = useState(frontKey);
-  if (sideFront !== frontKey) {
-    setSideFront(frontKey);
-    if (frontSide !== null) setSides((held) => chooseSide(held, frontSide));
-  }
-  const switchSide = useCallback(
-    (next: SidebarSide) => {
-      setSide(next);
-      const action = sideMemory.resume(latest.current, next);
-      if (action !== null) props.navigation.dispatch(action);
-    },
-    [props.navigation],
-  );
   const swipes = sidebarSwipes(focused, props.state);
-  // The exact tab, app or phone in front, as its route names it; held while
-  // the route's params are, so the panel is not redrawn for the same one.
-  const pageParams = focused?.name === "WorkspaceBrowser" ? focused.params : undefined;
-  const pageTabId = useMemo(() => paramsTabId(pageParams), [pageParams]);
-  // However it was reached, a page in front arranges itself and whoever is
-  // beside it around the folds it can use, in the sidebar's room too.
-  const page = pageTabId !== null;
+  // However it was reached, a page in front — a tab, app or phone its route
+  // names — arranges itself and whoever is beside it around the folds it can
+  // use, in the sidebar's room too.
+  const page = focused?.name === "WorkspaceBrowser" && paramsTabId(focused.params) !== null;
 
   // The arrangement room last chose, held across renders so a width hovering
   // on the threshold does not flip it. A page borrows the sidebar's room
@@ -298,6 +250,15 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const docked = column !== null;
   const dockedRef = useRef(docked);
   dockedRef.current = docked;
+  useLayoutEffect(() => {
+    sidebarDockedRef.current = docked;
+  }, [docked]);
+  useEffect(
+    () => () => {
+      sidebarDockedRef.current = false;
+    },
+    [],
+  );
 
   const drawerWidth = Math.max(
     0,
@@ -425,8 +386,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         ? home.params["deploymentId"]
         : null;
     };
-    /** One of the Deployment's own lists, which name nothing but the Deployment. */
-    const show = (name: SidebarDestination | "DoneTasks" | "TaskSearch"): void => {
+    /** One of the Deployment's own screens, which name nothing but the Deployment. */
+    const show = (name: "Deployment" | "DoneTasks" | "Home" | "Tabs" | "TaskSearch"): void => {
       const deployment = homeDeployment();
       if (deployment === null) return leave();
       go({ name, params: { deploymentId: deployment } });
@@ -437,18 +398,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     };
     return {
       close,
+      onDeployment: () => show("Deployment"),
       onHome: () => show("Home"),
       onOpenDone: () => show("DoneTasks"),
       onOpenQuietlyMoved: (targetDeploymentId) =>
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
-      onOpenTab: (tabId: TabId) => {
-        const deployment = homeDeployment();
-        if (deployment === null) return leave();
-        // Exactly the tab, alone: who opened it, or who is in front, is not
-        // whom it talks to.
-        go({ name: "WorkspaceBrowser", params: tabRoute(deployment, tabId) });
-      },
-      onApps: () => show("Apps"),
       onOpenNeedsYou: (targetDeploymentId) =>
         go({ name: "NeedsYou", params: { deploymentId: targetDeploymentId } }),
       onOpenTask: (targetDeploymentId, threadId, requestId) =>
@@ -460,14 +414,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             ...(requestId === undefined ? {} : { requestId }),
           },
         }),
-      onOpenTeamPlace: (place) =>
-        presentedTeamPlaces.has(place.name)
-          ? present(StackActions.push(place.name, place.params))
-          : go(place),
-      onTeamSetup: (hostedTeamId) => present(StackActions.push("TeamSetup", { hostedTeamId })),
       onSearch: () => show("TaskSearch"),
       onSettings: () => present(StackActions.push("Settings")),
-      onSchedules: () => show("Schedules"),
       onTabs: () => show("Tabs"),
     };
   }, [close, leave, props.navigation]);
@@ -501,13 +449,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                   docked={false}
                   scroll={scrollMemory}
                   shelves={shelfMemory}
-                  onSide={switchSide}
-                  openChannelId={openChannelId}
-                  openTeamId={openTeamId}
                   selectedThreadId={selectedThreadId}
-                  selectedTabId={pageTabId}
                   viewedThreadId={viewedThreadId}
-                  sides={sides}
                   visible={visible}
                 />
               )
@@ -544,13 +487,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                       docked
                       scroll={scrollMemory}
                       shelves={shelfMemory}
-                      onSide={switchSide}
-                      openChannelId={openChannelId}
-                      openTeamId={openTeamId}
                       selectedThreadId={selectedThreadId}
-                      selectedTabId={pageTabId}
                       viewedThreadId={viewedThreadId}
-                      sides={sides}
                       visible
                     />
                   </Pane>

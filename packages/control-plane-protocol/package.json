@@ -6,8 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./broker-sealing": "./src/broker-sealing.ts",
-    "./hosted-teams": "./src/hosted-teams.ts"
+    "./app-host-domain": "./src/app-host-domain.ts",
+    "./cloud-computer-copy": "./src/cloud-computer-copy.ts",
+    "./broker-sealing": "./src/broker-sealing.ts"
   },
   "scripts": {
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo",
@@ -18,6 +19,7 @@
     "@opensteer/core": "workspace:*",
     "@opensteer/deployment-authority": "workspace:*",
     "@opensteer/integration-core": "workspace:*",
+    "tldts": "6.1.86",
     "zod": "catalog:"
   },
   "devDependencies": {

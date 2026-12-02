@@ -1,4 +1,4 @@
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent } from "react-native";
@@ -17,7 +17,7 @@ export type TaskSearchScreenProps = StaticScreenProps<{ readonly deploymentId: s
  * narrowed as they type.
  *
  * The sidebar's search opens it with the field ready to type into. A result
- * opens its task over the list at every window size, so Back always returns
+ * is pushed as its task over the list at every window size, so Back always returns
  * here with the words and the results as they were; on a wide window the
  * docked sidebar is what keeps a list beside the task. The window's shape
  * never opens or closes anything here.
@@ -30,7 +30,8 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
   const searchBar = useRef<SearchBarCommands>(null);
 
   const openTask = useCallback(
-    (threadId: string): void => navigation.navigate("Thread", { deploymentId, threadId }),
+    (threadId: string): void =>
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
     [deploymentId, navigation],
   );
 

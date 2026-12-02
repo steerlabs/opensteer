@@ -18,7 +18,9 @@ import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
 import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
+import { operationArgumentDigest } from "../agent-sessions/agent-session-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
+import { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -37,7 +39,6 @@ function fixture() {
   const thread = {
     id: createId("thread"),
     purpose: "task",
-    teamOrigin: null,
     lineageRootThreadId: createId("thread"),
     accessMode: "auto",
     environmentId: createId("environment"),
@@ -76,10 +77,21 @@ function fixture() {
       "connection",
       {
         kind: "connection",
+        grant: { scope: "everything" },
+        grantRevision: 1,
         key: "connection:mcn_test",
         connectionId: "mcn_test",
         userId,
         accessMode: thread.accessMode,
+        // As the authenticator gives every connection: its row, with the consent it gave.
+        agentConnection: {
+          agentConnectionId: "mcn_test",
+          grant: { scope: "everything" },
+          grantRevision: 1,
+          consentVersion: 2,
+          accessMode: thread.accessMode,
+          bridgeSenders: null,
+        },
       },
     ],
   ]);
@@ -139,7 +151,8 @@ function fixture() {
         markToolDelivered,
         personSteerCount: vi.fn(async () => 0),
       },
-      getThreadForOwner: async (id: Thread["id"]) => targets.get(id) ?? null,
+      readTask: async (_reader: unknown, id: Thread["id"]) => targets.get(id) ?? null,
+      threadOrigins: async () => new Map(),
 
       getAssignmentForOwner: async () => null,
     },
@@ -161,8 +174,9 @@ function fixture() {
     markToolDelivered,
     outcome,
     stopHeldRun,
-    change: () => {
-      for (const listener of changes) listener({ type: "host.tasks-changed" });
+    /** Any Home frame, as the realtime hub hands it to its observers. */
+    emit: (type: string) => {
+      for (const listener of changes) listener({ type } as never);
     },
     thread,
     run,
@@ -174,7 +188,10 @@ function fixture() {
     service: new OpensteerMcpService(configuredOptions),
   };
 }
-async function httpFixture() {
+async function httpFixture(
+  database?: unknown,
+  overrides: Partial<ConstructorParameters<typeof OpensteerMcpService>[0]> = {},
+) {
   const f = fixture();
   await f.service.close();
   let service: OpensteerMcpService;
@@ -191,7 +208,7 @@ async function httpFixture() {
         response,
         body,
         token,
-        token === "connection" ? service.options.publicUrl.origin : undefined,
+        token.startsWith("connection") ? service.options.publicUrl.origin : undefined,
       );
     })().catch((error: unknown) =>
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
@@ -209,7 +226,12 @@ async function httpFixture() {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("MCP test did not listen");
   const url = new URL(`http://127.0.0.1:${address.port}/internal/v1/mcp`);
-  service = new OpensteerMcpService({ ...f.options, publicUrl: url });
+  service = new OpensteerMcpService({
+    ...f.options,
+    ...(database ? { store: { ...f.options.store, database: database as never } } : {}),
+    ...overrides,
+    publicUrl: url,
+  });
   return { ...f, service, url };
 }
 async function connect(url: URL, token: string) {
@@ -677,8 +699,7 @@ describe("Opensteer MCP spine", () => {
     const client = await connect(f.url, "run");
     try {
       const names = (await client.listTools(undefined, { timeout: 5000 })).tools.map((t) => t.name);
-      // Every Run lists knowledge; its handlers decide per call whether the owner may use it.
-      expect(names).toEqual(toolsFor({ ...f.run, knowledge: true }).map((t) => t.name));
+      expect(names).toEqual(toolsFor(f.run).map((t) => t.name));
       expect(names).toContain("opensteer_task_wait");
       expect(names).toContain("computer_use");
       expect(names).toContain("opensteer_task_delegate");
@@ -689,7 +710,7 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("reserves internal capacity and bounds each connection including detached calls", async () => {
+  it("holds no idle connected-agent sessions and keeps serving beyond 32 sequential initializations", async () => {
     const f = await httpFixture();
     const initialize = () =>
       fetch(f.url, {
@@ -711,22 +732,27 @@ describe("Opensteer MCP spine", () => {
         }),
       });
     try {
-      for (let i = 0; i < 8; i++) expect((await initialize()).status).toBe(200);
-      expect((await initialize()).status).toBe(503);
-      const client = await connect(f.url, "run");
-      await client.close();
-      const detached = await fetch(f.url, {
+      let lastSessionId: string | null = null;
+      for (let i = 0; i < 40; i++) {
+        const res = await initialize();
+        expect(res.status).toBe(200);
+        lastSessionId = res.headers.get("mcp-session-id");
+      }
+      expect(lastSessionId).toBeTruthy();
+      const listed = await fetch(f.url, {
         method: "POST",
         headers: {
           authorization: "Bearer connection",
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
-          "mcp-session-id": "forgotten",
+          "mcp-session-id": lastSessionId!,
           "mcp-protocol-version": "2025-11-25",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       });
-      expect(detached.status).toBe(503);
+      expect(listed.status).toBe(200);
+      const client = await connect(f.url, "run");
+      await client.close();
     } finally {
       await f.service.close();
     }
@@ -753,8 +779,187 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("counts in-flight detached servers and frees revoked sessions", async () => {
+  it("ends a call in flight when its connection's access expires, and says it expired", async () => {
     const f = await httpFixture();
+    const finish = new Set<() => void>();
+    f.handlers.opensteer_task_wait = async () =>
+      new Promise((resolve) => {
+        finish.add(() => resolve({ status: "timed_out", messages: [] }));
+      });
+    const caller = f.callers.get("connection")!;
+    f.callers.set("connection", { ...caller, expiresAt: Date.now() + 300 } as never);
+    try {
+      const response = await fetch(f.url, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer connection",
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-session-id": "detached",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { result?: { isError?: boolean } };
+      expect(body.result?.isError).toBe(true);
+      expect(JSON.stringify(body.result)).toContain("This agent's access expired.");
+    } finally {
+      for (const resolve of finish) resolve();
+      await f.service.close();
+    }
+  });
+  /** Where the connection stands, as the one statement reads it (`readConnectionStanding`). */
+  function standingDatabase() {
+    const state: { standing: Record<string, unknown> | undefined } = { standing: undefined };
+    const query: Record<string, unknown> = {};
+    for (const name of ["select", "where", "forShare"]) query[name] = vi.fn(() => query);
+    query.$if = vi.fn((condition: boolean, add: (inner: unknown) => unknown) =>
+      condition ? add(query) : query,
+    );
+    const read = vi.fn(async () => state.standing);
+    query.executeTakeFirst = read;
+    // No operation of these calls was handed off.
+    query.execute = vi.fn(async () => []);
+    return { state, read, database: { selectFrom: vi.fn(() => query) } };
+  }
+  const liveStanding = (accessMode: unknown, grantRevision: number) => ({
+    id: "mcn_test",
+    label: "Agent",
+    grant: { scope: "everything" },
+    grantRevision,
+    consentVersion: 2,
+    accessMode,
+    cleanupMinimumGrantRevision: null,
+    cleanupMaximumMode: null,
+    bridgeSenders: null,
+    bridgeAccountId: null,
+    connectionState: "live",
+    cleanupReason: null,
+    revokedCause: null,
+  });
+  it("keeps a connected agent's call in flight across its access token's expiry and refresh, and ends it on narrowing or Disconnect as before", async () => {
+    const stub = standingDatabase();
+    const { read } = stub;
+    const f = await httpFixture(stub.database);
+    const caller = f.callers.get("connection")!;
+    const live = (grantRevision: number) => liveStanding(caller.accessMode, grantRevision);
+    const gates: (() => void)[] = [];
+    const checked = vi.fn();
+    f.handlers.opensteer_task_wait = async (call) => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      // Direct work re-checks its caller before each step: by the connection, not the bearer.
+      await call.checkLive?.();
+      checked();
+      return { status: "running", items: [], hasMore: false };
+    };
+    const call = () =>
+      fetch(f.url, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer connection",
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-session-id": "detached",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
+        }),
+      }).then(async (response) => (await response.json()) as { result?: { isError?: boolean } });
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    try {
+      stub.state.standing = live(1);
+      const surviving = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      // The access token it arrived with expires, or is rotated away by a refresh.
+      f.callers.delete("connection");
+      const authenticated = vi.mocked(f.options.callers.authenticate).mock.calls.length;
+      read.mockClear();
+      // Frames that follow no change to a connection's row re-check nothing: what an agent is
+      // doing, its own task create, Requests, notices, and what a device holds.
+      for (const type of [
+        "host.connected-agent-activity",
+        "host.agent-working-in",
+        "host.tasks-changed",
+        "host.requests-changed",
+        "host.notification",
+        "host.triggers-changed",
+        "host.apps.changed",
+        "host.browser-history-changed",
+        "host.computer-presence",
+        "host.machine.access.session.started",
+        "host.machine.access.session.ended",
+        "host.personal-remote-access-changed",
+      ])
+        f.emit(type);
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      expect(vi.mocked(f.options.callers.authenticate).mock.calls.length).toBe(authenticated);
+      // A standing that could not be read ends nothing: the call is kept, and the next change
+      // reads it again.
+      read.mockRejectedValueOnce(new Error("timeout exceeded when trying to connect"));
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await settled();
+      expect(gates).toHaveLength(1);
+      // A frame that may change standing re-reads it by the connection: still live, unchanged.
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await settled();
+      expect(vi.mocked(f.options.callers.authenticate).mock.calls.length).toBe(authenticated);
+      gates.shift()!();
+      const survived = await surviving;
+      expect(
+        survived.result?.isError,
+        String(vi.mocked(f.options.onToolError).mock.calls[0]?.[0]),
+      ).not.toBe(true);
+      expect(checked).toHaveBeenCalledOnce();
+
+      // Narrowed while a call is in flight: a failed read keeps it, the next one ends it.
+      f.callers.set("connection", caller);
+      const narrowing = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      stub.state.standing = live(2);
+      read.mockClear();
+      read.mockRejectedValueOnce(new Error("Connection terminated unexpectedly"));
+      f.emit("host.connections-changed");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await settled();
+      expect(gates).toHaveLength(1);
+      f.emit("host.connections-changed");
+      const narrowed = await narrowing;
+      expect(narrowed.result?.isError).toBe(true);
+      expect(JSON.stringify(narrowed.result)).toContain("The person changed this agent's access.");
+      gates.shift()!();
+
+      // Disconnected while a call is in flight: it ends as before.
+      stub.state.standing = live(1);
+      const disconnecting = call();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      stub.state.standing = { ...live(2), connectionState: "ended", cleanupReason: "revoked" };
+      f.emit("host.connections-changed");
+      const disconnected = await disconnecting;
+      expect(disconnected.result?.isError).toBe(true);
+      expect(JSON.stringify(disconnected.result)).toContain("The person disconnected this agent.");
+      gates.shift()!();
+    } finally {
+      for (const resolve of gates) resolve();
+      await f.service.close();
+    }
+  });
+  it("counts in-flight detached servers and frees revoked sessions", async () => {
+    const stub = standingDatabase();
+    const f = await httpFixture(stub.database);
+    stub.state.standing = liveStanding(f.callers.get("connection")!.accessMode, 1);
     const finish = new Set<() => void>();
     f.handlers.opensteer_task_wait = async () =>
       new Promise((resolve) => {
@@ -777,16 +982,34 @@ describe("Opensteer MCP spine", () => {
           params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
         }),
       });
-    const pending = Array.from({ length: 8 }, () => send());
+    const pending = Array.from({ length: 32 }, () => send());
     try {
-      await vi.waitFor(() => expect(finish.size).toBe(8), { timeout: 2000 });
+      await vi.waitFor(() => expect(finish.size).toBe(32), { timeout: 2000 });
       expect((await send()).status).toBe(503);
+      // Internal runs keep reserved capacity even while a connection saturates its in-flight limit.
+      const runClient = await connect(f.url, "run");
+      await runClient.close();
+      // Revoked by the Home on a reused refresh token: its row ends, its credential no longer
+      // authenticates, and the person's apps are told the connections changed (`onRevoked`).
       const caller = f.callers.get("connection")!;
       f.callers.delete("connection");
-      const ended = Promise.allSettled(pending);
-      f.change();
-      expect((await ended).every((result) => result.status === "rejected")).toBe(true);
+      stub.state.standing = {
+        ...stub.state.standing,
+        connectionState: "ended",
+        cleanupReason: "revoked",
+        revokedCause: "token-reuse",
+      };
+      const ended = Promise.all(pending);
+      f.emit("host.connections-changed");
+      // Each call the revocation ended is answered with a refusal it can read, never cut.
+      for (const response of await ended) {
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { result?: { isError?: boolean } };
+        expect(body.result?.isError).toBe(true);
+        expect(JSON.stringify(body.result)).toContain("This connected agent's access ended.");
+      }
       f.callers.set("connection", caller);
+      stub.state.standing = liveStanding(caller.accessMode, 1);
       for (const resolve of finish) resolve();
       const client = await connect(f.url, "connection");
       await client.close();
@@ -839,7 +1062,6 @@ describe("Opensteer MCP spine", () => {
           requests: {
             agentPage: async () => page,
             visiblePage: async () => page,
-            connectionPage: async () => page,
             withdraw: async () => ({ request: { ...request, status: "withdrawn" }, events: [] }),
           },
         },
@@ -849,6 +1071,17 @@ describe("Opensteer MCP spine", () => {
         product.opensteer_request_answer({ ...call, input: { ...call.input, action: "list" } });
       f.handlers.opensteer_request_withdraw = (call) => product.opensteer_request_withdraw(call);
       try {
+        if (token === "connection") {
+          const args = { operationKey: "list" };
+          const removed = await f.service.callToolResult(token, "opensteer_request_list", {}, args);
+          const absent = await f.service.callToolResult(token, "unknown", {}, args);
+          expect(JSON.stringify(removed)).toBe(JSON.stringify(absent));
+          expect(removed).toMatchObject({
+            isError: true,
+            structuredContent: { error: { code: "not_found" } },
+          });
+          return;
+        }
         const result = await f.service.callTool(
           token,
           "opensteer_request_list",
@@ -874,7 +1107,7 @@ describe("Opensteer MCP spine", () => {
         expect(JSON.stringify(result)).not.toMatch(
           /private-payload|private-answer|presentation|payload|response/,
         );
-        if (token === "run") {
+        {
           const withdrawn = await f.service.callTool(
             token,
             "opensteer_request_withdraw",
@@ -924,7 +1157,7 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("advertises personal owner tools for a full-access connection", async () => {
+  it("omits personal owner tools even for a full-access connection", async () => {
     const f = await httpFixture();
     f.options.callers.authenticate.mockImplementation(async (token) => {
       const caller = f.callers.get(token);
@@ -934,14 +1167,292 @@ describe("Opensteer MCP spine", () => {
     const client = await connect(f.url, "connection");
     try {
       const names = (await client.listTools()).tools.map((t) => t.name);
-      expect(names).toContain("opensteer_defaults_update");
-      expect(names).toContain("computer_list");
-      expect(names).toContain("opensteer_request_list");
+      expect(names).not.toContain("opensteer_defaults_update");
+      expect(names).not.toContain("computer_list");
+      expect(names).not.toContain("opensteer_request_list");
+      expect(names).toContain("discover");
     } finally {
       await client.close();
       await f.service.close();
     }
   });
+  it.each([
+    ["connection", "browser_use", "completed"],
+    ["connection", "computer_use", "completed"],
+    ["connection", "computer_use", "pending"],
+    ["run", "computer_use", "completed"],
+  ] as const)("delivers a text receipt for %s %s (%s)", async (caller, tool, status) => {
+    const f = await httpFixture();
+    const receipt = {
+      status,
+      taskId: f.thread.id,
+      operationId: createId("agentOperation"),
+      ...(status === "pending"
+        ? { next: "After approval, use the same arguments.\nInclude operationId." }
+        : {}),
+    };
+    const body = { type: "text" as const, text: "Original script output" };
+    f.handlers[tool] = async () => ({
+      content: [body],
+      structuredContent: { ...receipt, other: "structured only" },
+    });
+    const client = await connect(f.url, caller);
+    try {
+      const result = await client.callTool({
+        name: tool,
+        arguments: {
+          code: "print(1)",
+          ...(tool === "computer_use" && caller === "connection"
+            ? { computerId: createId("device") }
+            : {}),
+        },
+      });
+      expect(result.structuredContent).toEqual({ ...receipt, other: "structured only" });
+      expect(result.content).toEqual(
+        caller === "connection"
+          ? [body, { type: "text", text: `Receipt: ${JSON.stringify(receipt)}` }]
+          : [body],
+      );
+    } finally {
+      await client.close();
+      await f.service.close();
+    }
+  });
+
+  it("refuses every unoffered connection name before dispatch and replay can parse it", async () => {
+    const f = fixture();
+    const caller = f.callers.get("connection")!;
+    if (caller.kind !== "connection") throw new Error("Expected a connection");
+    const limited = {
+      ...caller,
+      grant: { scope: "selected", tasks: true, resources: [] },
+    } as const;
+    const args = { invalid: ["malformed"], operationId: createId("agentOperation") };
+    const absent = await f.service.callToolResult("connection", "unknown", args, {
+      operationKey: "test",
+      caller: limited,
+    });
+    for (const name of ["computer_apps", "send_to_person", "browser_use", "saved_login_request"]) {
+      const actual = await f.service.callToolResult("connection", name, args, {
+        operationKey: "test",
+        caller: limited,
+      });
+      expect(JSON.stringify(actual)).toBe(JSON.stringify(absent));
+      await expect(f.service.authorizeReplay(limited, name, args)).rejects.toMatchObject({
+        code: "not_found",
+        message: "Unknown Opensteer tool",
+      });
+    }
+    expect(f.handlers.computer_apps).not.toHaveBeenCalled();
+    expect(f.personMessage).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("reads discover as a name that never existed for a Run or program", async () => {
+    const f = fixture();
+    const discover = vi.fn(async () => {
+      throw new Error("Unexpected discover");
+    });
+    (f.handlers as Record<string, unknown>).discover = discover;
+    // Arguments discover would refuse: an answer that parsed them would differ from unknown's.
+    const args = { id: 42, unexpected: true };
+    for (const token of ["run", "program"]) {
+      const options = { operationKey: `discover-${token}` };
+      const absent = await f.service.callToolResult(token, "unknown", args, options);
+      const named = await f.service.callToolResult(token, "discover", args, options);
+      expect(JSON.stringify(named)).toBe(JSON.stringify(absent));
+      expect(named).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "not_found", message: "Unknown Opensteer tool" } },
+      });
+      await expect(f.service.callTool(token, "discover", args, options)).rejects.toMatchObject({
+        code: "not_found",
+        message: "Unknown Opensteer tool",
+      });
+      await expect(
+        f.service.authorizeReplay(f.callers.get(token)!, "discover", args),
+      ).rejects.toMatchObject({ code: "not_found", message: "Unknown Opensteer tool" });
+      await expect(
+        f.service.assertToolOffered(f.callers.get(token)!, "discover"),
+      ).rejects.toMatchObject({ code: "not_found", message: "Unknown Opensteer tool" });
+    }
+    expect(() => f.service.validateToolInput("discover", { id: 42 })).toThrow(
+      "Unknown Opensteer tool",
+    );
+    expect(discover).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("never gives a connection a task's count of pending Requests, from create, read or wait", async () => {
+    const f = fixture();
+    const task = (pendingRequests: number) => ({
+      assignmentId: null,
+      threadId: f.thread.id,
+      runId: null,
+      runStatus: null,
+      status: "open",
+      title: "Task",
+      objective: null,
+      result: null,
+      pendingRequests,
+      parentThreadId: null,
+      createdAt: new Date(0).toISOString(),
+      finishedAt: null,
+    });
+    const created = {
+      ...task(3),
+      wait: { status: "running", items: [], hasMore: false, task: task(2) },
+    };
+    (f.handlers as Record<string, unknown>).opensteer_task_create = vi.fn(async () => created);
+    const create = (token: string) =>
+      f.service.callToolResult(
+        token,
+        "opensteer_task_create",
+        { message: "Work", mode: "wait", operationKey: "same-create" },
+        { operationKey: `create-${token}` },
+      );
+    for (const attempt of ["first", "repeat"]) {
+      const connected = await create("connection");
+      expect(connected.isError, `${attempt}: ${JSON.stringify(connected.content)}`).not.toBe(true);
+      expect(JSON.stringify(connected)).not.toContain("pendingRequests");
+    }
+    // The person's own agents keep the count.
+    const own = await create("run");
+    expect(own.isError, JSON.stringify(own.content)).not.toBe(true);
+    expect(own.structuredContent).toMatchObject({
+      pendingRequests: 3,
+      wait: { task: { pendingRequests: 2 } },
+    });
+    await f.service.close();
+  });
+
+  it("projects only the id and kind of a pending Request during connection task wait", async () => {
+    const f = fixture();
+    const id = createId("request");
+    f.handlers.opensteer_task_wait = async () => ({
+      status: "running",
+      items: [],
+      hasMore: false,
+      pendingRequest: {
+        id,
+        kind: "person.question",
+        title: "Private title",
+        reason: "Private reason",
+        window: "Private window",
+        payload: { secret: "Do not leak" },
+      },
+    });
+    const result = await f.service.callToolResult(
+      "connection",
+      "opensteer_task_wait",
+      { taskId: f.thread.id },
+      { operationKey: "visible-request" },
+    );
+    expect(result.structuredContent).toEqual({
+      status: "running",
+      items: [],
+      hasMore: false,
+      pendingRequest: { id, kind: "person.question" },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Private|Do not leak|secret/u);
+    await f.service.close();
+  });
+
+  it("does not look up or replay a removed computer_apps receipt", async () => {
+    const f = fixture();
+    const computerId = createId("device");
+    const operationId = createId("agentOperation");
+    const argumentDigest = operationArgumentDigest("computer_apps", {
+      computerId,
+      query: "",
+      limit: 20,
+    });
+    const query = {
+      innerJoin: vi.fn().mockReturnThis(),
+      selectAll: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      executeTakeFirst: vi.fn(async () => ({
+        id: operationId,
+        argumentDigest,
+        taskId: f.thread.id,
+        state: "completed",
+        resultSummary: { count: 3 },
+      })),
+    };
+    const service = new OpensteerMcpService({
+      ...f.options,
+      store: { ...f.options.store, database: { selectFrom: vi.fn(() => query) } as never },
+    });
+    try {
+      const args = { computerId, operationId };
+      const absent = await service.callToolResult("connection", "unknown", args, {
+        operationKey: "new",
+      });
+      const removed = await service.callToolResult("connection", "computer_apps", args, {
+        operationKey: "new",
+      });
+      expect(JSON.stringify(removed)).toBe(JSON.stringify(absent));
+      expect(removed).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "not_found" } },
+      });
+      expect(query.where).not.toHaveBeenCalled();
+      expect(f.handlers.computer_apps).not.toHaveBeenCalled();
+      for (const caller of ["run", "program"])
+        await expect(
+          service.callTool(caller, "computer_apps", args, { operationKey: "new" }),
+        ).rejects.toMatchObject({ issues: [expect.objectContaining({ keys: ["operationId"] })] });
+      expect(query.executeTakeFirst).not.toHaveBeenCalled();
+    } finally {
+      await service.close();
+      await f.service.close();
+    }
+  });
+
+  it("keeps both plugin input IDs when waiting or replaying plugin_resume", async () => {
+    const f = fixture();
+    const tool = "plugin_resume";
+    const args = { taskId: f.thread.id, executionId: "pending-provider" };
+    const operationId = createId("agentOperation");
+    const pending = { ...args, status: "pending" as const, next: "Call plugin_resume." };
+    f.handlers.plugin_resume = async () => pending;
+    const query = {
+      innerJoin: vi.fn().mockReturnThis(),
+      selectAll: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      executeTakeFirst: vi.fn(async () => ({
+        id: operationId,
+        argumentDigest: operationArgumentDigest(tool, args),
+        taskId: args.taskId,
+        state: "completed",
+        // A row's target as the Home records it; one the whole connection reaches.
+        target: { grant: { kind: "device" }, name: "this resource", device: null },
+      })),
+    };
+    const replay = new OpensteerMcpService({
+      ...f.options,
+      store: { ...f.options.store, database: { selectFrom: vi.fn(() => query) } as never },
+      pluginExecutions: { hold: vi.fn(), replayOperation: vi.fn(async () => pending) },
+    });
+    try {
+      const identity = { operationKey: "plugin-wait" };
+      const live = await f.service.callToolResult("connection", tool, args, identity);
+      const saved = await replay.callToolResult(
+        "connection",
+        tool,
+        { ...args, operationId },
+        identity,
+      );
+      expect(live.structuredContent).toEqual(pending);
+      expect(saved.structuredContent).toEqual(pending);
+    } finally {
+      await replay.close();
+      await f.service.close();
+    }
+  });
+
   it("keeps safe image metadata and sends each image once", async () => {
     const f = await httpFixture();
     const image = {
@@ -969,21 +1480,31 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("lists only program tools and refuses a Run-only tool even if named directly", async () => {
+  it("lists unlocked script tools and refuses excluded Run-only tools even if named directly (T5 / Y9)", async () => {
     const f = await httpFixture();
     const client = await connect(f.url, "program");
     try {
       const names = (await client.listTools(undefined, { timeout: 5000 })).tools.map((t) => t.name);
       expect(names).toContain("opensteer_task_delegate");
       expect(names).toContain("computer_apps");
+      expect(names).toContain("computer_use");
+      expect(names).toContain("send_to_person");
       expect(names).toContain("opensteer_task_wait");
       expect(client.getInstructions()).toBeUndefined();
-      expect(names).not.toContain("computer_use");
       expect(names).not.toContain("show_to_person");
+      expect(names).not.toContain("saved_login_request");
+      expect(names).not.toContain("card_request");
+      expect(names).not.toContain("chrome_cookies_request");
+      expect(names).not.toContain("opensteer_subagent_stop");
+      Object.assign(f.handlers, { saved_login_request: vi.fn() });
       await expect(
-        f.service.callTool("program", "send_to_person", { message: "hi" }, { operationKey: "p" }),
+        f.service.callTool(
+          "program",
+          "saved_login_request",
+          { reason: "Sign in", site: "example.com" },
+          { operationKey: "p" },
+        ),
       ).rejects.toThrow("unavailable to this caller");
-      expect(f.personMessage).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await f.service.close();
@@ -1116,10 +1637,14 @@ describe("Opensteer MCP spine", () => {
       const names = (await client.listTools(undefined, { timeout: 5000 })).tools.map((t) => t.name);
       expect(names).toContain("opensteer_task_create");
       expect(names).toContain("opensteer_task_wait");
-      expect(names).toContain("browser_profile_list");
+      expect(names).toContain("discover");
+      expect(names).not.toContain("browser_profile_list");
       expect(names).not.toContain("browser_profile_remove");
-      expect(names).not.toContain("computer_use");
-      expect(names).not.toContain("saved_login_request");
+      // A connected agent drives what it was granted itself, through its session.
+      expect(names).toContain("computer_use");
+      expect(names).toEqual(
+        expect.arrayContaining(["saved_login_request", "card_request", "ask_person"]),
+      );
       expect(names).not.toContain("chrome_cookies_request");
       expect(names).not.toContain("send_to_person");
     } finally {
@@ -1299,6 +1824,389 @@ describe("Opensteer MCP spine", () => {
           "www-authenticate",
           `Bearer resource_metadata="${route}/.well-known/oauth-protected-resource/internal/v1/mcp"`,
         );
+    }
+  });
+});
+
+describe("stateless connected-agent calls", () => {
+  type Fixture = Awaited<ReturnType<typeof httpFixture>>;
+  const post = (f: Fixture, token: string, sessionId: string | null, body: unknown) =>
+    fetch(f.url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        ...(sessionId ? { "mcp-session-id": sessionId, "mcp-protocol-version": "2025-11-25" } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const initialize = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "capacity", version: "1" },
+    },
+  };
+  const wait = (f: Fixture, id = 1) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name: "opensteer_task_wait", arguments: { taskId: f.thread.id } },
+  });
+  /** Every opensteer_task_wait call held until released, counted as it reaches its handler. */
+  const holdWaits = (f: Fixture) => {
+    const finish = new Set<() => void>();
+    let holding = true;
+    f.handlers.opensteer_task_wait = async () =>
+      new Promise((resolve) => {
+        const answer = () => resolve({ status: "timed_out", messages: [] });
+        if (holding) finish.add(answer);
+        else answer();
+      });
+    return {
+      finish,
+      /** Answers every held call, and from now on answers each at once. */
+      release: () => {
+        holding = false;
+        for (const resolve of finish) resolve();
+      },
+    };
+  };
+  /** Another connected agent of the same owner, under its own connection and token. */
+  const addConnection = (f: Fixture, name: string, changes: Partial<AgentCaller> = {}) => {
+    const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    const connectionId = `mcn_${name}`;
+    f.callers.set(`connection-${name}`, {
+      ...base,
+      key: `connection:${connectionId}`,
+      connectionId,
+      agentConnection: { ...base.agentConnection!, agentConnectionId: connectionId },
+      ...changes,
+    } as AgentCaller);
+    return `connection-${name}`;
+  };
+
+  it("bounds each connection's in-flight calls, a forgotten session's call and an initialization included, and keeps the Runs' reserve", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const pending = Array.from({ length: 32 }, () => post(f, "connection", "a", wait(f)));
+    try {
+      await vi.waitFor(() => expect(held.finish.size).toBe(32), { timeout: 2000 });
+      // A call on a session id this Host never held is a detached call, counted the same.
+      expect((await post(f, "connection", "forgotten", wait(f))).status).toBe(503);
+      expect((await post(f, "connection", null, initialize)).status).toBe(503);
+      const run = await connect(f.url, "run");
+      await run.close();
+      held.release();
+      for (const response of await Promise.all(pending)) expect(response.status).toBe(200);
+      expect((await post(f, "connection", "forgotten", wait(f))).status).toBe(200);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("counts an initialization once while it registers", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const authenticate = f.options.callers.authenticate;
+    const original = authenticate.getMockImplementation()!;
+    const registering = Promise.withResolvers<void>();
+    let armed = 0;
+    authenticate.mockImplementation(async (token: string) => {
+      // The initialization's second read, after its session registered, waits here.
+      if (armed > 0 && --armed === 0) await registering.promise;
+      return original(token);
+    });
+    const pending = Array.from({ length: 30 }, () => post(f, "connection", "a", wait(f)));
+    try {
+      await vi.waitFor(() => expect(held.finish.size).toBe(30), { timeout: 2000 });
+      armed = 2;
+      const before = authenticate.mock.calls.length;
+      const initializing = post(f, "connection", null, initialize);
+      await vi.waitFor(() => expect(authenticate.mock.calls.length).toBe(before + 2));
+      // 30 calls and one initialization hold 31 of the connection's 32: one more call fits.
+      const last = post(f, "connection", "a", wait(f));
+      await vi.waitFor(() => expect(held.finish.size).toBe(31), { timeout: 2000 });
+      expect((await post(f, "connection", "a", wait(f))).status).toBe(503);
+      registering.resolve();
+      expect((await initializing).status).toBe(200);
+      held.release();
+      expect((await last).status).toBe(200);
+      await Promise.all(pending);
+    } finally {
+      registering.resolve();
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("keeps the last shared slots for connections holding few, so others are not left at 503", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const busy = Array.from({ length: 6 }, (_, index) => addConnection(f, `busy${index}`));
+    const pending: Promise<Response>[] = [];
+    try {
+      // One connection's calls at a time, each batch held before the next is sent.
+      for (const [index, token] of busy.entries()) {
+        for (let call = 0; call < 32; call++) pending.push(post(f, token, "a", wait(f)));
+        await vi.waitFor(() => expect(held.finish.size).toBe(32 * (index + 1)), {
+          timeout: 5000,
+        });
+      }
+      // A seventh busy connection takes a few of the last shared slots, never all of them.
+      const seventh = addConnection(f, "seventh");
+      const seventhCalls = Array.from({ length: 4 }, () => post(f, seventh, "a", wait(f)));
+      await vi.waitFor(() => expect(held.finish.size).toBe(196), { timeout: 2000 });
+      expect((await post(f, seventh, "a", wait(f))).status).toBe(503);
+      // Another connected agent arriving now is still served.
+      const late = addConnection(f, "late");
+      const lateCall = post(f, late, "a", wait(f));
+      await vi.waitFor(() => expect(held.finish.size).toBe(197), { timeout: 2000 });
+      const run = await connect(f.url, "run");
+      await run.close();
+      held.release();
+      expect((await lateCall).status).toBe(200);
+      await Promise.all([...pending, ...seventhCalls]);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("tells activity a failed call tried, never that it did, and a refused call nothing at all", async () => {
+    const f = fixture();
+    const notices: import("@opensteer/core").ConnectedAgentActivity[] = [];
+    const tracker = new ConnectedAgentActivityTracker((_owner, notice) => notices.push(notice), {
+      coalesceMs: 0,
+    });
+    const service = new OpensteerMcpService({ ...f.options, connectedAgentActivity: tracker });
+    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    const owner = caller.userId;
+    const summary = () =>
+      tracker.current(owner)[0]?.items.find(({ key }) => key === `task:${f.thread.id}`);
+    try {
+      f.handlers.opensteer_task_wait = async () => {
+        throw new OpensteerError({ code: "conflict", message: "Not now" });
+      };
+      const failed = await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: f.thread.id },
+        { operationKey: "failed" },
+      );
+      expect(failed).toMatchObject({ isError: true });
+      expect(summary()).toMatchObject({ inFlight: false, summary: "Tried to check a task" });
+
+      f.handlers.opensteer_task_wait = async () =>
+        ({ status: "running", items: [], hasMore: false }) as never;
+      await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: f.thread.id },
+        { operationKey: "done" },
+      );
+      expect(summary()).toMatchObject({ inFlight: false, summary: "Checked a task" });
+
+      // Refused before it ran (a task outside what the store gives this owner): never begun.
+      tracker.clear();
+      const outside = createId("thread");
+      await service.callToolResult(
+        "connection",
+        "opensteer_task_wait",
+        { taskId: outside },
+        { operationKey: "outside" },
+      );
+      expect(tracker.current(owner)).toEqual([]);
+    } finally {
+      tracker.clear();
+      await service.close();
+      await f.service.close();
+    }
+  });
+
+  it("answers a call in flight once the next request on its session finds the authority moved", async () => {
+    const f = await httpFixture();
+    const held = holdWaits(f);
+    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    try {
+      const moved = post(f, "connection", "s1", wait(f)).then(
+        async (response) => (await response.json()) as { result?: { isError?: boolean } },
+      );
+      let otherDone = false;
+      const other = post(f, "connection", "s2", wait(f)).then((response) => {
+        otherDone = true;
+        return response;
+      });
+      await vi.waitFor(() => expect(held.finish.size).toBe(2));
+      // Widened: a new revision of the same connection. Nothing is stopped by it.
+      f.callers.set("connection", {
+        ...caller,
+        grantRevision: 2,
+        agentConnection: { ...caller.agentConnection!, grantRevision: 2 },
+      });
+      const listed = await post(f, "connection", "s1", {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+      });
+      expect(listed.status).toBe(200);
+      const answered = await moved;
+      expect(answered.result?.isError).toBe(true);
+      expect(JSON.stringify(answered.result)).toContain("The person changed this agent's access.");
+      // A call on another session id learns it on that session's own next request.
+      expect(otherDone).toBe(false);
+      held.release();
+      expect((await other).status).toBe(200);
+    } finally {
+      held.release();
+      await f.service.close();
+    }
+  });
+
+  it("never lets another caller end a held session by presenting its id", async () => {
+    const f = await httpFixture();
+    const created = vi.spyOn(f.service, "createServer");
+    const list = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/list" });
+    try {
+      // A Run holds a session; its id is all another caller has of it.
+      const initialized = await post(f, "run", null, initialize);
+      const sessionId = initialized.headers.get("mcp-session-id")!;
+      expect(sessionId).toBeTruthy();
+      await initialized.text();
+      // A connected agent, and another Run, present that id: each is served apart, under its own
+      // authority, and the Run's session is not "moved" by either.
+      const intruding = await post(f, "connection", sessionId, list(2));
+      expect(intruding.status).toBe(200);
+      await intruding.text();
+      const other = addConnection(f, "other", { grantRevision: 9 } as Partial<AgentCaller>);
+      await (await post(f, other, sessionId, list(3))).text();
+      const before = created.mock.calls.length;
+      // The Run's next request is served by the session it holds: no new server is made for it.
+      const own = await post(f, "run", sessionId, list(4));
+      expect(own.status).toBe(200);
+      await own.text();
+      expect(created.mock.calls.length).toBe(before);
+    } finally {
+      await f.service.close();
+    }
+  });
+
+  it("gives a retried call after an unstored initialization the same operation, and holds no session", async () => {
+    const f = await httpFixture();
+    const keys: string[] = [];
+    f.handlers.opensteer_task_wait = async (call) => {
+      keys.push(call.operationKey);
+      return { status: "running", items: [], hasMore: false } as never;
+    };
+    try {
+      const initialized = await post(f, "connection", null, initialize);
+      expect(initialized.status).toBe(200);
+      const sessionId = initialized.headers.get("mcp-session-id")!;
+      expect(sessionId).toBeTruthy();
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect((await post(f, "connection", sessionId, wait(f, 7))).status).toBe(200);
+      // The same mcp-session-id and request id: one operation, which the Home replays by its key.
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).toBe(keys[0]);
+      // Another request id on the same session is another operation.
+      await post(f, "connection", sessionId, wait(f, 8));
+      expect(keys[2]).not.toBe(keys[0]);
+    } finally {
+      await f.service.close();
+    }
+  });
+
+  it("lists tools again when the grant, the mode, the consent or the passwords switch changes, and never shares a list between connections", async () => {
+    let passwords = true;
+    // Read once per server to key its list, and once more only when the list is built anew.
+    const switchRead = vi.fn(() => passwords);
+    const f = await httpFixture(undefined, { connectionPasswords: switchRead });
+    const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
+    let reads = 0;
+    const names = async (token = "connection") => {
+      switchRead.mockClear();
+      const client = await connect(f.url, token);
+      try {
+        return (await client.listTools()).tools.map(({ name }) => name).sort();
+      } finally {
+        await client.close();
+        reads = switchRead.mock.calls.length;
+      }
+    };
+    let reused = 0;
+    let built = false;
+    const listed = async (token?: string) => {
+      const result = await names(token);
+      built = reads === reused + 1;
+      return result;
+    };
+    const set = (changes: Partial<typeof base>) =>
+      f.callers.set("connection", {
+        ...base,
+        ...changes,
+        agentConnection: { ...base.agentConnection!, ...changes.agentConnection },
+      });
+    try {
+      const everything = await names();
+      const first = reads;
+      expect(everything).toContain("saved_login_request");
+      expect(everything).toContain("browser_use");
+      // The same authority again: every server of it reuses the list, one read each.
+      expect(await names()).toEqual(everything);
+      reused = reads;
+      expect(first).toBe(reused + 1);
+
+      passwords = false;
+      expect(await listed()).not.toContain("saved_login_request");
+      expect(built).toBe(true);
+      passwords = true;
+
+      set({ agentConnection: { ...base.agentConnection!, consentVersion: 1 } });
+      expect(await listed()).not.toContain("browser_use");
+      expect(built).toBe(true);
+
+      const grant = { scope: "selected", tasks: true, resources: [] } as const;
+      set({
+        grant,
+        grantRevision: 2,
+        agentConnection: { ...base.agentConnection!, grant, grantRevision: 2 },
+      });
+      const selected = await listed();
+      expect(built).toBe(true);
+      expect(selected).not.toContain("browser_use");
+
+      // A connection's list does not depend on its mode, but a list is only reused for the mode
+      // it was built for.
+      set({
+        accessMode: "full-access",
+        agentConnection: { ...base.agentConnection!, accessMode: "full-access" },
+      });
+      expect(await listed()).toEqual(everything);
+      expect(built).toBe(true);
+
+      // Another connection with the same grant, revision, mode and consent: its own list.
+      set({});
+      const twin = addConnection(f, "twin");
+      expect(await listed(twin)).toEqual(everything);
+      expect(built).toBe(true);
+      const narrow = { scope: "selected", tasks: true, resources: [] } as const;
+      const other = addConnection(f, "other", {
+        grant: narrow,
+        agentConnection: {
+          ...base.agentConnection!,
+          agentConnectionId: "mcn_other",
+          grant: narrow,
+        },
+      } as Partial<AgentCaller>);
+      expect(await listed(other)).toEqual(selected);
+      expect(await listed()).toEqual(everything);
+    } finally {
+      await f.service.close();
     }
   });
 });

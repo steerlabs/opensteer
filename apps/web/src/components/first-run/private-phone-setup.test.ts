@@ -58,13 +58,13 @@ describe("the phone step's starting choice", () => {
 });
 
 describe("resuming setup", () => {
-  it("drops steps that do not apply and resumes a remembered one at the next that does", () => {
+  it("runs Your AI as the single onboarding step and maps any remembered step back to it", () => {
     const web = setupSteps({ mac: false, onThisComputer: false });
     expect(web).toEqual(["ai"]);
     expect(resumeStep(web, "phone")).toBe("ai");
     const linux = setupSteps({ mac: false, onThisComputer: true });
-    expect(linux).toEqual(["ai", "phone"]);
-    expect(resumeStep(linux, "permissions")).toBe("phone");
+    expect(linux).toEqual(["ai"]);
+    expect(resumeStep(linux, "permissions")).toBe("ai");
     expect(resumeStep(setupSteps({ mac: true, onThisComputer: true }), null)).toBe("ai");
   });
 });

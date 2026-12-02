@@ -9,6 +9,8 @@ export class PageGlass {
   readonly #view: WebContentsView;
   readonly #parent: BaseWindow;
   readonly #onOrdered: () => void;
+  readonly #isGroupFocused: () => boolean;
+  readonly #aboveTarget: (() => string | null) | undefined;
   readonly #dispose: (() => void)[] = [];
   #bounds: DesktopWindowRect | null = null;
   #scene: DesktopGlassScene | null = null;
@@ -25,14 +27,25 @@ export class PageGlass {
     preload: string,
     onError: (error: unknown) => void,
     onOrdered: () => void = () => {},
+    isGroupFocused?: () => boolean,
+    aboveTarget?: () => string | null,
   ) {
     this.#parent = parent;
     this.#onOrdered = onOrdered;
+    this.#isGroupFocused = isGroupFocused ?? (() => this.#parent.isFocused());
+    this.#aboveTarget = aboveTarget;
     this.#window = new BaseWindow({
       parent,
       transparent: true,
       frame: false,
       focusable: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      closable: false,
+      thickFrame: false,
       hasShadow: false,
       show: false,
       skipTaskbar: true,
@@ -84,6 +97,18 @@ export class PageGlass {
     this.#scene = scene;
     this.#front = front;
     this.#sync();
+  }
+
+  /** Stage can be ordered in after glass; keep this overlay above it. */
+  orderAboveStage(): void {
+    if (!this.#visible || this.#window.isDestroyed() || this.#parent.isDestroyed()) return;
+    if (process.platform !== "darwin" || this.#isGroupFocused()) {
+      this.#window.showInactive();
+      this.#attached = true;
+    } else {
+      this.#window.moveAbove(this.#aboveTarget?.() ?? this.#parent.getMediaSourceId());
+    }
+    this.#onOrdered();
   }
 
   close(): void {
@@ -142,14 +167,14 @@ export class PageGlass {
     // person's background Opensteer window above the app they are using. Until
     // its parent is focused, and so already in front, the glass is ordered in
     // just above the parent instead of becoming its child.
-    if (process.platform !== "darwin" || this.#parent.isFocused()) {
+    if (process.platform !== "darwin" || this.#isGroupFocused()) {
       if (!this.#attached) {
         this.#window.showInactive();
         this.#onOrdered();
       }
       this.#attached = true;
     } else if (!this.#visible) {
-      this.#window.moveAbove(this.#parent.getMediaSourceId());
+      this.#window.moveAbove(this.#aboveTarget?.() ?? this.#parent.getMediaSourceId());
       this.#onOrdered();
     }
     this.#visible = true;

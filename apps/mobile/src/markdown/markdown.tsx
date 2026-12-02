@@ -475,7 +475,12 @@ const styles = StyleSheet.create({
   },
   cellCenter: { textAlign: "center" },
   cellRight: { textAlign: "right" },
-  checkMarker: { alignItems: "center", height: 22, justifyContent: "center", width: 18 },
+  checkMarker: {
+    alignItems: "center",
+    height: type.reading.lineHeight,
+    justifyContent: "center",
+    width: 18,
+  },
   codeScroll: { maxHeight: 320 },
   codeText: {
     color: color.textSoft,
@@ -502,7 +507,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255, 255, 255, 0.08)",
     color: color.textSoft,
     fontFamily: monoFontFamily,
-    fontSize: 15,
+    fontSize: 14,
   },
   list: { gap: space[4] },
   listBody: { flexShrink: 1, gap: space[4] },

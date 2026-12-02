@@ -1,4 +1,4 @@
-import { upsertSelfDeviceInTransaction } from "@opensteer/database";
+import { AgentConnectionStore, upsertSelfDeviceInTransaction } from "@opensteer/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { createDeviceServices } from "../devices/device-services.test-support.js";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
@@ -131,6 +131,8 @@ integration.sequential("Host computer-use approval transactions", () => {
       ),
       computerApps: {
         deviceStatus: () => null,
+        agentSessionGuardsSupported: () => true,
+        refuseOutdatedForAgentSession: async () => "",
         withDeviceAdmission: async (_id, action) => {
           const next = admission.next;
           admission.next = undefined;
@@ -288,6 +290,134 @@ integration.sequential("Host computer-use approval transactions", () => {
       .where("id", "=", requested.request.id)
       .executeTakeFirstOrThrow();
     expect(stored.status).toBe("fulfilled");
+  });
+
+  it("lists a selected connection's callable tools by its grant as it is when the answer is returned", async () => {
+    const test = await fixture();
+    await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input);
+    const approval = await test.approve("read-write");
+    if (!approval) throw new Error("Expected an approval");
+    expect(
+      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
+    ).toMatchObject({ status: "fulfilled" });
+    const connections = new AgentConnectionStore(database);
+    const grant = {
+      scope: "selected" as const,
+      tasks: false,
+      resources: [
+        {
+          kind: "computer-app" as const,
+          approvalId: approval.id,
+          deviceId: await test.store.requireSelfDeviceId(test.input.runnerId),
+          app: { kind: "mac-app" as const, bundleId: notes.bundleId, teamId: notes.teamId },
+        },
+      ],
+    };
+    const agent = async (label: string) => {
+      const created = await connections.create({
+        userId: test.task.userId,
+        label,
+        clientName: label,
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+      });
+      expect(await connections.connect(created.id, { accessHash: `hash-${label}` })).toBe(true);
+      return created;
+    };
+    const [narrowed, kept] = [await agent("narrowed"), await agent("kept")];
+    if (narrowed.grantRevision === undefined) throw new Error("Expected a grant revision");
+    const expectedRevision = narrowed.grantRevision;
+    // The grant is narrowed while the listing is being resolved, before it is answered.
+    const listing = new IntegrationPlatformStore(database);
+    const grants = listing.grants as unknown as {
+      resolveCallableTools: (...args: unknown[]) => Promise<unknown>;
+    };
+    const resolve = grants.resolveCallableTools.bind(grants);
+    const resolving = vi
+      .spyOn(grants, "resolveCallableTools")
+      .mockImplementationOnce(async (...args) => {
+        const resolved = await resolve(...args);
+        await connections.update(test.task.userId, {
+          connectionId: narrowed.id,
+          expectedRevision,
+          grant: { ...grant, resources: [] },
+        });
+        return resolved;
+      });
+    const list = (connectionId: string) =>
+      listing
+        .listCallableTools({ ownerUserId: test.task.userId, connectionId })
+        .then((rows) => rows.map((row) => row.tool.name).sort());
+    // The owner's cache is filled once; what a connection's grant lends of an approval is
+    // resolved apart, with its grants given, and never cached.
+    const filled = () => resolving.mock.calls.filter((args) => args[1] === undefined).length;
+    expect(await list(narrowed.id)).toEqual([]);
+    expect(filled()).toBe(1);
+    expect(await list(kept.id)).toEqual(["act", "observe"]);
+    expect(filled()).toBe(1);
+  });
+
+  it("lends a covering grant an app this Mac approves automatically after it was given, with no step", async () => {
+    const test = await fixture();
+    const deviceId = await test.store.requireSelfDeviceId(test.input.runnerId);
+    const connections = new AgentConnectionStore(database);
+    const agent = async (resources: readonly { kind: "device" | "device-apps" }[]) => {
+      const created = await connections.create({
+        userId: test.task.userId,
+        label: "Covering",
+        clientName: "Covering",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: resources.map(({ kind }) => ({ kind, deviceId })),
+        },
+      });
+      expect(await connections.connect(created.id, { accessHash: `hash-${created.id}` })).toBe(
+        true,
+      );
+      return created;
+    };
+    const apps = await agent([{ kind: "device-apps" }]);
+    const whole = await agent([{ kind: "device" }]);
+    const listing = new IntegrationPlatformStore(database);
+    const list = (connectionId: string) =>
+      listing
+        .listCallableTools({ ownerUserId: test.task.userId, connectionId })
+        .then((rows) => rows.map((row) => row.tool.name).sort());
+    // Nothing is approved on the Mac yet: covering every app there lends none.
+    expect(await list(apps.id)).toEqual([]);
+    // The Mac approves apps automatically; a task asks for Notes and it is approved at once.
+    await test.automatic();
+    expect(
+      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
+    ).toMatchObject({ status: "fulfilled" });
+    // Both covering grants reach it now, with no change to either: the same revision.
+    expect(await list(apps.id)).toEqual(["act", "observe"]);
+    expect(await list(whole.id)).toEqual(["act", "observe"]);
+    const revisions = (await connections.list(test.task.userId)).map((row) => [
+      row.id,
+      row.grantRevision,
+    ]);
+    expect(revisions).toEqual(
+      expect.arrayContaining([
+        [apps.id, apps.grantRevision],
+        [whole.id, whole.grantRevision],
+      ]),
+    );
+    // Blocked by the person, it is lent to neither.
+    const [connection] = await test.connections.listConnections(test.task.userId);
+    await test.service.devices.computerAppApprovals.blockComputerApp({
+      connectionId: connection!.id,
+      ownerUserId: test.task.userId,
+      requestId: "block",
+    });
+    expect(await list(apps.id)).toEqual([]);
+    expect(await list(whole.id)).toEqual([]);
   });
 
   it("creates automatically, keeps connections when policy turns off, blocks, and unblocks only through owner approval", async () => {

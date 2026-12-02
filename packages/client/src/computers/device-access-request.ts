@@ -69,7 +69,7 @@ export async function turnOnDeviceAccess(
       ...(requestReview ? { requestReview } : {}),
     });
     if (result.outcome === "updated") return result;
-    await client.refresh();
+    await client.refresh({ resources: ["machine"] });
   }
   throw new Error("It changed on another device. Look again and try once more.");
 }
@@ -80,7 +80,7 @@ export async function applyDeviceAccess(
   machineId: string,
   wanted: DeviceInitialAccess,
 ): Promise<DeviceInitialAccess> {
-  await client.refresh();
+  await client.refresh({ resources: ["machine"] });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const access = client
       .getSnapshot()
@@ -106,7 +106,7 @@ export async function applyDeviceAccess(
       const stored = client.getSnapshot().machines.find((machine) => machine.id === machineId);
       return stored?.access ? deviceAccess(stored.access.policy) : wanted;
     }
-    await client.refresh();
+    await client.refresh({ resources: ["machine"] });
   }
   throw new Error("This device’s access changed on another device. Try again.");
 }

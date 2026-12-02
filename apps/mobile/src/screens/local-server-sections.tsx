@@ -9,7 +9,7 @@ import { localServerRecord } from "@opensteer/client/plugins";
 import { fixDeviceDraftText } from "@opensteer/client/settings";
 import { useState, type ReactNode } from "react";
 import { Alert } from "react-native";
-import { useLeaveSheets } from "./leave-sheets.js";
+import { useOpenTask } from "./open-task.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsSection } from "./native-settings-page.types.js";
 import { usePluginAction } from "./plugins.js";
@@ -29,7 +29,7 @@ export function useLocalServerSections(input: {
   readonly onRemoved: () => void;
 }): { readonly sections: NativeSettingsSection[]; readonly sheet: ReactNode } {
   const { host, by, name } = input;
-  const leave = useLeaveSheets(input.deploymentId, host);
+  const tasks = useOpenTask(input.deploymentId, host);
   const key = `local-server:${JSON.stringify(by)}`;
   const removal = usePluginAction(host, `${key}:remove`, "remove this server", "removed");
   const save = usePluginAction(host, `${key}:secrets`, "save these values", "saved");
@@ -94,7 +94,7 @@ export function useLocalServerSections(input: {
                 key: "fix",
                 kind: "button" as const,
                 label: "Not working? Ask an agent to fix it",
-                onPress: () => void leave.openNewTask(fixDeviceDraftText({ name, pluginId })),
+                onPress: () => void tasks.openNewTask(fixDeviceDraftText({ name, pluginId })),
               },
               {
                 key: "remove",

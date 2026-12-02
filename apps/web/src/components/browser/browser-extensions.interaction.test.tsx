@@ -210,7 +210,7 @@ describe("BrowserExtensions", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("shows the page's actions with tooltips, badges and icons, and activates them zoom-scaled", async () => {
+  it("keeps all extensions inside the Extensions menu with icons, badges, tooltips and zoom-scaled activation", async () => {
     const target = makeTarget(3);
     const fake = createFakeBridge({
       extensions: [
@@ -235,36 +235,42 @@ describe("BrowserExtensions", () => {
     render(fake, target, { appZoomFactor: 1.25 });
     await flush();
 
-    const buttons = inlineButtons();
-    // Only extensions with an action get a toolbar button, in profile order.
-    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Alpha on this page",
-      "Beta Tools",
-      "delta notes",
-    ]);
-    expect(buttons.map((button) => button.title)).toEqual([
-      "Alpha on this page",
-      "Beta Tools",
-      "delta notes",
-    ]);
-    // The page's action icon wins over the extension's own; the extension's own is next.
-    expect(buttons[0]!.querySelector("img")?.getAttribute("src")).toBe(actionIcon);
-    expect(buttons[1]!.querySelector("img")?.getAttribute("src")).toBe(ownIcon);
-    // Without either, its initial on a tile.
-    expect(buttons[2]!.querySelector("img")).toBeNull();
-    expect(buttons[2]!.querySelector(".browser-extension-mark")?.textContent).toBe("D");
+    // No inline extension buttons clutter the toolbar; only the Extensions trigger shows.
+    expect(inlineButtons()).toHaveLength(0);
+    expect(trigger()).not.toBeNull();
+    vi.spyOn(trigger()!, "getBoundingClientRect").mockReturnValue(makeRect(100, 20, 32, 32));
 
-    const coloured = buttons[0]!.querySelector<HTMLElement>(".browser-extension-btn__badge");
+    openMenu();
+    const list = rows();
+    expect(list).toHaveLength(4);
+
+    // The page's action icon wins over the extension's own; the extension's own is next.
+    expect(list[0]!.querySelector("img")?.getAttribute("src")).toBe(actionIcon);
+    expect(list[1]!.querySelector("img")?.getAttribute("src")).toBe(ownIcon);
+    // Without either, its initial on a tile.
+    expect(list[3]!.querySelector("img")).toBeNull();
+    expect(list[3]!.querySelector(".browser-extension-mark")?.textContent).toBe("D");
+
+    const alphaMain = list[0]!.querySelector<HTMLButtonElement>(".browser-extension-row__main")!;
+    const betaMain = list[1]!.querySelector<HTMLButtonElement>(".browser-extension-row__main")!;
+    const deltaMain = list[3]!.querySelector<HTMLButtonElement>(".browser-extension-row__main")!;
+    expect(alphaMain.title).toBe("Alpha on this page");
+    expect(betaMain.title).toBe("Beta Tools");
+    expect(deltaMain.title).toBe("delta notes");
+    // Extension with no action is listed, but static.
+    expect(list[2]!.querySelector("button.browser-extension-row__main")).toBeNull();
+
+    const coloured = list[0]!.querySelector<HTMLElement>(".browser-extension-row__badge");
     expect(coloured?.textContent).toBe("12");
     expect(coloured?.style.backgroundColor).toBe("#1a73e8");
     expect(coloured?.classList.contains("has-color")).toBe(true);
-    const neutral = buttons[1]!.querySelector<HTMLElement>(".browser-extension-btn__badge");
+    const neutral = list[1]!.querySelector<HTMLElement>(".browser-extension-row__badge");
     expect(neutral?.textContent).toBe("ON");
     expect(neutral?.style.backgroundColor).toBe("");
-    expect(buttons[2]!.querySelector(".browser-extension-btn__badge")).toBeNull();
+    expect(list[3]!.querySelector(".browser-extension-row__badge")).toBeNull();
 
-    vi.spyOn(buttons[0]!, "getBoundingClientRect").mockReturnValue(makeRect(100, 20, 32, 32));
-    act(() => buttons[0]!.click());
+    act(() => alphaMain.click());
+    expect(menu()).toBeNull();
     expect(fake.activateExtension).toHaveBeenLastCalledWith({
       presentationId: target.presentationId,
       revision: 3,
@@ -273,11 +279,16 @@ describe("BrowserExtensions", () => {
       anchorRect: { x: 125, y: 25, width: 40, height: 40 },
     });
 
+    openMenu();
+    const reopenedAlpha = rows()[0]!.querySelector<HTMLButtonElement>(
+      ".browser-extension-row__main",
+    )!;
     const contextEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     act(() => {
-      buttons[0]!.dispatchEvent(contextEvent);
+      reopenedAlpha.dispatchEvent(contextEvent);
     });
     expect(contextEvent.defaultPrevented).toBe(true);
+    expect(menu()).toBeNull();
     expect(fake.activateExtension).toHaveBeenLastCalledWith({
       presentationId: target.presentationId,
       revision: 3,
@@ -287,7 +298,7 @@ describe("BrowserExtensions", () => {
     });
   });
 
-  it("caps the toolbar at four actions and keeps the rest in the menu", async () => {
+  it("keeps every installed extension in the menu without adding toolbar buttons", async () => {
     const all = [ids.a, ids.b, ids.c, ids.d, ids.e, ids.f].map((id, index) =>
       extension(id, `Extension ${index + 1}`),
     );
@@ -295,17 +306,13 @@ describe("BrowserExtensions", () => {
     render(fake, makeTarget());
     await flush();
 
-    expect(inlineButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Extension 1",
-      "Extension 2",
-      "Extension 3",
-      "Extension 4",
-    ]);
+    expect(inlineButtons()).toHaveLength(0);
+    expect(trigger()).not.toBeNull();
     openMenu();
     expect(rows()).toHaveLength(6);
   });
 
-  it("hides the toolbar actions when the bridge cannot activate them", async () => {
+  it("renders static rows when the bridge cannot activate them", async () => {
     const fake = createFakeBridge({ extensions: [extension(ids.a, "Alpha")] }, { activate: false });
     render(fake, makeTarget());
     await flush();
@@ -324,7 +331,8 @@ describe("BrowserExtensions", () => {
     fake.activateExtension.mockRejectedValueOnce(failure);
     render(fake, makeTarget(), { onReportError });
     await flush();
-    act(() => inlineButtons()[0]!.click());
+    openMenu();
+    act(() => rows()[0]!.querySelector<HTMLButtonElement>(".browser-extension-row__main")!.click());
     await flush();
     expect(onReportError).toHaveBeenCalledWith(failure);
   });
@@ -504,7 +512,8 @@ describe("BrowserExtensions", () => {
     render(fake, target);
     await flush();
     expect(fake.extensions).toHaveBeenCalledTimes(1);
-    const before = inlineButtons()[0];
+    openMenu();
+    const before = rows()[0];
 
     act(() =>
       fake.emit({
@@ -515,12 +524,12 @@ describe("BrowserExtensions", () => {
     await flush();
     expect(fake.extensions).toHaveBeenCalledTimes(1);
 
-    // An equal reply keeps the very same button.
+    // An equal reply keeps the very same row element.
     fake.setExtensions({ extensions: [extension(ids.a, "Alpha")] });
     act(() => fake.emit({ type: "extensions", presentationId: target.presentationId }));
     await flush();
     expect(fake.extensions).toHaveBeenCalledTimes(2);
-    expect(inlineButtons()[0]).toBe(before);
+    expect(rows()[0]).toBe(before);
 
     fake.setExtensions({
       extensions: [
@@ -532,10 +541,8 @@ describe("BrowserExtensions", () => {
     });
     act(() => fake.emit({ type: "extensions", presentationId: target.presentationId }));
     await flush();
-    expect(inlineButtons()).toHaveLength(2);
-    expect(inlineButtons()[0]!.querySelector(".browser-extension-btn__badge")?.textContent).toBe(
-      "3",
-    );
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0]!.querySelector(".browser-extension-row__badge")?.textContent).toBe("3");
 
     // Guest after all: the strip leaves.
     fake.setExtensions(null);
@@ -575,7 +582,10 @@ describe("BrowserExtensions", () => {
       pending.get(`${first.presentationId}:1`)!({ extensions: [extension(ids.a, "First")] });
       await Promise.resolve();
     });
-    expect(inlineButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Second"]);
+    openMenu();
+    expect(rows().map((row) => row.querySelector(".picker__label")?.textContent)).toEqual([
+      "Second",
+    ]);
 
     // A read of revision 1 is in flight when revision 2 arrives: its late reply never lands.
     act(() => fake.emit({ type: "extensions", presentationId: second.presentationId }));
@@ -591,7 +601,9 @@ describe("BrowserExtensions", () => {
       staleRevision({ extensions: [extension(ids.d, "Stale")] });
       await Promise.resolve();
     });
-    expect(inlineButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Current"]);
+    expect(rows().map((row) => row.querySelector(".picker__label")?.textContent)).toEqual([
+      "Current",
+    ]);
   });
 
   it("drops an earlier overlapping read of the same revision", async () => {
@@ -617,7 +629,10 @@ describe("BrowserExtensions", () => {
       resolvers[0]!({ extensions: [extension(ids.a, "Older")] });
       await Promise.resolve();
     });
-    expect(inlineButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Newer"]);
+    openMenu();
+    expect(rows().map((row) => row.querySelector(".picker__label")?.textContent)).toEqual([
+      "Newer",
+    ]);
   });
 
   it("closes the menu and shows nothing of the old page when the page changes", async () => {
@@ -642,7 +657,8 @@ describe("BrowserExtensions", () => {
       resolveNext({ extensions: [extension(ids.b, "Beta")] });
       await Promise.resolve();
     });
-    expect(inlineButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Beta"]);
+    openMenu();
+    expect(rows().map((row) => row.querySelector(".picker__label")?.textContent)).toEqual(["Beta"]);
   });
 });
 

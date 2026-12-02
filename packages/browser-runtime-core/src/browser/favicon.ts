@@ -3,6 +3,7 @@ import { z } from "zod";
 import { BrowserFaviconSchema } from "@opensteer/protocol/browser";
 import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
 import type { CdpSession } from "./backend.js";
+import { installFaviconObserver } from "./favicon-dom.js";
 
 const sourceLimit = 1_024 * 1_024;
 const worldName = "opensteer-favicon";
@@ -434,81 +435,14 @@ export class PageFavicon {
   }
 }
 
-// Serialized into a private world. Candidate URLs, including data URLs, stay
-// there; only a compact plan key and a normalized raster cross the boundary.
+// Serialized into a private world from the single compiled implementation in favicon-dom.ts.
 const pageScript = `(binding, limit) => {
+  const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
   globalThis.iconOwner?.stop();
-  const {readBoundedResponse}=(${createBoundedResponseReader.toString()})();
-  let urls = [], signature, queued = false, media = [], controller, timer;
-  const candidates = () => {
-    const distance = link => {
-      if (link.sizes.contains('any')) return 0;
-      const sizes = [...link.sizes].map(size => /^(\\d+)x\\1$/i.exec(size)).filter(Boolean);
-      return sizes.length ? Math.min(...sizes.map(size => Math.abs(Number(size[1])-32))) : 16;
-    };
-    const links = [...document.querySelectorAll('link[rel~="icon" i][href]')]
-      .filter(link => (!link.media || matchMedia(link.media).matches) && /^(https?:|data:image\\/|blob:)/i.test(link.href) && link.href.length <= limit*2)
-      .map((link,index)=>({url:link.href,distance:distance(link),index}))
-      .sort((a,b)=>a.distance-b.distance || b.index-a.index).slice(0,8).map(link=>link.url);
-    return [...new Set([...links, new URL('/favicon.ico',location.href).href])];
-  };
-  const key = list => {
-    let hash = 2166136261;
-    for (const url of list) { for (let i=0;i<url.length;i++) hash=Math.imul(hash^url.charCodeAt(i),16777619); hash=Math.imul(hash^0,16777619); }
-    return list.length+':'+(hash>>>0)+':'+matchMedia('(prefers-color-scheme: dark)').matches;
-  };
-  const notify = force => {
-    queued=false;
-    if (document.readyState==='loading') return;
-    const next=key(candidates());
-    for(const query of media) query.removeEventListener('change',schedule);
-    media=[...new Set(['(prefers-color-scheme: dark)',...[...document.querySelectorAll('link[rel~="icon" i][media]')].map(link=>link.media)])].map(value=>matchMedia(value));
-    for(const query of media) query.addEventListener('change',schedule);
-    if(next!==signature || force===true) { signature=next; globalThis[binding]('changed'); }
-  };
-  const schedule = () => { if(!queued) {queued=true;queueMicrotask(notify);} };
-  const observer=new MutationObserver(mutations=>{
-    if(mutations.some(mutation=> /^(LINK|BASE)$/.test(mutation.target.nodeName) ||
-      [...mutation.addedNodes,...mutation.removedNodes].some(node=>/^(HEAD|LINK|BASE)$/.test(node.nodeName)||node.querySelector?.('link,base')))) schedule();
-  });
-  observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['href','rel','sizes','type','media']});
-  const loaded=()=>globalThis[binding]('loaded');
-  document.addEventListener('DOMContentLoaded',notify,{once:true});
-  window.addEventListener('load',loaded,{once:true});
-  const abort=()=>{ clearTimeout(timer); controller?.abort(); controller=undefined; };
-  const normalize=source=>new Promise(resolve=>{
-    const image=new Image();
-    const done=value=>{clearTimeout(deadline);image.onload=image.onerror=null;image.src='';resolve(value)};
-    const deadline=setTimeout(()=>done(null),1500);
-    image.onerror=()=>done(null);
-    image.onload=()=>{
-      if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth>4096||image.naturalHeight>4096) return done(null);
-      try {
-        const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
-        const scale=32/Math.max(image.naturalWidth,image.naturalHeight);
-        const width=image.naturalWidth*scale,height=image.naturalHeight*scale;
-        canvas.getContext('2d').drawImage(image,(32-width)/2,(32-height)/2,width,height);
-        done(canvas.toDataURL('image/png'));
-      } catch {done(null)}
-    };
-    image.src=source;
-  });
-  globalThis.iconOwner={
-    plan(){ urls=document.readyState==='loading'?[]:candidates(); return {key:key(urls),count:urls.length}; },
-    async read(index){
-      abort();controller=new AbortController();timer=setTimeout(abort,1500);
-      try {
-        const response=await fetch(urls[index],{mode:'no-cors',credentials:'include',signal:controller.signal});
-        if(response.type==='opaque') return {kind:'opaque'};
-        if(!response.ok||!response.body) return {kind:'miss'};
-        const bytes=await readBoundedResponse(response,{maximumBytes:limit,signal:controller.signal});
-        const blob=new Blob([bytes],{type:response.headers.get('content-type')||''});
-        const source=URL.createObjectURL(blob);
-        try {const icon=await normalize(source);return icon?{kind:'icon',icon}:{kind:'miss'};}
-        finally{URL.revokeObjectURL(source);}
-      }catch{return {kind:'miss'}}
-    },normalize,abort,
-    stop(){abort();observer.disconnect();for(const query of media)query.removeEventListener('change',schedule);document.removeEventListener('DOMContentLoaded',notify);window.removeEventListener('load',loaded);}
-  };
-  notify();
+  globalThis.iconOwner = (${installFaviconObserver.toString()})(
+    (event) => globalThis[binding](event),
+    limit,
+    ${createBoundedResponseReader.toString()},
+    false,
+  );
 }`;

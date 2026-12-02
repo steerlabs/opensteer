@@ -1,5 +1,5 @@
-import { request as httpRequest } from "node:http";
 import { OpensteerError } from "@opensteer/core";
+import { forwardLoopbackOAuthCallback } from "@opensteer/harness";
 
 const maximumUrlLength = 16_384;
 /** Where `antigravity acp --login` sends Google; the page displays a code the person pastes back. */
@@ -169,43 +169,5 @@ export function validateAntigravityLoginResponse(
 
 /** Sends one callback directly to the loopback listener without proxies or redirects. */
 export function forwardAntigravityCallback(callback: URL, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const failed = () =>
-      new OpensteerError({
-        code: "harness_error",
-        message: "Could not deliver the sign-in response. Start sign-in again",
-      });
-    let settled = false;
-    const finish = (result?: OpensteerError) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", abort);
-      if (result) reject(result);
-      else resolve();
-    };
-    const abort = () => request.destroy(failed());
-    const request = httpRequest(
-      {
-        agent: false,
-        hostname: callback.hostname,
-        method: "GET",
-        path: `${callback.pathname}${callback.search}`,
-        port: callback.port,
-        protocol: "http:",
-      },
-      (response) => {
-        response.once("error", () => finish(failed()));
-        response.once("end", () => {
-          const status = response.statusCode ?? 0;
-          finish(status >= 200 && status < 300 ? undefined : failed());
-        });
-        response.resume();
-      },
-    );
-    request.setTimeout(10_000, () => request.destroy(failed()));
-    request.once("error", () => finish(failed()));
-    if (signal?.aborted) abort();
-    else signal?.addEventListener("abort", abort, { once: true });
-    request.end();
-  });
+  return forwardLoopbackOAuthCallback(callback, signal);
 }

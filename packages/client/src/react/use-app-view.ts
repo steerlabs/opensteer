@@ -64,5 +64,14 @@ export function useAppView(
     view: result?.key === key ? (result.view ?? null) : null,
     failed: result?.key === key && result.failed === true,
     retry: () => setAttempt((value) => value + 1),
+    /** A fresh entry address, with a ticket of its own, for opening the app outside its view. */
+    reopen: async (): Promise<string> => {
+      if (!client) throw new Error("No Home is connected");
+      const fresh =
+        kind === "plugin"
+          ? await client.viewPluginPage(appId, themeForRead.current)
+          : await client.viewApp(appId, themeForRead.current);
+      return fresh.url;
+    },
   };
 }

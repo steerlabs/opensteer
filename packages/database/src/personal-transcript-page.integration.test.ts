@@ -257,6 +257,8 @@ test("acceptDeferredWork folds settled work bursts and view=work hydrates them i
       .execute();
     const baseMs = Date.parse("2026-11-23T10:00:00.000Z");
     const toolCallIds = Array.from({ length: 40 }, (_, index) => `tc_deferred_${index + 1}`);
+    const commandStep = (index: number) =>
+      ({ kind: "command", effect: "write", target: `echo ${index + 1}` }) as const;
     await database
       .insertInto("toolCalls")
       .values(
@@ -271,6 +273,7 @@ test("acceptDeferredWork folds settled work bursts and view=work hydrates them i
           origin: "host-harness" as const,
           tool: jsonValue({ namespace: "codex", name: "shell" }),
           integration: null,
+          step: jsonValue(commandStep(index)),
           arguments: jsonValue({ command: `echo ${index + 1}` }),
           argumentDigest: null,
           provisional: false,
@@ -298,6 +301,7 @@ test("acceptDeferredWork folds settled work bursts and view=work hydrates them i
       view: jsonValue({
         status: "completed",
         title: `Tool ${index + 1}`,
+        step: commandStep(index),
         completedAt: new Date(baseMs + (index + 1) * 60_000).toISOString(),
       }),
     }));

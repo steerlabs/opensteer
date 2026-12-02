@@ -1,3 +1,6 @@
+import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
+import { classifyToolCall, settleToolStep } from "@opensteer/protocol";
+import { outsideName } from "@opensteer/shared/outsideName";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import {
   OpensteerError,
@@ -14,7 +17,7 @@ import type { PersonalMutation, PersonalMutationTransaction } from "./personal-m
 import { personalArgumentDigest } from "./personal-runner-receipts.js";
 import type { ToolCallTable } from "./personal-state-schema.js";
 import type { RunRow } from "./schema.js";
-import { retainedToolImages, toolCallId, transcriptPreview } from "./transcript-store.js";
+import { retainedToolImages, toolCallId, toolCardView } from "./transcript-store.js";
 import { itemColumns, itemView } from "./personal-sync-store.js";
 import { storableJson } from "./storable-json.js";
 
@@ -23,7 +26,12 @@ type ToolKey = Pick<
   "threadId" | "runId" | "attemptId" | "bindingGeneration" | "nodeId" | "callId" | "origin"
 >;
 type Transaction = PersonalMutationTransaction;
-type ToolResult = { readonly output: ToolOutput; readonly isError: boolean };
+type ToolResult = {
+  readonly output: ToolOutput;
+  readonly isError: boolean;
+  /** What the engine said beyond `isError` (`tool.completed`'s `outcome`). */
+  readonly outcome?: "declined" | "cancelled" | undefined;
+};
 // Everything but arguments: a card and its callers never read them back.
 const callColumns = [
   "id",
@@ -36,6 +44,7 @@ const callColumns = [
   "origin",
   "tool",
   "integration",
+  "step",
   "status",
   "isError",
   "startedAt",
@@ -172,19 +181,7 @@ async function storeToolCard(
   position: string,
 ) {
   const id = `tool:${call.id}`;
-  const view = transcriptPreview({
-    title: call.tool?.name,
-    status:
-      call.status === "open"
-        ? "running"
-        : call.status === "interrupted"
-          ? "stopped"
-          : call.isError
-            ? "failed"
-            : "done",
-    tool: call.tool,
-    ...(call.completedAt ? { completedAt: call.completedAt.toISOString() } : {}),
-  });
+  const view = toolCardView(call);
   const held = mutation.transcriptPlacement(id);
   mutation.stageTranscript(
     id,
@@ -248,6 +245,8 @@ export async function startPersonalToolCall(
   input: ToolKey & {
     readonly tool: ToolIdentity;
     readonly arguments: unknown;
+    /** Optional precomputed private Host-keyed digest when `arguments` was redacted before storage. */
+    readonly argumentDigest?: Buffer;
     readonly integration?: IntegrationCallSubject;
     readonly provisional?: true;
   },
@@ -255,19 +254,27 @@ export async function startPersonalToolCall(
 ) {
   const run = await lockToolScope(tx, input, locked);
   const tool = ToolIdentitySchema.parse(input.tool);
-  const integration = input.integration
-    ? IntegrationCallSubjectSchema.parse(input.integration)
+  const subject = input.integration;
+  const app = subject?.computerApp;
+  const integration = subject
+    ? IntegrationCallSubjectSchema.parse(
+        app
+          ? { ...subject, computerApp: { ...app, app: outsideName(app.app, 240) || "App" } }
+          : subject,
+      )
     : null;
   const id = toolCallId(input);
   const existing = await currentCall(tx, id);
-  const normalized = storableJson(input.arguments ?? null);
+  const normalized = storableJson(redactToolArgumentsForStorage(input.arguments ?? null, tool));
   const args = JSON.stringify(normalized);
   if (Buffer.byteLength(args) > 480 * 1024)
     throw new OpensteerError({
       code: "resource_exhausted",
       message: "Tool arguments exceed their retained limit",
     });
-  const digest = personalArgumentDigest(normalized);
+  const digest = input.argumentDigest ?? personalArgumentDigest(normalized);
+  // Read from what storage keeps, so a step never holds what redaction drops.
+  const step = classifyToolCall({ tool, arguments: normalized, integration });
   if (existing) {
     if (
       existing.origin !== input.origin ||
@@ -307,6 +314,11 @@ export async function startPersonalToolCall(
           arguments: sql`${args}::jsonb`,
           provisional: false,
           integration: existing.integration ?? integration,
+          step: classifyToolCall({
+            tool,
+            arguments: normalized,
+            integration: existing.integration ?? integration,
+          }),
         })
         .where("id", "=", id)
         .returning([...callColumns, "output"])
@@ -350,6 +362,7 @@ export async function startPersonalToolCall(
       origin: input.origin,
       tool,
       integration,
+      step,
       arguments: sql`${args}::jsonb`,
       argumentDigest: input.origin === "runner" ? null : digest,
       provisional: input.provisional ?? false,
@@ -442,13 +455,29 @@ async function completeToolCall(
   requireToolAdmission(run);
   const output = ToolOutputSchema.parse(input.output);
   const order = await allocatePosition(tx, input, mutation.sequence);
-  const final = {
-    status: "completed" as const,
+  // A result whose start never arrived has no identity to read a step from.
+  const started = call
+    ? call.step
+    : classifyToolCall({ tool: null, arguments: null, integration: null });
+  const step = settleToolStep(started, {
+    tool: call?.tool ?? null,
     output,
     isError: input.isError,
-    completedAt: mutation.state.now,
-    completionOrder: order,
-  };
+    ...(input.outcome === "declined" ? { declined: true } : {}),
+  });
+  // A call the engine gave up on never returned: what it did is unknown, so it is interrupted,
+  // never completed or failed, and keeps whatever output the engine gave.
+  const cut = input.outcome === "cancelled";
+  const final = cut
+    ? { status: "interrupted" as const, output, step, completedAt: mutation.state.now }
+    : {
+        status: "completed" as const,
+        output,
+        isError: input.isError,
+        step,
+        completedAt: mutation.state.now,
+        completionOrder: order,
+      };
   const completed = call
     ? await tx
         .updateTable("toolCalls")
@@ -477,7 +506,7 @@ async function completeToolCall(
         .returning(callColumns)
         .executeTakeFirstOrThrow();
   await storeToolCard(tx, mutation, completed, order);
-  const images = retainedToolImages(completed, output.images ?? [], order);
+  const images = cut ? [] : retainedToolImages(completed, output.images ?? [], order);
   if (images.length) await tx.insertInto("toolOutputImages").values(images).execute();
   mutation.react({
     type: "liveClosed",

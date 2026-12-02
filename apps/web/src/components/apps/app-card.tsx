@@ -16,6 +16,7 @@ import { useToast } from "../toast.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "./app-frame.js";
+import { AppShareFor } from "./app-share.js";
 
 const noSubscription = () => () => undefined;
 
@@ -146,12 +147,13 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const { view, failed, retry } = useAppView(client, entry.appId, theme, near);
+  const { view, failed, retry, reopen } = useAppView(client, entry.appId, theme, near);
   const title = view?.title || entry.title;
   return (
     <>
       <header className="app-card__header">
         <span>{title}</span>
+        {client ? <AppShareFor appId={entry.appId} hostClient={client} /> : null}
         {client && workspace ? (
           <button
             type="button"
@@ -177,7 +179,14 @@ function LiveApp({
       {failed ? (
         <AppLoadFailure retry={retry} />
       ) : view ? (
-        <AppFrame key={view.url} url={view.url} title={title} theme={theme} retry={retry} />
+        <AppFrame
+          key={view.url}
+          url={view.url}
+          title={title}
+          theme={theme}
+          retry={retry}
+          reopen={reopen}
+        />
       ) : client ? (
         <AppLoading />
       ) : (

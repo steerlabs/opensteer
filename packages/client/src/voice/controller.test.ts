@@ -12,6 +12,7 @@ import {
   voiceTestId,
   voiceTestNow,
 } from "./voice.test-support.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -50,7 +51,7 @@ function setup(
 }
 
 function step(runId: string, state: ToolEntry["state"], name = "tab_list", id = "step"): ToolEntry {
-  return {
+  return withToolStep({
     kind: "tool",
     id,
     callId: id,
@@ -63,7 +64,7 @@ function step(runId: string, state: ToolEntry["state"], name = "tab_list", id = 
     state,
     streamText: "",
     tool: { namespace: "opensteer", name },
-  };
+  });
 }
 
 describe("VoiceController", () => {

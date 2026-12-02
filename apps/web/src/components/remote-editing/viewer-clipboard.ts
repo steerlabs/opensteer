@@ -20,11 +20,20 @@ export class ViewerClipboard {
     this.#onError = onError;
     this.#native = native;
   }
-  arm(_reason: "copy" | "cut" | "activation"): ClipboardArm {
+  arm(_reason: "copy" | "cut" | "activation", html = true): ClipboardArm {
     let resolve!: (items: readonly EditingClipboardPayloadItem[]) => void;
     let reject!: (reason: Error) => void;
     let canceled = false;
     let settled = false;
+    // Said only once there is something to write: a browser may refuse a write armed for a
+    // Space or Return before anything was copied, and a person who only typed was never asking.
+    let copied = false;
+    let failure: string | null = null;
+    const fail = (message: string) => {
+      if (canceled) return;
+      if (copied) this.#onError(message);
+      else failure = message;
+    };
     const payload = new Promise<readonly EditingClipboardPayloadItem[]>((yes, no) => {
       resolve = yes;
       reject = no;
@@ -33,16 +42,18 @@ export class ViewerClipboard {
     if (this.#native) write = payload.then((items) => this.#native!(items));
     else {
       const plain = payload.then((items) => this.#blob(items, "text/plain"));
-      const html = payload.then((items) => this.#blob(items, "text/html"));
+      const representations: Record<string, Promise<Blob>> = { "text/plain": plain };
       // Some browsers throw before consuming a ClipboardItem's promises.
       void plain.catch(() => false);
-      void html.catch(() => false);
+      if (html) {
+        const rich = payload.then((items) => this.#blob(items, "text/html"));
+        void rich.catch(() => false);
+        representations["text/html"] = rich;
+      }
       try {
         if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write)
           throw new UnsupportedClipboard();
-        write = navigator.clipboard.write([
-          new ClipboardItem({ "text/plain": plain, "text/html": html }),
-        ]);
+        write = navigator.clipboard.write([new ClipboardItem(representations)]);
       } catch (error) {
         write = Promise.reject(error);
       }
@@ -52,14 +63,13 @@ export class ViewerClipboard {
         () => true,
         (error: unknown) => {
           // Classified by kind, never said in the browser's own words.
-          if (!canceled)
-            this.#onError(
-              error instanceof DOMException && error.name === "NotAllowedError"
-                ? "Allow clipboard access for this page in your browser, then copy again."
-                : error instanceof UnsupportedClipboard
-                  ? "This browser cannot write a remote clipboard from a gesture."
-                  : "The local clipboard could not be written.",
-            );
+          fail(
+            error instanceof DOMException && error.name === "NotAllowedError"
+              ? "Allow clipboard access for this page in your browser, then copy again."
+              : error instanceof UnsupportedClipboard
+                ? "This browser cannot write a remote clipboard from a gesture."
+                : "The local clipboard could not be written.",
+          );
           return false;
         },
       )
@@ -75,7 +85,9 @@ export class ViewerClipboard {
           this.#onError("Copy Image from streamed pages is not supported. Copy text instead.");
           return;
         }
+        copied = true;
         resolve(items);
+        if (failure) this.#onError(failure);
       },
       reject: () => {
         if (settled) return;

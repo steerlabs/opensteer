@@ -197,7 +197,7 @@ export function useRequestResponse(input: {
   const respondSignIn: RequestResponder["respondSignIn"] = (decision, busyId) => {
     const { payload } = request;
     if (payload.kind !== "browser.sign-in") return Promise.resolve();
-    return attempt(busyId, { shareWithAi: decision.decision !== "decline" }, async () => {
+    return attempt(busyId, { shareWithAi: decision.decision === "allow" }, async () => {
       const signature = JSON.stringify(decision);
       if (session.heldSignIn?.signature !== signature) {
         session.heldSignIn = {
@@ -235,7 +235,7 @@ export function useRequestResponse(input: {
         updateRequestSession(session, { allowed: outcome });
         if (mounted.current) {
           void AccessibilityInfo.announceForAccessibility(
-            `Allowed. ${domain} finishes by itself once ${outcome.sourceName ?? "Chrome"} is open.`,
+            `Allowed. ${outcome.sourceName ?? "Browser"} isn’t connected. You can sign in another way.`,
           );
         }
         return;

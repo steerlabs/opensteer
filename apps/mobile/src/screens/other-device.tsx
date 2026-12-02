@@ -2,7 +2,7 @@ import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { useLeaveSheets } from "./leave-sheets.js";
+import { useOpenTask } from "./open-task.js";
 import { useLocalServerSections } from "./local-server-sections.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow } from "./native-settings-page.types.js";
@@ -28,7 +28,7 @@ export function OtherDeviceScreen({ route }: Params): ReactNode {
 function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: string }) {
   const { deploymentId, host, pluginId } = props;
   const navigation = useNavigation();
-  const leave = useLeaveSheets(deploymentId, host);
+  const tasks = useOpenTask(deploymentId, host);
   const overview = usePluginRead(
     host,
     () => host.rpc["devices.overview.get"]({}).then(unwrapRpcResult),
@@ -96,7 +96,7 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
             kind: "button" as const,
             label: setupTitle ? `Set up in ${setupTitle}` : "Set up in a task",
             opens: true,
-            onPress: () => leave.openThread(setupThreadId),
+            onPress: () => tasks.openThread(setupThreadId),
           },
         ]
       : []),

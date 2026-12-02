@@ -773,6 +773,7 @@ describe("harness catalog re-inspection after a usage limit", () => {
     expect(inspectHarnesses).toHaveBeenCalledTimes(1);
     expect(inspectHarnesses.mock.calls[0]?.[0]).toBe(harnessEnvironmentId);
     expect(inspectHarnesses.mock.calls[0]?.[1].map(({ id }) => id)).toEqual([harnessInstanceId]);
+    expect(inspectHarnesses.mock.calls[0]?.[3]).toEqual({ fresh: true });
     expect(recorded).toEqual([[readyCatalog()]]);
   });
   it("leaves every other failure alone", async () => {

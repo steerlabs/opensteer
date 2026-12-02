@@ -1,8 +1,15 @@
-import { OpensteerError, type ThreadAccessMode, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type AgentGrant,
+  type ThreadAccessMode,
+  type UserId,
+} from "@opensteer/core";
 import type { AgentConnectionStore } from "@opensteer/database";
 import { createHash } from "node:crypto";
 
 export const connectionCredentialPrefix = "ost_mcp_";
+/** A refresh token's prefix: never a bearer, only ever exchanged at the token endpoint. */
+export const connectionRefreshPrefix = "ost_mcr_";
 export function credentialHash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -10,6 +17,15 @@ export interface AuthenticatedConnection {
   readonly connectionId: string;
   readonly userId: UserId;
   readonly accessMode: ThreadAccessMode;
+  readonly grant: AgentGrant;
+  readonly grantRevision: number;
+  readonly consentVersion: number;
+  /** The connection's idle deadline, never one access token's end. */
+  readonly expiresAt: number;
+  readonly label?: string;
+  readonly clientName?: string;
+  readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
+  readonly verifiedProviderId?: string | null;
 }
 
 /** No session cache: an MCP session ID never substitutes for a live bearer check. */
@@ -22,11 +38,38 @@ export class ConnectionAuthenticator {
   async authenticate(bearer: string, resource?: string): Promise<AuthenticatedConnection> {
     if (!/^ost_mcp_[A-Za-z0-9_-]{43}$/.test(bearer)) throw invalidConnection();
     const connection = await this.store.authenticate(credentialHash(bearer), resource);
-    if (!connection) throw invalidConnection();
+    // Only an MCP connection signs in, and every one of them expires.
+    if (!connection?.expiresAt) throw invalidConnection();
+    // The store always reads these from the row; a connection without them is refused, never
+    // read as everything.
+    // Its grant as the Home holds it now: what a device it covers holds there (`grantAsHeld`).
+    const { heldGrant: grant, grantRevision, consentVersion } = connection;
+    if (!grant || grantRevision === undefined || consentVersion === undefined)
+      throw invalidConnection();
+    const verificationStatus: "verified" | "unverified" | "withdrawn" | undefined =
+      connection.verificationWithdrawnAt
+        ? "withdrawn"
+        : connection.identity?.verified
+          ? "verified"
+          : connection.identity
+            ? "unverified"
+            : undefined;
+    const verifiedProviderId =
+      connection.identityAtConsent?.kind === "verified"
+        ? connection.identityAtConsent.directoryId
+        : null;
     return {
       connectionId: connection.id,
       userId: connection.userId,
       accessMode: connection.accessMode,
+      grant,
+      grantRevision,
+      consentVersion,
+      expiresAt: Date.parse(connection.expiresAt),
+      ...(connection.label ? { label: connection.label } : {}),
+      ...(connection.clientName ? { clientName: connection.clientName } : {}),
+      ...(verificationStatus ? { verificationStatus } : {}),
+      ...(verifiedProviderId !== null ? { verifiedProviderId } : {}),
     };
   }
 }

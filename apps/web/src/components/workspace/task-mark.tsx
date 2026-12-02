@@ -146,6 +146,8 @@ export function taskStateWords(state: TaskTone): string {
       return "needs you";
     case "waiting":
       return "waiting";
+    case "idle":
+      return "idle";
     case "finished":
       return "finished";
     case "failed":

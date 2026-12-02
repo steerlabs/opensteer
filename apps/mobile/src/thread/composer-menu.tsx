@@ -38,6 +38,7 @@ export type NativeMenuIcon =
   | "checkmark"
   | "chevron.backward"
   | "chevron.forward"
+  | "clock"
   | "desktopcomputer"
   | "exclamationmark.bubble"
   | "gearshape"

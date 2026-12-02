@@ -8,14 +8,7 @@ import {
 import type { MessageRevisionView } from "@opensteer/core";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
 import { color, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
@@ -24,6 +17,8 @@ import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
+import { useFitSheetHeight } from "../ui/fit-sheet.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 export type MessageHistoryScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -32,15 +27,14 @@ export type MessageHistoryScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Every version of a message a person edited while it waited, newest first:
- * for a teammate's ask, their words, then each of the person's edits. The
- * version a Run took is final, so this is the whole record of what was asked.
+ * Every version of a message a person edited while it waited, newest first.
+ * The version a Run took is final, so this is the whole record of what was asked.
  */
 export function MessageHistoryScreen(props: MessageHistoryScreenProps): ReactNode {
   const { deploymentId, messageId, threadId } = props.route.params;
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null)
-    return <Missing detail="This deployment is no longer open." />;
+    return <Missing detail="This Home is no longer open." />;
   return (
     <History
       hostClient={selection.hostClient}
@@ -58,9 +52,10 @@ function History(props: {
   readonly viewerUserId: string | null;
 }): ReactNode {
   const { hostClient, messageId, threadId } = props;
+  const navigation = useNavigation();
   const insets = useContentInsets();
   const gutter = useGutter();
-  const { height } = useWindowDimensions();
+  const tallest = useFitSheetHeight();
   const [revisions, setRevisions] = useState<readonly MessageRevisionView[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -106,68 +101,74 @@ function History(props: {
   const oldest = revisions?.at(-1)?.revision;
   return (
     <ScrollView
-      contentContainerStyle={[
-        styles.content,
-        {
-          paddingBottom: insets.bottom + space[24],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
-        },
-      ]}
+      // The bar is held over the versions as they scroll, and measured with them.
+      stickyHeaderIndices={[0]}
       // The sheet is as tall as this list, so a long history stops short of
       // the screen's top and scrolls inside it.
-      style={[styles.sheet, { maxHeight: height * 0.85 }]}
+      style={[styles.sheet, { maxHeight: tallest }]}
     >
-      <View style={styles.head}>
-        <AppText role="title">Edit history</AppText>
-        <AppText role="caption" tone="muted">
-          {rows === null
-            ? ""
-            : `${rows.length}${hasMore ? "+" : ""} ${rows.length === 1 ? "version" : "versions"}`}
-        </AppText>
-      </View>
-      {rows === null && failure === null ? <PlaceholderRows count={2} /> : null}
-      {rows?.map((row, index) => (
-        <View key={row.revision} style={[styles.row, index > 0 && styles.rowSeparated]}>
-          <RevisionHead row={row} />
-          <Markdown profile="person" text={row.text} />
-          <RevisionParts content={row.content} />
-        </View>
-      ))}
-      {failure === null ? null : (
-        <ActionLine
-          line={{
-            key: failure,
-            text: failure,
-            tone: "muted",
-            link: rows === null ? { label: "Try again", onPress: () => void load() } : null,
-          }}
-        />
-      )}
-      {hasMore || (failure !== null && rows !== null) ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ busy: loading, disabled: loading }}
-          disabled={loading || oldest === undefined}
-          onPress={() => void load(oldest)}
-          style={styles.more}
-        >
-          {loading ? (
-            <ActivityIndicator color={color.muted} />
-          ) : (
+      <SheetBar
+        detail={
+          rows === null
+            ? null
+            : `${rows.length}${hasMore ? "+" : ""} ${rows.length === 1 ? "version" : "versions"}`
+        }
+        onClose={() => navigation.goBack()}
+        title={historySheetTitle}
+      />
+      <View
+        style={[
+          styles.content,
+          {
+            paddingBottom: insets.bottom + space[24],
+            paddingLeft: gutter + insets.left,
+            paddingRight: gutter + insets.right,
+          },
+        ]}
+      >
+        {rows === null && failure === null ? <PlaceholderRows count={2} /> : null}
+        {rows?.map((row, index) => (
+          <View key={row.revision} style={[styles.row, index > 0 && styles.rowSeparated]}>
+            <RevisionHead row={row} />
+            <Markdown profile="person" text={row.text} />
+            <RevisionParts content={row.content} />
+          </View>
+        ))}
+        {failure === null ? null : (
+          <ActionLine
+            line={{
+              key: failure,
+              text: failure,
+              tone: "muted",
+              link: rows === null ? { label: "Try again", onPress: () => void load() } : null,
+            }}
+          />
+        )}
+        {hasMore || (failure !== null && rows !== null) ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ busy: loading, disabled: loading }}
+            disabled={loading || oldest === undefined}
+            onPress={() => void load(oldest)}
+            style={styles.more}
+          >
+            {loading ? (
+              <ActivityIndicator color={color.muted} />
+            ) : (
+              <AppText role="secondaryMedium" tone="ember">
+                Earlier versions
+              </AppText>
+            )}
+          </Pressable>
+        ) : null}
+        {failure !== null && rows === null ? (
+          <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.more}>
             <AppText role="secondaryMedium" tone="ember">
-              Earlier versions
+              Try again
             </AppText>
-          )}
-        </Pressable>
-      ) : null}
-      {failure !== null && rows === null ? (
-        <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.more}>
-          <AppText role="secondaryMedium" tone="ember">
-            Try again
-          </AppText>
-        </Pressable>
-      ) : null}
+          </Pressable>
+        ) : null}
+      </View>
     </ScrollView>
   );
 }
@@ -212,21 +213,21 @@ function RevisionParts(props: { readonly content: MessageRevisionRow["content"] 
 function Missing(props: { readonly detail: string }): ReactNode {
   const navigation = useNavigation();
   return (
-    <View style={[styles.sheet, styles.missing]}>
-      <Notice
-        action={{ label: "Close", onPress: () => navigation.goBack() }}
-        detail={props.detail}
-        title="This history can't be shown"
-        tone="neutral"
-      />
+    <View style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title={historySheetTitle} />
+      <View style={styles.missing}>
+        <Notice detail={props.detail} title="This history can't be shown" tone="neutral" />
+      </View>
     </View>
   );
 }
 
+/** The sheet's name in its bar; how many versions there are is the line under it. */
+const historySheetTitle = "Edit history";
+
 const styles = StyleSheet.create({
-  content: { gap: space[16], paddingTop: space[24] },
+  content: { gap: space[16], paddingTop: space[8] },
   facts: { flexShrink: 1 },
-  head: { gap: space[4] },
   missing: { justifyContent: "center", padding: space[24] },
   more: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
   revisionHead: { alignItems: "center", flexDirection: "row", gap: space[8] },

@@ -1,0 +1,339 @@
+import type { ShelfImagePiece, ShelfStatus } from "@opensteer/client/composer-shelf";
+import type { HostClient } from "@opensteer/client/host";
+import { useRef, useState, type ReactNode } from "react";
+import {
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from "react-native";
+import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
+import { AppText } from "../../ui/primitives.js";
+import { Symbol } from "../../ui/symbol.js";
+import type { ComposerAttachment } from "../draft-attachments.js";
+import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
+import type { MobileComposerShelf } from "./use-composer-shelf.js";
+
+/**
+ * Everything a message carries beside its words, inside the bar's glass and
+ * above them: the update it answers, then one row of places, photos and files
+ * that scrolls sideways and never wraps, then one line on anything that needs
+ * the person. A piece added out of sight scrolls into view; while the row runs
+ * past the bar's edge, that edge fades.
+ */
+export function ComposerShelf(props: {
+  readonly disabled: boolean;
+  readonly hostClient: HostClient | null;
+  readonly onDismissNotice: () => void;
+  readonly onRemoveFile: (key: string) => void;
+  readonly onRemovePlace: (key: string) => void;
+  readonly onRemoveReply: () => void;
+  readonly onRetry: (keys: readonly string[]) => void;
+  readonly shelf: MobileComposerShelf;
+}): ReactNode {
+  const { shelf: model } = props;
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const row = useRowScroll(model.pieces.map((piece) => piece.key));
+  if (model.empty) return null;
+  const shown = model.pieces.find(
+    (piece): piece is ShelfImagePiece<ComposerAttachment> =>
+      piece.kind === "image" && piece.key === previewing,
+  );
+  return (
+    <View style={styles.shelf}>
+      {model.reply === null ? null : (
+        <View accessibilityLabel={model.reply.label} style={styles.reply}>
+          <Symbol name="arrowshape.turn.up.left" size={13} tint={color.emberDim} weight="medium" />
+          <View style={styles.replyWords}>
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={styles.replyAttribution}
+            >
+              {model.reply.attribution}
+            </AppText>
+            {model.reply.excerpt === "" ? null : (
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                numberOfLines={1}
+                role="caption"
+                style={styles.replyExcerpt}
+                tone="muted"
+              >
+                {model.reply.excerpt}
+              </AppText>
+            )}
+          </View>
+          <Pressable
+            accessibilityLabel="Remove quote"
+            accessibilityRole="button"
+            hitSlop={(touchTarget - 28) / 2}
+            onPress={props.onRemoveReply}
+            style={styles.replyRemove}
+          >
+            <Symbol name="xmark" size={11} tint={color.muted} weight="semibold" />
+          </Pressable>
+        </View>
+      )}
+      {model.pieces.length === 0 ? null : (
+        <View style={styles.rowFrame}>
+          <ScrollView
+            accessibilityLabel="Included with your message"
+            contentContainerStyle={styles.row}
+            horizontal
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={row.onContentSizeChange}
+            onLayout={row.onLayout}
+            onScroll={row.onScroll}
+            ref={row.ref}
+            scrollEventThrottle={32}
+            showsHorizontalScrollIndicator={false}
+          >
+            {model.pieces.map((piece) => (
+              <View key={piece.key} onLayout={(event) => row.onPieceLayout(piece.key, event)}>
+                {piece.kind === "place" ? (
+                  <PlacePiece
+                    density={model.density}
+                    hostClient={props.hostClient}
+                    onRemove={props.onRemovePlace}
+                    piece={piece}
+                  />
+                ) : piece.kind === "image" ? (
+                  <ImagePiece
+                    onPreview={setPreviewing}
+                    onRemove={props.onRemoveFile}
+                    onRetry={props.onRetry}
+                    piece={piece}
+                  />
+                ) : (
+                  <FilePiece onRemove={props.onRemoveFile} onRetry={props.onRetry} piece={piece} />
+                )}
+              </View>
+            ))}
+          </ScrollView>
+          {row.faded ? <View pointerEvents="none" style={styles.fade} /> : null}
+        </View>
+      )}
+      {model.status === null ? null : (
+        <StatusLine
+          disabled={props.disabled}
+          onDismiss={props.onDismissNotice}
+          onRetry={props.onRetry}
+          status={model.status}
+        />
+      )}
+      {shown === undefined ? null : (
+        <ShelfPreview onClose={() => setPreviewing(null)} piece={shown} />
+      )}
+    </View>
+  );
+}
+
+/**
+ * The row's scroll: whether it runs past its edge, and a piece added since the
+ * last draw brought into view.
+ */
+function useRowScroll(keys: readonly string[]) {
+  const ref = useRef<ScrollViewInstance | null>(null);
+  const width = useRef(0);
+  const content = useRef(0);
+  const offset = useRef(0);
+  const frames = useRef(new Map<string, { readonly x: number; readonly width: number }>());
+  const seen = useRef<ReadonlySet<string> | null>(null);
+  const fresh = useRef<string | null>(null);
+  const [faded, setFaded] = useState(false);
+  // What arrived since the last draw: the newest of it is brought into view once laid out.
+  const before = seen.current;
+  if (before === null || keys.length !== before.size || keys.some((key) => !before.has(key))) {
+    const added = before === null ? [] : keys.filter((key) => !before.has(key));
+    if (added.length > 0) fresh.current = added[added.length - 1]!;
+    seen.current = new Set(keys);
+  }
+  const measure = () =>
+    setFaded(
+      content.current > width.current + 1 && offset.current + width.current < content.current - 1,
+    );
+  const reveal = () => {
+    const key = fresh.current;
+    const frame = key === null ? undefined : frames.current.get(key);
+    if (frame === undefined || width.current === 0) return;
+    fresh.current = null;
+    const end = frame.x + frame.width;
+    const x =
+      end > offset.current + width.current
+        ? end - width.current + shelf.inset
+        : frame.x < offset.current
+          ? Math.max(0, frame.x - shelf.inset)
+          : null;
+    if (x !== null) ref.current?.scrollTo({ animated: true, x });
+  };
+  return {
+    faded,
+    ref,
+    onContentSizeChange: (next: number) => {
+      content.current = next;
+      measure();
+      reveal();
+    },
+    onLayout: (event: LayoutChangeEvent) => {
+      width.current = event.nativeEvent.layout.width;
+      measure();
+    },
+    onPieceLayout: (key: string, event: LayoutChangeEvent) => {
+      const { width: pieceWidth, x } = event.nativeEvent.layout;
+      frames.current.set(key, { width: pieceWidth, x });
+      if (key === fresh.current) reveal();
+    },
+    onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      offset.current = event.nativeEvent.contentOffset.x;
+      measure();
+    },
+  };
+}
+
+const amberText = mix(color.amber, color.text, 0.45);
+
+/** The row's one line: what needs the person, and the one thing that answers it. */
+function StatusLine(props: {
+  readonly disabled: boolean;
+  readonly onDismiss: () => void;
+  readonly onRetry: (keys: readonly string[]) => void;
+  readonly status: ShelfStatus;
+}): ReactNode {
+  const { action, tone } = props.status;
+  return (
+    <View
+      accessibilityLiveRegion="polite"
+      accessibilityRole={tone === "danger" ? "alert" : "text"}
+      style={styles.status}
+    >
+      <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        role="caption"
+        style={[styles.statusWords, tone === "caution" && styles.caution]}
+        tone={tone === "danger" ? "danger" : "muted"}
+      >
+        {props.status.text}
+      </AppText>
+      {action?.kind === "retry" ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: props.disabled }}
+          disabled={props.disabled}
+          hitSlop={space[10]}
+          onPress={() => props.onRetry(action.keys)}
+        >
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            role="caption"
+            style={styles.statusAction}
+            tone="ember"
+          >
+            {action.label}
+          </AppText>
+        </Pressable>
+      ) : action?.kind === "dismiss" ? (
+        <Pressable
+          accessibilityLabel={action.label}
+          accessibilityRole="button"
+          hitSlop={space[12]}
+          onPress={props.onDismiss}
+          style={styles.statusDismiss}
+        >
+          <Symbol name="xmark" size={10} tint={color.muted} weight="semibold" />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** A photo on the shelf, as large as the screen allows. A tap anywhere puts it away. */
+function ShelfPreview(props: {
+  readonly onClose: () => void;
+  readonly piece: ShelfImagePiece<ComposerAttachment>;
+}): ReactNode {
+  return (
+    <Modal
+      animationType="fade"
+      onRequestClose={props.onClose}
+      statusBarTranslucent
+      transparent
+      visible
+    >
+      <Pressable
+        accessibilityHint="Closes the preview"
+        accessibilityLabel={`${props.piece.name}, ${props.piece.detail}`}
+        accessibilityRole="imagebutton"
+        onPress={props.onClose}
+        style={styles.preview}
+      >
+        <Image
+          accessibilityIgnoresInvertColors
+          resizeMode="contain"
+          source={{ uri: props.piece.preview }}
+          style={styles.previewImage}
+        />
+        <AppText numberOfLines={1} role="caption" style={styles.previewCaption} tone="soft">
+          {props.piece.name}
+        </AppText>
+      </Pressable>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  caution: { color: amberText },
+  // A dark edge the row runs into, as wide as the space a piece's end needs to read as cut.
+  fade: {
+    backgroundImage: `linear-gradient(to right, rgba(23, 23, 23, 0), rgba(23, 23, 23, 0.85))`,
+    bottom: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
+    width: 28,
+  },
+  preview: {
+    alignItems: "center",
+    backgroundColor: "rgba(0, 0, 0, 0.9)",
+    flex: 1,
+    gap: space[12],
+    justifyContent: "center",
+    padding: space[16],
+  },
+  previewCaption: { maxWidth: "100%" },
+  previewImage: { borderRadius: 12, height: "80%", width: "100%" },
+  reply: {
+    alignItems: "center",
+    borderBottomColor: color.lineStrong,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    gap: space[8],
+    minHeight: touchTarget,
+    paddingLeft: space[14],
+    paddingRight: space[8],
+  },
+  replyAttribution: { flexShrink: 0, fontWeight: "600", maxWidth: "50%" },
+  replyExcerpt: { flexShrink: 1 },
+  replyRemove: { alignItems: "center", height: 28, justifyContent: "center", width: 28 },
+  replyWords: { alignItems: "baseline", flex: 1, flexDirection: "row", gap: space[6] },
+  row: { alignItems: "center", gap: shelf.gap, paddingHorizontal: shelf.inset },
+  rowFrame: { paddingTop: shelf.inset },
+  shelf: {},
+  status: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[8],
+    paddingHorizontal: space[14],
+    paddingTop: space[8],
+  },
+  statusAction: { fontWeight: "600" },
+  statusDismiss: { alignItems: "center", height: 20, justifyContent: "center", width: 20 },
+  statusWords: { flex: 1 },
+});

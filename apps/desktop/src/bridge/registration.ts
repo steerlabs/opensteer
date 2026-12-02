@@ -1,6 +1,5 @@
 import { iphoneHandlers } from "./methods/iphone.js";
 import { handleOldPersonalData, handleStartFresh } from "./methods/personal-data-reset.js";
-import { teamLinkDelivery } from "./methods/team-links.js";
 import {
   DesktopIntegrationAuthorizationSubscriptionSchema,
   DesktopFinishIntegrationAuthorizationInputSchema,
@@ -23,6 +22,10 @@ import { isRealtimeFrameMetadata } from "@opensteer/protocol";
 import { assertAuthorizedRenderer, trackRenderer } from "./context.js";
 import type { WebContents } from "electron";
 import {
+  DesktopDeviceAskDismissInputSchema,
+  DesktopDeviceAskOpenSettingsInputSchema,
+  DesktopDeviceAskOpenSettingsResultSchema,
+  DesktopDeviceAsksResultSchema,
   DesktopDownloadsSnapshotSchema,
   DesktopUpdateStateSchema,
   DisplayClientDiagnosticSchema,
@@ -88,12 +91,12 @@ import {
   handleGetNotificationSupport,
   handleOpenNotificationSettings,
   handleSetBadgeCount,
+  handleSetNotificationPreference,
   handleShowNotification,
   handleTestNotification,
 } from "./methods/notifications.js";
 import { handleTailscaleShare, handleTailscaleStatus } from "./methods/tailscale.js";
-import { handleAccountTeams } from "./methods/account-teams.js";
-import { handleTeamSessions } from "./methods/team-sessions.js";
+import { handleCloudComputerAct, handleCloudComputerRead } from "./methods/cloud-computers.js";
 import {
   handleCheckFullDiskAccess,
   handleCloseFullDiskAccessPanel,
@@ -110,7 +113,16 @@ import {
   handleBindDeviceSession,
 } from "./methods/local-execution.js";
 import { handleGetPasswordsStatus, handleOpenPasswords } from "./methods/passwords.js";
-import { handleOpenExternalUrl, handlePickFolder } from "./methods/window.js";
+import {
+  handleCancelLoopbackAuthCallback,
+  handleReceiveLoopbackAuthCallback,
+} from "./methods/loopback-auth.js";
+import {
+  handleListInstalledBrowsers,
+  handleOpenExternalUrl,
+  handleOpenInChrome,
+  handlePickFolder,
+} from "./methods/window.js";
 
 /** Admits 120 records per ten seconds, answering how many it held back since the last. */
 function diagnosticBudget(): () => number | null {
@@ -202,6 +214,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeVisibility = options.localVisibility.subscribe((visible) => {
     for (const sender of visibilitySenders) {
       if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
+    }
+  });
+  const deviceAskSenders = new Set<WebContents>();
+  const unsubscribeDeviceAsks = options.deviceAsks?.subscribe((asks) => {
+    const parsed = DesktopDeviceAsksResultSchema.parse({ asks });
+    for (const sender of deviceAskSenders) {
+      if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
     }
   });
   const register = options.ipcMain.handle.bind(options.ipcMain);
@@ -316,6 +335,30 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     desktopBridgeChannels.openComputerUseSystemSettings,
     handleOpenComputerUseSystemSettings(context),
   );
+  register(desktopBridgeChannels.getDeviceAsks, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    trackRenderer(deviceAskSenders, event.sender);
+    return DesktopDeviceAsksResultSchema.parse({
+      asks: options.deviceAsks?.activeAsks() ?? [],
+    });
+  });
+  register(desktopBridgeChannels.openDeviceAskSettings, async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const input = DesktopDeviceAskOpenSettingsInputSchema.parse(envelope.input);
+    const opened = (await options.deviceAsks?.openSystemSettings(input.permission)) ?? false;
+    return DesktopDeviceAskOpenSettingsResultSchema.parse({ opened });
+  });
+  register(desktopBridgeChannels.dismissDeviceAsk, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const input = envelope.input
+      ? DesktopDeviceAskDismissInputSchema.parse(envelope.input)
+      : undefined;
+    options.deviceAsks?.dismiss(input?.requestId);
+  });
+  register(desktopBridgeChannels.relaunchApp, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    options.relaunchApp?.();
+  });
   register(desktopBridgeChannels.getPasswordsStatus, handleGetPasswordsStatus(context));
   register(desktopBridgeChannels.openPasswords, handleOpenPasswords(context));
   register(desktopBridgeChannels.addDirect, handleAddDirect(context));
@@ -353,10 +396,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     : null;
   register(desktopBridgeChannels.personalOldData, handleOldPersonalData(context));
   register(desktopBridgeChannels.personalStartFresh, handleStartFresh(context));
-  const teamLinkOwner = teamLinkDelivery(context);
-  register(desktopBridgeChannels.teamLinkDelivery, teamLinkOwner.handle);
-  register(desktopBridgeChannels.accountTeams, handleAccountTeams(context));
-  register(desktopBridgeChannels.teamSessions, handleTeamSessions(context));
+  register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
+  register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     return (
@@ -364,10 +405,24 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     );
   });
   register(desktopBridgeChannels.openExternalUrl, handleOpenExternalUrl(context));
+  register(
+    desktopBridgeChannels.receiveLoopbackAuthCallback,
+    handleReceiveLoopbackAuthCallback(context),
+  );
+  register(
+    desktopBridgeChannels.cancelLoopbackAuthCallback,
+    handleCancelLoopbackAuthCallback(context),
+  );
+  register(desktopBridgeChannels.openInChrome, handleOpenInChrome(context));
+  register(desktopBridgeChannels.listInstalledBrowsers, handleListInstalledBrowsers(context));
   register(desktopBridgeChannels.getNotificationSupport, handleGetNotificationSupport(context));
   register(desktopBridgeChannels.showNotification, handleShowNotification(context));
   register(desktopBridgeChannels.testNotification, handleTestNotification(context));
   register(desktopBridgeChannels.openNotificationSettings, handleOpenNotificationSettings(context));
+  register(
+    desktopBridgeChannels.setNotificationPreference,
+    handleSetNotificationPreference(context),
+  );
   register(desktopBridgeChannels.setBadgeCount, handleSetBadgeCount(context));
   register(desktopBridgeChannels.recheckLocalEngines, handleRecheckLocalEngines(context));
   register(desktopBridgeChannels.tailscaleStatus, handleTailscaleStatus(context));
@@ -461,13 +516,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   return () => {
     detachIntegrationSubscription();
     webLinkOwner?.dispose();
-    teamLinkOwner.dispose();
     unsubscribeDownloads();
     context.downloadsSenders.clear();
     unsubscribeUpdates?.();
     context.updatesSenders.clear();
     unsubscribeVisibility();
     visibilitySenders.clear();
+    unsubscribeDeviceAsks?.();
+    deviceAskSenders.clear();
     unsubscribeAccess();
     unsubscribeLocalExecution();
     unsubscribePasswords();

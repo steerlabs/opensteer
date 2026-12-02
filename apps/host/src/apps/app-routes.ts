@@ -13,7 +13,11 @@ import {
 import type { UserId } from "@opensteer/core";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import type { AppsListInputSchema } from "@opensteer/protocol";
-import { appFrameContentSecurityPolicy, appFrameHeaders } from "@opensteer/shared/appFrame";
+import {
+  appFrameAncestors,
+  appFrameContentSecurityPolicy,
+  appFrameHeaders,
+} from "@opensteer/shared/appFrame";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireSession } from "../server/rpc-context.js";
@@ -21,8 +25,8 @@ import type { AppGateway } from "./app-gateway.js";
 import type { AppService } from "./app-service.js";
 
 export function createAppHandlers(
-  apps: Pick<AppService, "get" | "list" | "view">,
-  gateway?: Pick<AppGateway, "entryUrl">,
+  apps: Pick<AppService, "read" | "list" | "view">,
+  gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
 ) {
   return {
     "apps.list": async (input: AppsListInput, context: HostApiServerContext) =>
@@ -33,12 +37,13 @@ export function createAppHandlers(
         ),
       }),
     "apps.get": async (input: { appId: string }, context: HostApiServerContext) =>
-      rpcSuccess(await apps.get(requireSession(context).user.id, input.appId)),
+      rpcSuccess(await apps.read(requireSession(context).user.id, input.appId)),
     "apps.view": async (
       input: { appId: string; theme: AppTheme },
       context: HostApiServerContext,
     ) => {
       const session = requireSession(context);
+      gateway?.requireAppAddress();
       const view = await apps.view(session.user.id, input.appId, input.theme);
       const entryUrl = gateway?.entryUrl(input.appId, session, input.theme, context.headers);
       return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
@@ -48,12 +53,16 @@ export function createAppHandlers(
 
 /** The person's app commands; each one goes through `commands.dispatch`. */
 export async function handleAppCommand(
-  apps: Pick<AppService, "rename" | "start" | "stop" | "delete">,
+  apps: Pick<AppService, "rename" | "start" | "stop" | "delete" | "grantAccess" | "revokeAccess">,
   command: AppCommand,
   ownerId: UserId,
 ): Promise<AppCommandResult> {
   const actor = { kind: "person", ownerId } as const;
   switch (command.type) {
+    case "app.access.grant":
+      return apps.grantAccess(actor, command);
+    case "app.access.revoke":
+      return apps.revokeAccess(actor, command);
     case "app.rename":
       return { type: command.type, app: await apps.rename(ownerId, command.appId, command.name) };
     case "app.start":
@@ -73,6 +82,8 @@ export function registerAppRoutes(
   app: FastifyInstance,
   apps: Pick<AppService, "authorizeView" | "response" | "acceptTunnel">,
   pages?: import("../plugins/plugin-pages.js").PluginPages,
+  /** The Home's own origins its web app frames these from, besides the one serving them. */
+  framingOrigins: () => readonly string[] = () => [],
 ): void {
   void app.register(async (proxy) => {
     proxy.removeAllContentTypeParsers();
@@ -89,6 +100,9 @@ export function registerAppRoutes(
         async (request, reply) => {
           for (const [name, value] of Object.entries({ ...appFrameHeaders(), ...appCorsHeaders }))
             reply.header(name, value);
+          // Framed by the Home's own web app and nothing else (M3).
+          const ancestors = appFrameAncestors(framingOrigins());
+          reply.header("content-security-policy", `${appFrameContentSecurityPolicy}; ${ancestors}`);
           const parsed = z
             .object({
               appId: AppIdSchema,
@@ -105,10 +119,10 @@ export function registerAppRoutes(
           if (host && /^[A-Za-z0-9.[\]:_-]+$/u.test(host))
             reply.header(
               "content-security-policy",
-              appFrameContentSecurityPolicy.replace(
+              `${appFrameContentSecurityPolicy.replace(
                 "connect-src 'self'",
                 `connect-src 'self' http://${host}`,
-              ),
+              )}; ${ancestors}`,
             );
           const controller = new AbortController();
           const abort = () => controller.abort(new Error("App viewer disconnected"));

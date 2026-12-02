@@ -1,4 +1,5 @@
 import type { ToolEntry } from "../host/client.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 /** Shared expectations for the rows people see on web, desktop and phones. */
 export const mcpPresentationScenarios = [
@@ -22,12 +23,7 @@ export const mcpPresentationScenarios = [
   ["computer_list", {}, "Looking up computers", "Looked up computers"],
   ["computer_remove", { target: "computer" }, "Removing a computer", "Removed a computer"],
   ["local_server_remove", { name: "tv" }, "Removing a local server", "Removed a local server"],
-  [
-    "opensteer_messaging_bridge_update",
-    { paused: true },
-    "Pausing a messaging bridge",
-    "Paused a messaging bridge",
-  ],
+  ["opensteer_messaging_bridge_update", { paused: true }, "Pausing a chat", "Paused a chat"],
   [
     "browser_profile_remove",
     { target: "profile" },
@@ -39,7 +35,7 @@ export const mcpPresentationScenarios = [
 ] as const;
 
 export function mcpPresentationTool(name: string, args: unknown, running: boolean): ToolEntry {
-  return {
+  return withToolStep({
     arguments: args,
     callId: `call-${name}`,
     completedAt: running ? null : "2026-11-03T10:00:04.000Z",
@@ -53,5 +49,5 @@ export function mcpPresentationTool(name: string, args: unknown, running: boolea
     state: running ? "running" : "done",
     streamText: "",
     tool: { name, namespace: "opensteer" },
-  };
+  });
 }

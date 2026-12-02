@@ -1,5 +1,5 @@
 import { createId } from "@opensteer/core";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
@@ -38,6 +38,29 @@ describe("MCP connection audience", () => {
       });
     }
     expect(authenticate).not.toHaveBeenCalled();
+  });
+  it("refuses a connection read without its grant, revision or consent, never reading it as everything (B3)", async () => {
+    const row = {
+      id: "mcn_1",
+      userId: createId("user"),
+      accessMode: "full-access",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      // The grant as the Home holds it (`heldGrant`) is the one the connection signs in with.
+      heldGrant: { scope: "everything" },
+      grantRevision: 1,
+      consentVersion: 2,
+    };
+    for (const missing of ["heldGrant", "grantRevision", "consentVersion"] as const) {
+      const { [missing]: _gone, ...read } = row;
+      const connections = new ConnectionAuthenticator({
+        authenticate: vi.fn(async () => read),
+      } as never);
+      await expect(connections.authenticate(credential)).rejects.toMatchObject({
+        code: "unauthorized",
+      });
+    }
+    const whole = new ConnectionAuthenticator({ authenticate: vi.fn(async () => row) } as never);
+    await expect(whole.authenticate(credential)).resolves.toMatchObject({ consentVersion: 2 });
   });
   it("never converts an MCP credential to a native Host session or falls through to cookies", async () => {
     const native = vi.fn(),
@@ -98,7 +121,10 @@ describe("MCP connection audience", () => {
       label: "Agent",
       clientName: "Client",
       accessMode: "auto" as const,
-
+      grant: { scope: "everything" as const },
+      heldGrant: { scope: "everything" as const },
+      grantRevision: 1,
+      consentVersion: 2,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -120,7 +146,10 @@ describe("MCP connection audience", () => {
 });
 
 describe("stateless MCP registration", () => {
-  const store = {} as AgentConnectionStore;
+  // The owner reads the consent: the one check of who reads it is the store's.
+  const store = { requireOwner: async () => undefined } as unknown as AgentConnectionStore;
+  /** The client address each sign-in here came from. */
+  const address = "198.51.100.1";
   function oauth() {
     return new ConnectionOAuth({
       deploymentId: createId("deployment"),
@@ -130,7 +159,37 @@ describe("stateless MCP registration", () => {
     });
   }
   const challenge = createHash("sha256").update("x".repeat(64)).digest("base64url");
-  it("survives a Host restart without a client registry and binds registration to its issuer", () => {
+  it("sanitizes the client name in an older signed registration", async () => {
+    const redirectUri = "https://client.example/cb";
+    const body = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        issuer: origin + "/oauth/mcp",
+        name: "  Legacy   \u202Eclient\u2028",
+        redirects: [redirectUri],
+      }),
+    ).toString("base64url");
+    const signature = sign(null, Buffer.from(`opensteer-mcp-client-v1.${body}`), pair.privateKey);
+    const request = oauth();
+    const { location: path } = await request.authorize(
+      origin,
+      {
+        client_id: `${body}.${signature.toString("base64url")}`,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      },
+      address,
+    );
+    const id = new URL(path, origin).searchParams.get("request")!;
+    expect(await request.consent(id, createId("user"))).toMatchObject({
+      clientName: "Legacy client",
+      identityAtConsent: { kind: "unverified", clientName: "Legacy client" },
+    });
+  });
+
+  it("survives a Host restart without a client registry and binds registration to its issuer", async () => {
     const registered = oauth().register(origin, {
       client_name: "Example",
       redirect_uris: ["https://client.example/cb"],
@@ -143,18 +202,28 @@ describe("stateless MCP registration", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     };
-    expect(oauth().authorize(origin, request)).toMatch(/^\/mcp-authorization\?request=/);
-    expect(() =>
-      oauth().authorize("https://other.example", {
-        ...request,
-        resource: "https://other.example" + mcpResourcePath,
-      }),
-    ).toThrow("invalid_client");
-    expect(() =>
-      oauth().authorize(origin, { ...request, client_id: registered.client_id + "tampered" }),
-    ).toThrow("invalid_client");
+    expect((await oauth().authorize(origin, request, address)).location).toMatch(
+      /^\/mcp-authorization\?request=/,
+    );
+    await expect(
+      oauth().authorize(
+        "https://other.example",
+        {
+          ...request,
+          resource: "https://other.example" + mcpResourcePath,
+        },
+        address,
+      ),
+    ).rejects.toThrow("invalid_client");
+    await expect(
+      oauth().authorize(
+        origin,
+        { ...request, client_id: registered.client_id + "tampered" },
+        address,
+      ),
+    ).rejects.toThrow("invalid_client");
   });
-  it("rejects unsafe redirects, missing resource, changed resource and weaker PKCE", () => {
+  it("rejects unsafe redirects, wrong resources, and weaker PKCE", async () => {
     for (const uri of [
       "https://user:password@client.example/cb",
       "http://client.example/cb",
@@ -171,14 +240,18 @@ describe("stateless MCP registration", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     };
-    expect(() => oauth().authorize(origin, { ...input, resource: undefined })).toThrow();
-    expect(() =>
-      oauth().authorize(origin, { ...input, resource: input.resource + "?other" }),
-    ).toThrow("invalid_target");
-    expect(() => oauth().authorize(origin, { ...input, code_challenge_method: "plain" })).toThrow();
-    expect(() =>
-      oauth().authorize(origin, { ...input, redirect_uri: "http://localhost:54001/cb" }),
-    ).toThrow("invalid_redirect_uri");
+    await expect(oauth().authorize(origin, { ...input, resource: "" }, address)).rejects.toThrow(
+      "invalid_target",
+    );
+    await expect(
+      oauth().authorize(origin, { ...input, resource: input.resource + "?other" }, address),
+    ).rejects.toThrow("invalid_target");
+    await expect(
+      oauth().authorize(origin, { ...input, code_challenge_method: "plain" }, address),
+    ).rejects.toThrow();
+    await expect(
+      oauth().authorize(origin, { ...input, redirect_uri: "http://localhost:54001/cb" }, address),
+    ).rejects.toThrow("invalid_redirect_uri");
   });
   it("allows only the loopback port exception and matches HTTPS exactly", () => {
     expect(redirectMatches("http://127.0.0.1/cb", "http://127.0.0.1:52000/cb")).toBe(true);

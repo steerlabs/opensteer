@@ -17,9 +17,17 @@ export type ComposerAction = "send" | "stop" | "voice";
 export type ComposerShape = "capsule" | "rounded";
 
 export interface ComposerState {
-  /** Files staged on the draft, uploaded or not. */
+  /**
+   * What the draft carries beside its words that is a message on its own: the
+   * files staged on it, uploaded or not, and the places chosen for it. A page
+   * the bar picked up by itself is not counted — it neither opens the bar nor
+   * makes a message — so the capsule stays a capsule beside it.
+   */
   readonly attachments: number;
-  /** Every staged file is on the Host; words never go on without them. */
+  /**
+   * Every staged file is on the Host and every chosen place has been read;
+   * words never go on without them.
+   */
   readonly attachmentsReady: boolean;
   /** False while the Host is unreachable: a message is never queued blind. */
   readonly canRespond: boolean;
@@ -34,6 +42,11 @@ export interface ComposerState {
    * that opened it would leave while the menu is still anchored to it.
    */
   readonly presenting: boolean;
+  /**
+   * The draft answers an earlier message. Like a file it opens the bar, to show
+   * what is being answered; unlike one it is never a message on its own.
+   */
+  readonly quote?: boolean;
   /** An archived Thread: its transcript stays, its composer does not. */
   readonly readOnly: boolean;
   readonly running: boolean;
@@ -64,7 +77,11 @@ export function composerView(state: ComposerState): ComposerView {
   // bar's shape, and having it snap back would be the bar arguing.
   const expanded =
     !state.readOnly &&
-    (state.focused || state.text.length > 0 || state.attachments > 0 || state.presenting);
+    (state.focused ||
+      state.text.length > 0 ||
+      state.attachments > 0 ||
+      state.quote === true ||
+      state.presenting);
   return {
     // One circle, never two. A run with something typed keeps Send, because the
     // typed thing is what the person came back for; Stop stays reachable in the

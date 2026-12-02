@@ -251,6 +251,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "browser.editing" && m.context.field !== null),
         );
+      const context = () => messages.filter((m) => m.type === "browser.editing").at(-1)!;
       if (mode === "undo" || mode === "undo-baseline") {
         for (const text of ["a", "b"]) {
           stroke({ key: text, code: `Key${text.toUpperCase()}`, modifiers: [], text });
@@ -258,7 +259,13 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
             read<boolean>(`t.value===${JSON.stringify(text === "a" ? "a" : "ab")}`),
           );
         }
-        if (negotiated) send({ type: "input.command", surfaceId, command: "undo" });
+        if (negotiated)
+          send({
+            type: "input.command",
+            surfaceId,
+            command: "undo",
+            contextId: context().context.contextId,
+          });
         else
           stroke({
             key: "z",
@@ -274,7 +281,6 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         capture = undefined;
         return;
       }
-      const context = () => messages.filter((m) => m.type === "browser.editing").at(-1)!;
       if (mode === "editing" || mode === "editing-v2") {
         send({
           type: "input.key",
@@ -429,14 +435,33 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         await waitForBrowserState(() => read<boolean>("t.value==='仮'"));
         await read("second.value='untouched';second.focus()");
         await waitForBrowserState(() => context().context.contextId !== composing);
+        // The page reports the focus move more than once (the first field's composition ends
+        // too): it has settled when a frame and a round trip through the controller publish
+        // nothing new.
+        const quiet = async () => {
+          await read(
+            "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))",
+          );
+          await agent("Browser.getVersion");
+        };
+        for (let seen = "", rounds = 0; seen !== context().context.contextId; rounds++) {
+          if (rounds > 20) throw new Error("The page never settled after the focus move.");
+          seen = context().context.contextId;
+          await quiet();
+        }
         const secondContext = context().context.contextId;
         send({
           type: "input.text",
           surfaceId,
           edit: { contextId: composing, before: "", after: "", text: "wrong field" },
         });
-        await waitForBrowserState(() => context().context.contextId !== secondContext);
+        // The rule: an edit under another field's context is refused alone, and nothing rotates,
+        // so no context is published for it. (This waited for a new context, which only an
+        // unrelated republication of the page gave, two runs in three.) A command sent after it
+        // through the same controller answers once the edit has been taken and refused.
+        await quiet();
         expect(await read("second.value")).toBe("untouched");
+        expect(context().context.contextId).toBe(secondContext);
         checks.push("first composition takes over verified text; focus change refuses old commit");
         await read(
           "t.value='az';t.focus();t.setSelectionRange(2,2);window.layoutBinding=e=>{if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey)return;if(e.keyCode===65){e.preventDefault();t.select()}if(e.keyCode===90){e.preventDefault();document.execCommand('undo')}};t.addEventListener('keydown',layoutBinding)",
@@ -461,7 +486,12 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           keyCode: 90,
         });
         await read("t.removeEventListener('keydown',layoutBinding)");
-        send({ type: "input.command", surfaceId, command: "redo" });
+        send({
+          type: "input.command",
+          surfaceId,
+          command: "redo",
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() => read<boolean>("t.value==='x'"));
         expect(await read("events.filter(e=>e.type==='keydown').at(-1)")).toMatchObject(
           process.platform === "darwin"
@@ -489,7 +519,12 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         await read(
           "window.commandCanceled=false;t.addEventListener('keydown',e=>{e.preventDefault();window.commandCanceled=true},{once:true});t.setSelectionRange(3,3)",
         );
-        send({ type: "input.command", surfaceId, command: "moveToBeginningOfLine" });
+        send({
+          type: "input.command",
+          surfaceId,
+          command: "moveToBeginningOfLine",
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() => read<boolean>("commandCanceled"));
         expect(await read("t.selectionStart")).toBe(3);
         checks.push("page keydown cancellation suppresses the native editing command");
@@ -506,12 +541,23 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
             context().context.contextId !== secondContext &&
             context().context.field?.sensitive === false,
         );
-        send({ type: "input.command", surfaceId, command: "selectAll" });
+        send({
+          type: "input.command",
+          surfaceId,
+          command: "selectAll",
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           read<boolean>("t.selectionStart === 0 && t.selectionEnd === t.value.length"),
         );
         const operationId = randomUUID();
-        send({ type: "clipboard.cut", surfaceId, operationId, consumerToken });
+        send({
+          type: "clipboard.cut",
+          surfaceId,
+          operationId,
+          consumerToken,
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "clipboard.result" && m.operationId === operationId),
         );
@@ -529,6 +575,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           operationId: pasteId,
           consumerToken,
           items: [{ type: "text/plain", size: pasteBytes.length }],
+          contextId: context().context.contextId,
         });
         send({
           type: "input.key",
@@ -549,10 +596,58 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         );
         expect(await read("events.filter(e=>e.type==='paste').every(e=>e.trusted)")).toBe(true);
         checks.push("paste parts retain lane position and native trusted paste");
+        // CZ5: a paste is made for one field. Focus moves to another while its bytes are in
+        // flight: nothing lands in either field, and the person is told it was refused.
+        const madeFor = context().context.contextId;
+        const before = await read<string>("t.value");
+        const movedId = randomUUID();
+        const movedBytes = Buffer.from("made for t");
+        send({
+          type: "clipboard.paste-data",
+          surfaceId,
+          operationId: movedId,
+          consumerToken,
+          items: [{ type: "text/plain", size: movedBytes.length }],
+          contextId: madeFor,
+        });
+        await agent("Browser.getVersion");
+        await read("second.value='untouched';second.focus()");
+        await waitForBrowserState(
+          () =>
+            context().context.contextId !== madeFor && context().context.field?.multiline === false,
+        );
+        send({
+          type: "clipboard.part",
+          part: { operationId: movedId, index: 0, data: movedBytes.toString("base64") },
+        });
+        await waitForBrowserState(() =>
+          messages.some((m) => m.type === "clipboard.result" && m.operationId === movedId),
+        );
+        expect(
+          messages.find((m) => m.type === "clipboard.result" && m.operationId === movedId),
+        ).toMatchObject({ outcome: "refused", consumerToken });
+        expect(await read("second.value")).toBe("untouched");
+        expect(await read("t.value")).toBe(before);
+        const beforeSwitchBack = messages.length;
+        await read("t.focus()");
+        await waitForBrowserState(() => context().context.field?.multiline === true);
+        expect(
+          messages
+            .slice(beforeSwitchBack)
+            .filter((m) => m.type === "browser.editing" && m.context.field === null),
+        ).toEqual([]);
+        checks.push("a paste whose field lost focus in flight lands nowhere and is refused");
         await read("p.focus();p.value='secret';p.select()");
+        await waitForBrowserState(() => context().context.field?.sensitive === true);
         const sensitiveId = randomUUID();
         const copyEvents = await read<number>("events.filter(e=>e.type==='copy').length");
-        send({ type: "clipboard.copy", surfaceId, operationId: sensitiveId, consumerToken });
+        send({
+          type: "clipboard.copy",
+          surfaceId,
+          operationId: sensitiveId,
+          consumerToken,
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "clipboard.result" && m.operationId === sensitiveId),
         );
@@ -790,7 +885,12 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           modifiers: [],
         });
         const emptyCopyId = randomUUID();
-        send({ type: "clipboard.copy", surfaceId, operationId: emptyCopyId });
+        send({
+          type: "clipboard.copy",
+          surfaceId,
+          operationId: emptyCopyId,
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "clipboard.result" && m.operationId === emptyCopyId),
         );
@@ -832,7 +932,12 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           attached.sessionId,
         );
         const interleavedCopy = randomUUID();
-        send({ type: "clipboard.copy", surfaceId, operationId: interleavedCopy });
+        send({
+          type: "clipboard.copy",
+          surfaceId,
+          operationId: interleavedCopy,
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "clipboard.result" && m.operationId === interleavedCopy),
         );
@@ -846,6 +951,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           type: "clipboard.paste-data",
           surfaceId,
           operationId,
+          contextId: context().context.contextId,
           items: items.map((item) => ({
             type: item.type,
             size: item.bytes.length,
@@ -956,11 +1062,21 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         });
         await waitForBrowserState(() => read<boolean>("editContext.text==='한국'"));
         checks.push("generic EditContext composition commits once");
+        const beforeRich = context().context.contextId;
         await read(
           "rich.innerHTML='<b>Bold</b> text';rich.focus();const range=document.createRange();range.selectNodeContents(rich);getSelection().removeAllRanges();getSelection().addRange(range)",
         );
+        await waitForBrowserState(
+          () =>
+            context().context.contextId !== beforeRich && context().context.field?.kind === "rich",
+        );
         const htmlCopy = randomUUID();
-        send({ type: "clipboard.copy", surfaceId, operationId: htmlCopy });
+        send({
+          type: "clipboard.copy",
+          surfaceId,
+          operationId: htmlCopy,
+          contextId: context().context.contextId,
+        });
         await waitForBrowserState(() =>
           messages.some((m) => m.type === "clipboard.result" && m.operationId === htmlCopy),
         );
@@ -1051,12 +1167,14 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           surfaceId,
           producerId: contender,
           command: "deleteBackward",
+          contextId: blockedContext,
         });
         send({
           type: "clipboard.cut",
           surfaceId,
           producerId: contender,
           operationId: randomUUID(),
+          contextId: blockedContext,
         });
         await waitForBrowserState(
           () =>
@@ -1100,6 +1218,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           producerId: pressureProducer,
           operationId: pressurePaste,
           items: [{ type: "text/plain", size: 1 }],
+          contextId: context().context.contextId,
           inputSequence: 1,
         });
         const sentKeys = 6;
@@ -1307,3 +1426,334 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
 function never(): never {
   throw new Error("No snapshot");
 }
+
+it("captures copy and cut across Shadow DOM, iframes, OOPIFs, and custom copy handlers when engine clipboard is disabled", async () => {
+  const executablePath = findChromium();
+  expect(executablePath, "Chromium is required for this test").toBeTruthy();
+  const site = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    if (request.url === "/shadow-frame") {
+      response.end(`<!doctype html>
+          <div id="dm" contenteditable="true" role="textbox" style="width:300px;height:80px"><p><span>Hello LinkedIn DM</span></p></div>
+          <div id="custom-dm" contenteditable="true" role="textbox" style="width:300px;height:80px"><p><span>raw text</span></p></div>
+          <script>
+            document.getElementById("custom-dm").addEventListener("copy", (e) => {
+              e.preventDefault();
+              e.clipboardData.setData("text/plain", "serialized lexical dm");
+            });
+          </script>`);
+      return;
+    }
+    if (request.url === "/oopif") {
+      response.end(`<!doctype html>
+          <div id="oopif-dm" contenteditable="true" role="textbox" style="width:300px;height:80px"><p><span>Cross-origin DM reply</span></p></div>
+          <div id="oopif-empty" contenteditable="true" role="textbox" style="width:300px;height:40px"></div>`);
+      return;
+    }
+    const address = site.address();
+    const port = address && typeof address !== "string" ? address.port : 0;
+    response.end(`<!doctype html>
+        <p id="top-text">stale top selection</p>
+        <div id="interop-outlet"></div>
+        <div id="shadow-ta-host"></div>
+        <div id="shadow-pw-host"></div>
+        <div id="closed-host"></div>
+        <iframe id="oopif" src="http://localhost:${port}/oopif" style="width:340px;height:140px"></iframe>
+        <script>
+          const interop = document.getElementById("interop-outlet").attachShadow({ mode: "open" });
+          const frame = document.createElement("iframe");
+          frame.id = "interop-iframe";
+          frame.src = "/shadow-frame";
+          frame.style.width = "340px";
+          frame.style.height = "180px";
+          interop.append(frame);
+
+          const taShadow = document.getElementById("shadow-ta-host").attachShadow({ mode: "open" });
+          taShadow.innerHTML = '<textarea id="shadow-ta">shadow textarea text</textarea>';
+
+          const pwShadow = document.getElementById("shadow-pw-host").attachShadow({ mode: "open" });
+          pwShadow.innerHTML = '<input id="shadow-pw" type="password" value="top-secret">';
+
+          const closed = document.getElementById("closed-host").attachShadow({ mode: "closed" });
+          closed.innerHTML = '<div id="closed-dm" contenteditable="true" style="width:200px;height:40px">closed dom text</div>';
+          const closedDm = closed.getElementById("closed-dm");
+          closedDm.addEventListener("copy", (e) => {
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", "from closed shadow handler");
+          });
+          window.focusClosed = () => {
+            closedDm.focus();
+            const r = document.createRange();
+            r.selectNodeContents(closedDm);
+            const s = closed.getSelection?.() ?? document.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+          };
+        </script>`);
+  });
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  cleanup.push(async () => {
+    site.closeAllConnections();
+    await new Promise<void>((resolve) => site.close(() => resolve()));
+  });
+  const address = site.address();
+  if (!address || typeof address === "string") throw new Error("No fixture address");
+
+  const claims = validClaims({
+    editingVersion: 2,
+    clipboard: false,
+    viewport: { width: 1280, height: 800 },
+  });
+  const verifier = new FakeTicketVerifier();
+  verifier.setClaims("text-clipboard", claims);
+  const launcher = new TestChromiumLauncher({
+    executablePath: executablePath!,
+    headless: true,
+    chromiumSandbox: false,
+  });
+  let browser: LaunchedBrowser | undefined;
+  const runtime = new BrowserRuntime({
+    launcher: {
+      launch: async (request) => {
+        const launched = await launcher.launch(request);
+        // Match Electron's shared-machine-clipboard contract (no EngineClipboard).
+        const withoutClipboard = new Proxy(launched, {
+          get(target, property, receiver) {
+            if (property === "clipboard") return undefined;
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        browser = withoutClipboard;
+        return withoutClipboard;
+      },
+    },
+    runtimeId: claims.runtimeId,
+    ticketVerifier: verifier,
+    sessionFilesRoot: testSessionFilesRoot(),
+  });
+  const server = new BrowserRuntimeServer({ port: 0, runtime });
+  cleanup.push(() => server.close());
+  const listening = await server.start();
+  const socket = new WebSocket(`ws://127.0.0.1:${listening.port}/v1/browser`, {
+    headers: { authorization: "Bearer text-clipboard" },
+  });
+  cleanup.push(async () => {
+    socket.terminate();
+  });
+
+  const messages: BrowserRuntimeServerMessage[] = [];
+  socket.on("message", (raw, binary) => {
+    if (!binary) messages.push(BrowserRuntimeServerMessageSchema.parse(JSON.parse(raw.toString())));
+  });
+  await waitForBrowserState(() => messages.some((m) => m.type === "browser.snapshot"));
+  expect(messages.find((m) => m.type === "browser.snapshot")).toMatchObject({
+    editingVersion: 2,
+    clipboard: false,
+  });
+  const surfaceId = committedBrowserTabs(messages).rows.values().next().value?.id ?? never();
+  const consumerToken = randomUUID();
+  const send = (message: BrowserClientMessage) =>
+    socket.send(
+      JSON.stringify(
+        message.type === "input.key" ||
+          message.type === "input.pointer" ||
+          message.type === "input.command"
+          ? { ...message, consumerToken }
+          : message,
+      ),
+    );
+  const copyChord = (key: "c" | "x" = "c") => {
+    send({
+      type: "input.key",
+      surfaceId,
+      action: "down",
+      key,
+      code: key === "c" ? "KeyC" : "KeyX",
+      modifiers: ["primary"],
+    });
+    send({
+      type: "input.key",
+      surfaceId,
+      action: "up",
+      key,
+      code: key === "c" ? "KeyC" : "KeyX",
+      modifiers: ["primary"],
+    });
+  };
+  const nextClipboard = async (trigger: () => void): Promise<string> => {
+    const before = messages.filter((m) => m.type === "clipboard.data").length;
+    trigger();
+    await waitForBrowserState(
+      () => messages.filter((m) => m.type === "clipboard.data").length > before,
+    );
+    const latest = messages.filter((m) => m.type === "clipboard.data").at(-1)!;
+    if (latest.type !== "clipboard.data") throw new Error("Expected clipboard.data");
+    return latest.text;
+  };
+
+  const url = `http://127.0.0.1:${address.port}/`;
+  send({ type: "navigation.go", surfaceId, url });
+  await waitForBrowserState(() => {
+    const surface = committedBrowserTabs(messages).rows.get(surfaceId);
+    return surface?.url === url && !surface.loading;
+  });
+  const page = browser!.context.pages()[0]!;
+  const cdp = await page.cdp();
+  const evalMain = async <T>(expression: string): Promise<T> =>
+    (
+      await cdp.send<{ result: { value: T } }>("Runtime.evaluate", {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      })
+    ).result.value;
+
+  await waitForBrowserState(() =>
+    evalMain<boolean>(
+      '!!document.getElementById("interop-outlet")?.shadowRoot?.getElementById("interop-iframe")?.contentDocument?.getElementById("dm")',
+    ),
+  );
+
+  // 1. LinkedIn-style Shadow DOM -> iframe -> contenteditable native copy
+  await evalMain(`(() => {
+      const f = document.getElementById("interop-outlet").shadowRoot.getElementById("interop-iframe");
+      const dm = f.contentDocument.getElementById("dm");
+      dm.focus();
+      const r = f.contentDocument.createRange();
+      r.selectNodeContents(dm);
+      const s = f.contentDocument.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    })()`);
+  expect(await nextClipboard(() => copyChord("c"))).toBe("Hello LinkedIn DM");
+
+  // 2. Shadow DOM -> iframe -> contenteditable custom Lexical-style copy handler
+  await evalMain(`(() => {
+      const f = document.getElementById("interop-outlet").shadowRoot.getElementById("interop-iframe");
+      const dm = f.contentDocument.getElementById("custom-dm");
+      dm.focus();
+      const r = f.contentDocument.createRange();
+      r.selectNodeContents(dm);
+      const s = f.contentDocument.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    })()`);
+  expect(await nextClipboard(() => copyChord("c"))).toBe("serialized lexical dm");
+
+  // 3. Open Shadow DOM <textarea> copy + cut
+  await evalMain(`(() => {
+      const ta = document.getElementById("shadow-ta-host").shadowRoot.getElementById("shadow-ta");
+      ta.focus();
+      ta.select();
+    })()`);
+  expect(await nextClipboard(() => copyChord("x"))).toBe("shadow textarea text");
+  await waitForBrowserState(() =>
+    evalMain<boolean>(
+      'document.getElementById("shadow-ta-host").shadowRoot.getElementById("shadow-ta").value === ""',
+    ),
+  );
+
+  // 4. Closed Shadow DOM custom copy handler
+  await evalMain("window.focusClosed()");
+  expect(await nextClipboard(() => copyChord("c"))).toBe("from closed shadow handler");
+
+  // 5. Cross-origin iframe (OOPIF) contenteditable copy via real pointer click + selectAll
+  const editingBeforeOopif = messages.filter((m) => m.type === "browser.editing").length;
+  const oopifBox = await evalMain<{ x: number; y: number }>(
+    `(() => {
+        const r = document.getElementById("oopif").getBoundingClientRect();
+        return { x: (r.x + 25) / innerWidth, y: (r.y + 25) / innerHeight };
+      })()`,
+  );
+  send({
+    type: "input.pointer",
+    surfaceId,
+    action: "down",
+    button: "left",
+    x: oopifBox.x,
+    y: oopifBox.y,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  send({
+    type: "input.pointer",
+    surfaceId,
+    action: "up",
+    button: "left",
+    x: oopifBox.x,
+    y: oopifBox.y,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  await waitForBrowserState(() => {
+    const editing = messages.filter((m) => m.type === "browser.editing");
+    return editing.length > editingBeforeOopif && editing.at(-1)?.context.field?.kind === "rich";
+  });
+  const oopifEditing = messages
+    .filter(
+      (m): m is Extract<BrowserRuntimeServerMessage, { type: "browser.editing" }> =>
+        m.type === "browser.editing",
+    )
+    .at(-1)!;
+  send({
+    type: "input.command",
+    surfaceId,
+    contextId: oopifEditing.context.contextId,
+    command: "selectAll",
+  });
+  expect(await nextClipboard(() => copyChord("c"))).toBe("Cross-origin DM reply");
+
+  // 6. Sensitive password input inside Shadow DOM must never publish clipboard.data
+  const beforeSensitive = messages.filter((m) => m.type === "clipboard.data").length;
+  await evalMain(`(() => {
+      const pw = document.getElementById("shadow-pw-host").shadowRoot.getElementById("shadow-pw");
+      pw.focus();
+      pw.select();
+    })()`);
+  copyChord("c");
+  await evalMain("new Promise((resolve) => setTimeout(resolve, 150))");
+  expect(messages.filter((m) => m.type === "clipboard.data")).toHaveLength(beforeSensitive);
+
+  // 7. Stale top-frame selection must not leak when focused OOPIF has empty selection
+  await evalMain(`(() => {
+      const top = document.getElementById("top-text");
+      const r = document.createRange();
+      r.selectNodeContents(top);
+      const s = document.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    })()`);
+  const oopifEmptyBox = await evalMain<{ x: number; y: number }>(
+    `(() => {
+        const r = document.getElementById("oopif").getBoundingClientRect();
+        return { x: (r.x + 25) / innerWidth, y: (r.y + 100) / innerHeight };
+      })()`,
+  );
+  send({
+    type: "input.pointer",
+    surfaceId,
+    action: "down",
+    button: "left",
+    x: oopifEmptyBox.x,
+    y: oopifEmptyBox.y,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  send({
+    type: "input.pointer",
+    surfaceId,
+    action: "up",
+    button: "left",
+    x: oopifEmptyBox.x,
+    y: oopifEmptyBox.y,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  await evalMain("new Promise((resolve) => setTimeout(resolve, 100))");
+  const beforeEmpty = messages.filter((m) => m.type === "clipboard.data").length;
+  copyChord("c");
+  await evalMain("new Promise((resolve) => setTimeout(resolve, 150))");
+  expect(messages.filter((m) => m.type === "clipboard.data")).toHaveLength(beforeEmpty);
+}, 60_000);

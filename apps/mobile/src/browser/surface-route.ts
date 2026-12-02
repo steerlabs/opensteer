@@ -1,7 +1,7 @@
 import type { BrowserTabSummary } from "@opensteer/client/host";
 import {
   browserPagePart,
-  browserSiteLabel,
+  pageSiteLabel,
   browserTabTitle,
   type BrowserSessionSummary,
 } from "@opensteer/client/host";
@@ -23,7 +23,16 @@ export type TabRoute = {
   readonly editAddress?: boolean;
   /** A popup the person's input opened: when it ends they return to the page under it. */
   readonly popup?: boolean;
+  /**
+   * What the person chose in a sheet over this tab (who is in it, or its tabs), handed back as
+   * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
+   */
+  readonly chosen?: PlaceChoice | undefined;
 };
+
+/** A choice made in a sheet over a tab: ask about it, or open one agent's task. */
+export type PlaceChoice =
+  { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string };
 
 export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string): TabRoute {
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };
@@ -36,10 +45,14 @@ export function paramsTabId(params: unknown): TabId | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** The page's host as a person says it, or null for a page with no address worth naming. */
+/**
+ * The page's host as a person says it, or null for a page with no address worth naming. It keeps a
+ * port that is not the default and a scheme that is not https, as a browser's bar does, so two
+ * pages on one host are never named alike (`pageSiteLabel`).
+ */
 export function pageSite(url: string): string | null {
   if (!/^https?:\/\//iu.test(url)) return null;
-  return browserSiteLabel(url).replace(/^www\./iu, "") || null;
+  return pageSiteLabel(url, { origin: true });
 }
 
 /**

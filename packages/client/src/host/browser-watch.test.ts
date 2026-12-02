@@ -1,6 +1,7 @@
 import { presentClientIssue } from "../feedback/client-issue.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BrowserWatchStore } from "./browser-watch.js";
+import { BrowserEditingStore } from "./browser-editing.js";
+import { BrowserWatchStore, browserInputRefusalShownMs } from "./browser-watch.js";
 import type { WebSocketClient } from "./host-session-client.js";
 import { healthySocketMs } from "./realtime-frames.js";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
@@ -74,6 +75,75 @@ it("keeps basic input refusals local to input, preserving the viewer and its pic
   } finally {
     release();
     store.dispose();
+  }
+});
+
+it("keeps the page's refusal of the person's input readable through their next keys, then ends it", () => {
+  vi.useFakeTimers();
+  const socket = new TargetSocket();
+  const store = new BrowserWatchStore(
+    () => socket,
+    "control",
+    undefined,
+    () => 0,
+  );
+  const release = store.retain(sessionId, surfaceId);
+  try {
+    socket.open();
+    socket.receive({
+      type: "browser.snapshot",
+      sessionId,
+      access: "read-write",
+      state: "ready",
+      targetedStreamingVersion: 1,
+      dialog: null,
+      surfaces: [{ id: surfaceId, title: "Page", url: "about:blank", active: true }],
+    });
+    socket.subscribed();
+    socket.picture();
+    const key = (text: string) =>
+      store.send(sessionId, surfaceId, {
+        type: "input.key",
+        surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+        action: "down",
+        key: text,
+        code: `Key${text.toUpperCase()}`,
+        modifiers: [],
+        text,
+      });
+    const refuse = () =>
+      socket.receive({
+        type: "browser.error",
+        error: {
+          code: "conflict",
+          reason: "browser-input-owner-conflict",
+          message: "Another producer holds input on this page.",
+          retryable: false,
+        },
+      });
+    const words = () => {
+      const issue = store.get(sessionId, surfaceId).inputError;
+      return issue ? presentClientIssue(issue).title : null;
+    };
+    key("s");
+    refuse();
+    expect(words()).toContain("Someone else is using this page.");
+    // The person keeps typing at their pace: the words are not wiped by their next keys.
+    for (const text of "olnine") {
+      key(text);
+      vi.advanceTimersByTime(200);
+    }
+    expect(words()).toContain("Someone else is using this page.");
+    // Another refusal holds them again; they end a few seconds after the last one.
+    refuse();
+    vi.advanceTimersByTime(browserInputRefusalShownMs - 1);
+    expect(words()).toContain("Someone else is using this page.");
+    vi.advanceTimersByTime(1);
+    expect(words()).toBeNull();
+  } finally {
+    release();
+    store.dispose();
+    vi.useRealTimers();
   }
 });
 
@@ -169,6 +239,68 @@ class TargetSocket implements WebSocketClient {
 }
 
 describe("BrowserWatchStore", () => {
+  it("keeps a target and its last picture under a socketless hold, and opens a socket only for the others", () => {
+    const sockets: TargetSocket[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      undefined,
+      () => 0,
+    );
+    // Alone, a socketless hold asks for no socket: it is no viewer to the Home.
+    const quiet = store.retain(sessionId, surfaceId, { connect: false });
+    expect(sockets).toHaveLength(0);
+    const live = store.retain(sessionId, surfaceId, { picture: false });
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.open();
+    sockets[0]!.admit();
+    sockets[0]!.picture();
+    const picture = store.get(sessionId, surfaceId).frame;
+    expect(picture).not.toBeNull();
+    // The view no one sees swaps its live hold for the socketless one: the socket goes, the picture stays.
+    live();
+    expect(sockets[0]!.readyState).toBe(3);
+    expect(store.get(sessionId, surfaceId).frame).toBe(picture);
+    // Seen again: a socket opens, and the last picture stands until a new one.
+    const again = store.retain(sessionId, surfaceId);
+    expect(sockets).toHaveLength(2);
+    expect(store.get(sessionId, surfaceId).frame).toBe(picture);
+    again();
+    quiet();
+    store.dispose();
+  });
+
+  it("opens nothing while keeping, not a new hold nor a reconnect, and keeps what is open", () => {
+    const sockets: TargetSocket[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      undefined,
+      () => 0,
+    );
+    const first = store.retain(sessionId, surfaceId);
+    store.presence("keep");
+    expect(sockets[0]!.readyState).not.toBe(3);
+    const second = store.retain(sessionId, "srf_00000000-0000-4000-8000-000000000002");
+    expect(sockets).toHaveLength(1);
+    store.reconnect();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.readyState).toBe(3);
+    store.presence("open");
+    expect(sockets).toHaveLength(3);
+    first();
+    second();
+    store.dispose();
+  });
+
   it("resolves viewer icon references from its own connection and clears them on reconnect", () => {
     const sockets: TargetSocket[] = [];
     const store = new BrowserWatchStore(
@@ -224,6 +356,421 @@ describe("BrowserWatchStore", () => {
       expect(sockets[1]!.closes).not.toEqual([]);
     } finally {
       release();
+      store.dispose();
+    }
+  });
+
+  it("reuses an admitted control socket across same-session surface switches with cached icons and strict fencing", async () => {
+    const sockets: TargetSocket[] = [];
+    const seen: { type: string; surfaceId: string }[] = [];
+    const terminal: { sessionId: string; surfaceId: string; code: number }[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      (_sessionId, message, targetSurfaceId) => {
+        seen.push({ type: message.type, surfaceId: targetSurfaceId });
+      },
+      () => 0,
+      () => false,
+      undefined,
+      () => false,
+      () => false,
+      (sid, srf, code) => terminal.push({ sessionId: sid, surfaceId: srf, code }),
+      () => true,
+    );
+    const secondSurfaceId = "srf_00000000-0000-4000-8000-000000000002";
+    const thirdSurfaceId = "srf_00000000-0000-4000-8000-000000000003";
+    const key = "b".repeat(43);
+    const favicon = "data:image/png;base64,aWNvbg==";
+    const makeSurface = (id: string, title: string) => ({
+      id,
+      title,
+      url: "https://outlet.arcteryx.com/",
+      favicon: null,
+      state: "live" as const,
+      documentId: `doc-${id}`,
+      geometryRevision: 1,
+      loading: false,
+      navigationFailed: false,
+      canGoBack: false,
+      canGoForward: false,
+      sizedByAgent: false,
+    });
+    const releaseFirst = store.retain(sessionId, surfaceId, { picture: false, selected: true });
+    try {
+      expect(sockets).toHaveLength(1);
+      const socket = sockets[0]!;
+      socket.open();
+      socket.admit();
+      socket.receive({ type: "browser.tab.icon", key, favicon });
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision: 1,
+        surface: makeSurface(surfaceId, "First"),
+        icon: key,
+      });
+      const firstAdmission = store.status(sessionId, surfaceId).admissionId;
+      expect(firstAdmission).toBeTruthy();
+
+      // Send one input on A to advance the outlet-wide input sequence.
+      store.send(sessionId, surfaceId, {
+        type: "input.key",
+        surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+        action: "down",
+        key: "a",
+        code: "KeyA",
+        modifiers: [],
+      });
+
+      // Release first surface and synchronously retain second surface in the same session.
+      releaseFirst();
+      const releaseSecond = store.retain(sessionId, secondSurfaceId, {
+        picture: false,
+        selected: true,
+      });
+      expect(sockets).toHaveLength(1);
+      expect(socket.closes).toEqual([]);
+      // Before Host confirms B's subscriptionRevision, B is connecting (not admitted) and blocks input.
+      const pendingStatus = store.status(sessionId, secondSurfaceId);
+      expect(pendingStatus.admitted).toBeUndefined();
+      expect(pendingStatus.status).toBe("connecting");
+      const sentBeforeConfirm = socket.sent.length;
+      expect(() =>
+        store.send(sessionId, secondSurfaceId, {
+          type: "input.key",
+          surfaceId: BrowserSurfaceIdSchema.parse(secondSurfaceId),
+          action: "down",
+          key: "b",
+          code: "KeyB",
+          modifiers: [],
+        }),
+      ).toThrow("not synchronized");
+      expect(socket.sent.length).toBe(sentBeforeConfirm);
+      expect(
+        socket.sent
+          .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+          .filter((msg) => msg.type === "stream.subscribe"),
+      ).toMatchObject([
+        {
+          type: "stream.subscribe",
+          surfaceId,
+          frames: false,
+          subscriptionRevision: 1,
+          selected: true,
+        },
+        {
+          type: "stream.subscribe",
+          surfaceId: secondSurfaceId,
+          frames: false,
+          subscriptionRevision: 2,
+          selected: true,
+        },
+      ]);
+      // Replayed snapshot negotiates editing for the newly targeted surface.
+      expect(seen).toContainEqual({ type: "browser.snapshot", surfaceId: secondSurfaceId });
+
+      // B's dialog arriving before A's drained metadata must NOT confirm B or let A's late
+      // metadata/clipboard/frames close the socket with 4002.
+      socket.receive({
+        type: "browser.dialog.changed",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 2,
+        dialog: null,
+      });
+      expect(store.status(sessionId, secondSurfaceId).admitted).toBeUndefined();
+      socket.picture(1, surfaceId);
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision: 1,
+        surface: makeSurface(surfaceId, "Stale first"),
+        icon: key,
+      });
+      socket.receive({
+        type: "clipboard.result",
+        surfaceId,
+        subscriptionRevision: 1,
+        operationId: "00000000-0000-4000-8000-000000000099",
+        outcome: "copied",
+      });
+      expect(store.status(sessionId, secondSurfaceId).error).toBeNull();
+      expect(socket.closes).toEqual([]);
+
+      // New surface confirms at revision 2 and resolves icon keys already cached on the connection.
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 2,
+        surface: makeSurface(secondSurfaceId, "Second"),
+        icon: key,
+      });
+      const secondStatus = store.status(sessionId, secondSurfaceId);
+      expect(secondStatus.admitted).toBe(true);
+      expect(secondStatus.status).toBe("live");
+      expect(secondStatus.admissionId).not.toBe(firstAdmission);
+      expect(store.surface(sessionId, secondSurfaceId)).toMatchObject({
+        id: secondSurfaceId,
+        title: "Second",
+        favicon,
+      });
+
+      // Outlet-wide input sequence continues monotonically across handoffs so typing overload correlates.
+      store.send(sessionId, secondSurfaceId, {
+        type: "input.key",
+        surfaceId: BrowserSurfaceIdSchema.parse(secondSurfaceId),
+        action: "down",
+        key: "b",
+        code: "KeyB",
+        modifiers: [],
+      });
+      const lastInput = JSON.parse(socket.sent.at(-1)!) as { inputSequence?: number };
+      expect(lastInput.inputSequence).toBeGreaterThan(1);
+      socket.receive({
+        type: "browser.error",
+        subscriptionRevision: 2,
+        inputSequence: lastInput.inputSequence,
+        error: {
+          code: "conflict",
+          message: "Input queue full",
+          retryable: true,
+          reason: "browser-input-overload",
+        },
+      });
+      expect(store.status(sessionId, secondSurfaceId).inputError?.reason).toBe(
+        "browser-typing-overload",
+      );
+
+      // A->B->C rapid switch: late revision-1 message from A after switching to C does not kill C.
+      releaseSecond();
+      const releaseC = store.retain(sessionId, thirdSurfaceId, { picture: false });
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision: 1,
+        surface: makeSurface(surfaceId, "Very stale A"),
+      });
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 2,
+        surface: makeSurface(secondSurfaceId, "Stale B"),
+      });
+      expect(socket.closes).toEqual([]);
+      // Rejected retarget (surface: null at revision 3) notifies onMessage without killing the socket.
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: thirdSurfaceId,
+        subscriptionRevision: 3,
+        surface: null,
+      });
+      expect(socket.closes).toEqual([]);
+      expect(store.status(sessionId, thirdSurfaceId).admitted).toBeUndefined();
+      // Confirm C at revision 3, then verify an unrelated fourth surface is still terminal.
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: thirdSurfaceId,
+        subscriptionRevision: 3,
+        surface: makeSurface(thirdSurfaceId, "Third"),
+      });
+      expect(store.status(sessionId, thirdSurfaceId).admitted).toBe(true);
+      socket.picture(2, "srf_00000000-0000-4000-8000-000000000004");
+      expect(store.status(sessionId, thirdSurfaceId).error).not.toBeNull();
+      expect(socket.closes).toMatchObject([{ code: 4002 }]);
+      releaseC();
+
+      // Unclaimed released socket closes on the next microtask, and peer 4002 triggers onTerminal.
+      const releaseFourth = store.retain(sessionId, "srf_00000000-0000-4000-8000-000000000004", {
+        picture: false,
+      });
+      sockets[1]!.open();
+      sockets[1]!.admit();
+      sockets[1]!.close(4002, "Stale target");
+      expect(terminal).toEqual([
+        { sessionId, surfaceId: "srf_00000000-0000-4000-8000-000000000004", code: 4002 },
+      ]);
+      releaseFourth();
+
+      const releaseFifth = store.retain(sessionId, "srf_00000000-0000-4000-8000-000000000005", {
+        picture: false,
+      });
+      sockets[2]!.open();
+      sockets[2]!.admit();
+      releaseFifth();
+      expect(sockets[2]!.closes).toEqual([]);
+      await Promise.resolve();
+      expect(sockets[2]!.closes).toMatchObject([{ code: 1000 }]);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("holds admission until browser.surface even if a cached frame arrives first, and suppresses queued raster demand on rejected retargets", async () => {
+    const sockets: TargetSocket[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      undefined,
+      () => 0,
+      () => false,
+      undefined,
+      () => false,
+      () => true,
+      undefined,
+      () => true,
+    );
+    const secondSurfaceId = "srf_00000000-0000-4000-8000-000000000002";
+    const rejectedSurfaceId = "srf_00000000-0000-4000-8000-000000000003";
+    const makeSurface = (id: string, title: string) => ({
+      id,
+      title,
+      url: "https://outlet.arcteryx.com/",
+      favicon: null,
+      state: "live" as const,
+      documentId: `doc-${id}`,
+      geometryRevision: 1,
+      loading: false,
+      navigationFailed: false,
+      canGoBack: false,
+      canGoForward: false,
+      sizedByAgent: false,
+    });
+    const demands = (socket: TargetSocket) =>
+      socket.sent
+        .map((raw) => JSON.parse(raw) as { type: string; surfaceId?: string })
+        .filter((msg) => msg.type === "stream.demand");
+    try {
+      const releaseA = store.retain(sessionId, surfaceId, { picture: true, rasterDemand: true });
+      const socket = sockets[0]!;
+      socket.open();
+      socket.admit();
+      // Before rev 1 browser.surface confirms A, A is not admitted and queued demand does not flush.
+      await Promise.resolve();
+      expect(store.status(sessionId, surfaceId).admitted).toBeUndefined();
+      expect(demands(socket)).toEqual([]);
+
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision: 1,
+        surface: makeSurface(surfaceId, "A"),
+      });
+      await Promise.resolve();
+      expect(store.status(sessionId, surfaceId).admitted).toBe(true);
+      expect(demands(socket)).toHaveLength(1);
+
+      // Retarget A -> rejectedSurfaceId: Host rejects with surface: null; queued demand must NOT send.
+      releaseA();
+      const releaseRejected = store.retain(sessionId, rejectedSurfaceId, {
+        picture: true,
+        rasterDemand: true,
+      });
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: rejectedSurfaceId,
+        subscriptionRevision: 2,
+        surface: null,
+      });
+      await Promise.resolve();
+      expect(store.status(sessionId, rejectedSurfaceId).admitted).toBeUndefined();
+      expect(demands(socket)).toHaveLength(1);
+      expect(socket.closes).toEqual([]);
+
+      // Retarget to B where a cached binary frame arrives BEFORE browser.surface (rev 3).
+      releaseRejected();
+      const releaseB = store.retain(sessionId, secondSurfaceId, {
+        picture: true,
+        rasterDemand: true,
+      });
+      socket.picture(1, secondSurfaceId);
+      // Frame is buffered, but B stays unadmitted and connecting until browser.surface arrives.
+      expect(store.get(sessionId, secondSurfaceId).frame?.header.frameId).toBe(1);
+      expect(store.status(sessionId, secondSurfaceId).admitted).toBeUndefined();
+      expect(store.status(sessionId, secondSurfaceId).status).toBe("connecting");
+      await Promise.resolve();
+      expect(demands(socket)).toHaveLength(1);
+
+      // Host confirms browser.surface (rev 3): B immediately becomes live + admitted and flushes demand.
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 3,
+        surface: makeSurface(secondSurfaceId, "B"),
+      });
+      expect(store.status(sessionId, secondSurfaceId).admitted).toBe(true);
+      expect(store.status(sessionId, secondSurfaceId).status).toBe("live");
+      await Promise.resolve();
+      expect(demands(socket)).toHaveLength(2);
+      expect(demands(socket)[1]).toMatchObject({ surfaceId: secondSurfaceId });
+
+      // Same-tab resubscription (upgrading to selected) bumps revision to 4:
+      // unversioned browser.surface does NOT confirm, send() is blocked until rev 4 arrives,
+      // and a capacity refusal arriving ahead of browser.surface (rev 4) is preserved on confirm.
+      const releaseExtra = store.retain(sessionId, secondSurfaceId, {
+        picture: true,
+        rasterDemand: true,
+        selected: true,
+      });
+      expect(store.status(sessionId, secondSurfaceId).admitted).toBeUndefined();
+      expect(() =>
+        store.send(sessionId, secondSurfaceId, {
+          type: "input.key",
+          surfaceId: BrowserSurfaceIdSchema.parse(secondSurfaceId),
+          action: "down",
+          key: "x",
+          code: "KeyX",
+          modifiers: [],
+        }),
+      ).toThrow("not synchronized");
+      // Unversioned browser.surface must not confirm revision 4 or mutate the surface cache.
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: secondSurfaceId,
+        surface: makeSurface(secondSurfaceId, "Unversioned"),
+      });
+      expect(store.status(sessionId, secondSurfaceId).admitted).toBeUndefined();
+      expect(store.surface(sessionId, secondSurfaceId)?.title).toBe("B");
+      // Capacity refusal for rev 4 arrives before browser.surface (rev 4): preserved on confirm,
+      // then cleared if capture recovers to admitted before or after confirmation.
+      socket.receive({
+        type: "browser.stream.state",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 4,
+        state: "capacity",
+      });
+      socket.receive({
+        type: "browser.surface",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 4,
+        surface: makeSurface(secondSurfaceId, "B"),
+      });
+      expect(store.status(sessionId, secondSurfaceId)).toMatchObject({
+        admitted: true,
+        status: "unavailable",
+        error: { code: "rejected", reason: "browser-capture-limit" },
+      });
+      socket.receive({
+        type: "browser.stream.state",
+        surfaceId: secondSurfaceId,
+        subscriptionRevision: 4,
+        state: "admitted",
+      });
+      expect(store.status(sessionId, secondSurfaceId)).toMatchObject({
+        admitted: true,
+        status: "connecting",
+        error: null,
+      });
+      releaseExtra();
+      releaseB();
+    } finally {
       store.dispose();
     }
   });
@@ -972,3 +1519,192 @@ it.each([false, true])(
     }
   },
 );
+
+it("stops a cloud-tab typing burst on browser-input-overload, keeps an ordered prefix and held releases, and shows one typing sentence", async () => {
+  vi.useFakeTimers();
+  const socket = new TargetSocket();
+  const watch = new BrowserWatchStore(
+    () => socket,
+    "control",
+    (sid, message, srf) => editing.receive(sid, message, srf),
+    () => 0,
+  );
+  const editing = new BrowserEditingStore((sid, srf, command) => watch.send(sid, srf, command));
+  const release = watch.retain(sessionId, surfaceId);
+  const statusIssues: (string | null)[] = [];
+  const unsubscribeStatus = watch.subscribeStatus(sessionId, surfaceId, () => {
+    const issue = watch.status(sessionId, surfaceId).inputError;
+    statusIssues.push(issue ? presentClientIssue(issue).title : null);
+  });
+
+  // Model the runtime's 128-entry BrowserInputLane + reserved cleanup releases:
+  // ordinary presses saturate past 128 pending entries and emit browser-input-overload;
+  // releases for already-admitted presses always bypass ordinary capacity.
+  const queueLimit = 128;
+  const admittedKeys: {
+    readonly action: string;
+    readonly code: string | undefined;
+    readonly text: string | undefined;
+  }[] = [];
+  const reservedReleases = new Set<string>();
+  const pending: {
+    readonly action: string;
+    readonly code: string | undefined;
+    readonly text: string | undefined;
+  }[] = [];
+  let freedAfterOverload = false;
+  const originalSend = socket.send.bind(socket);
+  socket.send = (raw: string) => {
+    originalSend(raw);
+    const frame = JSON.parse(raw) as {
+      type: string;
+      action?: string;
+      code?: string;
+      text?: string;
+      inputSequence?: number;
+      inputGeneration?: number;
+    };
+    if (frame.type !== "input.key") return;
+    const isRelease = frame.action === "up";
+    const isReserved = isRelease && frame.code !== undefined && reservedReleases.has(frame.code);
+    if (isRelease && !isReserved) return;
+    if (!isReserved && pending.length >= queueLimit) {
+      socket.receive({
+        type: "browser.error",
+        inputSequence: frame.inputSequence,
+        inputGeneration: frame.inputGeneration,
+        error: {
+          code: "conflict",
+          reason: "browser-input-overload",
+          message: "Browser input was not applied. Try the action again.",
+          retryable: false,
+        },
+      });
+      // Free a queue slot right after the first overload refusal: if the viewer kept sending
+      // trailing keys, they would land past the gap and break the ordered prefix invariant.
+      if (!freedAfterOverload && pending.length > 0) {
+        freedAfterOverload = true;
+        admittedKeys.push(pending.shift()!);
+      }
+      return;
+    }
+    if (!isRelease && frame.code) reservedReleases.add(frame.code);
+    if (isReserved && frame.code) reservedReleases.delete(frame.code);
+    pending.push({ action: frame.action ?? "", code: frame.code, text: frame.text });
+  };
+
+  try {
+    socket.open();
+    socket.admit();
+    editing.negotiate(sessionId, 2, surfaceId, true);
+    socket.subscribed();
+    socket.picture();
+    statusIssues.length = 0;
+
+    const target = editing.target(sessionId, surfaceId);
+    const first200 = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(6).slice(0, 200);
+
+    // Hold Shift down first so we also prove its reserved release still goes out after overload.
+    await target.send({
+      kind: "key",
+      keystroke: { action: "down", key: "Shift", code: "ShiftLeft", modifiers: ["shift"] },
+    });
+    for (const ch of first200) {
+      const code = ch >= "0" && ch <= "9" ? `Digit${ch}` : `Key${ch.toUpperCase()}`;
+      await target.send({
+        kind: "key",
+        keystroke: { action: "down", key: ch, code, modifiers: ["shift"], text: ch },
+      });
+      await target.send({
+        kind: "key",
+        keystroke: { action: "up", key: ch, code, modifiers: ["shift"] },
+      });
+    }
+    await target.send({
+      kind: "key",
+      keystroke: { action: "up", key: "Shift", code: "ShiftLeft", modifiers: [] },
+    });
+
+    // Simulate duplicate in-flight overload replies arriving from keys already on the wire.
+    const sentKeyFrames = socket.sent
+      .map((raw) => JSON.parse(raw) as { type: string; action?: string; inputSequence?: number })
+      .filter((frame) => frame.type === "input.key");
+    const lastSentKeySeq = sentKeyFrames.at(-1)?.inputSequence;
+    socket.receive({
+      type: "browser.error",
+      inputSequence: lastSentKeySeq,
+      error: {
+        code: "conflict",
+        reason: "browser-input-overload",
+        message: "Browser input was not applied. Try the action again.",
+        retryable: false,
+      },
+    });
+
+    // Drain the admitted queue to see exactly what arrived at the page.
+    while (pending.length > 0) admittedKeys.push(pending.shift()!);
+    const arrivedText = admittedKeys
+      .filter((entry) => entry.action === "down" && entry.text)
+      .map((entry) => entry.text!)
+      .join("");
+
+    // Exact prefix in order, stopped right after the lane saturated (no tail keys sent after refusal).
+    expect(arrivedText.length).toBeGreaterThan(0);
+    expect(arrivedText.length).toBeLessThan(first200.length);
+    expect(first200.startsWith(arrivedText)).toBe(true);
+    // Held Shift release was still delivered via the reserved cleanup slot.
+    expect(admittedKeys.at(-1)).toMatchObject({ action: "up", code: "ShiftLeft" });
+    // Client stopped sending key-down commands right after the first refusal instead of sending all 200.
+    const sentDowns = sentKeyFrames.filter((frame) => frame.action === "down");
+    expect(sentDowns.length).toBeLessThan(100);
+
+    // One typing sentence in the product's voice, shown once per burst (not once per refused key).
+    const sentence = "Typing stopped. Some of it may not have arrived: check the text.";
+    const shown = watch.get(sessionId, surfaceId).inputError;
+    expect(shown ? presentClientIssue(shown).title : null).toBe(sentence);
+    expect(statusIssues.filter((title) => title === sentence)).toHaveLength(1);
+
+    // After the burst goes quiet, fresh typing resumes cleanly.
+    vi.advanceTimersByTime(350);
+    const countBeforeResume = socket.sent.length;
+    await target.send({
+      kind: "key",
+      keystroke: { action: "down", key: "z", code: "KeyZ", modifiers: [], text: "z" },
+    });
+    expect(socket.sent.length).toBe(countBeforeResume + 1);
+
+    // A non-key overload refusal still says "Couldn't send that to the page." rather than "Typing stopped".
+    watch.send(sessionId, surfaceId, {
+      type: "input.pointer",
+      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+      action: "down",
+      button: "left",
+      geometryRevision: 1,
+      x: 0.5,
+      y: 0.5,
+      viewportWidth: 800,
+      viewportHeight: 600,
+      modifiers: [],
+    });
+    const clickSeq = (JSON.parse(socket.sent.at(-1)!) as { inputSequence: number }).inputSequence;
+    socket.receive({
+      type: "browser.error",
+      inputSequence: clickSeq,
+      error: {
+        code: "conflict",
+        reason: "browser-input-overload",
+        message: "Browser input was not applied.",
+        retryable: false,
+      },
+    });
+    expect(presentClientIssue(watch.get(sessionId, surfaceId).inputError!).title).toBe(
+      "Couldn't send that to the page.",
+    );
+  } finally {
+    unsubscribeStatus();
+    release();
+    editing.dispose();
+    watch.dispose();
+    vi.useRealTimers();
+  }
+});

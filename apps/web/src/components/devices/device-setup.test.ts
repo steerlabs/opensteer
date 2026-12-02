@@ -63,7 +63,7 @@ describe("setting up this Mac", () => {
     expect(calls).toEqual(["mint:null", "setUp"]);
   });
 
-  it("stops before minting when Home's Use from anywhere is off", async () => {
+  it("stops before minting when Home's Remote access is off", async () => {
     const { calls, value } = ports({ remoteAccessMode: async () => "off" });
     await expect(
       setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
@@ -89,6 +89,20 @@ describe("setting up this Mac", () => {
       cause: { kind: "bind", detail: "Couldn't confirm this Mac connected." },
       runnerId: "rnr_1",
     });
+  });
+
+  it("skips minting and re-enrolling when this Mac is already enrolled", async () => {
+    const { calls, value } = ports();
+    await expect(
+      setUpThisDevice(value, {
+        name: "MBP",
+        access,
+        devicesAvailable: true,
+        homeName: "Mac mini",
+        enrolledRunnerId: "rnr_existing",
+      }),
+    ).resolves.toEqual({ ok: true, runnerId: "rnr_existing" });
+    expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`, "bind:rnr_existing"]);
   });
 });
 

@@ -167,11 +167,7 @@ async function startFollowSession(
   if (!root) throw new Error("Missing root page");
   const rootTargetId = await root.targetId();
   const files = new SessionFiles(join(tmpdir(), `opensteer-follow-files-${randomUUID()}`));
-  const cdpRouter = new SessionCdpRouter(
-    browser.cdp,
-    undefined,
-    browser.clipboard?.machineClipboardShared !== false,
-  );
+  const cdpRouter = new SessionCdpRouter(browser.cdp);
   cleanup.push(() => cdpRouter.close());
   const ledger = new SurfaceLedger(context, {
     claimTarget: (targetId) => cdpRouter.claimTarget(claims.sessionId, targetId),
@@ -246,7 +242,10 @@ async function startFollowSession(
         parameters,
         sessionId,
       ),
+    browser,
+    cdpRouter,
     claims,
+    files,
     closeBrowser: () => browser.close(),
     /** Every command the platform sent the page, in order. */
     commands: (surfaceId: BrowserSurfaceId) => {
@@ -314,10 +313,14 @@ async function startFollowSession(
         return popup !== undefined;
       });
       await waitForAsync(async () => {
+        const surface = ledger.snapshot().find((candidate) => candidate.id === popup);
+        if (!surface || (surface.geometryRevision ?? 0) < 1) return false;
         const state = asRecord(
-          await read(popup!, "({ ready: document.readyState })").catch(() => ({})),
+          await read(popup!, "({ ready: document.readyState, href: location.href })").catch(
+            () => ({}),
+          ),
         );
-        return state.ready === "complete";
+        return state.ready === "complete" && String(state.href).startsWith(origin);
       });
       return popup!;
     },

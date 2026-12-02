@@ -1,13 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { browserPagePart, placeOf, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { TabSchema } from "@opensteer/core";
-import {
-  attachablePlaces,
-  autoPlacePart,
-  chipFor,
-  chipMark,
-  readsAgainForTitle,
-} from "./composer-context.js";
+import { attachablePlaces } from "@opensteer/client/composer-shelf";
+import { autoPlacePart, chipFor, chipMark, readsAgainForTitle } from "./composer-context.js";
 
 it("reads the ready shown page as automatic context and leaves blank tabs out", async () => {
   const candidate = {

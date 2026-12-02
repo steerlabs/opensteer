@@ -1,0 +1,119 @@
+import { DeviceIdSchema, PlaceContentPartSchema, type PlaceContentPart } from "@opensteer/core";
+import type { PlaceItem } from "../host/places.js";
+
+/**
+ * The one identity a place has on a draft, whatever was read of it: a page by
+ * its tab (a newer document of the same tab replaces the older one), an app by
+ * its bundle on its computer, a phone by its display.
+ */
+export function placePartKey(part: PlaceContentPart): string {
+  switch (part.type) {
+    case "browser-page":
+      return part.tabId;
+    case "phone":
+      return `phone:${part.machineId}:${part.display}`;
+    case "computer-app":
+      return `app:${part.machineId}:${part.app.bundleId.toLowerCase()}`;
+  }
+}
+
+/** The key a listed place's part would carry on a draft; null for one no message can carry. */
+export function placeItemKey(place: PlaceItem): string | null {
+  switch (place.kind) {
+    case "page":
+      return place.key;
+    case "phone":
+      return `phone:${place.device.machineId}:main`;
+    case "window":
+      return place.tab.bundleId
+        ? `app:${place.device.machineId}:${place.tab.bundleId.toLowerCase()}`
+        : null;
+    case "app":
+      return null;
+  }
+}
+
+/** A place updated where it already stands, or added at the end. */
+export function withPlace(
+  places: readonly PlaceContentPart[],
+  part: PlaceContentPart,
+): readonly PlaceContentPart[] {
+  const key = placePartKey(part);
+  return places.some((item) => placePartKey(item) === key)
+    ? places.map((item) => (placePartKey(item) === key ? part : item))
+    : [...places, part];
+}
+
+/** The places without the one under `key`. */
+export function withoutPlace(
+  places: readonly PlaceContentPart[],
+  key: string,
+): readonly PlaceContentPart[] {
+  return places.filter((item) => placePartKey(item) !== key);
+}
+
+/** What a draft can name: a published app has no place reference an agent could read. */
+export function attachablePlaces(places: readonly PlaceItem[]): readonly PlaceItem[] {
+  return places.filter((place) => place.kind !== "app");
+}
+
+/**
+ * The places a message can carry, in the sidebar's order, narrowed by what was
+ * typed: a title, a site or the computer it is on.
+ */
+export function pickablePlaces(places: readonly PlaceItem[], query: string): readonly PlaceItem[] {
+  const needle = query.trim().toLocaleLowerCase();
+  return places.filter(
+    (place) =>
+      place.kind !== "app" &&
+      place.availability !== "unavailable" &&
+      (!needle ||
+        place.title.toLocaleLowerCase().includes(needle) ||
+        (place.site ?? "").toLocaleLowerCase().includes(needle) ||
+        (place.device?.name ?? "").toLocaleLowerCase().includes(needle)),
+  );
+}
+
+/**
+ * The few places a person most likely means: the ones that changed last,
+ * newest first. Ties keep the sidebar's order.
+ */
+export function recentPlaces(places: readonly PlaceItem[], limit = 3): readonly PlaceItem[] {
+  return pickablePlaces(places, "")
+    .map((place, index) => ({ index, place, at: Date.parse(place.tab.updatedAt) || 0 }))
+    .sort((left, right) => right.at - left.at || left.index - right.index)
+    .slice(0, Math.max(0, limit))
+    .map(({ place }) => place);
+}
+
+/**
+ * A Mac app's or phone's exact reference: the place names it, with its
+ * computer, so nothing has to be read. Null for a page, which is read
+ * (`readPlacePart`), and for anything a message cannot carry.
+ */
+export function namedPlacePart(place: PlaceItem): PlaceContentPart | null {
+  if (place.kind !== "window" && place.kind !== "phone") return null;
+  const machineId = DeviceIdSchema.safeParse(place.device.machineId);
+  if (!machineId.success) return null;
+  const part =
+    place.kind === "phone"
+      ? PlaceContentPartSchema.safeParse({
+          display: "main",
+          machineId: machineId.data,
+          name: place.title,
+          type: "phone",
+        })
+      : place.tab.bundleId
+        ? PlaceContentPartSchema.safeParse({
+            app: {
+              bundleId: place.tab.bundleId,
+              displayName: place.tab.appName ?? place.title,
+              teamId: null,
+            },
+            machineId: machineId.data,
+            name: place.title,
+            type: "computer-app",
+          })
+        : null;
+  return part?.success ? part.data : null;
+}

@@ -10,7 +10,7 @@ import type {
   ToolEntry,
   TranscriptEntry,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, withToolStep } from "@opensteer/client/mock";
 import {
   scopedTranscriptFixture,
   tabFixture,
@@ -64,6 +64,8 @@ vi.mock("react-native", () => {
     View: (props: Children & { readonly accessibilityLabel?: string }) => (
       <div aria-label={props.accessibilityLabel}>{props.children}</div>
     ),
+    // The window as a phone at the default text size reports it.
+    useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
   };
 });
 vi.mock("react-native-reanimated", () => ({
@@ -132,10 +134,7 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../team/team-marks.js", async (load) => ({
-  ...(await load<typeof import("../team/team-marks.js")>()),
-  AgentOrb: () => <i data-chat-orb />,
-}));
+vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { readonly text: string }) => <p>{text}</p>,
@@ -230,7 +229,7 @@ function ran(runId: string, change: Partial<RunEntry> = {}): RunEntry {
   };
 }
 function command(runId: string, line: string, running = false): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { command: line },
     callId: `call-${line}`,
     completedAt: running ? null : at,
@@ -244,7 +243,7 @@ function command(runId: string, line: string, running = false): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
-  };
+  });
 }
 
 const runA = createId("run");
@@ -429,16 +428,35 @@ describe("Run details", () => {
     expect(sheet.textContent).not.toContain("Now");
   });
 
-  it("opens one step in full over it", () => {
+  it("opens one step in full over the conversation, closing itself first", () => {
     fakeHost(snapshotWith(answered));
     const sheet = activity(`turn:run:${runA}`);
 
     press(sheet, "calendar thursday");
-    expect(harness.navigate).toHaveBeenCalledWith("ThreadStep", {
-      deploymentId,
-      entryId: lookupA.id,
-      threadId: taskId,
+    // Never a sheet over this sheet: it closes, then the step opens where it was.
+    expect(harness.navigate).not.toHaveBeenCalled();
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "ThreadStep",
+      params: { deploymentId, entryId: lookupA.id, threadId: taskId },
+      type: "PUSH",
     });
+    expect(harness.goBack.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.dispatch.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("draws the sheets' one bar, with when the reply was, and closes from it", () => {
+    fakeHost(snapshotWith(answered));
+    const sheet = activity(`turn:run:${runA}`);
+    const close = [...sheet.querySelectorAll("button")].filter(
+      (each) => each.getAttribute("aria-label") === "Close",
+    );
+    expect(close).toHaveLength(1);
+    expect(sheet.textContent).toContain("Run details");
+    press(sheet, "Close");
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
   it("says so, with a way out, when that reply is no longer loaded", () => {
@@ -521,7 +539,13 @@ describe("Run details", () => {
     );
     await act(async () => undefined);
     expect(sheet.textContent).toContain("This isn't available");
-    press(sheet, "Back");
+    // One way out: the sheet's own Close, never a second Back under it.
+    expect(
+      [...sheet.querySelectorAll("button")].map(
+        (each) => each.getAttribute("aria-label") ?? each.textContent,
+      ),
+    ).toEqual(["Close"]);
+    press(sheet, "Close");
     expect(harness.goBack).toHaveBeenCalledOnce();
   });
 });

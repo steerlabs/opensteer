@@ -50,7 +50,8 @@ import {
   type,
 } from "../theme.js";
 import { samePlain } from "../thread/agent-select.js";
-import { barOverContentOptions } from "../thread/around-button.js";
+import { barOverContentOptions } from "../ui/bar-over-content.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { AnswerPill } from "../thread/answer-pill.js";
 import { ComposerDockLayout, DockScrollView } from "../thread/composer-dock.js";
 import { useNodeWatch } from "../thread/node-watch.js";
@@ -71,7 +72,7 @@ import { useAppForeground } from "../ui/foreground.js";
 import { useLiquidGlass } from "../ui/glass.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { appear } from "../ui/motion.js";
-import { AppText } from "../ui/primitives.js";
+import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { Screen, useGutter, useReadingColumn } from "../ui/screen.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Symbol } from "../ui/symbol.js";
@@ -400,18 +401,20 @@ function AttachedSubagent(props: {
                 }
               >
                 {(clearance) => (
-                  <Body
-                    agentScope={agentScope}
-                    clearance={clearance}
-                    detail={detail}
-                    live={live}
-                    onLoadEarlier={() => void watched.watch?.loadOlder()}
-                    onOpenAncestor={openAncestor}
-                    onOpenStep={openStep}
-                    onRetry={() => watched.watch?.retry()}
-                    rootTitle={threadTitle ?? detail?.parent.title ?? "Conversation"}
-                    state={state}
-                  />
+                  <ScrollEdgeSurface>
+                    <Body
+                      agentScope={agentScope}
+                      clearance={clearance}
+                      detail={detail}
+                      live={live}
+                      onLoadEarlier={() => void watched.watch?.loadOlder()}
+                      onOpenAncestor={openAncestor}
+                      onOpenStep={openStep}
+                      onRetry={() => watched.watch?.retry()}
+                      rootTitle={threadTitle ?? detail?.parent.title ?? "Conversation"}
+                      state={state}
+                    />
+                  </ScrollEdgeSurface>
                 )}
               </ComposerDockLayout>
             </Screen>
@@ -511,7 +514,7 @@ function WatchFooter(props: {
       {narrow ? null : <Symbol name="eye" size={14} tint={color.muted} />}
       {line !== null ? (
         <View style={styles.barWords}>
-          <ActionLine line={line} numberOfLines={2} />
+          <ActionLine line={line} />
         </View>
       ) : (
         <AppText role="caption" style={styles.barWords} tone="muted">
@@ -566,7 +569,7 @@ function Body(props: {
           paddingBottom: props.clearance + space[16],
           paddingLeft: gutter + insets.left,
           paddingRight: gutter + insets.right,
-          paddingTop: headerHeight + space[8],
+          paddingTop: headerHeight + space[4],
         },
       ]}
       contentInsetAdjustmentBehavior="never"
@@ -603,7 +606,7 @@ function Body(props: {
           ) : null}
           <View style={styles.heading}>
             <View accessibilityRole="header">
-              <AppText role="displaySmall">{card.title}</AppText>
+              <DisplayTitle size="small">{card.title}</DisplayTitle>
             </View>
             <Meta card={card} />
           </View>

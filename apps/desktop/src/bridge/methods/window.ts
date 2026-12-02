@@ -1,6 +1,8 @@
 import {
+  DesktopInstalledBrowsersResultSchema,
   DesktopOpenExternalUrlInputSchema,
   DesktopOpenExternalUrlResultSchema,
+  DesktopOpenInChromeResultSchema,
   DesktopPickFolderResultSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -13,9 +15,32 @@ export const handleOpenExternalUrl =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
-    const { url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
-    await context.options.portal.openExternal(url);
+    const { browser, url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
+    await context.options.portal.openExternal(url, browser);
     return DesktopOpenExternalUrlResultSchema.parse({ opened: true });
+  };
+
+/** The same pages `openExternalUrl` opens, in Google Chrome itself. */
+export const handleOpenInChrome =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const { url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
+    const open = context.options.portal.openInChrome;
+    if (!open)
+      return DesktopOpenInChromeResultSchema.parse({
+        opened: false,
+        reason: "chrome-not-installed",
+      });
+    return DesktopOpenInChromeResultSchema.parse(await open(url));
+  };
+
+export const handleListInstalledBrowsers =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const browsers = context.options.portal.listInstalledBrowsers?.() ?? [];
+    return DesktopInstalledBrowsersResultSchema.parse({ browsers: [...browsers] });
   };
 
 export const handlePickFolder =

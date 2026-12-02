@@ -1,13 +1,15 @@
 import { DeviceIdSchema } from "@opensteer/core";
 import Fastify from "fastify";
-import { createChannelId, slackChannelProviderManifest } from "@opensteer/channel-core";
+import { slackChannelProviderManifest } from "@opensteer/channel-core";
 import { once } from "node:events";
 import { createServer, request, type Server } from "node:http";
 import { Readable } from "node:stream";
 import { IdentityService } from "@opensteer/identity";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
+import { appCertificateNames, registerAppCertificateRoute } from "./app-certificate.js";
 import { AppGateway } from "./app-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -26,6 +28,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  AgentConnectionStore,
   AppStore,
   TabStore,
   ChannelStore,
@@ -81,6 +84,8 @@ function toolScope(f: Fixture): RunToolScope {
   };
 }
 
+const htmlFileRevision = `${"a".repeat(43)}.${"b".repeat(43)}`;
+
 function htmlFiles(read: () => Buffer) {
   return {
     list: vi.fn(async () => ({
@@ -96,6 +101,7 @@ function htmlFiles(read: () => Buffer) {
           hidden: false,
           mode: 0o600,
           sizeBytes: read().length,
+          revision: htmlFileRevision,
           modifiedAt: null,
         },
       ],
@@ -347,6 +353,197 @@ describeStore("published app HTML", (it) => {
     }
   });
 
+  it("opens a networked Home's app at its suffix name and certifies exactly its published apps and active plugin pages", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const f = await storeFixture.startRunFixture("app-suffix");
+    const viewer = f.userId;
+    const session = testHostApiContext(viewer).session!;
+    const now = new Date();
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: session.id,
+        userId: viewer,
+        token: crypto.randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 120_000),
+        deviceLabel: "Test",
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+        ipAddress: null,
+        userAgent: null,
+      })
+      .execute();
+    const { service, store: apps } = serviceFor(database, f.agentHome);
+    const home = "https://cc-1234.home-trial.example.test";
+    const suffix = "cc-1234.apps.example.net";
+    const published = await apps.commit({
+      scope: runScope(f),
+      name: "Suffix app",
+      publishKey: "suffix-app",
+      html: { sha256: "a".repeat(64), sizeBytes: 1 },
+    });
+    const reservation = await apps.reserve({
+      scope: runScope(f),
+      creationKey: "suffix-server",
+      name: "Server",
+      computerId: f.runnerId,
+    });
+    const plugin = `app_${crypto.randomUUID()}`;
+    const eligible = appCertificateNames(
+      appDatabase(database),
+      // As the recorded package of that version says.
+      async (id, version) => id === plugin && version === "v2",
+    );
+    const identity = new IdentityService(database, {
+      deployment: { kind: "personal", name: null },
+      localPasswordEnabled: true,
+      signupPolicy: "closed",
+      oidcProviders: [],
+      publicOrigin: new URL(home),
+      secret: "app-suffix-test-secret".padEnd(40, "x"),
+      exposure: "networked",
+    });
+    const app = Fastify();
+    const gateway = new AppGateway({
+      realOrigins: true,
+      appHostSuffix: suffix,
+      identity,
+      signingKey: Buffer.alloc(32, 5),
+      canonicalOrigin: home,
+      apps: {
+        get: (user, id) => service.get(user, id),
+        onRevoked: () => () => undefined,
+        connect: async () => {
+          throw new Error("Not a server app");
+        },
+        response: async () => ({
+          status: 200,
+          headers: { "content-type": "text/html" },
+          body: Readable.from(["<h1>Suffix app</h1>"]),
+        }),
+      },
+    });
+    gateway.installHttp(app);
+    registerAppCertificateRoute(app, { suffix, eligible });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === "string") throw new Error("No gateway listener");
+    // Each ask follows a change: past the second the Home's eligible set answers for.
+    const ask = async (domain: string) => {
+      vi.setSystemTime(Date.now() + 1_100);
+      return new Promise<number>((resolve, reject) => {
+        const sent = request(
+          {
+            host: "127.0.0.1",
+            port: address.port,
+            path: `/internal/app-certificate?domain=${encodeURIComponent(domain)}`,
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        sent.once("error", reject);
+        sent.end();
+      });
+    };
+    const nameOf = (id: string) => `${appOriginKey(id)}.${suffix}`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // The entry flow: a ticket from the Home's canonical surface, redeemed at the app's name.
+      const entry = new URL(
+        gateway.entryUrl(published.appId, session, "dark", { host: new URL(home).host })!,
+      );
+      expect(entry.origin).toBe(`https://${nameOf(published.appId)}`);
+      const first = await app.inject({
+        url: entry.pathname + entry.search,
+        headers: { host: entry.host },
+      });
+      // The ticket is spent at the door and leaves the address; the app loads with its cookie.
+      expect(first.statusCode).toBe(303);
+      expect(first.headers.location).toBe("/");
+      const cookie = String([first.headers["set-cookie"]].flat()[0]).split(";")[0]!;
+      const loaded = await app.inject({ url: "/", headers: { host: entry.host, cookie } });
+      expect(loaded.statusCode).toBe(200);
+      expect(loaded.body).toContain("Suffix app");
+      expect(
+        (await app.inject({ url: entry.pathname + entry.search, headers: { host: entry.host } }))
+          .statusCode,
+      ).toBe(403);
+
+      // A published HTML app: yes. A reservation: no, until its server is published.
+      expect(await ask(nameOf(published.appId))).toBe(204);
+      expect(await ask(nameOf(reservation.appId))).toBe(404);
+      await apps.commit({
+        scope: runScope(f),
+        appId: reservation.appId,
+        name: "Server",
+        publishKey: "suffix-server",
+        server: {
+          folder: { ...f.agentHome, path: `${f.agentHome.path}/server` },
+          command: "node app.js",
+        },
+        serverGeneration: reservation.generation,
+      });
+      expect(await ask(nameOf(reservation.appId))).toBe(204);
+      // Another Home's app, a malformed name: no.
+      expect(await ask(nameOf(`app_${crypto.randomUUID()}`))).toBe(404);
+      expect(await ask(`x.${nameOf(published.appId)}`)).toBe(404);
+      // A plugin page: no until the engine has state, then only while its active version has one.
+      expect(
+        (
+          await sql<{
+            present: boolean;
+          }>`select to_regclass('plugin_engine.plugin_engine_apps') is not null as present`.execute(
+            database,
+          )
+        ).rows[0]?.present,
+      ).toBe(false);
+      expect(await ask(nameOf(plugin))).toBe(404);
+      await sql`create schema plugin_engine`.execute(database);
+      await sql`create table plugin_engine.plugin_engine_apps (id varchar(255) primary key, active_deployment varchar(255))`.execute(
+        database,
+      );
+      await sql`insert into plugin_engine.plugin_engine_apps values (${plugin}, 'v2')`.execute(
+        database,
+      );
+      expect(await ask(nameOf(plugin))).toBe(204);
+      for (const version of ["v1", null]) {
+        await sql`update plugin_engine.plugin_engine_apps set active_deployment = ${version} where id = ${plugin}`.execute(
+          database,
+        );
+        expect(await ask(nameOf(plugin))).toBe(404);
+      }
+      // An app being deleted, then deleted: no, and the gateway refuses it whatever it holds.
+      await appDatabase(database)
+        .updateTable("apps")
+        .set({ deleting: true })
+        .where("id", "=", published.appId)
+        .execute();
+      expect(await ask(nameOf(published.appId))).toBe(404);
+      expect(
+        (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+      ).toBe(403);
+      await appDatabase(database)
+        .updateTable("apps")
+        .set({ deleting: false })
+        .where("id", "=", published.appId)
+        .execute();
+      await service.delete({ kind: "person", ownerId: viewer }, published.appId);
+      expect(await ask(nameOf(published.appId))).toBe(404);
+      expect(
+        (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+      ).toBe(403);
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
   it("publishes HTML versions, replays tool calls, serves latest through reusable capabilities and outlives its origin chat", async ({
     storeFixture,
   }) => {
@@ -366,7 +563,12 @@ describeStore("published app HTML", (it) => {
         name: "Budget",
       });
       expect(first).toEqual({ appId: expect.stringMatching(/^app_/u), version: 1 });
-      expect(files.download).toHaveBeenCalledWith("opaque_html_key", expect.any(AbortSignal));
+      expect(files.download).toHaveBeenCalledWith(
+        "opaque_html_key",
+        expect.any(AbortSignal),
+        "app-html",
+        htmlFileRevision,
+      );
       expect(changes).toContainEqual([first.appId]);
       expect(await appCards(database, f.run.id)).toMatchObject([
         { appId: first.appId, view: { version: 1, title: "Budget" } },
@@ -559,14 +761,6 @@ describeStore("published app HTML", (it) => {
       .execute();
     const configured = await new ChannelStore(f.database).createConnection({
       createdBy: run.userId,
-      accessPolicy: {
-        directMessages: { mode: "anyone", allowedExternalUserIds: [] },
-        channels: {
-          conversationIds: [],
-          scope: "all",
-          sender: { mode: "anyone", allowedExternalUserIds: [] },
-        },
-      },
       account: {
         displayName: "Restricted",
         externalAccountId: "restricted-app-context",
@@ -589,30 +783,29 @@ describeStore("published app HTML", (it) => {
         ownerId: run.userId,
         provider: "channel:slack",
       },
-      executionPolicy: { harness: "specific", harnessInstanceId: run.harnessInstance.id },
-      selector: { conversationId: null, conversationType: null, scopeId: null, threadId: null },
     });
-    const conversationId = createChannelId("conversation");
-    await f.database
-      .insertInto("channelConversations")
-      .values({
-        id: conversationId,
-        accountId: configured.account.id,
-        provider: "slack",
-        externalAccountId: "restricted-app-context",
-        bindingId: configured.binding.id,
-        bindingRevision: 1,
-        externalScopeId: null,
-        externalConversationId: "group",
-        externalThreadId: null,
-        conversationType: "group",
-        displayName: "Group",
-        activeThreadId: run.threadId,
-        providerState: {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .execute();
+    // Work for a bridge anyone in a group may speak to has no personal context.
+    const bridge = await new AgentConnectionStore(f.database).createBridge({
+      userId: run.userId,
+      accountId: configured.account.id,
+      conversation: { id: "group", name: "Group" },
+      senders: "anyone",
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    const lineage = async (connectionId: string | null) => {
+      await f.database
+        .updateTable("threads")
+        .set({ originConnectionId: connectionId })
+        .where("id", "=", run.threadId)
+        .execute();
+      await f.database
+        .updateTable("runs")
+        .set({ connectionId })
+        .where("id", "=", run.runId)
+        .execute();
+    };
+    await lineage(bridge.id);
     for (const call of [
       () => service.list(actor),
       () => service.stop(actor, reservation.appId),
@@ -620,7 +813,7 @@ describeStore("published app HTML", (it) => {
       () => service.publish(scope, "restricted-html", { path: "index.html", name: "Denied" }),
     ])
       await expect(call()).rejects.toMatchObject({ code: "not_found" });
-    await f.database.deleteFrom("channelConversations").where("id", "=", conversationId).execute();
+    await lineage(null);
     const aborted = new AbortController();
     aborted.abort();
     await expect(
@@ -674,8 +867,23 @@ describeStore("published app HTML", (it) => {
     await writeFile(join(folder, "README.md"), "GET / returns the app ID");
     let service!: AppService;
     const runner = fakeRunner(f.runnerId, () => service);
-    const build = () =>
-      serviceFor(database, f.agentHome, { tunnels: new AppTunnelHub(runner.runners) });
+    const build = () => {
+      const apps = new AppStore(appDatabase(database));
+      const reserve = apps.reserve.bind(apps);
+      apps.reserve = async (...args) => {
+        const reserved = await reserve(...args);
+        if (reserved.published) return reserved;
+        // Stay inside app_servers' [49152, 65535] check and outside Linux's ephemeral range.
+        const port = await freePort([61_000, 65_535]);
+        await database
+          .updateTable("appServers")
+          .set({ port })
+          .where("appId", "=", reserved.appId)
+          .execute();
+        return { ...reserved, port };
+      };
+      return serviceFor(database, f.agentHome, { apps, tunnels: new AppTunnelHub(runner.runners) });
+    };
     let built = build();
     service = built.service;
     const person = { kind: "person", ownerId: f.userId } as const;
@@ -971,6 +1179,61 @@ describeStore("app lifecycle admission", (it) => {
     admitted = false;
     release.resolve();
     await rejected;
+    expect(b.tunnels.start).not.toHaveBeenCalled();
+    expect((await b.store.get(f.userId, reserved.appId)).server?.desiredState).toBe("stopped");
+  });
+
+  it("puts a start to the person when the Run is in a connected agent's lineage: its server outlives that Disconnect", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const f = await storeFixture.startRunFixture("app-start-lineage");
+    const connection = await new AgentConnectionStore(database).create({
+      userId: f.userId,
+      label: "Agent",
+      clientName: "Agent",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "everything" },
+    });
+    await new AgentConnectionStore(database).connect(connection.id, {
+      accessHash: `hash-${crypto.randomUUID()}`,
+    });
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: connection.id, accessMode: "full-access" })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ accessMode: "full-access", connectionId: connection.id })
+      .where("id", "=", f.run.id)
+      .execute();
+    const b = await setup(database, f.agentHome);
+    const reserved = await b.store.reserve({
+      scope: runScope(f),
+      creationKey: "lineage",
+      name: "Lineage",
+      computerId: f.runnerId,
+    });
+    await b.store.commit({
+      scope: runScope(f),
+      appId: reserved.appId,
+      name: "Lineage",
+      publishKey: "lineage",
+      server: { folder: f.agentHome, command: "serve" },
+      serverGeneration: reserved.generation,
+    });
+    await b.store.setDesiredState(f.userId, reserved.appId, "stopped");
+    const service = serviceFor(database, f.agentHome, {
+      tunnels: b.tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
+    }).service;
+    await service.onRunnerConnected(f.runnerId);
+    // The door's app.start asks under a connection (its lineage face): the same answer here.
+    await expect(
+      service.start({ kind: "run", claims: toolScope(f) }, reserved.appId),
+    ).rejects.toMatchObject({ code: "conflict", reason: "asks-person" });
     expect(b.tunnels.start).not.toHaveBeenCalled();
     expect((await b.store.get(f.userId, reserved.appId)).server?.desiredState).toBe("stopped");
   });

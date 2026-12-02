@@ -1,4 +1,5 @@
 import { browserSiteDomain, browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
+import { named, plainSentence, sentence, type SentencePart } from "./said.js";
 import { isLoopbackHostname, type BrowserSourceId } from "@opensteer/core";
 import { decodeBrowserSourceInvitation } from "@opensteer/deployment-authority";
 import {
@@ -7,6 +8,7 @@ import {
   type BrowserSourceExportProblem,
   type BrowserSourceInspection,
   type BrowserSourcePairing,
+  type BrowserSourceReconnectReason,
   type BrowserSourcesState,
   type BrowserSourceSummary,
 } from "@opensteer/protocol/browser-sources";
@@ -162,23 +164,71 @@ function sameOrigin(left: string, right: string): boolean {
   }
 }
 
-/** Online, or when this Chrome was last connected. */
+/** Short relative text like "last seen 1d ago", or null when unknown. */
+export function browserSourceLastSeenText(
+  lastSeenAt: string | null | undefined,
+  now = new Date(),
+): string | null {
+  if (!lastSeenAt) return null;
+  const ago = formatRelativeTime(lastSeenAt, now);
+  if (!ago) return null;
+  if (ago === "now") return "last seen just now";
+  return /\d[mhd]$/u.test(ago) ? `last seen ${ago} ago` : `last seen ${ago}`;
+}
+
+/** Plain explanation for why a paired browser must be reconnected. */
+export function browserSourceReconnectReasonText(reason: BrowserSourceReconnectReason): string {
+  switch (reason) {
+    case "route-changed":
+      return "Opensteer’s address changed";
+    case "update-required":
+      return "Extension update required";
+  }
+}
+
+const dottedVersionPattern = /^\d+(?:\.\d+)*$/u;
+
+/** True when a connected browser is running an older extension copy than the desktop bundle. */
+export function browserSourceNeedsUpdate(
+  source: Pick<BrowserSourceSummary, "connected" | "extensionVersion">,
+  bundledVersion: string | null | undefined,
+): boolean {
+  if (!source.connected || !source.extensionVersion || !bundledVersion) return false;
+  const cmp = compareDottedVersion(source.extensionVersion.trim(), bundledVersion.trim());
+  return cmp !== null && cmp < 0;
+}
+
+function compareDottedVersion(left: string, right: string): number | null {
+  if (!dottedVersionPattern.test(left) || !dottedVersionPattern.test(right)) return null;
+  const a = left.split(".").map((part) => Number.parseInt(part, 10));
+  const b = right.split(".").map((part) => Number.parseInt(part, 10));
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index++) {
+    const diff = (a[index] ?? 0) - (b[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Online, or why/when this Chrome was last connected. */
 export function chromeProfilePresence(
-  source: Pick<BrowserSourceSummary, "connected" | "lastSeenAt">,
+  source: Pick<BrowserSourceSummary, "connected" | "lastSeenAt" | "reconnectReason">,
   now = new Date(),
 ): string {
   if (source.connected) return "Online";
-  if (!source.lastSeenAt) return "Offline";
-  const ago = formatRelativeTime(source.lastSeenAt, now);
-  if (!ago) return "Offline";
-  if (ago === "now") return "Offline · last seen just now";
-  return /\d[mhd]$/u.test(ago) ? `Offline · last seen ${ago} ago` : `Offline · last seen ${ago}`;
+  if (source.reconnectReason) {
+    return `Needs reconnect · ${browserSourceReconnectReasonText(source.reconnectReason)}`;
+  }
+  const seen = browserSourceLastSeenText(source.lastSeenAt, now);
+  return seen ? `Offline · ${seen}` : "Offline";
 }
 
-/** A Chrome profile that can finish a sign-in: now, or as soon as it opens. */
+/** A Chrome profile that can finish a sign-in: now, or once reconnected. */
 export interface ChromeSignInChoice {
+  readonly lastSeenAt: string | null;
   readonly name: string;
   readonly online: boolean;
+  readonly reconnectReason: BrowserSourceReconnectReason | null;
   readonly sourceId: BrowserSourceId;
 }
 
@@ -212,10 +262,22 @@ export function chromeSignInAvailability(
   if (candidates.length === 0) return { kind: "no-chrome" };
   const online = candidates
     .filter((candidate) => candidate.status === "available")
-    .map((candidate) => ({ name: candidate.name, online: true, sourceId: candidate.sourceId }));
+    .map((candidate) => ({
+      lastSeenAt: candidate.lastSeenAt ?? null,
+      name: candidate.name,
+      online: true,
+      reconnectReason: null,
+      sourceId: candidate.sourceId,
+    }));
   const offline = candidates
     .filter((candidate) => candidate.status === "offline")
-    .map((candidate) => ({ name: candidate.name, online: false, sourceId: candidate.sourceId }));
+    .map((candidate) => ({
+      lastSeenAt: candidate.lastSeenAt ?? null,
+      name: candidate.name,
+      online: false,
+      reconnectReason: candidate.reconnectReason ?? null,
+      sourceId: candidate.sourceId,
+    }));
   if (online.length > 0) return { choices: online, kind: "choices" };
   const problem = (
     wanted: readonly BrowserSourceExportProblem[],
@@ -260,10 +322,15 @@ export function chromeSignInAvailability(
  */
 export type BrowserSignInContext = "browser" | "request" | "page";
 
-/** What is wrong, then the single action that fixes it, when there is one. */
+/**
+ * What is wrong, then the single action that fixes it, when there is one: as words, and as the
+ * parts they were made of (`said.ts`), the site an address, so a client draws it as one.
+ */
 export interface BrowserSignInProblemCopy {
   readonly fix: string | null;
+  readonly fixParts: readonly SentencePart[] | null;
   readonly title: string;
+  readonly titleParts: readonly SentencePart[];
 }
 
 /**
@@ -280,6 +347,23 @@ export function browserSignInProblemCopy(
     readonly sourceName: string | null;
   },
 ): BrowserSignInProblemCopy {
+  const words = problemWords(problem, input);
+  return {
+    fix: words.fix === null ? null : plainSentence(words.fix),
+    fixParts: words.fix,
+    title: plainSentence(words.title),
+    titleParts: words.title,
+  };
+}
+
+/** A problem's words, made with the site as an address and a Chrome's name as a name. */
+function problemWords(
+  problem: BrowserSignInProblem,
+  input: Parameters<typeof browserSignInProblemCopy>[1],
+): {
+  readonly fix: readonly SentencePart[] | null;
+  readonly title: readonly SentencePart[];
+} {
   const domain = browserSiteLabel(input.site);
   const chrome = input.sourceName ?? "Chrome";
   switch (problem) {
@@ -287,89 +371,108 @@ export function browserSignInProblemCopy(
       return {
         fix:
           input.connectHere === false
-            ? "Connect Chrome from Opensteer on your computer."
-            : "Connect Chrome to use your sign-in.",
-        title: "Chrome isn’t connected yet",
+            ? sentence`Connect Chrome from Opensteer on your computer.`
+            : sentence`Connect Chrome to use your sign-in.`,
+        title: sentence`Chrome isn’t connected yet`,
       };
     case "chrome-offline":
       return input.sourceName
-        ? { fix: "Open that browser on its computer.", title: `${input.sourceName} is offline` }
-        : { fix: "Open Chrome on that computer.", title: "Chrome is offline" };
+        ? {
+            fix: sentence`Check that it’s open with the Opensteer extension on, or reconnect it.`,
+            title: sentence`${named(input.sourceName)} isn’t connected`,
+          }
+        : {
+            fix: sentence`Check that your browser is open with the Opensteer extension on, or reconnect it.`,
+            title: sentence`Browser isn’t connected`,
+          };
     case "choose-source":
       return {
-        fix: "Choose one.",
-        title: `More than one Chrome profile is signed in to ${domain}`,
+        fix: sentence`Choose one.`,
+        title: sentence`More than one Chrome profile is signed in to ${domain}`,
       };
     case "session-closed":
       return input.context === "request"
         ? {
-            fix: `Your agent signs in to ${domain} the next time it needs it.`,
-            title: "The agent’s browser closed",
+            fix: sentence`Your agent signs in to ${domain} the next time it needs it.`,
+            title: sentence`The agent’s browser closed`,
           }
         : {
-            fix: "Open it again to sign in.",
-            title: input.context === "page" ? "This page was closed" : "This browser closed",
+            fix: sentence`Open it again to sign in.`,
+            title:
+              input.context === "page"
+                ? sentence`This page was closed`
+                : sentence`This browser closed`,
           };
     case "runtime-outdated":
       return {
         fix:
           input.context === "page"
-            ? "Update Opensteer on the computer it runs on, then open the page again."
-            : "Update Opensteer on the computer it runs on, then open the browser again.",
+            ? sentence`Update Opensteer on the computer it runs on, then open the page again.`
+            : sentence`Update Opensteer on the computer it runs on, then open the browser again.`,
         title:
           input.context === "page"
-            ? "This page can’t take a Chrome sign-in yet"
-            : "This browser can’t take a Chrome sign-in yet",
+            ? sentence`This page can’t take a Chrome sign-in yet`
+            : sentence`This browser can’t take a Chrome sign-in yet`,
       };
     case "unsupported-operation":
       return {
-        fix: `Sign in to ${domain} on the page itself.`,
+        fix: sentence`Sign in to ${domain} on the page itself.`,
         title:
           input.context === "page"
-            ? "This page can’t take a Chrome sign-in"
-            : "This browser can’t take a Chrome sign-in",
+            ? sentence`This page can’t take a Chrome sign-in`
+            : sentence`This browser can’t take a Chrome sign-in`,
       };
     case "no-state":
       return input.sourceName
         ? {
-            fix: `Sign in to ${domain} in that Chrome.`,
-            title: `${chrome} isn’t signed in to ${domain}`,
+            fix: sentence`Sign in to ${domain} in that Chrome.`,
+            title: sentence`${named(chrome)} isn’t signed in to ${domain}`,
           }
-        : { fix: `Sign in to ${domain} in Chrome.`, title: `Chrome isn’t signed in to ${domain}` };
+        : {
+            fix: sentence`Sign in to ${domain} in Chrome.`,
+            title: sentence`Chrome isn’t signed in to ${domain}`,
+          };
     case "stopped":
       return {
-        fix: "Open the Opensteer extension in Chrome and choose Share again.",
-        title: `Sharing ${domain} is stopped in ${chrome}`,
+        fix: sentence`Open the Opensteer extension in Chrome and choose Share again.`,
+        title: sentence`Sharing ${domain} is stopped in ${named(chrome)}`,
       };
     case "chrome-blocked":
       return {
-        fix: "In Chrome, right-click the extension’s icon and set “This can read and change site data” to On all sites.",
-        title: `Chrome doesn’t let the Opensteer extension read ${domain}`,
+        fix: sentence`In Chrome, right-click the extension’s icon and set “This can read and change site data” to On all sites.`,
+        title: sentence`Chrome doesn’t let the Opensteer extension read ${domain}`,
       };
     case "limit":
       return {
-        fix: "Open the Opensteer extension in Chrome and choose Allow more today.",
-        title: `${chrome} reached today’s limit of new sites`,
+        fix: sentence`Open the Opensteer extension in Chrome and choose Allow more today.`,
+        title: sentence`${named(chrome)} reached today’s limit of new sites`,
       };
     case "not-allowed":
-      return { fix: null, title: "Opensteer can’t sign in to itself or to sites on this computer" };
+      return {
+        fix: null,
+        title: sentence`Opensteer can’t sign in to itself or to sites on this computer`,
+      };
     case "site-removed":
       return {
         fix:
-          input.context === "request" ? "Allow it again to sign in." : "Sign in again to allow it.",
-        title: `${domain} was removed from your allowed sites`,
+          input.context === "request"
+            ? sentence`Allow it again to sign in.`
+            : sentence`Sign in again to allow it.`,
+        title: sentence`${domain} was removed from your allowed sites`,
       };
     case "unsupported":
     case "too-large":
       return {
         fix:
           input.context === "request"
-            ? `Sign in to ${domain} yourself in the agent’s browser instead.`
-            : `Sign in to ${domain} in this ${input.context === "page" ? "page" : "browser"} instead.`,
+            ? sentence`Sign in to ${domain} yourself in the agent’s browser instead.`
+            : input.context === "page"
+              ? sentence`Sign in to ${domain} in this page instead.`
+              : sentence`Sign in to ${domain} in this browser instead.`,
         title:
           problem === "too-large"
-            ? `${domain}’s sign-in is too large to share`
-            : `${domain} can’t share its sign-in from Chrome`,
+            ? sentence`${domain}’s sign-in is too large to share`
+            : sentence`${domain} can’t share its sign-in from Chrome`,
       };
   }
 }
@@ -384,8 +487,9 @@ export function browserSignInProblemMessage(
 }
 
 /** True when the problem clears without anyone coming back to this screen. */
-export function browserSignInProblemResolvesItself(problem: BrowserSignInProblem): boolean {
-  return problem === "chrome-offline";
+export function browserSignInProblemResolvesItself(_problem: BrowserSignInProblem): boolean {
+  // Silence on the browser socket is absence of evidence — never promise auto-recovery.
+  return false;
 }
 
 /**
@@ -412,8 +516,13 @@ export function chromeCandidateDetail(
   switch (candidate.status) {
     case "available":
       return `Signed in to ${domain}`;
-    case "offline":
-      return "Offline";
+    case "offline": {
+      if (candidate.reconnectReason) {
+        return `Needs reconnect · ${browserSourceReconnectReasonText(candidate.reconnectReason)}`;
+      }
+      const seen = browserSourceLastSeenText(candidate.lastSeenAt);
+      return seen ? `Offline · ${seen}` : "Offline";
+    }
     case "no-state":
       return `Not signed in to ${domain}`;
     case "stopped":

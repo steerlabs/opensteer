@@ -1,3 +1,4 @@
+import type { LoginAccessResult } from "./tool-step.js";
 import {
   BrowserSiteSchema,
   RequestIdSchema,
@@ -84,7 +85,7 @@ export const LoginRefSchema = z
   .string()
   .regex(
     /^lgn_[0-9a-f]{32}$/u,
-    "Saved card references can only be used with fillCard in a Browser Session.",
+    "Saved login references can only be used with fillLogin in a Browser Session.",
   );
 /** Why `saved_login_request` has no login to hand over. */
 export const SavedLoginUnavailableReasonSchema = z.enum([
@@ -143,7 +144,9 @@ export const PasswordsNeedSchema = z.enum(["no-login", "not-set-up", "off"]);
 export type PasswordsNeed = z.infer<typeof PasswordsNeedSchema>;
 
 /** What the person could fix in Passwords for this result, or null when nothing would help. */
-export function savedLoginPasswordsNeed(result: SavedLoginResult): PasswordsNeed | null {
+export function savedLoginPasswordsNeed(
+  result: SavedLoginResult | LoginAccessResult,
+): PasswordsNeed | null {
   if (result.status !== "unavailable") return null;
   switch (result.reason) {
     case "no-saved-login":
@@ -354,6 +357,7 @@ export const PasswordSignInAuthorityCommandSchema = z.union([
     type: z.literal("login.authorize"),
     operationId: z.uuid(),
     loginRef: LoginRefSchema,
+    alwaysAsk: z.literal(true).optional(),
     site: BrowserSiteSchema,
     deploymentId: DeploymentIdSchema,
     requester: PasswordSignInRequesterSchema,

@@ -1,3 +1,4 @@
+import type { ClientConnection } from "@opensteer/client/connections";
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect } from "react";
 
@@ -29,4 +30,42 @@ export function useShellGate(shown: boolean): void {
       changedGates();
     };
   }, [focused, shown]);
+}
+
+/**
+ * Connections whose interruption the focused screen's bar says ("Reconnecting…" under
+ * a thread's title): while one is, the pill leaves that
+ * connection's own trying to the bar and floats over no one's words for it.
+ */
+const inBar = new Map<object, ClientConnection>();
+const barListeners = new Set<() => void>();
+export const subscribeBars = (listener: () => void) => {
+  barListeners.add(listener);
+  return () => barListeners.delete(listener);
+};
+export function saidInBar(connection: ClientConnection): boolean {
+  for (const each of inBar.values()) if (each === connection) return true;
+  return false;
+}
+function changedBars(): void {
+  for (const listener of barListeners) listener();
+}
+
+/**
+ * Said by a bar that can carry this connection's state while its screen is
+ * focused. It holds for as long as the bar could say it, not only while it
+ * does, so the pill never shows for the moment between the two.
+ */
+export function useConnectionInBar(connection: ClientConnection | null): void {
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (connection === null || !focused) return;
+    const token = {};
+    inBar.set(token, connection);
+    changedBars();
+    return () => {
+      inBar.delete(token);
+      changedBars();
+    };
+  }, [connection, focused]);
 }

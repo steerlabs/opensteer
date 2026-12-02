@@ -1,5 +1,6 @@
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { space, touchTarget } from "../theme.js";
+import { useNativeLayoutMetrics } from "./native-layout.js";
 import { useContentInsets } from "./pane.js";
 
 /** One bar button: Back, Menu or Ask. */
@@ -7,9 +8,6 @@ export const barItemWidth = touchTarget;
 
 /** How far Liquid Glass draws a custom bar item's capsule outside its view. */
 export const barGlassInset = space[8];
-
-/** The least of a name a bar keeps before anything beside it gives way, as on the web. */
-export const barNameFloor = 64;
 
 /**
  * The widest a custom bar title can be beside the bar's own items, given
@@ -25,34 +23,27 @@ export function useBarTitleWidth(trailing: number): number {
 export function useBarTitleRoom(): number {
   const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
-  // Back or Menu leads, or its place is kept, as beside iPhone Duo's vertical bar.
-  return width - insets.left - insets.right - 2 * barEdge - barItemWidth - 2 * barGap;
+  const metrics = useNativeLayoutMetrics();
+  const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
+  return barTitleRoom(width - insets.left - insets.right, !verticalBar);
+}
+
+/**
+ * The room in a bar `width` wide once its edges and (on horizontal-bar devices)
+ * its one leading button (the Menu, or Back) are taken, with the gaps around the
+ * title. On iPhone Duo the vertical bar holds Back/Menu, leaving the full row.
+ */
+export function barTitleRoom(width: number, hasLeadingButton = true): number {
+  return hasLeadingButton ? width - 2 * barEdge - barItemWidth - 2 * barGap : width - 2 * barEdge;
 }
 
 export function barTitleWidth(room: number, trailing: number): number {
   return Math.max(barItemWidth * 2, Math.min(room - trailing, widest));
 }
 
-/**
- * A bar degrades by design, as the web's does: the name truncates first, down
- * to `barNameFloor` or its whole self if shorter; past that, what trails it
- * gives way in order. `need` is the title's width at that point, `trailing`
- * what trails it with nothing given way, and `freed` what each part that can
- * give way frees, in order. Returns how many give way.
- */
-export function barYield(input: {
-  readonly freed: readonly number[];
-  readonly need: number;
-  readonly room: number;
-  readonly trailing: number;
-}): number {
-  let left = input.room - input.trailing;
-  let yielded = 0;
-  while (yielded < input.freed.length && left < input.need) left += input.freed[yielded++] ?? 0;
-  return yielded;
-}
-
-const barEdge = space[16];
-const barGap = space[12];
+/** Where a bar's first and last items stand from its sides. */
+export const barEdge = space[16];
+/** The space between a bar's items. */
+export const barGap = space[12];
 // Past this a title is read as a sentence, not a name.
 const widest = 360;

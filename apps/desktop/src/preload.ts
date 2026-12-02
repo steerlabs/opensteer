@@ -66,6 +66,7 @@ import {
   DesktopBrowserPresentationUpdateInputSchema,
   DesktopBrowserPresentationUpdateResultSchema,
   DesktopBrowserPresentationTargetSchema,
+  DesktopBrowserOverlayBackingSchema,
   DesktopBrowserOverlayInputSchema,
   DesktopBrowserFindInputSchema,
   DesktopBrowserGlassInputSchema,
@@ -93,6 +94,10 @@ import type {
   DesktopCloseHostWebSocketInput,
   DesktopComputerUsePermissionsResult,
   DesktopConnectPrivateDeploymentInput,
+  DesktopDeviceAskDismissInput,
+  DesktopDeviceAskOpenSettingsInput,
+  DesktopDeviceAskOpenSettingsResult,
+  DesktopDeviceAsksResult,
   DesktopFullDiskAccessStatus,
   DesktopOpenComputerUsePermissionsPanelResult,
   DesktopOpenComputerUseSettingsInput,
@@ -102,8 +107,11 @@ import type {
   DesktopLocalExecutionStatus,
   DesktopLocalExecutionInput,
   DesktopDeviceSessionBinding,
+  DesktopLoopbackAuthCallbackInput,
+  DesktopLoopbackAuthCallbackResult,
   DesktopOpenExternalUrlInput,
   DesktopOpenExternalUrlResult,
+  DesktopOpenInChromeResult,
   DesktopOpenHostWebSocketInput,
   DesktopOpenHostWebSocketResult,
   DesktopOpenIntegrationAuthorizationInput,
@@ -133,12 +141,9 @@ import {
   DesktopAppLinkSchema,
   DeploymentAccessSnapshotSchema,
   DesktopPersonalOldDataStateSchema,
-  DesktopTeamLinkSchema,
-  DesktopTeamLinkDeliverySchema,
-  DesktopAccountTeamsCallSchema,
-  DesktopAccountTeamsResultSchema,
-  DesktopTeamSessionsCallSchema,
-  DesktopTeamSessionsResultSchema,
+  DesktopCloudComputerActInputSchema,
+  DesktopCloudComputerActResultSchema,
+  DesktopCloudComputerReadResultSchema,
   DesktopChooseUsbDeviceInputSchema,
   DesktopReadAgentPhoneArtifactResultSchema,
   DesktopUsbDeviceChoiceSchema,
@@ -154,14 +159,23 @@ import {
   DesktopOpenComputerUsePermissionsPanelResultSchema,
   DesktopOpenComputerUseSettingsInputSchema,
   DesktopConnectPrivateDeploymentInputSchema,
+  DesktopDeviceAskDismissInputSchema,
+  DesktopDeviceAskOpenSettingsInputSchema,
+  DesktopDeviceAskOpenSettingsResultSchema,
+  DesktopDeviceAsksResultSchema,
   DesktopFullDiskAccessStatusSchema,
   DesktopCancelHostRequestInputSchema,
   DesktopHostWebSocketCommandSchema,
   DesktopHostWebSocketEventSchema,
   DesktopLocalExecutionInputSchema,
   DesktopLocalExecutionStatusSchema,
+  DesktopLoopbackAuthCallbackInputSchema,
+  DesktopLoopbackAuthCallbackResultSchema,
+  DesktopInstalledBrowsersResultSchema,
   DesktopOpenExternalUrlInputSchema,
   DesktopOpenExternalUrlResultSchema,
+  DesktopOpenInChromeResultSchema,
+  settleDesktopAccessAnswer,
   DesktopPickFolderResultSchema,
   DesktopOpenHostWebSocketInputSchema,
   DesktopOpenHostWebSocketResultSchema,
@@ -172,6 +186,7 @@ import {
   DesktopRequestFullDiskAccessResultSchema,
   DesktopRemoveAccountDeploymentInputSchema,
   DesktopBadgeCountInputSchema,
+  DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
   DesktopNotificationSupportSchema,
   DesktopNotificationTargetSchema,
@@ -182,6 +197,7 @@ import {
   DesktopTailscaleShareResultSchema,
   DesktopTailscaleStatusSchema,
   type DesktopCreatePersonalDeploymentInput,
+  type DesktopNotificationPreferenceInput,
 } from "@opensteer/protocol/desktop";
 import {
   DictationAvailabilitySchema,
@@ -200,11 +216,33 @@ if (!bridgeToken || bridgeToken.length < 32 || bridgeToken.length > 255) {
   throw new Error("Opensteer desktop bridge capability is missing.");
 }
 
+// Buffer an activation target that arrives while a freshly recreated window is
+// still booting React so clicking an OS notification never races mount.
+const notificationActivationListeners = new Set<(target: DesktopNotificationTarget) => void>();
+let pendingNotificationActivation: DesktopNotificationTarget | null = null;
+ipcRenderer.on(
+  desktopBridgeChannels.notificationActivated,
+  (_event: Electron.IpcRendererEvent, value: unknown) => {
+    const parsed = DesktopNotificationTargetSchema.safeParse(value);
+    if (!parsed.success) return;
+    if (notificationActivationListeners.size === 0) {
+      pendingNotificationActivation = parsed.data;
+      return;
+    }
+    for (const listener of notificationActivationListeners) listener(parsed.data);
+  },
+);
+
 async function invoke<T>(channel: string, input?: unknown): Promise<T> {
   return ipcRenderer.invoke(channel, {
     bridgeToken,
     ...(input === undefined ? {} : { input }),
   }) as Promise<T>;
+}
+
+/** An access operation: nothing on success, its sentence thrown on a refusal made on purpose. */
+async function invokeAccess(channel: string, input?: unknown): Promise<void> {
+  settleDesktopAccessAnswer(await invoke(channel, input));
 }
 
 async function invokePasswords<T = unknown>(channel: string, input?: unknown): Promise<T> {
@@ -263,6 +301,10 @@ const browserPresentation: DesktopBrowserPresentationBridge =
     },
     windowFocused: async () =>
       z.boolean().parse(await invokePresentation(desktopBridgeChannels.browserWindowFocused)),
+    captureOverlayBacking: async () =>
+      DesktopBrowserOverlayBackingSchema.parse(
+        await invokePresentation(desktopBridgeChannels.browserCaptureOverlayBacking),
+      ),
     acquireOverlay: async (input) => {
       await invokePresentation(
         desktopBridgeChannels.browserAcquireOverlay,
@@ -368,25 +410,19 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ),
     startFresh: () => invoke<void>(desktopBridgeChannels.personalStartFresh),
   },
-  teamLinkDelivery: (input: import("@opensteer/protocol/desktop").DesktopTeamLinkDelivery) =>
-    invoke<void>(
-      desktopBridgeChannels.teamLinkDelivery,
-      DesktopTeamLinkDeliverySchema.parse(input),
+  cloudComputerRead: async () =>
+    DesktopCloudComputerReadResultSchema.parse(
+      await invoke(desktopBridgeChannels.cloudComputerRead),
     ),
-  accountTeams: async (input: import("@opensteer/protocol/desktop").DesktopAccountTeamsCall) =>
-    DesktopAccountTeamsResultSchema.parse(
-      await invoke(desktopBridgeChannels.accountTeams, DesktopAccountTeamsCallSchema.parse(input)),
+  cloudComputerAct: async (
+    input: import("@opensteer/protocol/desktop").DesktopCloudComputerActInput,
+  ) =>
+    DesktopCloudComputerActResultSchema.parse(
+      await invoke(
+        desktopBridgeChannels.cloudComputerAct,
+        DesktopCloudComputerActInputSchema.parse(input),
+      ),
     ),
-  teamSessions: async (input: import("@opensteer/protocol/desktop").DesktopTeamSessionsCall) =>
-    DesktopTeamSessionsResultSchema.parse(
-      await invoke(desktopBridgeChannels.teamSessions, DesktopTeamSessionsCallSchema.parse(input)),
-    ),
-  onTeamLink: (listener: (link: import("@opensteer/protocol/desktop").DesktopTeamLink) => void) => {
-    const receive = (_event: Electron.IpcRendererEvent, value: unknown) =>
-      listener(DesktopTeamLinkSchema.parse(value));
-    ipcRenderer.on(desktopBridgeChannels.teamLink, receive);
-    return () => ipcRenderer.removeListener(desktopBridgeChannels.teamLink, receive);
-  },
   webLinkDelivery: async (input: import("@opensteer/protocol/desktop").DesktopWebLinkDelivery) => {
     const result = await invoke(
       desktopBridgeChannels.webLinkDelivery,
@@ -793,9 +829,33 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   closeComputerUsePermissionsPanel: () =>
     invoke<void>(desktopBridgeChannels.closeComputerUsePermissionsPanel),
+  deviceAsksGet: async () =>
+    DesktopDeviceAsksResultSchema.parse(
+      await invoke<DesktopDeviceAsksResult>(desktopBridgeChannels.getDeviceAsks),
+    ),
+  onDeviceAsksChanged: (listener: (result: DesktopDeviceAsksResult) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      listener(DesktopDeviceAsksResultSchema.parse(value));
+    };
+    ipcRenderer.on(desktopBridgeChannels.deviceAsksChanged, receive);
+    return () => ipcRenderer.removeListener(desktopBridgeChannels.deviceAsksChanged, receive);
+  },
+  deviceAskOpenSettings: async (input: DesktopDeviceAskOpenSettingsInput) =>
+    DesktopDeviceAskOpenSettingsResultSchema.parse(
+      await invoke<DesktopDeviceAskOpenSettingsResult>(
+        desktopBridgeChannels.openDeviceAskSettings,
+        DesktopDeviceAskOpenSettingsInputSchema.parse(input),
+      ),
+    ),
+  deviceAskDismiss: (input?: DesktopDeviceAskDismissInput) =>
+    invoke<void>(
+      desktopBridgeChannels.dismissDeviceAsk,
+      input ? DesktopDeviceAskDismissInputSchema.parse(input) : undefined,
+    ),
+  relaunchApp: () => invoke<void>(desktopBridgeChannels.relaunchApp),
   addDirect: (input: DesktopAddDirectRouteInput) =>
-    invoke<void>(desktopBridgeChannels.addDirect, DesktopAddDirectRouteInputSchema.parse(input)),
-  cancel: () => invoke<void>(desktopBridgeChannels.cancel),
+    invokeAccess(desktopBridgeChannels.addDirect, DesktopAddDirectRouteInputSchema.parse(input)),
+  cancel: () => invokeAccess(desktopBridgeChannels.cancel),
   checkFullDiskAccess: async () =>
     DesktopFullDiskAccessStatusSchema.parse(
       await invoke<DesktopFullDiskAccessStatus>(desktopBridgeChannels.checkFullDiskAccess),
@@ -830,12 +890,12 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ),
     ),
   connectPrivate: (input: DesktopConnectPrivateDeploymentInput) =>
-    invoke<void>(
+    invokeAccess(
       desktopBridgeChannels.connectPrivate,
       DesktopConnectPrivateDeploymentInputSchema.parse(input),
     ),
   createPersonalDeployment: (input?: DesktopCreatePersonalDeploymentInput) =>
-    invoke<void>(desktopBridgeChannels.createPersonalDeployment, input ?? {}),
+    invokeAccess(desktopBridgeChannels.createPersonalDeployment, input ?? {}),
   getDeploymentAccessSnapshot: async () =>
     DeploymentAccessSnapshotSchema.parse(
       await invoke<DeploymentAccessSnapshot>(desktopBridgeChannels.getDeploymentAccessSnapshot),
@@ -869,11 +929,17 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ipcRenderer.removeListener(desktopBridgeChannels.localExecutionStatusChanged, receive);
   },
   onNotificationActivated: (listener: (target: DesktopNotificationTarget) => void) => {
-    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
-      listener(DesktopNotificationTargetSchema.parse(value));
+    notificationActivationListeners.add(listener);
+    if (pendingNotificationActivation) {
+      const pending = pendingNotificationActivation;
+      pendingNotificationActivation = null;
+      queueMicrotask(() => {
+        if (notificationActivationListeners.has(listener)) listener(pending);
+      });
+    }
+    return () => {
+      notificationActivationListeners.delete(listener);
     };
-    ipcRenderer.on(desktopBridgeChannels.notificationActivated, receive);
-    return () => ipcRenderer.removeListener(desktopBridgeChannels.notificationActivated, receive);
   },
   getNotificationSupport: async () =>
     DesktopNotificationSupportSchema.parse(
@@ -902,12 +968,40 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   setBadgeCount: (input: DesktopBadgeCountInput) =>
     invoke<void>(desktopBridgeChannels.setBadgeCount, DesktopBadgeCountInputSchema.parse(input)),
+  setNotificationPreference: (input: DesktopNotificationPreferenceInput) =>
+    invoke<void>(
+      desktopBridgeChannels.setNotificationPreference,
+      DesktopNotificationPreferenceInputSchema.parse(input),
+    ),
   openExternalUrl: async (input: DesktopOpenExternalUrlInput) =>
     DesktopOpenExternalUrlResultSchema.parse(
       await invoke<DesktopOpenExternalUrlResult>(
         desktopBridgeChannels.openExternalUrl,
         DesktopOpenExternalUrlInputSchema.parse(input),
       ),
+    ),
+  receiveLoopbackAuthCallback: async (input: DesktopLoopbackAuthCallbackInput) =>
+    DesktopLoopbackAuthCallbackResultSchema.parse(
+      await invoke<DesktopLoopbackAuthCallbackResult>(
+        desktopBridgeChannels.receiveLoopbackAuthCallback,
+        DesktopLoopbackAuthCallbackInputSchema.parse(input),
+      ),
+    ),
+  cancelLoopbackAuthCallback: async (input: DesktopLoopbackAuthCallbackInput) =>
+    invoke<void>(
+      desktopBridgeChannels.cancelLoopbackAuthCallback,
+      DesktopLoopbackAuthCallbackInputSchema.parse(input),
+    ),
+  openInChrome: async (input: DesktopOpenExternalUrlInput) =>
+    DesktopOpenInChromeResultSchema.parse(
+      await invoke<DesktopOpenInChromeResult>(
+        desktopBridgeChannels.openInChrome,
+        DesktopOpenExternalUrlInputSchema.parse(input),
+      ),
+    ),
+  listInstalledBrowsers: async () =>
+    DesktopInstalledBrowsersResultSchema.parse(
+      await invoke(desktopBridgeChannels.listInstalledBrowsers),
     ),
   openHostWebSocket: async (input: DesktopOpenHostWebSocketInput) =>
     DesktopOpenHostWebSocketResultSchema.parse(
@@ -964,29 +1058,29 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     DesktopPickFolderResultSchema.parse(
       await invoke<DesktopPickFolderResult>(desktopBridgeChannels.pickFolder),
     ),
-  reauthorize: () => invoke<void>(desktopBridgeChannels.reauthorize),
-  checkDeployments: () => invoke<void>(desktopBridgeChannels.checkDeployments),
-  refreshDirectory: () => invoke<void>(desktopBridgeChannels.refreshDirectory),
+  reauthorize: () => invokeAccess(desktopBridgeChannels.reauthorize),
+  checkDeployments: () => invokeAccess(desktopBridgeChannels.checkDeployments),
+  refreshDirectory: () => invokeAccess(desktopBridgeChannels.refreshDirectory),
   removeFromAccount: (input: DesktopRemoveAccountDeploymentInput) =>
-    invoke<void>(
+    invokeAccess(
       desktopBridgeChannels.removeFromAccount,
       DesktopRemoveAccountDeploymentInputSchema.parse(input),
     ),
-  linkPersonal: () => invoke<void>(desktopBridgeChannels.linkPersonal),
-  retry: () => invoke<void>(desktopBridgeChannels.retry),
+  linkPersonal: () => invokeAccess(desktopBridgeChannels.linkPersonal),
+  retry: () => invokeAccess(desktopBridgeChannels.retry),
   requestFullDiskAccess: async () =>
     DesktopRequestFullDiskAccessResultSchema.parse(
       await invoke<DesktopRequestFullDiskAccessResult>(desktopBridgeChannels.requestFullDiskAccess),
     ),
   select: (input: DesktopSelectDeploymentInput) =>
-    invoke<void>(desktopBridgeChannels.select, DesktopSelectDeploymentInputSchema.parse(input)),
+    invokeAccess(desktopBridgeChannels.select, DesktopSelectDeploymentInputSchema.parse(input)),
   sendHostWebSocket: (input: DesktopHostWebSocketCommand) =>
     invoke<void>(
       desktopBridgeChannels.sendHostWebSocket,
       DesktopHostWebSocketCommandSchema.parse(input),
     ),
-  signIn: () => invoke<void>(desktopBridgeChannels.signIn),
-  signOut: () => invoke<void>(desktopBridgeChannels.signOut),
+  signIn: () => invokeAccess(desktopBridgeChannels.signIn),
+  signOut: () => invokeAccess(desktopBridgeChannels.signOut),
   bindDeviceSession: (input: DesktopLocalExecutionInput) =>
     invoke<DesktopDeviceSessionBinding>(desktopBridgeChannels.bindDeviceSession, input),
   retryDeviceConnection: (input: DesktopLocalExecutionInput) =>
@@ -1004,7 +1098,7 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   setUpDevice: (input: DesktopStartLocalRunnerInput) =>
     invoke<DesktopLocalExecutionStatus>(desktopBridgeChannels.setUpDevice, input),
-  unlinkPersonal: () => invoke<void>(desktopBridgeChannels.unlinkPersonal),
+  unlinkPersonal: () => invokeAccess(desktopBridgeChannels.unlinkPersonal),
 });
 
 contextBridge.exposeInMainWorld("opensteerDesktop", bridge);

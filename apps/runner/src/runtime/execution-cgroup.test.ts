@@ -1,0 +1,253 @@
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import {
+  discoverDelegatedCgroupRoot,
+  executionCgroupRootVariable,
+  LinuxExecutionCgroups,
+  parseCgroupV2Path,
+  parsePositiveMemoryLimitBytes,
+  verifyDelegatedCgroupRoot,
+  type ExecutionCgroupFs,
+} from "./execution-cgroup.js";
+import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
+
+class FakeCgroupFs implements ExecutionCgroupFs {
+  readonly dirs = new Set<string>();
+  readonly files = new Map<string, string>();
+  readonly writable = new Set<string>();
+  readonly onWrite = new Map<string, (data: string) => void>();
+
+  addDir(
+    dir: string,
+    options: { writable?: boolean; withKill?: boolean; withMemoryMax?: boolean } = {},
+  ): void {
+    this.dirs.add(dir);
+    if (options.writable !== false) this.writable.add(dir);
+    this.files.set(path.posix.join(dir, "cgroup.controllers"), "cpu memory pids\n");
+    this.files.set(path.posix.join(dir, "cgroup.procs"), "");
+    this.files.set(path.posix.join(dir, "cgroup.events"), "populated 0\nfrozen 0\n");
+    if (options.withKill !== false) {
+      this.files.set(path.posix.join(dir, "cgroup.kill"), "");
+    }
+    if (options.withMemoryMax !== false) {
+      this.files.set(path.posix.join(dir, "memory.max"), "max\n");
+    }
+  }
+
+  accessWritable(target: string): boolean {
+    return this.writable.has(target);
+  }
+
+  exists(target: string): boolean {
+    return this.dirs.has(target) || this.files.has(target);
+  }
+
+  mkdir(target: string): void {
+    if (!this.dirs.has(target)) {
+      this.addDir(target);
+    }
+  }
+
+  readdir(target: string): readonly string[] {
+    const prefix = `${target}/`;
+    const names = new Set<string>();
+    for (const dir of this.dirs) {
+      if (!dir.startsWith(prefix)) continue;
+      const rest = dir.slice(prefix.length);
+      if (!rest.includes("/")) names.add(rest);
+    }
+    return [...names];
+  }
+
+  readFile(target: string): string {
+    const value = this.files.get(target);
+    if (value === undefined) throw new Error(`ENOENT: ${target}`);
+    return value;
+  }
+
+  rmdir(target: string): void {
+    this.dirs.delete(target);
+    for (const key of this.files.keys()) {
+      if (key.startsWith(`${target}/`)) this.files.delete(key);
+    }
+  }
+
+  writeFile(target: string, data: string): void {
+    this.files.set(target, data);
+    this.onWrite.get(target)?.(data);
+  }
+}
+
+describe("LinuxExecutionCgroups", () => {
+  it("parses /proc/self/cgroup and discovers delegated cgroup v2 roots only on Linux", () => {
+    expect(parseCgroupV2Path("0::/user.slice/user-1000.slice/opensteer.service\n")).toBe(
+      "/user.slice/user-1000.slice/opensteer.service",
+    );
+    expect(parseCgroupV2Path("1:name=systemd:/legacy\n")).toBeNull();
+
+    const fs = new FakeCgroupFs();
+    fs.files.set("/proc/self/cgroup", "0::/user.slice/opensteer\n");
+    fs.addDir("/sys/fs/cgroup/user.slice/opensteer", { writable: true });
+
+    expect(discoverDelegatedCgroupRoot({ env: {}, fs, platform: "darwin" })).toBeNull();
+    expect(discoverDelegatedCgroupRoot({ env: {}, fs, platform: "linux" })).toBe(
+      "/sys/fs/cgroup/user.slice/opensteer",
+    );
+
+    fs.writable.delete("/sys/fs/cgroup/user.slice/opensteer");
+    expect(discoverDelegatedCgroupRoot({ env: {}, fs, platform: "linux" })).toBeNull();
+
+    fs.addDir("/custom/cgroup", { writable: true });
+    expect(
+      discoverDelegatedCgroupRoot({
+        env: { [executionCgroupRootVariable]: "/custom/cgroup" },
+        fs,
+        platform: "linux",
+      }),
+    ).toBe("/custom/cgroup");
+
+    expect(parsePositiveMemoryLimitBytes("1073741824")).toBe(1_073_741_824);
+    expect(parsePositiveMemoryLimitBytes("1024")).toBeUndefined();
+    expect(parsePositiveMemoryLimitBytes("invalid")).toBeUndefined();
+
+    // Startup self-test probes child creation and cgroup.procs write, cleaning up its throwaway leaf.
+    const probeRoot = "/custom/cgroup";
+    expect(verifyDelegatedCgroupRoot(probeRoot, { fs, runProbe: () => true })).toBe(true);
+    expect(fs.readdir(probeRoot)).toEqual([]);
+    expect(verifyDelegatedCgroupRoot(probeRoot, { fs, runProbe: () => false })).toBe(false);
+    expect(fs.readdir(probeRoot)).toEqual([]);
+  });
+
+  it("prepares per-execution cgroups with memory.max, wraps launch into cgroup.procs, and kills via cgroup.kill", async () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/sys/fs/cgroup/opensteer", { writable: true });
+    const cgroups = new LinuxExecutionCgroups({
+      fs,
+      installation: "inst-1",
+      killSettleMs: 200,
+      memoryMaxBytes: 1_536 * 1024 * 1024,
+      pollMs: 10,
+      root: "/sys/fs/cgroup/opensteer",
+    });
+
+    const dir = cgroups.prepare("rbt_boot1", "run_1");
+    expect(dir).toBeTruthy();
+    expect(fs.files.get(path.posix.join(dir!, "memory.max"))).toBe(`${1_536 * 1024 * 1024}\n`);
+
+    const wrapped = cgroups.wrapLaunch(dir!, {
+      args: ["--flag", "value"],
+      cwd: "/work",
+      environment: { FOO: "bar" },
+      executable: "/usr/bin/opencode",
+    });
+    expect(wrapped.executable).toBe("/bin/sh");
+    expect(wrapped.args).toEqual([
+      "-c",
+      'printf "%s\\n" "$$" > "$1/cgroup.procs" 2>/dev/null || true; shift && exec "$@"',
+      "--",
+      dir,
+      "/usr/bin/opencode",
+      "--flag",
+      "value",
+    ]);
+
+    // Simulate a live process inside the cgroup that exits when cgroup.kill receives "1\n".
+    fs.files.set(path.posix.join(dir!, "cgroup.procs"), "4242\n");
+    fs.files.set(path.posix.join(dir!, "cgroup.events"), "populated 1\nfrozen 0\n");
+    fs.onWrite.set(path.posix.join(dir!, "cgroup.kill"), (data) => {
+      if (data.trim() === "1") {
+        fs.files.set(path.posix.join(dir!, "cgroup.procs"), "");
+        fs.files.set(path.posix.join(dir!, "cgroup.events"), "populated 0\nfrozen 0\n");
+      }
+    });
+
+    await expect(cgroups.killAndVerify("rbt_boot1", "run_1")).resolves.toBe("proven");
+    expect(fs.dirs.has(dir!)).toBe(false);
+  });
+
+  it("falls back to SIGKILLing cgroup.procs when cgroup.kill is absent and returns unknown if processes survive", async () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/sys/fs/cgroup/opensteer", { writable: true });
+    const killed: Array<[number, NodeJS.Signals]> = [];
+    const cgroups = new LinuxExecutionCgroups({
+      fs,
+      installation: "inst-1",
+      killPid: (pid, sig) => {
+        killed.push([pid, sig]);
+        if (pid === 777) {
+          fs.files.set(path.posix.join(dir!, "cgroup.procs"), "");
+          fs.files.set(path.posix.join(dir!, "cgroup.events"), "populated 0\nfrozen 0\n");
+        }
+      },
+      killSettleMs: 120,
+      pollMs: 10,
+      root: "/sys/fs/cgroup/opensteer",
+    });
+
+    const dir = cgroups.prepare("rbt_boot1", "run_2");
+    fs.files.delete(path.posix.join(dir!, "cgroup.kill"));
+    fs.files.set(path.posix.join(dir!, "cgroup.procs"), "777\n");
+    fs.files.set(path.posix.join(dir!, "cgroup.events"), "populated 1\nfrozen 0\n");
+
+    await expect(cgroups.killAndVerify("rbt_boot1", "run_2")).resolves.toBe("proven");
+    expect(killed).toEqual([[777, "SIGKILL"]]);
+
+    // Stuck process in D-state must return "unknown", never "proven".
+    const stuckDir = cgroups.prepare("rbt_boot1", "run_stuck");
+    fs.files.set(path.posix.join(stuckDir!, "cgroup.procs"), "888\n");
+    fs.files.set(path.posix.join(stuckDir!, "cgroup.events"), "populated 1\nfrozen 0\n");
+    await expect(cgroups.killAndVerify("rbt_boot1", "run_stuck")).resolves.toBe("unknown");
+  });
+
+  it("integrates with ExecutionContainment for wrap, terminate, and reapEarlierBoots", async () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/sys/fs/cgroup/opensteer", { writable: true });
+    const cgroups = new LinuxExecutionCgroups({
+      fs,
+      installation: "inst-containment",
+      killSettleMs: 150,
+      pollMs: 10,
+      root: "/sys/fs/cgroup/opensteer",
+    });
+
+    const staleDir = cgroups.prepare("rbt_oldboot", "run_stale")!;
+    fs.files.set(path.posix.join(staleDir, "cgroup.procs"), "5001\n");
+    fs.files.set(path.posix.join(staleDir, "cgroup.events"), "populated 1\nfrozen 0\n");
+    fs.onWrite.set(path.posix.join(staleDir, "cgroup.kill"), () => {
+      fs.files.set(path.posix.join(staleDir, "cgroup.procs"), "");
+      fs.files.set(path.posix.join(staleDir, "cgroup.events"), "populated 0\nfrozen 0\n");
+    });
+
+    const containment = new ExecutionContainment({
+      bootId: "rbt_current",
+      cgroups,
+      dataDirectory: "/var/lib/opensteer",
+      listProcesses: vi.fn(async () => []),
+      platform: "linux",
+    });
+
+    const wrapped = containment.wrap(
+      "run_active",
+      (launch) => launch,
+    )({
+      args: ["start"],
+      cwd: "/work",
+      environment: {},
+      executable: "/usr/bin/claude",
+    });
+    expect(wrapped.environment[executionScopeVariable]).toContain("rbt_current.run_active");
+    expect(wrapped.executable).toBe("/bin/sh");
+
+    const activeDir = cgroups.directoryPath("rbt_current", "run_active");
+    expect(fs.dirs.has(activeDir)).toBe(true);
+
+    // Reaping earlier boots kills the stale boot's cgroup while keeping the current boot's cgroup.
+    await expect(containment.reapEarlierBoots()).resolves.toBe("proven");
+    expect(fs.dirs.has(staleDir)).toBe(false);
+    expect(fs.dirs.has(activeDir)).toBe(true);
+
+    // Terminating the active run cleans up its cgroup.
+    await expect(containment.terminate("run_active")).resolves.toBe("proven");
+    expect(fs.dirs.has(activeDir)).toBe(false);
+  });
+});

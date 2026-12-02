@@ -1,0 +1,386 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import type { HarnessProcessLaunch } from "@opensteer/harness";
+
+export const executionCgroupRootVariable = "OPENSTEER_EXECUTION_CGROUP_ROOT";
+export const executionCgroupMemoryMaxVariable = "OPENSTEER_EXECUTION_MEMORY_MAX_BYTES";
+
+const defaultKillSettleMs = 3_000;
+const defaultPollMs = 50;
+
+export interface ExecutionCgroupFs {
+  accessWritable(target: string): boolean;
+  exists(target: string): boolean;
+  mkdir(target: string): void;
+  readdir(target: string): readonly string[];
+  readFile(target: string): string;
+  rmdir(target: string): void;
+  writeFile(target: string, data: string): void;
+}
+
+const nodeExecutionCgroupFs: ExecutionCgroupFs = {
+  accessWritable: (target) => {
+    try {
+      accessSync(target, fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  exists: (target) => existsSync(target),
+  mkdir: (target) => {
+    mkdirSync(target, { recursive: true });
+  },
+  readdir: (target) => readdirSync(target),
+  readFile: (target) => readFileSync(target, "utf8"),
+  rmdir: (target) => {
+    rmdirSync(target);
+  },
+  writeFile: (target, data) => {
+    writeFileSync(target, data, "utf8");
+  },
+};
+
+export interface LinuxExecutionCgroupsOptions {
+  readonly installation: string;
+  readonly root: string;
+  readonly memoryMaxBytes?: number | undefined;
+  readonly shell?: string | undefined;
+  readonly fs?: ExecutionCgroupFs | undefined;
+  readonly killPid?: ((pid: number, signal: NodeJS.Signals) => void) | undefined;
+  readonly killSettleMs?: number | undefined;
+  readonly pollMs?: number | undefined;
+}
+
+/**
+ * Parses Linux `/proc/self/cgroup` for the unified cgroup v2 hierarchy (`0::<relPath>`).
+ */
+export function parseCgroupV2Path(procSelfCgroup: string): string | null {
+  for (const line of procSelfCgroup.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("0::")) continue;
+    const rel = trimmed.slice(3);
+    if (!rel.startsWith("/")) return null;
+    return rel;
+  }
+  return null;
+}
+
+/**
+ * Discovers a writable delegated cgroup v2 root on Linux.
+ *
+ * Uses `OPENSTEER_EXECUTION_CGROUP_ROOT` if set, otherwise probes the Runner's
+ * own unified cgroup v2 directory under `/sys/fs/cgroup`. Returns `null` when
+ * not on Linux or when no writable cgroup v2 directory is delegated to this user.
+ */
+export function discoverDelegatedCgroupRoot(
+  options: {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly fs?: ExecutionCgroupFs;
+    readonly platform?: NodeJS.Platform;
+    readonly sysCgroupRoot?: string;
+  } = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "linux") return null;
+  const fs = options.fs ?? nodeExecutionCgroupFs;
+  const env = options.env ?? process.env;
+  const explicit = env[executionCgroupRootVariable]?.trim();
+  const sysRoot = options.sysCgroupRoot ?? "/sys/fs/cgroup";
+
+  let candidate: string | null = null;
+  if (explicit) {
+    if (!path.isAbsolute(explicit)) return null;
+    candidate = explicit;
+  } else {
+    try {
+      const rel = parseCgroupV2Path(fs.readFile("/proc/self/cgroup"));
+      if (!rel) return null;
+      candidate = path.posix.join(sysRoot, rel);
+    } catch {
+      return null;
+    }
+  }
+
+  // Must be a real cgroup v2 directory writable by the current user.
+  if (!fs.exists(path.posix.join(candidate, "cgroup.controllers"))) return null;
+  if (!fs.accessWritable(candidate)) return null;
+  return candidate;
+}
+
+/**
+ * Runs a one-time round-trip self-test against a candidate cgroup v2 root:
+ * creates a throwaway leaf, verifies a child shell can actually move itself
+ * into `cgroup.procs` (checking delegation/common-ancestor permission), and
+ * removes the throwaway leaf.
+ */
+export function verifyDelegatedCgroupRoot(
+  root: string,
+  options: {
+    readonly fs?: ExecutionCgroupFs;
+    readonly shell?: string;
+    readonly runProbe?: (cgroupPath: string, shell: string) => boolean;
+  } = {},
+): boolean {
+  const fs = options.fs ?? nodeExecutionCgroupFs;
+  const shell = options.shell ?? "/bin/sh";
+  const probeDir = path.posix.join(
+    root,
+    `opensteer-probe-${process.pid}-${randomBytes(4).toString("hex")}`,
+  );
+  try {
+    fs.mkdir(probeDir);
+    const runProbe =
+      options.runProbe ??
+      ((dir, sh) => {
+        const result = spawnSync(sh, ["-c", 'printf "%s\\n" "$$" > "$1/cgroup.procs"', "--", dir], {
+          stdio: "ignore",
+          timeout: 2_000,
+        });
+        return result.status === 0;
+      });
+    return runProbe(probeDir, shell);
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmdir(probeDir);
+    } catch {
+      // Best-effort cleanup of probe directory.
+    }
+  }
+}
+
+export function parsePositiveMemoryLimitBytes(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw.trim());
+  if (!Number.isSafeInteger(parsed) || parsed < 16 * 1024 * 1024) return undefined;
+  return parsed;
+}
+
+function shortHash(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+
+function parsePopulated(eventsText: string): boolean | null {
+  const match = /^populated\s+(\d+)$/m.exec(eventsText);
+  if (!match) return null;
+  return Number(match[1]) > 0;
+}
+
+function parseProcs(procsText: string): readonly number[] {
+  const pids: number[] = [];
+  for (const line of procsText.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const pid = Number(trimmed);
+    if (Number.isSafeInteger(pid) && pid > 0) pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Per-execution Linux cgroup v2 containment.
+ *
+ * Places every process spawned for an execution inside its own cgroup v2 leaf
+ * before `exec`, optionally bounds its memory via `memory.max`, and terminates
+ * the entire tree atomically via `cgroup.kill` (falling back to signaling
+ * `cgroup.procs` on kernels older than 5.14) before verifying `populated 0`
+ * and removing the empty directory.
+ */
+export class LinuxExecutionCgroups {
+  readonly #installationPrefix: string;
+  readonly #root: string;
+  readonly #memoryMaxBytes: number | undefined;
+  readonly #shell: string;
+  readonly #fs: ExecutionCgroupFs;
+  readonly #killPid: (pid: number, signal: NodeJS.Signals) => void;
+  readonly #killSettleMs: number;
+  readonly #pollMs: number;
+
+  constructor(options: LinuxExecutionCgroupsOptions) {
+    this.#installationPrefix = `opensteer-${shortHash(options.installation)}-`;
+    this.#root = options.root;
+    this.#memoryMaxBytes = options.memoryMaxBytes;
+    this.#shell = options.shell ?? "/bin/sh";
+    this.#fs = options.fs ?? nodeExecutionCgroupFs;
+    this.#killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
+    this.#killSettleMs = options.killSettleMs ?? defaultKillSettleMs;
+    this.#pollMs = options.pollMs ?? defaultPollMs;
+  }
+
+  directoryName(bootId: string, executionId: string): string {
+    return `${this.#installationPrefix}${shortHash(bootId)}-${shortHash(executionId)}`;
+  }
+
+  directoryPath(bootId: string, executionId: string): string {
+    return path.posix.join(this.#root, this.directoryName(bootId, executionId));
+  }
+
+  /**
+   * Creates the per-execution cgroup directory and applies `memory.max` when
+   * configured and supported by the delegated subtree. Returns `null` if the
+   * directory could not be prepared so the caller falls back cleanly.
+   */
+  prepare(bootId: string, executionId: string): string | null {
+    const dir = this.directoryPath(bootId, executionId);
+    try {
+      this.#fs.mkdir(dir);
+      if (this.#memoryMaxBytes !== undefined) {
+        const memoryMaxPath = path.posix.join(dir, "memory.max");
+        if (this.#fs.exists(memoryMaxPath)) {
+          try {
+            this.#fs.writeFile(memoryMaxPath, `${this.#memoryMaxBytes}\n`);
+          } catch {
+            // Memory controller may not be enabled in subtree_control; keep cgroup isolation.
+          }
+        }
+      }
+      return dir;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Moves the spawned shell into `<cgroupPath>/cgroup.procs` before `exec`ing
+   * the real executable so every descendant — even one that calls `setsid()`
+   * or scrubs its environment — is kernel-bound to the cgroup from birth.
+   */
+  wrapLaunch(cgroupPath: string, launch: HarnessProcessLaunch): HarnessProcessLaunch {
+    return {
+      ...launch,
+      executable: this.#shell,
+      args: [
+        "-c",
+        'printf "%s\\n" "$$" > "$1/cgroup.procs" 2>/dev/null || true; shift && exec "$@"',
+        "--",
+        cgroupPath,
+        launch.executable,
+        ...launch.args,
+      ],
+    };
+  }
+
+  async killAndVerify(
+    bootId: string,
+    executionId: string,
+  ): Promise<"proven" | "unknown" | "unavailable"> {
+    const dir = this.directoryPath(bootId, executionId);
+    if (!this.#fs.exists(dir)) return "unavailable";
+    return this.#killDirectory(dir);
+  }
+
+  async reapBoot(bootId: string): Promise<"proven" | "unknown"> {
+    const prefix = `${this.#installationPrefix}${shortHash(bootId)}-`;
+    return this.#reapMatching((name) => name.startsWith(prefix));
+  }
+
+  async reapEarlierBoots(currentBootId: string): Promise<"proven" | "unknown"> {
+    const currentPrefix = `${this.#installationPrefix}${shortHash(currentBootId)}-`;
+    return this.#reapMatching(
+      (name) => name.startsWith(this.#installationPrefix) && !name.startsWith(currentPrefix),
+    );
+  }
+
+  async #reapMatching(matches: (name: string) => boolean): Promise<"proven" | "unknown"> {
+    let entries: readonly string[];
+    try {
+      entries = this.#fs.readdir(this.#root);
+    } catch {
+      return "proven";
+    }
+    let outcome: "proven" | "unknown" = "proven";
+    for (const name of entries) {
+      if (!matches(name)) continue;
+      const result = await this.#killDirectory(path.posix.join(this.#root, name));
+      if (result === "unknown") outcome = "unknown";
+    }
+    return outcome;
+  }
+
+  async #killDirectory(dir: string): Promise<"proven" | "unknown"> {
+    const deadline = Date.now() + this.#killSettleMs;
+    const killFile = path.posix.join(dir, "cgroup.kill");
+    const hasCgroupKill = this.#fs.exists(killFile);
+
+    for (;;) {
+      if (this.#isEmpty(dir)) {
+        try {
+          this.#fs.rmdir(dir);
+        } catch {
+          // Directory may already be removed or briefly busy.
+        }
+        return "proven";
+      }
+
+      if (hasCgroupKill) {
+        try {
+          this.#fs.writeFile(killFile, "1\n");
+        } catch {
+          this.#signalProcs(dir);
+        }
+      } else {
+        this.#signalProcs(dir);
+      }
+
+      if (this.#isEmpty(dir)) {
+        try {
+          this.#fs.rmdir(dir);
+        } catch {
+          // Ignore already-removed directory.
+        }
+        return "proven";
+      }
+      if (Date.now() >= deadline) return "unknown";
+      await new Promise((resolve) => setTimeout(resolve, this.#pollMs));
+    }
+  }
+
+  #isEmpty(dir: string): boolean {
+    if (!this.#fs.exists(dir)) return true;
+    try {
+      const procs = parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")));
+      if (procs.length > 0) return false;
+    } catch {
+      return false;
+    }
+    try {
+      const eventsPath = path.posix.join(dir, "cgroup.events");
+      if (this.#fs.exists(eventsPath)) {
+        const populated = parsePopulated(this.#fs.readFile(eventsPath));
+        if (populated === true) return false;
+      }
+    } catch {
+      // Fall back to empty cgroup.procs when cgroup.events is absent.
+    }
+    return true;
+  }
+
+  #signalProcs(dir: string): void {
+    let pids: readonly number[];
+    try {
+      pids = parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")));
+    } catch {
+      return;
+    }
+    for (const pid of pids) {
+      try {
+        this.#killPid(pid, "SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }
+  }
+}

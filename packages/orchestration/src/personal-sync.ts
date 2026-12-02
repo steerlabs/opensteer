@@ -172,6 +172,7 @@ export class PersonalSyncSocket {
   #initialShellReady = true;
   #selectedThreadId: string | undefined;
   #attached = false;
+  #notificationsOnly = false;
   #nextHandle = 0;
 
   constructor(port: PersonalSyncPort) {
@@ -182,9 +183,18 @@ export class PersonalSyncSocket {
     return this.#attached && this.#initialShellReady && !this.#closed;
   }
 
+  get notificationsOnly() {
+    return this.#notificationsOnly;
+  }
+
   attach(request: Extract<ScopedClientMessage, { type: "client.attach" }>) {
     if (this.#attached || this.#closed) return;
     this.#attached = true;
+    if (request.notificationsOnly) {
+      this.#notificationsOnly = true;
+      this.#initialShellReady = true;
+      return;
+    }
     this.#initialShellReady = false;
     const { selected, ...shell } = request;
     this.#selectedThreadId = selected?.scope.threadId;

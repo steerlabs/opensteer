@@ -9,12 +9,7 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import {
-  emptyExecutionPreferences,
-  provisionalThreadTitle,
-  type BrowserPageContentPart,
-  type UserId,
-} from "@opensteer/core";
+import { emptyExecutionPreferences, provisionalThreadTitle, type UserId } from "@opensteer/core";
 import {
   accessModeConflict,
   hostMessageOutbox,
@@ -23,6 +18,7 @@ import {
   mutationIdempotencyKey,
   resolveExecutionSelection,
   sameStableHostSnapshot,
+  taskStarters,
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
@@ -65,29 +61,20 @@ import {
   firstMessageBlocker,
   firstMessageExecution,
   FirstMessageComposer,
-  FirstMessageExamples,
   FirstMessageInvitation,
   handOverFirstMessage,
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
+import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
-import { useMobileClient } from "../ui/mobile-client-context.js";
+import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs, exit } from "../ui/motion.js";
 import { Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
+import { HomeContextLine } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
 
-/** Ways to begin, each a sentence the reader can send or edit. */
-const examples = [
-  {
-    label: "Find and compare something",
-    text: "Find and compare the best options for this, then write up what you find:\n",
-  },
-  {
-    label: "Plan before changing anything",
-    text: "Draft a plan for this before making any changes:\n",
-  },
-] as const;
+const homeQuestion = "What do you want to get done?";
 
 const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null }) =>
   snapshot.user?.id ?? null;
@@ -107,12 +94,16 @@ export function NewTaskPane(props: {
    * it, whose composer then sends the first message.
    */
   readonly onStarted: (threadId: string) => boolean;
-  /** Set where a transparent navigation bar lies over the top of the pane. */
-  readonly underHeader: boolean;
+  /** Drawn as Home, a screen of its own: it keeps clear of the keyboard itself. */
+  readonly avoidKeyboard: boolean;
+  /** The room above the content: see `FirstMessageComposer`. */
+  readonly topInset?: number | undefined;
   /** Home's composer: with nothing written, its circle starts Voice. */
   readonly voice?: boolean;
   /** Whose saved view is on screen, until the Host has said who is signed in. */
   readonly savedUserId?: UserId | null;
+  /** What waits on the person, above the invitation: Home's Needs-you card. */
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const userId = useHostSelector(props.hostClient, selectUserId) ?? props.savedUserId ?? null;
   if (userId === null) {
@@ -130,9 +121,11 @@ function NewTask(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onStarted: (threadId: string) => boolean;
-  readonly underHeader: boolean;
+  readonly avoidKeyboard: boolean;
+  readonly topInset?: number | undefined;
   readonly userId: UserId;
   readonly voice?: boolean;
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -146,6 +139,7 @@ function NewTask(props: {
   const agentHome = snapshot.personalSettings?.agentHome.path ?? null;
   const text = draft?.text ?? "";
   const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
+  const computer = useMobileState().rows.find((row) => row.deploymentId === deploymentId);
   const scopeKey = clientScopeKey(scope);
   const savedStart = drafts.readTaskStart(deploymentId, userId, draftKey);
   const held = scopeKey && savedStart?.ownerScope === scopeKey ? savedStart : null;
@@ -178,8 +172,9 @@ function NewTask(props: {
     [],
   );
   const staged = useDraftAttachments({ client: hostClient, draftKey, drafts, files });
-  // The page Ask put on this draft, kept with the words until it is sent or removed.
-  const includedPage = draft?.page ?? null;
+  // The places Ask, `+`, `@` or the places sheet put on this draft, kept with
+  // the words until they are sent or removed.
+  const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
   const execution = useMemo(
     () => firstMessageExecution(snapshot),
@@ -187,7 +182,8 @@ function NewTask(props: {
   );
   const { placements, selection } = execution;
   const blocker = firstMessageBlocker({
-    attachmentsReady: staged.items.every((item) => draftAttachmentPart(item) !== null),
+    attachmentsReady:
+      staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
     accountsKnown: snapshot.loadedResources.includes("harness"),
     execution,
   });
@@ -196,9 +192,6 @@ function NewTask(props: {
     setLine(null);
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next).catch(noop);
-  };
-  const changePage = (next: BrowserPageContentPart | null): void => {
-    void drafts.writeDraftPage(deploymentId, userId, draftKey, next).catch(noop);
   };
 
   /**
@@ -214,6 +207,7 @@ function NewTask(props: {
     async (
       existing: TaskStartRecord | null,
       requestedSelection: ExecutionSelection | null = null,
+      committedText?: string,
     ): Promise<void> => {
       if (inFlight.current) return;
       const ownedScope = hostClient.connection.getSnapshot().scope;
@@ -230,20 +224,21 @@ function NewTask(props: {
       }
       // The field's last keystroke can still be on its way to React: read what it holds now.
       const field = input.current;
-      let words = text.trim();
-      if (existing === null && field !== null) {
+      let words = (committedText ?? text).trim();
+      if (existing === null && committedText === undefined && field !== null) {
         const flushed = await field
           .flushPendingInput(field.readSnapshot().generation)
           .catch(() => null);
         if (flushed === null || flushed.composing) return;
         words = flushed.text.trim();
       }
+      const carriedPlaces = places.carried();
       const source =
         existing === null ? await drafts.readSavedDraft(deploymentId, userId, draftKey) : null;
       if (
         existing === null &&
         ((source?.text.trim() ?? "") !== words ||
-          JSON.stringify(source?.page ?? null) !== JSON.stringify(includedPage) ||
+          JSON.stringify(source?.places ?? []) !== JSON.stringify(carriedPlaces) ||
           !sameDraftAttachmentKeys(source?.attachments ?? [], staged.items))
       ) {
         setLine(issueLine({ code: "draft-changed" }, `start:${Date.now()}`));
@@ -287,7 +282,7 @@ function NewTask(props: {
           // it starts while the phone writes it down and the Host makes it.
           setStarting({
             ...(attachments.length > 0 ? { attachments } : {}),
-            ...(includedPage === null ? {} : { browserPage: includedPage }),
+            ...(carriedPlaces.length > 0 ? { places: [...carriedPlaces] } : {}),
             idempotencyKey,
             text: words,
           });
@@ -305,7 +300,7 @@ function NewTask(props: {
             text: "",
           });
           claimed = await claimFirstMessage({
-            browserPage: includedPage,
+            places: carriedPlaces,
             deploymentId,
             draftKey,
             draftRevision,
@@ -321,7 +316,9 @@ function NewTask(props: {
               modelSelection: chosen.modelSelection,
               idempotencyKey: mutationIdempotencyKey("thread"),
               generateTitle: true,
-              title: provisionalThreadTitle(words || (staged.items[0]?.name ?? "")),
+              title: provisionalThreadTitle(
+                words || (staged.items[0]?.name ?? "") || (places.shown[0]?.title ?? ""),
+              ),
             },
             text: words,
             userId,
@@ -472,8 +469,8 @@ function NewTask(props: {
       drafts,
       files,
       hostClient,
-      includedPage,
       onStarted,
+      places,
       reduceMotion,
       staged,
       text,
@@ -558,12 +555,13 @@ function NewTask(props: {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  const empty = text.trim() === "" && sent === null && staged.items.length === 0;
 
   return (
     <FirstMessageComposer
       autoFocus={props.autoFocus}
+      avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
+      draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
       held={held !== null || otherStart !== null}
@@ -579,9 +577,10 @@ function NewTask(props: {
         })
       }
       onRemoveQuote={noop}
-      onSend={(selection) => void send(null, selection)}
-      page={includedPage === null ? null : { onRemove: () => changePage(null), part: includedPage }}
-      placeholder="Ask your agent to…"
+      onSend={(selection, committedText) => void send(null, selection, committedText)}
+      pinned={sent === null ? props.waiting : null}
+      places={places}
+      placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
       quote={null}
       savedAttachmentKeys={draft?.attachments?.map(attachmentKey) ?? []}
@@ -593,9 +592,11 @@ function NewTask(props: {
       sending={sending}
       staged={staged}
       started={sent !== null}
+      // One thing to answer at a time: while something waits on the person, only it.
+      starters={props.waiting == null ? taskStarters : undefined}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
-      underHeader={props.underHeader}
+      topInset={props.topInset}
     >
       {sent !== null ? (
         <View style={styles.invitation}>
@@ -607,7 +608,7 @@ function NewTask(props: {
             userId={userId}
           />
           {line === null || held === null ? null : (
-            <ActionLine line={line} numberOfLines={2} onDismiss={() => setLine(null)} />
+            <ActionLine line={line} onDismiss={() => setLine(null)} />
           )}
           {held && !sending ? (
             <ActionLine
@@ -617,33 +618,23 @@ function NewTask(props: {
                 tone: "muted",
                 link: { label: "Remove from Home", onPress: () => discardHeld(held) },
               }}
-              numberOfLines={2}
             />
           ) : null}
         </View>
       ) : (
         <Animated.View exiting={exit} style={styles.invitation}>
           <FirstMessageInvitation
-            detail={
-              agentHome === null
-                ? "Your agent works on this computer."
-                : `Your agent works on this computer, in ${agentHome}.`
+            context={
+              <HomeContextLine
+                agentHome={agentHome}
+                name={computer?.name ?? null}
+                status={phase === "ready" ? "live" : "offline"}
+              />
             }
-            title="What should your agent do?"
+            title={homeQuestion}
           />
-          {empty ? (
-            <FirstMessageExamples
-              examples={examples}
-              onPick={(example) => {
-                changeText(example);
-                input.current?.focus();
-              }}
-            />
-          ) : null}
-          {line === null ? null : (
-            <ActionLine line={line} numberOfLines={2} onDismiss={() => setLine(null)} />
-          )}
-          {otherStartLine ? <ActionLine line={otherStartLine} numberOfLines={2} /> : null}
+          {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
+          {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
           {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
         </Animated.View>
       )}
@@ -662,8 +653,11 @@ export function HeldNewTaskPane(props: {
   readonly userId: UserId;
   readonly connection: ClientConnection | null;
   readonly name: string | null;
-  readonly underHeader: boolean;
+  readonly avoidKeyboard: boolean;
+  readonly topInset?: number | undefined;
   readonly voice?: boolean;
+  /** What waits on the person, above the invitation, as on the live composer. */
+  readonly waiting?: ReactNode;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const { drafts } = useMobileClient();
@@ -689,7 +683,9 @@ export function HeldNewTaskPane(props: {
   return (
     <FirstMessageComposer
       attach={false}
+      avoidKeyboard={props.avoidKeyboard}
       blocker={null}
+      draft={{ drafts, key: draftKey }}
       execution={heldExecution}
       held={false}
       hostClient={null}
@@ -699,34 +695,25 @@ export function HeldNewTaskPane(props: {
       onRemoveQuote={noop}
       onSend={send}
       onVoiceLine={setLine}
-      placeholder="Ask your agent to…"
+      pinned={props.waiting}
+      placeholder="Ask Opensteer to…"
       quote={null}
       savedAttachmentKeys={[]}
       selectionLabel="Choose AI"
       sending={false}
       staged={noAttachments}
+      starters={props.waiting == null ? taskStarters : undefined}
       text={text}
-      underHeader={props.underHeader}
+      topInset={props.topInset}
       usageScope={{ deploymentId, userId }}
       voice={props.voice === true}
     >
       <View style={styles.invitation}>
         <FirstMessageInvitation
-          detail="Your agent works on this computer."
-          title="What should your agent do?"
+          context={<HomeContextLine agentHome={null} name={props.name} status="held" />}
+          title={homeQuestion}
         />
-        {text.trim() === "" ? (
-          <FirstMessageExamples
-            examples={examples}
-            onPick={(example) => {
-              changeText(example);
-              input.current?.focus();
-            }}
-          />
-        ) : null}
-        {line === null ? null : (
-          <ActionLine line={line} numberOfLines={2} onDismiss={() => setLine(null)} />
-        )}
+        {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
         {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
       </View>
     </FirstMessageComposer>
@@ -744,6 +731,7 @@ const heldExecution = firstMessageExecution({
   harnesses: [],
 });
 const noAttachments: DraftAttachments = {
+  dismissNotice: noop,
   items: [],
   notice: null,
   waiting: false,

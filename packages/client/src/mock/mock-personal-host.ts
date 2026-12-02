@@ -11,6 +11,7 @@ import {
   type ScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
+import type { AgentLiveWork } from "@opensteer/core";
 import { scopeKey } from "../host/scoped-personal-stream.js";
 import type { WebSocketClient } from "../host/host-session-client.js";
 import { MockHostClient } from "./mock-host-client.js";
@@ -65,6 +66,50 @@ interface SocketState {
   /** An attach or watch is owed its one `reply: true` frame, sent even when nothing moved. */
   replyOwed?: boolean;
   selected?: string;
+  /** The socket has attached: it is told what each connected agent does now. */
+  attached?: boolean;
+}
+type LiveWorkByTask = Readonly<Record<string, AgentLiveWork>>;
+type ConnectedActivityByConnection = Readonly<
+  Record<string, import("@opensteer/core").ConnectedAgentActivity>
+>;
+
+/** The live-work notices that take a socket from `before` to `after`, as the Home sends them. */
+function tellLiveWork(socket: MockPersonalSocket, before: LiveWorkByTask, after: LiveWorkByTask) {
+  for (const [threadId, work] of Object.entries(after))
+    if (before[threadId] !== work) socket.deliver({ type: "host.agent-working-in", ...work });
+  for (const [threadId, work] of Object.entries(before))
+    if (!after[threadId] || after[threadId].sessionId !== work.sessionId)
+      socket.deliver({
+        type: "host.agent-working-in",
+        threadId: work.threadId,
+        sessionId: work.sessionId,
+        tabId: null,
+        acting: false,
+        operations: [],
+        connections: 0,
+        ...(work.lastActivityAt ? { lastActivityAt: work.lastActivityAt } : {}),
+        ended: true,
+      });
+}
+
+function tellConnectedActivity(
+  socket: MockPersonalSocket,
+  before: ConnectedActivityByConnection,
+  after: ConnectedActivityByConnection,
+) {
+  for (const [connectionId, notice] of Object.entries(after))
+    if (before[connectionId] !== notice)
+      socket.deliver({ type: "host.connected-agent-activity", ...notice });
+  for (const [connectionId, notice] of Object.entries(before))
+    if (!after[connectionId])
+      socket.deliver({
+        type: "host.connected-agent-activity",
+        connectionId,
+        agent: notice.agent,
+        items: [],
+        cleared: true,
+      });
 }
 
 export class MockPersonalHost {
@@ -73,11 +118,31 @@ export class MockPersonalHost {
   readonly #states = new Map<MockPersonalSocket, SocketState>();
   readonly #release: () => void;
   #through = "0";
+  /** What each session is doing now, as last told to every attached socket. */
+  #liveWork: LiveWorkByTask;
+  #connectedActivity: ConnectedActivityByConnection;
 
   constructor(client = new MockHostClient({ latencyMs: 0 })) {
     this.client = client;
     this.#through = String(client.getSnapshot().revision);
+    this.#liveWork = client.getSnapshot().agentLiveWork ?? {};
+    this.#connectedActivity = client.getSnapshot().connectedAgentActivity ?? {};
     this.#release = client.subscribe(() => {
+      // As the Home: each session's whole state to every attached socket when it changes.
+      const live = client.getSnapshot().agentLiveWork ?? {};
+      if (live !== this.#liveWork) {
+        const before = this.#liveWork;
+        this.#liveWork = live;
+        for (const [socket, state] of this.#states)
+          if (state.attached) tellLiveWork(socket, before, live);
+      }
+      const activity = client.getSnapshot().connectedAgentActivity ?? {};
+      if (activity !== this.#connectedActivity) {
+        const before = this.#connectedActivity;
+        this.#connectedActivity = activity;
+        for (const [socket, state] of this.#states)
+          if (state.attached) tellConnectedActivity(socket, before, activity);
+      }
       const revision = String(client.getSnapshot().revision);
       if (BigInt(revision) <= BigInt(this.#through)) return;
       const fromSequence = this.#through;
@@ -218,6 +283,10 @@ export class MockPersonalHost {
             ...selected,
             ...(!sameLogin ? { cursor: undefined } : {}),
           });
+        // As the Home: each session's state again on this socket as it attaches.
+        state.attached = true;
+        tellLiveWork(socket, {}, this.#liveWork);
+        tellConnectedActivity(socket, {}, this.#connectedActivity);
         break;
       }
       case "client.subscribe":

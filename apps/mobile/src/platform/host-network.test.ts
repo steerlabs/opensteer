@@ -73,7 +73,7 @@ describe("createMaintenanceNetwork", () => {
     });
     await expect(
       network.request(request("https://elsewhere.example.com/maintenance/v1/desktop-update")),
-    ).rejects.toThrow(/outside the deployment/iu);
+    ).rejects.toThrow(/outside the Home/iu);
   });
 });
 
@@ -132,14 +132,12 @@ describe("createHostNetwork", () => {
     const { host, requests } = network(["Bearer token", "Bearer token"]);
 
     await expect(host.fetch("https://elsewhere.example.com/v1/rpc/auth.session")).rejects.toThrow(
-      /outside the deployment/u,
+      /outside the Home/u,
     );
     await expect(host.fetch("https://host.example.com.evil.test/v1/rpc")).rejects.toThrow(
-      /outside the deployment/u,
+      /outside the Home/u,
     );
-    await expect(host.fetch("http://host.example.com/v1/rpc")).rejects.toThrow(
-      /outside the deployment/u,
-    );
+    await expect(host.fetch("http://host.example.com/v1/rpc")).rejects.toThrow(/outside the Home/u);
 
     expect(requests).toEqual([]);
   });
@@ -148,10 +146,10 @@ describe("createHostNetwork", () => {
     const { host, sockets } = network(["Bearer token"]);
 
     expect(() => host.webSocketFactory("wss://elsewhere.example.com/v1/realtime")).toThrow(
-      /outside the deployment/u,
+      /outside the Home/u,
     );
     expect(() => host.webSocketFactory("ws://host.example.com/v1/realtime")).toThrow(
-      /outside the deployment/u,
+      /outside the Home/u,
     );
     expect(sockets).toEqual([]);
   });

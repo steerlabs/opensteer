@@ -1,25 +1,36 @@
-import { useTeamSideBack } from "./side-back.js";
-import { TeamScreenLayout } from "./team/team-screen-gate.js";
-import { pushedInPresentation, screenPresentations } from "./navigation-presentations.js";
+import { isFirstStep, screenPresentations } from "./navigation-presentations.js";
 import type { ReactNode } from "react";
 import { SheetAnchor } from "./ui/sheet.js";
+import { SheetWindowTop } from "./ui/fit-sheet.js";
+import { withSheetChrome } from "./ui/sheet-chrome.js";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
 import { useAttachedHostOf } from "./screens/deployment-gate.js";
 import { SettingsAiSharingScreen } from "./screens/settings-ai-sharing.js";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { connectedAgentsCopy } from "@opensteer/client/host";
+import { cloudComputerCopy } from "@opensteer/client/computers";
 import {
   createStaticNavigation,
   DarkTheme,
   useIsFocused,
+  type NavigatorScreenParams,
   type Theme,
 } from "@react-navigation/native";
-import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import {
+  createNativeStackNavigator,
+  type NativeStackNavigationOptions,
+} from "@react-navigation/native-stack";
 import { Platform } from "react-native";
 import type { TabRoute } from "./browser/surface-route.js";
 import type { TabId } from "@opensteer/core";
 import { SetUpPhoneScreen } from "./phone-setup/setup-screen.js";
-import { headerActions, stackScreenOptions, TopLevelMenu } from "./navigation-header.js";
-import { isTopLevel, topLevelScreenOptions } from "./top-level.js";
+import {
+  headerActions,
+  rootScreenOptions,
+  stackScreenOptions,
+  TopLevelMenu,
+} from "./navigation-header.js";
 import { AddDeploymentScreen } from "./screens/add-deployment.js";
 import { AddPersonalScreen } from "./screens/add-personal.js";
 import { AddServerScreen } from "./screens/add-server.js";
@@ -29,14 +40,16 @@ import {
   type BrowserProfilesDestination,
 } from "./screens/browser-profiles.js";
 import { BrowserTabsScreen } from "./screens/browser-tabs.js";
+import { PlaceAgentsScreen } from "./browser/place-agents-sheet.js";
 import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
-import { ComputerScreen } from "./screens/computer.js";
 import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
-import { DeploymentsScreen } from "./screens/deployments.js";
+import { DeploymentScreen } from "./screens/deployment.js";
+import { DeploymentsScreen, deploymentsOptions } from "./screens/deployments.js";
 import { NeedsYouScreen } from "./screens/needs-you.js";
 import { HomeScreen } from "./screens/home.js";
 import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
+import { SetupAiScreen, type SetupAiParams } from "./screens/setup-ai.js";
 import { OpenAppScreen } from "./screens/open-app.js";
 import { ScheduleScreen, type ScheduleDestination } from "./screens/schedule.js";
 import { SchedulesScreen } from "./screens/schedules.js";
@@ -52,7 +65,10 @@ import {
   SettingsExternalAgentsScreen,
 } from "./screens/settings-home.js";
 import { SettingsMessagingScreen } from "./screens/settings-messaging.js";
+import { SettingsSetupScreen } from "./screens/settings-setup.js";
 import { AgentAuthorizationScreen } from "./screens/agent-authorization.js";
+import { ConnectedAgentScreen } from "./screens/connected-agent.js";
+import { CloudComputerScreen } from "./screens/cloud-computer.js";
 import {
   PluginCatalogScreen,
   PluginLocalToolScreen,
@@ -79,48 +95,7 @@ import type { OpeningTabRoute } from "./browser/open-tab.js";
 import { OpeningTabScreen, WorkspaceBrowserScreen } from "./screens/workspace-browser.js";
 import { SidebarShell } from "./sidebar/sidebar-shell.js";
 import { DoneTasksScreen } from "./screens/done-tasks.js";
-import {
-  TeamChannelScreen,
-  TeamThreadScreen,
-  type TeamChannelRoute,
-  type TeamThreadRoute,
-} from "./team/team-channel-screens.js";
-import {
-  TeamDetailsScreen,
-  TeamFilesScreen,
-  TeamInstructionsScreen,
-  TeamMembersScreen,
-  TeamNoticesScreen,
-  TeamPinnedScreen,
-  TeamSearchScreen,
-} from "./team/team-shelf-screens.js";
-import {
-  TeamAuditScreen,
-  TeamGroupScreen,
-  TeamGroupsScreen,
-  TeamPeopleScreen,
-  TeamSettingsScreen,
-} from "./team/team-admin-screens.js";
-import { TeamInvitesScreen } from "./team/invite-people-screen.js";
-import { TeamPartnerSettingsScreen } from "./team/team-partner-settings.js";
-import {
-  CreateTeamScreen,
-  DeleteTeamScreen,
-  TeamSetupScreen,
-  TeamsScreen,
-  TransferTeamScreen,
-} from "./team/team-entry-screens.js";
-import { ConnectOpensteerScreen, JoinTeamScreen } from "./team/team-join-screens.js";
-import {
-  TeamChannelsScreen,
-  TeamNewChannelScreen,
-  TeamNewMessageScreen,
-} from "./team/team-directory-screens.js";
-import { TeamNewGroupScreen, TeamRenameChannelScreen } from "./team/team-name-forms.js";
-import { TeamKnowledgeScreen, TeamNoteScreen } from "./team/knowledge-screens.js";
-import { TeamTopicAccessScreen, TeamTopicFormScreen } from "./team/knowledge-forms.js";
 import { color } from "./theme.js";
-import { AroundScreen } from "./thread/around-sheet.js";
 import { QuietlyMovedScreen } from "./threads/quietly-moved-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
 import { ConnectionSheetScreen } from "./screens/connection-sheet.js";
@@ -134,8 +109,7 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * tap arrive at the same screen by the same path. The header uses the platform
  * face and stays native chrome.
  *
- * Home keeps its unsent draft mounted beneath the active Tasks or team chain.
- * The sidebar resumes each side; explicit entries replace only that side.
+ * Home keeps its unsent draft mounted beneath the screens above it.
  *
  * The drawer is the stack's own `layout` (`SidebarShell`): one navigator, one
  * history, with the drawer or docked column around it.
@@ -144,6 +118,66 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * platform's large title; a thread's title is the person's words and keeps the
  * bar-height title that truncates gracefully.
  */
+/**
+ * How a screen arrives, in three ways.
+ *
+ * A page is pushed and needs nothing here. A sheet is a short look or choice over the screen it
+ * came from: it draws its own bar (`SheetBar`), opens part-way and grows, and leads nowhere
+ * while it is open: a row in it closes it first. Only a confirmation it asks for itself (Stop,
+ * or sharing with an AI) stands over it. A flow is a task with an end, presented apart from the
+ * stack with exactly one way out: Cancel while it can still be abandoned, Done once what it
+ * changes is already kept.
+ *
+ * The one exception is the file viewer, which takes the whole screen for a picture or long lines
+ * and closes from its own bar.
+ */
+type RoutesPresentedAs<P> = {
+  [K in keyof typeof screenPresentations]: (typeof screenPresentations)[K] extends P ? K : never;
+}[keyof typeof screenPresentations];
+
+/** Part-way with room to grow, as tall as its contents, or tall from the start. */
+type SheetHeight = "partial" | "fit" | "full";
+
+function sheetDetents(height: SheetHeight): number[] | "fitToContents" {
+  if (height === "fit") return "fitToContents";
+  return height === "full" ? [1] : [0.62, 1];
+}
+
+function sheet(
+  name: RoutesPresentedAs<"formSheet">,
+  title: string,
+  height: SheetHeight = "partial",
+): NativeStackNavigationOptions {
+  return {
+    // Every sheet stands on the sheet's surface, not the stack's darker ground: a sheet whose
+    // content does not paint its own ground, or is still loading, or is shorter than its
+    // detent, shows the same one surface as its bar rather than a second tone beneath it.
+    contentStyle: { backgroundColor: color.surfaceElevated },
+    headerShown: false,
+    presentation: screenPresentations[name],
+    sheetAllowedDetents: sheetDetents(height),
+    ...(Platform.OS === "android" ? { sheetCornerRadius: 28 } : {}),
+    sheetGrabberVisible: true,
+    title,
+  };
+}
+
+function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "done") {
+  return ({
+    navigation,
+  }: {
+    readonly navigation: { readonly goBack: () => void };
+  }): NativeStackNavigationOptions => ({
+    ...headerActions(
+      way === "cancel"
+        ? { left: { label: "Cancel", onPress: () => navigation.goBack() } }
+        : { right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" } },
+    ),
+    presentation: screenPresentations[name],
+    title,
+  });
+}
+
 function ScreenLayout(props: {
   readonly children: ReactNode;
   readonly largeTitle: boolean;
@@ -151,11 +185,19 @@ function ScreenLayout(props: {
   readonly route: { readonly params?: unknown };
 }) {
   const focused = useIsFocused();
-  useTeamSideBack();
+  // The window's top inset, read here outside the sheet's own pane, for a sheet that fits its
+  // contents to grow no further than the window lets it (`useFitSheetHeight`).
+  const windowTop = useSafeAreaInsets().top;
   const content = <RouteReferences route={props.route}>{props.children}</RouteReferences>;
   return (
     <>
-      {props.modal ? <Pane>{content}</Pane> : content}
+      {props.modal ? (
+        <SheetWindowTop.Provider value={windowTop}>
+          <Pane>{content}</Pane>
+        </SheetWindowTop.Provider>
+      ) : (
+        content
+      )}
       {props.modal ? null : <TopLevelMenu />}
       {props.modal ? null : <PublishHeaderClearance largeTitle={props.largeTitle} />}
       <SheetAnchor active={focused} level={1} />
@@ -166,7 +208,7 @@ function ScreenLayout(props: {
 /**
  * A personal Deployment's screen reads its links as that Deployment's: the
  * route names the owner, so a link drawn here never asks the selection whose
- * it is. A team's screens get their own context from the team's gate.
+ * it is.
  */
 function RouteReferences(props: {
   readonly children: ReactNode;
@@ -176,13 +218,37 @@ function RouteReferences(props: {
   const deploymentId = typeof params["deploymentId"] === "string" ? params["deploymentId"] : null;
   const threadId = typeof params["threadId"] === "string" ? params["threadId"] : null;
   const client = useAttachedHostOf(deploymentId);
-  if (deploymentId === null || client === null || "teamId" in params) return props.children;
+  if (deploymentId === null || client === null) return props.children;
   return (
     <PersonalReferenceProvider client={client} deploymentId={deploymentId} threadId={threadId}>
       {props.children}
     </PersonalReferenceProvider>
   );
 }
+
+/**
+ * Adding a Home: a task with an end, not a place in the app, so it is one flow presented once,
+ * and its steps are its own stack inside it with the root's bar. The step it opens at carries
+ * Cancel, the flow's one way out: choosing a door, or a computer's pairing form alone when the
+ * first run, an entered address, a scanned code or a pairing link opens it there. A step pushed
+ * after it has the platform's own Back, and Android's Back steps back inside the flow before it
+ * cancels it. A step that adds a Home resets the root stack onto it, which ends the whole flow.
+ */
+const AddFlow = createNativeStackNavigator({
+  screenOptions: ({ navigation, route }) => ({
+    ...stackScreenOptions,
+    ...(isFirstStep(navigation.getState(), route.key)
+      ? headerActions({
+          left: { label: "Cancel", onPress: () => navigation.getParent()?.goBack() },
+        })
+      : {}),
+  }),
+  screens: {
+    AddDeployment: { screen: AddDeploymentScreen, options: { title: "Add a Home" } },
+    AddServer: { screen: AddServerScreen, options: { title: "Server" } },
+    AddPersonal: { screen: AddPersonalScreen, options: { title: "Computer" } },
+  },
+});
 
 const RootStack = createNativeStackNavigator({
   layout: ({ children, navigation, state }) => (
@@ -199,74 +265,49 @@ const RootStack = createNativeStackNavigator({
       modal={options.presentation !== undefined && options.presentation !== "card"}
       route={route}
     >
-      <TeamScreenLayout route={route}>{children}</TeamScreenLayout>
+      {children}
     </ScreenLayout>
   ),
-  // Recomputed as the stack changes, so a top-level screen's transition is in
-  // force as it is pushed, and its pop fades the same way back to Home. A page
-  // pushed inside a sheet, as every Settings page is, carries its own Back: iOS
-  // shows it as another sheet with no chevron. A screen's own left action wins.
-  screenOptions: ({ navigation, route }) => {
-    const state = navigation.getState();
-    const options = isTopLevel(state, route.key)
-      ? { ...stackScreenOptions, ...topLevelScreenOptions }
-      : stackScreenOptions;
-    return Platform.OS === "ios" && pushedInPresentation(state, route.key)
-      ? {
-          ...options,
-          ...headerActions({ left: { label: "Back", onPress: () => navigation.goBack() } }),
-        }
-      : options;
-  },
+  screenOptions: rootScreenOptions,
   screens: {
-    Deployments: {
-      screen: DeploymentsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          left: {
-            icon: "gearshape",
-            label: "Settings",
-            onPress: () => navigation.navigate("Settings"),
-          },
-          right: {
-            icon: "plus",
-            label: "Add",
-            onPress: () => navigation.navigate("AddDeployment"),
-          },
-        }),
-        headerLargeTitle: true,
-        title: "Computers",
-      }),
-    },
+    // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
+    Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
     // Home: the new-task composer, holding its one unsent draft.
-    // The root every top-level screen of a Deployment stands on.
-    Home: { screen: HomeScreen, options: { title: "Tasks" } },
-    NeedsYou: { screen: NeedsYouScreen, options: { title: "Needs you" } },
+    // The root every top-level screen of a Deployment stands on. Its bar shows no title (its
+    // question says what it is); "Home" is what Back and a screen reader name it.
+    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
+    // One Home's own page, from the sidebar's last row: its devices, what agents may reach
+    // through it and its settings. A form like the pages it opens, it has their compact
+    // title, the Home's name, set by the screen.
+    Deployment: { screen: DeploymentScreen, options: { title: "" } },
+    // Everything waiting on the person, from the sidebar's pill or Home's card.
+    NeedsYou: { screen: NeedsYouScreen, options: { headerLargeTitle: true, title: "Needs you" } },
     // Every task in Done, newest Done first, from the last line of the drawer's Tasks.
     DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
     // The tasks just moved to Done for the reader, from "+N" on that line.
     QuietlyMoved: {
       screen: QuietlyMovedScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.QuietlyMoved,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Moved to Done for you",
-      },
+      options: sheet("QuietlyMoved", "Moved to Done for you"),
     },
     // Every tab this person may see, from the sidebar. A tab opened from here
     // is shown alone.
     Tabs: { screen: TabsScreen, options: { headerLargeTitle: true, title: "Tabs" } },
-    // The person's published apps, from the sidebar like Tabs.
-    Apps: { screen: AppsScreen, options: { headerLargeTitle: true, title: "Apps" } },
-    // Everything set to run on its own, from the sidebar like Tabs.
+    // The person's published apps, a page of the Home's like the settings beside it,
+    // with their compact title.
+    Apps: { screen: AppsScreen, options: { title: "Apps" } },
+    // Everything set to run on its own, a page of the Home's, or one
+    // conversation's automations, from its menu.
     Schedules: {
       screen: SchedulesScreen,
-      options: { headerLargeTitle: true, title: "Automations" },
+      options: ({ route }) => ({
+        title:
+          isRecord(route.params) && typeof route.params["threadId"] === "string"
+            ? "This task's automations"
+            : "Automations",
+      }),
     },
-    // One schedule, from Schedules or a thread's Around sheet. Its name is
-    // the large title, set once it loads.
+    // One schedule, from Automations. Its name is the large title, set once
+    // it loads.
     Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
     // A task just started from Home is top-level, so it fades in where New
     // task was, the composer where it was.
@@ -284,79 +325,61 @@ const RootStack = createNativeStackNavigator({
     // and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
-    // The one tab list, from the tab button in a page's bar, with that page
-    // marked. It opens at half height and grows for many.
+    // The one tab grid, from the Tabs button in a tab's bar, with that tab
+    // marked. A grid needs the room, so it opens tall, as a phone browser's tab
+    // overview does; its bar is the grid's held first item.
     BrowserTabs: {
       screen: BrowserTabsScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.BrowserTabs,
-        sheetAllowedDetents: [0.5, 0.95],
-        sheetGrabberVisible: true,
-        title: "Tabs",
-      },
+      options: sheet("BrowserTabs", "Tabs", "full"),
+    },
+    // Who is in a tab, from Ask on its bar: each agent with its Stop, and Ask
+    // about this page. As tall as who is there; a choice closes it and the tab
+    // under it acts on that choice.
+    PlaceAgents: {
+      screen: PlaceAgentsScreen,
+      options: sheet("PlaceAgents", "In this tab", "fit"),
     },
     // The person's own Mac apps and Agent Phones to open, from Tabs. It lists
     // by computer and opens over the screen it came from.
     OpenApp: {
       screen: OpenAppScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.OpenApp,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Open",
-      },
+      options: sheet("OpenApp", "Open"),
     },
-    // The model picker starts compact and can expand for a long catalog. It
-    // draws its own bar as the list's header: Android's form sheet has no
-    // native header, and the list must be the sheet's direct child for iOS to
-    // size it, so one in-content bar serves both platforms.
+    // The model picker starts compact and can expand for a long catalog. On iOS
+    // its bar is the sheet's own navigation bar (`withSheetChrome`), so on
+    // iPhone Duo UIKit stands its Close and Back in the vertical bar beside the
+    // sheet; Android's form sheet has no navigation bar, and draws the same bar
+    // in the list. Reviewing a switch and signing in to an account are steps
+    // inside it, under the bar's Back.
     ThreadSettings: {
-      screen: ThreadSettingsScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadSettings,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Model",
-      },
+      screen: withSheetChrome(ThreadSettingsScreen),
+      options: sheet("ThreadSettings", "Model"),
     },
     // Find in conversation. It opens part-way so the conversation it searches
-    // stays in view, and a result returns to it at the message it names.
+    // stays in view, and a result returns to it at the message it names. Its bar
+    // and field are the results list's held first row.
     ThreadFind: {
       screen: ThreadFindScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({ right: { label: "Done", onPress: () => navigation.goBack() } }),
-        presentation: screenPresentations.ThreadFind,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Find",
-      }),
+      options: sheet("ThreadFind", "Find"),
     },
+    // The same picker for a task not yet started, drawn as ThreadSettings is. A
+    // choice is kept as it is made, so the bar's Close is its only way out.
     NewThread: {
-      screen: NewThreadScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.NewThread,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Choose AI",
-      },
+      screen: withSheetChrome(NewThreadScreen),
+      options: sheet("NewThread", "Choose AI"),
     },
     // What a Request asks, when it's too much for its card. It opens part-way so
     // the Thread it belongs to stays in view; a long approval pins its answers
     // under its list, and only a single height keeps a pin where it was put.
+    // Reviewing a Mac app before allowing it is a step inside it.
     RequestSheet: {
       screen: RequestSheetScreen,
-      options: ({ route }) => ({
-        headerShown: false,
-        presentation: screenPresentations.RequestSheet,
-        sheetAllowedDetents:
-          isRecord(route.params) && route.params["full"] === true ? [0.95] : [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Request",
-      }),
+      options: ({ route }) =>
+        sheet(
+          "RequestSheet",
+          "Request",
+          isRecord(route.params) && route.params["full"] === true ? "full" : "partial",
+        ),
     },
     // A file a link named: its lines, its image or its download, over everything,
     // with its own bar. Close returns to the words that named it.
@@ -368,211 +391,42 @@ const RootStack = createNativeStackNavigator({
         title: "File",
       },
     },
-    // One step of an agent's work. Its own content names it, so the sheet has
-    // no bar; it opens part-way so the transcript it came from stays in view.
+    // One step of an agent's work, named whole under the sheet's bar. It opens
+    // part-way so the transcript it came from stays in view.
     ThreadStep: {
       screen: ThreadStepScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadStep,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Step",
-      },
+      options: sheet("ThreadStep", "Step"),
     },
     // Run details: what one of Opensteer's replies did on the way to it,
-    // opened from the reply's menu or the reply under way. Like a step it names
-    // itself and opens part-way, so the conversation it belongs to stays in view.
+    // opened from the reply's menu or the reply under way. Like a step it opens
+    // part-way, so the conversation it belongs to stays in view; a step in it
+    // opens over that conversation once this sheet has closed.
     ConversationActivity: {
       screen: ConversationActivityScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ConversationActivity,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Run details",
-      },
-    },
-    // Around this thread: the places, tasks and schedules around a
-    // conversation, from its bar. It names itself and opens part-way, so the
-    // conversation stays in view; a row opens over the conversation.
-    ThreadAround: {
-      screen: AroundScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ThreadAround,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Around this thread",
-      },
+      options: sheet("ConversationActivity", "Run details"),
     },
     // What the connection pill opens, over whatever screen it was on. It is as
     // tall as what it says; other sessions in trouble are rows in it.
     ConnectionDetails: {
       screen: ConnectionSheetScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ConnectionDetails,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Connection",
-      },
+      options: sheet("ConnectionDetails", "Connection", "fit"),
     },
     // Every version of a message edited while it waited, from its "Edited"
     // mark. It is as tall as its versions, so the conversation stays in view.
     MessageHistory: {
       screen: MessageHistoryScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.MessageHistory,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Edit history",
-      },
+      options: sheet("MessageHistory", "Edit history", "fit"),
     },
     // Running now: what works for a conversation at this moment, from the
     // capsule over its composer. It opens part-way so the conversation stays
     // in view; a row opens over the conversation.
     RunningNow: {
       screen: RunningNowScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.RunningNow,
-        sheetAllowedDetents: [0.5, 0.95],
-        sheetGrabberVisible: true,
-        title: "Running now",
-      },
+      options: sheet("RunningNow", "Running now"),
     },
-    // A long list opens full height like the pages it leads to: a half-height
-    // detent would spend the first scroll on growing the sheet, and the next
-    // on dragging it back down.
-    SettingsAiSharing: {
-      screen: SettingsAiSharingScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        title: "AI sharing",
-      }),
-    },
+    SettingsSetup: { screen: SettingsSetupScreen, options: { title: "Set up Opensteer" } },
+    SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
     SettingsGeneral: { screen: SettingsGeneralScreen, options: { title: "General" } },
-    // A team's channel or DM, and a thread under one of its messages. Each is
-    // keyed by the team it belongs to, never by the personal Deployment.
-    TeamChannel: { screen: TeamChannelScreen, options: { title: "" } },
-    TeamThread: { screen: TeamThreadScreen, options: { title: "Thread" } },
-    // On a phone a channel's tabs are rows in its Details.
-    TeamDetails: { screen: TeamDetailsScreen, options: { title: "Details" } },
-    TeamMembers: { screen: TeamMembersScreen, options: { title: "Members" } },
-    TeamRenameChannel: { screen: TeamRenameChannelScreen, options: { title: "Rename channel" } },
-    TeamInstructions: {
-      screen: TeamInstructionsScreen,
-      options: { title: "Instructions for agents" },
-    },
-    TeamFiles: { screen: TeamFilesScreen, options: { title: "Files" } },
-    TeamPinned: { screen: TeamPinnedScreen, options: { title: "Pinned" } },
-    // A team's knowledge: notes by topic, one note with its versions, and the topics' lists.
-    TeamKnowledge: { screen: TeamKnowledgeScreen, options: { title: "Knowledge" } },
-    TeamTopicForm: { screen: TeamTopicFormScreen, options: { title: "New topic" } },
-    TeamTopicAccess: { screen: TeamTopicAccessScreen, options: { title: "Access" } },
-    TeamNote: { screen: TeamNoteScreen, options: { title: "" } },
-    TeamSearch: { screen: TeamSearchScreen, options: { title: "Search" } },
-    TeamNotices: { screen: TeamNoticesScreen, options: { title: "Notices" } },
-    // A team's own settings group, from its section's menu or Settings.
-    TeamSettings: { screen: TeamSettingsScreen, options: { title: "Team" } },
-    TeamPeople: { screen: TeamPeopleScreen, options: { title: "People" } },
-    TeamGroups: { screen: TeamGroupsScreen, options: { title: "Groups" } },
-    TeamGroup: { screen: TeamGroupScreen, options: { title: "Group" } },
-    TeamNewGroup: { screen: TeamNewGroupScreen, options: { title: "New group" } },
-    TeamInvites: { screen: TeamInvitesScreen, options: { title: "Invite people" } },
-    TeamPartners: { screen: TeamPartnerSettingsScreen, options: { title: "Partner teams" } },
-    // Create a team or join with an invite, from the drawer and Settings.
-    Teams: { screen: TeamsScreen, options: { headerLargeTitle: true, title: "Teams" } },
-    CreateTeam: {
-      screen: CreateTeamScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.CreateTeam,
-        sheetAllowedDetents: [0.95],
-        sheetGrabberVisible: true,
-        title: "Create a team",
-      },
-    },
-    // A hosted team being set up; swiping it away is Keep working.
-    TeamSetup: {
-      screen: TeamSetupScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.TeamSetup,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Setting up your team",
-      },
-    },
-    DeleteTeam: {
-      screen: DeleteTeamScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.DeleteTeam,
-        sheetAllowedDetents: [0.95],
-        sheetGrabberVisible: true,
-        title: "Delete team",
-      },
-    },
-    TransferTeam: {
-      screen: TransferTeamScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.TransferTeam,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Transfer team",
-      },
-    },
-    TeamChannels: { screen: TeamChannelsScreen, options: { title: "Channels" } },
-    // Making a channel or starting a message: sheets over the team, their action in the bar.
-    TeamNewChannel: {
-      screen: TeamNewChannelScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.TeamNewChannel,
-        sheetAllowedDetents: [0.95],
-        sheetGrabberVisible: true,
-        title: "New channel",
-      },
-    },
-    TeamNewMessage: {
-      screen: TeamNewMessageScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.TeamNewMessage,
-        sheetAllowedDetents: [0.95],
-        sheetGrabberVisible: true,
-        title: "New message",
-      },
-    },
-    TeamAudit: { screen: TeamAuditScreen, options: { title: "Audit log" } },
-    // Joining from a link, a pasted link or a notification: a sheet over Home.
-    JoinTeam: {
-      screen: JoinTeamScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.JoinTeam,
-        sheetAllowedDetents: [0.6, 0.95],
-        sheetGrabberVisible: true,
-        title: "Join a team",
-      },
-    },
-    // What Ask my agent opens when no Opensteer of the reader's is linked.
-    ConnectOpensteer: {
-      screen: ConnectOpensteerScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.ConnectOpensteer,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Connect your Opensteer",
-      },
-    },
     SettingsAccount: { screen: SettingsAccountScreen, options: { title: "Account" } },
     YourName: { screen: YourNameScreen, options: { title: "Your name" } },
     SettingsSessionDetail: {
@@ -583,12 +437,19 @@ const RootStack = createNativeStackNavigator({
     SettingsMessaging: { screen: SettingsMessagingScreen, options: { title: "Messaging" } },
     SettingsExternalAgents: {
       screen: SettingsExternalAgentsScreen,
-      options: { title: "External agents" },
+      options: { title: connectedAgentsCopy["agents.settings.label"] },
+    },
+    ConnectedAgent: { screen: ConnectedAgentScreen, options: { title: "" } },
+    CloudComputer: {
+      screen: CloudComputerScreen,
+      options: { title: cloudComputerCopy["cloud.shortTitle"] },
     },
     SettingsAI: { screen: SettingsAIScreen, options: { title: "AI" } },
     SettingsPlugins: { screen: PluginsScreen, options: { title: "Plugins" } },
     PluginSkills: { screen: PluginSkillsScreen, options: { title: "Skills" } },
     PluginAccounts: { screen: PluginAccountsScreen, options: { title: "Connected accounts" } },
+    // Pushed from Plugins. On iOS its search brings its own bar, whose back control the catalog
+    // names; Android keeps this bar and its own back.
     PluginCatalog: {
       screen: PluginCatalogScreen,
       options: { title: "Catalog", headerShown: Platform.OS !== "ios" },
@@ -598,98 +459,28 @@ const RootStack = createNativeStackNavigator({
     // A sheet over the plugin or the Request that asked: a sign-in returns to it.
     PluginConnect: {
       screen: PluginConnectScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.PluginConnect,
-        title: "Connect an account",
-      }),
+      options: flow("PluginConnect", "Connect an account", "done"),
     },
+    // One device, titled with its name once it loads, wherever it is opened from: the Home's
+    // page, Devices, a tab on it, a reference in a conversation.
     SettingsDeviceDetail: { screen: DevicePageScreen, options: { title: "Device" } },
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
     SettingsSignIns: { screen: SettingsSignInsScreen, options: { title: "Sign-ins" } },
-    Settings: {
-      screen: SettingsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Settings,
-        title: "Settings",
-      }),
-    },
-    // One computer, titled with its name once it loads. It is a modal like the
-    // switcher because it is reached from over other work — Settings, or a
-    // Thread using the Mac — and closing it puts that work back as it was.
-    Chrome: {
-      screen: ChromeScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Chrome,
-        title: "Chrome",
-      }),
-    },
+    // What works before any Home is open, from the list of Homes. Everything else in Settings is
+    // on a Home's own page.
+    Settings: { screen: SettingsScreen, options: { title: "Settings" } },
+    Chrome: { screen: ChromeScreen, options: { title: "Chrome" } },
     BrowserHistory: {
       screen: BrowserHistoryScreen,
       options: { title: "Browsing history" },
     },
-    BrowserProfiles: {
-      screen: BrowserProfilesScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.BrowserProfiles,
-        title: "Browser profiles",
-      }),
-    },
-    // The accounts agents use, a modal over Settings like Chrome: a sign-in it
-    // starts finishes in the system browser sheet and returns here.
-    ConnectedApps: {
-      screen: PluginsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.ConnectedApps,
-        headerShown: Platform.OS !== "ios",
-        title: "Plugins",
-      }),
-    },
-    // Plugins, a modal over Settings like Connections.
-    Plugins: {
-      screen: PluginsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Plugins,
-        title: "Plugins",
-      }),
-    },
-    Computer: {
-      screen: ComputerScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" },
-        }),
-        presentation: screenPresentations.Computer,
-        title: "Computer",
-      }),
-    },
+    BrowserProfiles: { screen: BrowserProfilesScreen, options: { title: "Browser profiles" } },
     // An agent's connection request, from the link its sign-in page opens on
     // this phone. Leaving it answers nothing; the request expires on its own.
     AgentAuthorization: {
       screen: AgentAuthorizationScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
-        presentation: screenPresentations.AgentAuthorization,
-        title: "Connect an agent",
-      }),
+      options: flow("AgentAuthorization", "Connect an agent", "cancel"),
     },
     SetUpPhone: {
       screen: SetUpPhoneScreen,
@@ -699,116 +490,27 @@ const RootStack = createNativeStackNavigator({
         title: `Set up this ${thisPhoneNoun}`,
       },
     },
+    SetupAi: {
+      screen: SetupAiScreen,
+      options: flow("SetupAi", "Your AI", "done"),
+    },
     // Asked once, over Home, the first time this phone reaches a computer. It
     // sizes to its content and is dismissed like any sheet.
     NotificationsIntro: {
       screen: NotificationsIntroScreen,
-      options: {
-        headerShown: false,
-        presentation: screenPresentations.NotificationsIntro,
-        sheetAllowedDetents: "fitToContents",
-        sheetGrabberVisible: true,
-        title: "Notifications",
-      },
+      options: sheet("NotificationsIntro", "Notifications", "fit"),
     },
-    DeploymentSwitcher: {
-      screen: DeploymentsScreen,
-      options: ({ navigation }) => ({
-        ...headerActions({
-          left: { icon: "xmark", label: "Close", onPress: () => navigation.goBack() },
-          right: {
-            icon: "plus",
-            label: "Add",
-            onPress: () => navigation.navigate("AddDeployment"),
-          },
-        }),
-        presentation: screenPresentations.DeploymentSwitcher,
-        title: "Switch deployment",
-      }),
-    },
-  },
-  groups: {
-    // Adding a deployment is a task with an end, not a place in the app, so
-    // every step of it arrives as a sheet and every step can be left. A sheet
-    // has no back chevron of its own, so each one carries the way out it needs.
+    // Adding a Home, presented once; its steps draw their own bars (`AddFlow`).
     Add: {
-      screenOptions: {
-        presentation: screenPresentations.Add,
-      },
-      screens: {
-        AddDeployment: {
-          screen: AddDeploymentScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Close", onPress: () => navigation.goBack() } }),
-            title: "Add a deployment",
-          }),
-        },
-        AddServer: {
-          screen: AddServerScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Back", onPress: () => navigation.goBack() } }),
-            title: "Server",
-          }),
-        },
-        // Opened from the first run, an address, a scanned code or a pairing
-        // link, and often as the only sheet: its way out is Cancel, not Back.
-        AddPersonal: {
-          screen: AddPersonalScreen,
-          options: ({ navigation }) => ({
-            ...headerActions({ left: { label: "Cancel", onPress: () => navigation.goBack() } }),
-            title: "Computer",
-          }),
-        },
-      },
+      screen: AddFlow,
+      options: { headerShown: false, presentation: screenPresentations.Add },
     },
   },
 });
 
-type OpensteerRootParamList = {
-  readonly TeamChannel: TeamChannelRoute;
-  readonly TeamThread: TeamThreadRoute;
-  readonly TeamDetails: { readonly teamId: string; readonly channelId: string };
-  readonly TeamMembers: { readonly teamId: string; readonly channelId: string };
-  readonly TeamRenameChannel: { readonly teamId: string; readonly channelId: string };
-  readonly TeamInstructions: { readonly teamId: string; readonly channelId: string };
-  readonly TeamFiles: { readonly teamId: string; readonly channelId: string };
-  readonly TeamPinned: { readonly teamId: string; readonly channelId: string };
-  readonly TeamKnowledge: { readonly teamId: string; readonly topicId?: string | undefined };
-  /** A new topic, or the named one's name and description. */
-  readonly TeamTopicForm: { readonly teamId: string; readonly topicId?: string | undefined };
-  readonly TeamTopicAccess: { readonly teamId: string; readonly topicId: string };
-  readonly TeamNote: { readonly teamId: string; readonly topicId: string; readonly noteId: string };
-  readonly TeamSearch: { readonly teamId: string; readonly channelId?: string | undefined };
-  readonly TeamNotices: { readonly teamId: string };
-  readonly TeamSettings: { readonly teamId: string };
-  readonly TeamPeople: { readonly teamId: string };
-  readonly TeamGroups: { readonly teamId: string };
-  readonly TeamGroup: { readonly teamId: string; readonly groupId: string };
-  readonly TeamNewGroup: { readonly teamId: string };
-  readonly TeamInvites: { readonly teamId: string };
-  readonly TeamPartners: { readonly teamId: string };
-  readonly Teams: undefined;
-  readonly CreateTeam: undefined;
-  readonly TeamSetup: { readonly hostedTeamId: string };
-  readonly DeleteTeam: { readonly teamId: string };
-  readonly TransferTeam: { readonly teamId: string };
-  readonly TeamChannels: { readonly teamId: string };
-  /** `name` is what the person searched Browse for and didn't find. */
-  readonly TeamNewChannel: { readonly teamId: string; readonly name?: string | undefined };
-  readonly TeamNewMessage: { readonly teamId: string };
-  readonly TeamAudit: { readonly teamId: string };
-  /** A team page link the person opened or pasted, or none for the paste field. */
-  readonly JoinTeam:
-    | { readonly link?: string | undefined; readonly externalIntent?: number | undefined }
-    | undefined;
-  readonly ConnectOpensteer: { readonly teamId: string };
-  readonly DoneTasks: { readonly deploymentId: string };
-  readonly QuietlyMoved: { readonly deploymentId: string };
-  /** "tasks" for the open computer, else a team's id. */
-  readonly ConnectionDetails: { readonly session: string };
+/** The steps of adding a Home, inside its one flow. */
+export type AddParamList = {
   readonly AddDeployment: undefined;
-  readonly SetUpPhone: { readonly deploymentId: string };
-  readonly AgentAuthorization: { readonly deploymentId: string; readonly requestId: string };
   /** A pairing link or scanned code fills the form; the person still confirms it. */
   readonly AddPersonal:
     | {
@@ -817,11 +519,20 @@ type OpensteerRootParamList = {
       }
     | undefined;
   readonly AddServer: undefined;
+};
+
+type OpensteerRootParamList = {
+  readonly DoneTasks: { readonly deploymentId: string };
+  readonly QuietlyMoved: { readonly deploymentId: string };
+  /** "tasks", the open computer. */
+  readonly ConnectionDetails: { readonly session: string };
+  /** Opens at choosing a door unless it names the step to open at. */
+  readonly Add: NavigatorScreenParams<AddParamList> | undefined;
+  readonly SetUpPhone: { readonly deploymentId: string };
+  readonly AgentAuthorization: { readonly deploymentId: string; readonly requestId: string };
   readonly Chrome: ChromeDestination;
   readonly BrowserProfiles: BrowserProfilesDestination;
   readonly BrowserHistory: BrowserHistoryDestination;
-  readonly ConnectedApps: { readonly deploymentId: string };
-  readonly Computer: { readonly deploymentId: string; readonly machineId: string };
   readonly ConversationActivity: {
     readonly deploymentId: string;
     readonly threadId: string;
@@ -833,9 +544,10 @@ type OpensteerRootParamList = {
   };
   readonly FileViewer: FileViewerParams;
   readonly Deployments: undefined;
-  readonly DeploymentSwitcher: undefined;
   readonly Home: { readonly deploymentId: string };
+  readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
+  readonly SetupAi: SetupAiParams;
   readonly NewThread: {
     readonly deploymentId: string;
     /** The first-message Send that opened this picker, if any. */
@@ -843,7 +555,12 @@ type OpensteerRootParamList = {
   };
   readonly OpenApp: { readonly deploymentId: string };
   readonly Schedule: ScheduleDestination;
-  readonly Schedules: { readonly deploymentId: string };
+  readonly Schedules: {
+    readonly deploymentId: string;
+    /** One conversation's automations only, from its menu; absent, every one. */
+    readonly threadId?: string;
+  };
+  readonly SettingsSetup: { readonly deploymentId: string };
   readonly SettingsAiSharing: undefined;
   readonly SettingsGeneral: { readonly deploymentId: string };
   readonly SettingsAccount: { readonly deploymentId: string };
@@ -852,6 +569,8 @@ type OpensteerRootParamList = {
   readonly SettingsDevices: { readonly deploymentId: string };
   readonly SettingsMessaging: { readonly deploymentId: string };
   readonly SettingsExternalAgents: { readonly deploymentId: string };
+  readonly ConnectedAgent: { readonly deploymentId: string; readonly connectionId: string };
+  readonly CloudComputer: undefined;
   readonly SettingsAI: { readonly deploymentId: string };
   readonly SettingsPlugins: { readonly deploymentId: string };
   readonly PluginSkills: { readonly deploymentId: string };
@@ -869,7 +588,6 @@ type OpensteerRootParamList = {
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: undefined;
-  readonly Plugins: { readonly deploymentId: string };
   readonly Tabs: { readonly deploymentId: string };
   readonly Apps: { readonly deploymentId: string };
   readonly TaskSearch: { readonly deploymentId: string };
@@ -882,12 +600,6 @@ type OpensteerRootParamList = {
      */
     readonly messageId?: string | undefined;
     readonly requestId?: string;
-    readonly threadId: string;
-  };
-  readonly ThreadAround: {
-    readonly deploymentId: string;
-    /** The page to open on, when the reader came for it. */
-    readonly section?: import("./thread/around-model.js").AroundSection;
     readonly threadId: string;
   };
   readonly RunningNow: { readonly deploymentId: string; readonly threadId: string };
@@ -926,6 +638,7 @@ type OpensteerRootParamList = {
     readonly tabId: TabId;
     readonly threadId?: string;
   };
+  readonly PlaceAgents: { readonly deploymentId: string; readonly tabId: TabId };
 };
 
 export type RootParamList = OpensteerRootParamList;

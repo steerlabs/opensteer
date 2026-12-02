@@ -71,6 +71,7 @@ const fixture = (() => {
           streamText: "",
           isError: false,
           integration: null,
+          step: { kind: "command", effect: "write", target: "read synthetic output" },
         });
       }
       if (step < messageCount) {

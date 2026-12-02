@@ -1,5 +1,5 @@
 import type { HostSnapshot } from "@opensteer/client/host";
-import { mockInputQueue } from "@opensteer/client/mock";
+import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
@@ -368,17 +368,24 @@ vi.mock("react-native-reanimated", () => {
   const View = (props: {
     readonly accessibilityLabel?: string;
     readonly children?: ReactNode;
+    readonly onLayout?: (event: {
+      nativeEvent: { layout: { height: number; width: number } };
+    }) => void;
     readonly testID?: string;
     readonly style?: unknown;
-  }) => (
-    <div
-      aria-label={props.accessibilityLabel}
-      data-testid={props.testID}
-      data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
-    >
-      {props.children}
-    </div>
-  );
+  }) => {
+    if (props.testID !== undefined && props.onLayout !== undefined)
+      harness.layouts.set(props.testID, props.onLayout);
+    return (
+      <div
+        aria-label={props.accessibilityLabel}
+        data-testid={props.testID}
+        data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
+      >
+        {props.children}
+      </div>
+    );
+  };
   const transition = { duration: () => undefined };
   return {
     default: { View },
@@ -486,6 +493,7 @@ vi.mock("@expo/ui/community/menu", () => ({
 vi.mock("../computers/phone-display-native.js", () => ({
   macWindowVideoSupported: () => true,
   nativePictureView: () => null,
+  pictureFunctions: (instance: unknown) => instance,
 }));
 vi.mock("../computers/phone-display.js", () => ({
   ComputerDisplay: (props: {
@@ -537,6 +545,8 @@ vi.mock("../ui/mobile-client-context.js", () => ({
       subscribe: () => () => undefined,
     },
   }),
+  // Home's context line names the computer from its row.
+  useMobileState: () => ({ rows: [{ deploymentId, name: "Studio Mac" }] }),
   useSelectedHostClient: () => harness.activeHost,
 }));
 vi.mock("../ui/notifications-context.js", () => ({
@@ -569,7 +579,7 @@ vi.mock("../ui/pane.js", async (importOriginal) => {
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
   useGutter: () => 16,
-  useLayout: () => ({ readingWidth: 560 }),
+  useLayout: () => ({ gutter: 16, readingWidth: 560 }),
   useReadingColumn: () => ({}),
 }));
 vi.mock("../sidebar/sidebar-context.js", () => ({
@@ -589,6 +599,7 @@ vi.mock("../ui/motion.js", () => ({
   exit: undefined,
 }));
 vi.mock("../ui/primitives.js", () => ({
+  DisplayTitle: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppText: (props: { readonly accessibilityLabel?: string; readonly children?: ReactNode }) => (
     <span aria-label={props.accessibilityLabel}>{props.children}</span>
   ),
@@ -630,14 +641,7 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../team/team-marks.js", async (load) => ({
-  ...(await load<typeof import("../team/team-marks.js")>()),
-  AgentOrb: () => <i data-chat-orb />,
-}));
-vi.mock("../team/team-context.js", () => ({
-  useTeamsSnapshot: () => ({ computerId: null, teams: [], unlinked: [], selected: null }),
-  useCoordinatorSnapshot: () => ({ hostedTeams: [], intents: [], watching: null, ready: [] }),
-}));
+vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("../ui/icon-glyph.js", () => ({
   IconGlyph: (props: { icon: string; color: string }) => (
     <svg data-icon={props.icon} color={props.color} />
@@ -691,12 +695,14 @@ vi.mock("./composer-bar.js", () => ({
   ComposerBar: (props: {
     readonly accessory?: ReactNode;
     readonly action?: ReactNode;
-    readonly caption?: ReactNode;
     readonly field: ReactNode;
     readonly leading?: ReactNode;
+    readonly restLeading?: ReactNode;
+    readonly shape: "capsule" | "rounded";
+    readonly shelf?: ReactNode;
   }) => (
-    <div aria-label="Composer">
-      {props.caption}
+    <div aria-label="Composer" data-shape={props.shape}>
+      {props.shape === "rounded" ? props.shelf : props.restLeading}
       {props.leading}
       {props.field}
       {props.action}
@@ -952,7 +958,7 @@ function thought(runId: string, text: string): ReasoningEntry {
   };
 }
 function command(runId: string, line: string, running = false): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { command: line },
     callId: `call-${line}`,
     completedAt: running ? null : at,
@@ -966,7 +972,7 @@ function command(runId: string, line: string, running = false): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
-  };
+  });
 }
 
 /** An approval the person already answered, where the transcript records it. */
@@ -1019,7 +1025,7 @@ if (macMini?.computerUse === null || macMini?.computerUse === undefined) {
   throw new Error("The mock Host has no Mac mini with computer use.");
 }
 function clickingInNotes(runId: string, running: boolean): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { arguments: {}, toolRef: "igr_x.itl_y.z" },
     callId: `call-notes-${runId}`,
     completedAt: running ? null : at,
@@ -1044,7 +1050,7 @@ function clickingInNotes(runId: string, running: boolean): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "computer.click", namespace: "opensteer.integrations" },
-  } as ToolEntry;
+  } as Omit<ToolEntry, "step">);
 }
 function notesSession(runId: string): ComputerUseSessionSummary {
   return {
@@ -1111,8 +1117,6 @@ function waitingInput(message: MessageEntry, threadId: string): ThreadInputQueue
       replyTarget: null,
       runId: null,
       state: "pending",
-      teamRequestId: null,
-      teamSource: null,
       threadId: threadId as ThreadInputQueue["threadId"],
       updatedAt: at,
     },
@@ -1317,10 +1321,15 @@ function fakeHost(initial: FixtureHostSnapshot) {
     () => 60_000,
   );
   const watchRelease = vi.fn();
-  const dispatch = vi.fn(async (command: { readonly type: string }) => ({
-    type: command.type,
-    message: { id: createId("message") },
+  const stopComputerSession = vi.fn(async (_input: { readonly sessionId: string }) => ({
+    data: {},
+    ok: true,
   }));
+  const dispatch = vi.fn(async (command: { readonly type: string; readonly sessionId?: string }) =>
+    command.type === "integration.computer.session.stop"
+      ? (await stopComputerSession({ sessionId: command.sessionId! }), { type: command.type })
+      : { type: command.type, message: { id: createId("message") } },
+  );
   const stopRun = vi.fn(async (_threadId: string) => undefined);
   const resumeThreadInputQueue = vi.fn(async (_threadId: string) => undefined);
   const loadEarlierTranscript = vi.fn(
@@ -1334,10 +1343,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
   );
   const loadDeferredWork = vi.fn(async (_threadId: string, _anchorId: string) => true);
-  const stopComputerSession = vi.fn(async (_input: { readonly sessionId: string }) => ({
-    data: {},
-    ok: true,
-  }));
   // The whole of a waiting message, read at the version the tray shows.
   const revisions = vi.fn(
     async (input: { threadId: string; messageId: string; expectedRevision?: number }) => {
@@ -1465,7 +1470,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     activateTab,
     browserWatchState: watch.get,
     cancelThreadInput: vi.fn(async () => undefined),
-    decideTeamAsk: vi.fn(async (_decision: object) => undefined),
     // The lease read returns the full waiting message, as the Host holds it now.
     editWaitingMessage: vi.fn(async (threadId: string, messageId: string) => {
       const held = snapshot.inputQueues[threadId]?.items.find(
@@ -1513,7 +1517,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     refresh: vi.fn(async () => undefined),
     resumeThreadInputQueue,
     rpc: {
-      "integration.computer.session.stop": stopComputerSession,
       "thread.message.revisions.list": revisions,
     },
     steerThreadInput: vi.fn(async () => undefined),
@@ -1527,7 +1530,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     client: Object.assign(client, {
       connection: testHostConnection(client as unknown as HostClient),
     }) as unknown as HostClient,
-    decideTeamAsk: client.decideTeamAsk,
     dispatch,
     editWaitingMessage: client.editWaitingMessage,
     editor,
@@ -1638,7 +1640,7 @@ async function mount(
   });
   await drafts.load();
   if (options.draftPage !== undefined)
-    await drafts.writeDraftPage(deploymentId, userId, threadId, options.draftPage);
+    await drafts.writeDraftPlaces(deploymentId, userId, threadId, [options.draftPage]);
   harness.drafts = drafts;
   connectFixtureOutbox(host.client, drafts);
   const container = document.createElement("div");
@@ -1755,47 +1757,6 @@ async function tapWaiting(container: HTMLElement, words: string): Promise<void> 
   await settle();
 }
 
-/** Maya's ask of the reader's agent, waiting in the task for the reader's answer. */
-function teammateAsk(body: string) {
-  const teamId = "dep_0192f4a1-1111-4000-8000-0000000000aa";
-  const requestId = "treq_0192f4a1-5555-4000-8000-000000000001";
-  const author = {
-    actor: "human",
-    displayName: "Maya",
-    kind: "team-member",
-    teamId,
-    teamUserId: "usr_0192f4a1-6666-4000-8000-000000000001",
-  } as const;
-  const entry: MessageEntry = { ...said(body, null), author } as MessageEntry;
-  const base = waitingInput(entry, workId);
-  const item = {
-    ...base,
-    canCancel: false,
-    canMove: false,
-    canSteer: false,
-    input: {
-      ...base.input,
-      state: "awaiting-approval",
-      teamRequestId: requestId,
-      teamSource: {
-        audience: {
-          channelKind: "public",
-          channelName: "general",
-          memberCount: 12,
-          peopleOnly: false,
-          teamName: "Acme",
-        },
-        channelId: "tch_0192f4a1-7777-4000-8000-000000000001",
-        messageId: null,
-        teamId,
-        threadRootId: null,
-      },
-    },
-    message: { ...base.message, author },
-  } as ThreadInputQueue["items"][number];
-  return { entry, item, requestId, teamId };
-}
-
 /** The waiting item as the Host reports it once another device saved `words` as `revision`. */
 function savedElsewhere(
   item: ThreadInputQueue["items"][number],
@@ -1834,7 +1795,8 @@ describe("a conversation with a page", () => {
   // The page the composer includes: at rest a chip naming its site, open its title above the words.
   const pageChip = (container: HTMLElement) =>
     container.querySelector(
-      '[aria-label="Research page. This page is included with your message"]',
+      // The shelf's piece, named by its title and where it is.
+      '[aria-label^="Research page, "]',
     );
 
   // Failure: the person is left on a page for a tab the Host never made.
@@ -1961,7 +1923,11 @@ describe("a conversation with a page", () => {
     expect(pageChip(container)).toBeNull();
     expect(text(container)).not.toContain("Research page");
     await focus(container);
-    expect(pageChip(container)?.textContent).toBe("Research page");
+    // Picked up by itself, it says so, quietly: this tab, on its site.
+    expect(pageChip(container)?.getAttribute("aria-label")).toBe(
+      "Research page, This tab · example.com",
+    );
+    expect(pageChip(container)?.textContent).toContain("Research page");
     await type(container, "Message", "Explain this");
     // The field holds a reference React has not heard about yet; Send reads it first.
     const words = `Explain this [Fix login](opensteer:${otherWorkId})`;
@@ -2045,7 +2011,7 @@ describe("a conversation with a page", () => {
     expect(activate).toHaveBeenCalledWith(workId);
     await vi.waitFor(() => expect(markRead).toHaveBeenCalled());
     await type(container, "Message", "Half a thought");
-    await press(container, "Remove page");
+    await press(container, "Remove Research page");
 
     // The window narrows: the pane stays mounted, out of view.
     activate.mockClear();
@@ -2220,7 +2186,7 @@ describe("a conversation with a page", () => {
     const first = await mount(host, workId, { draftPage: included, files });
     await focus(first.container);
     expect(pageChip(first.container)).not.toBeNull();
-    await press(first.container, "Remove page");
+    await press(first.container, "Remove Research page");
     expect(pageChip(first.container)).toBeNull();
     await act(async () => first.root.render(<div />));
     const { container } = await mount(host, workId, { files });
@@ -2508,7 +2474,7 @@ describe("a voice conversation while Opensteer is replying", () => {
     const { container } = await mount(host, conversationId);
 
     await press(container, "Stop the reply");
-    expect(host.stopRun).toHaveBeenCalledWith(conversationId, chat.runB);
+    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(conversationId);
 
     // The Host ends the reply and cancels what that exchange had not yet taken.
     host.move(
@@ -3472,10 +3438,7 @@ describe("a reply at work on a Mac", () => {
     expect(hasButton(container, "Notes")).toBe(false);
 
     await press(container, "Stop using Mac");
-    expect(host.stopComputerSession).toHaveBeenCalledWith(
-      { sessionId: session.sessionId },
-      { signal: expect.any(AbortSignal) },
-    );
+    expect(host.stopComputerSession).toHaveBeenCalledWith({ sessionId: session.sessionId });
     // The Host took the Mac back: the session leaves the list, and the line says so.
     host.move(working(macs(sessions([]))));
     await settle();
@@ -3737,7 +3700,7 @@ describe("a phone carrying a steering decision from the previous release", () =>
     expect(
       container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
     ).toBe(held.draftText);
-    expect(container.querySelector('[aria-label="Quoted update"]')?.textContent).toContain(
+    expect(container.querySelector('[aria-label^="Replying to "]')?.textContent).toContain(
       quote.attribution,
     );
     expect(drafts.readDraft(deploymentId, userId, conversationId)?.attachments).toEqual([file]);
@@ -3981,7 +3944,7 @@ describe("a task", () => {
     host.stopRun.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const { container } = await mount(host, workId);
     await press(container, "Stop this run");
-    expect(host.stopRun).toHaveBeenCalledWith(workId, task.runId);
+    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(workId);
     expect(text(container)).toContain("Couldn't confirm");
     host.move({ ...running, network: "offline" });
     host.move(running);
@@ -4433,136 +4396,6 @@ describe("a task", () => {
     expect(host.releaseWaitingMessage).toHaveBeenCalledWith(workId, waiting.id);
   });
 
-  it("answers a teammate's ask with the words just saved, naming that version", async () => {
-    const ask = teammateAsk("@My agent is CI green yet?");
-    const host = fakeHost(
-      snapshotFor({ entries: [ask.entry], queue: [ask.item], run: null, threadId: workId }),
-    );
-    const { container } = await mount(host, workId);
-    expect(text(container)).toContain("Maya is asking your agent");
-    expect(text(container)).toContain("Replies in #general · 12 people");
-    await tapWaiting(container, ask.entry.body);
-    expect(hasButton(container, "Save and answer")).toBe(false);
-    await type(container, "Edit Maya’s ask", "@My agent is the integration shard green yet?");
-    await press(container, "Save and answer");
-    expect(host.editor.save).toHaveBeenCalledWith(
-      [{ text: "@My agent is the integration shard green yet?", type: "text" }],
-      0,
-    );
-    expect(host.decideTeamAsk).toHaveBeenCalledWith({
-      decision: "approve",
-      expectedRevision: 1,
-      requestId: ask.requestId,
-      teamId: ask.teamId,
-    });
-    expect(host.editor.save.mock.invocationCallOrder[0]!).toBeLessThan(
-      host.decideTeamAsk.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  it("answers a long ask only once its whole text is read and shown", async () => {
-    const whole =
-      "@My agent is CI green on main, and if it is not, revert the last three merges and page whoever is on call tonight";
-    const ask = teammateAsk(whole);
-    const host = fakeHost(
-      snapshotFor({ entries: [ask.entry], queue: [ask.item], run: null, threadId: workId }),
-    );
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    host.revisions.mockImplementationOnce(async (input) => {
-      await held;
-      return host.revisions.getMockImplementation()!(input);
-    });
-    const { container } = await mount(host, workId);
-    expect(text(container)).toContain("Loading the whole ask…");
-    expect(button(container, "Answer").disabled).toBe(true);
-    expect(text(container)).not.toContain("whoever is on call tonight");
-    await act(async () => release());
-    await settle();
-    expect(text(container)).toContain("whoever is on call tonight");
-    // Past the guard that ignores a tap on a decision as it arrives.
-    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    await press(container, "Answer");
-    later.mockRestore();
-    expect(host.decideTeamAsk).toHaveBeenCalledWith(
-      expect.objectContaining({ decision: "approve", expectedRevision: 0 }),
-    );
-  });
-
-  it("answers a long ask only while it stands unfolded in its bubble", async () => {
-    const whole = `@My agent ${"revert the last three merges and page the on-call, ".repeat(20)}`;
-    const ask = teammateAsk(whole);
-    const host = fakeHost(
-      snapshotFor({ entries: [ask.entry], queue: [ask.item], run: null, threadId: workId }),
-    );
-    const { container } = await mount(host, workId);
-    await settle();
-    // The whole ask is read and shown unfolded.
-    expect(hasButton(container, "Show less")).toBe(true);
-    expect(button(container, "Answer").disabled).toBe(false);
-    await press(container, "Show less");
-    expect(button(container, "Answer").disabled, "Answer approved a folded ask").toBe(true);
-    await press(container, "Show more");
-    expect(button(container, "Answer").disabled).toBe(false);
-  });
-
-  it("ignores a decision tapped as the ask docks, then declines it", async () => {
-    const ask = teammateAsk("@My agent can you check what's on your machine");
-    const host = fakeHost(
-      snapshotFor({ entries: [ask.entry], queue: [ask.item], run: null, threadId: workId }),
-    );
-    const { container } = await mount(host, workId);
-    await press(container, "Decline");
-    expect(host.decideTeamAsk).not.toHaveBeenCalled();
-    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    try {
-      await press(container, "Decline");
-    } finally {
-      later.mockRestore();
-    }
-    expect(host.decideTeamAsk).toHaveBeenCalledWith({
-      decision: "decline",
-      requestId: ask.requestId,
-      teamId: ask.teamId,
-    });
-  });
-
-  it("never saves or answers over a version saved elsewhere since the words were written", async () => {
-    const ask = teammateAsk("Original ask");
-    const initial = snapshotFor({
-      entries: [ask.entry],
-      queue: [ask.item],
-      run: null,
-      threadId: workId,
-    });
-    const host = fakeHost(initial);
-    const { container } = await mount(host, workId);
-    await tapWaiting(container, ask.entry.body);
-    await settle();
-    await type(container, "Edit Maya’s ask", "A local change to the original ask");
-    // The iPad saved its own version while these words were being written.
-    await act(async () =>
-      host.move(withWaiting(initial, savedElsewhere(ask.item, "From iPad", 1))),
-    );
-    await settle();
-    expect(text(container)).toContain("This ask changed elsewhere");
-    expect(button(container, "Save and answer").disabled).toBe(true);
-    expect(editField(container)?.value).toBe("A local change to the original ask");
-
-    await press(container, "Reload");
-    expect(editField(container)?.value).toBe("From iPad");
-    await type(container, "Edit Maya’s ask", "From iPad, by tonight");
-    host.editor.save.mockResolvedValueOnce({ editedAt: at, revision: 2 });
-    await press(container, "Save and answer");
-    expect(host.editor.save).toHaveBeenCalledWith(
-      [{ text: "From iPad, by tonight", type: "text" }],
-      1,
-    );
-    expect(host.decideTeamAsk).toHaveBeenCalledWith(
-      expect.objectContaining({ decision: "approve", expectedRevision: 2 }),
-    );
-  });
-
   it("keeps typed words through a same-viewer history reset that empties and refills the queue", async () => {
     const task = taskAtWork();
     const waiting = said("Include the card fees", null);
@@ -4625,28 +4458,6 @@ describe("a task", () => {
     ).toBe("Card fees, FX and the wire charge");
   });
 
-  it("draws the ask the dock answers however many messages wait ahead of it", async () => {
-    const task = taskAtWork();
-    const own = ["First in line", "Second in line", "Third in line"].map((body) =>
-      said(body, null),
-    );
-    const ask = teammateAsk("@My agent is the release branch cut?");
-    const host = fakeHost(
-      snapshotFor({
-        entries: [...task.entries, ...own, ask.entry],
-        queue: [...own.map((entry) => waitingInput(entry, workId)), ask.item],
-        run: { id: task.runId, status: "running" },
-        threadId: workId,
-      }),
-    );
-    const { container } = await mount(host, workId);
-    expect(text(container)).toContain("Maya is asking your agent");
-    expect(text(container)).toContain(ask.entry.body);
-    expect(text(container)).not.toContain("Third in line");
-    await press(container, "Show 1 more");
-    expect(text(container)).toContain("Third in line");
-  });
-
   it("opens an edit only from the full body: locked while opening, and taken again after a refusal", async () => {
     const task = taskAtWork();
     const waiting = said("Original", null);
@@ -4690,24 +4501,6 @@ describe("a task", () => {
     );
   });
 
-  it("answers an ask the Host still offers in an archived task", async () => {
-    const ask = teammateAsk("@My agent is CI green yet?");
-    const initial = snapshotFor({
-      entries: [ask.entry],
-      queue: [ask.item],
-      run: null,
-      threadId: workId,
-    });
-    const host = fakeHost({
-      ...initial,
-      threads: initial.threads.map((thread) =>
-        thread.id === workId ? { ...thread, status: "archived" as const } : thread,
-      ),
-    });
-    const { container } = await mount(host, workId);
-    expect(button(container, "Answer").disabled).toBe(false);
-  });
-
   it("lets a waiting message go while its task is out of sight, keeping the words for the return", async () => {
     const task = taskAtWork();
     const waiting = said("Include the card fees", null);
@@ -4746,16 +4539,16 @@ describe("a task", () => {
   });
 
   it("leaves a task removed while it is open, once it is in front again", async () => {
-    const ask = teammateAsk("@My agent is CI green yet?");
+    const entry = said("Is CI green yet?", null);
     const initial = snapshotFor({
-      entries: [ask.entry],
-      queue: [ask.item],
+      entries: [entry],
+      queue: [waitingInput(entry, workId)],
       run: null,
       threadId: workId,
     });
     const host = fakeHost(initial);
     const onGone = vi.fn();
-    const { root, pane } = await mount(host, workId, { onGone });
+    const { container, root, pane } = await mount(host, workId, { onGone });
     harness.focused = false;
     await act(async () => root.render(pane(() => undefined)));
     await act(async () =>
@@ -4768,6 +4561,11 @@ describe("a task", () => {
       }),
     );
     expect(onGone).not.toHaveBeenCalled();
+    // Said, with no Back of its own: the page's Back, or the companion's Close, is the way out.
+    expect(container.textContent).toContain("This isn't available");
+    expect([...container.querySelectorAll("button")].map((each) => each.textContent)).not.toContain(
+      "Back",
+    );
     harness.focused = true;
     await act(async () => root.render(pane(() => undefined)));
     await act(async () => root.render(pane(() => undefined)));
@@ -5806,6 +5604,38 @@ function askedHere(title: string): Request {
   return { ...approval(createId("run"), title), originatingThreadId: workId } as Request;
 }
 
+it("docks one request at a time: this task's own first, a task's question behind it", async () => {
+  const own = askedHere("Use Numbers on Mac mini?");
+  const asked = approval(createId("run"), "Confirm the reservation?");
+  const fromTask = {
+    ...waitingOn(asked),
+    presentation: { threadId: workId, workerThread: { id: conversationId, title: "Book a table" } },
+  } as unknown as TranscriptFixtureSnapshot["waitingRequests"][number];
+  const cards = (container: HTMLElement) =>
+    container.querySelectorAll('[aria-label="Docked request"]');
+
+  const both = await mount(
+    fakeHost({
+      ...snapshotFor({ entries: [], requests: [own], run: null, threadId: workId }),
+      waitingRequests: [waitingOn(own), fromTask],
+    }),
+    workId,
+  );
+  expect(cards(both.container)).toHaveLength(1);
+  expect(text(both.container)).toContain("Use Numbers on Mac mini?");
+  expect(text(both.container)).not.toContain("Confirm the reservation?");
+
+  const taskOnly = await mount(
+    fakeHost({
+      ...snapshotFor({ entries: [], requests: [], run: null, threadId: workId }),
+      waitingRequests: [fromTask],
+    }),
+    workId,
+  );
+  expect(cards(taskOnly.container)).toHaveLength(1);
+  expect(text(taskOnly.container)).toContain("Confirm the reservation?");
+});
+
 function drawVoice(voice: ReturnType<typeof voiceController>, pane: ReactNode): ReactNode {
   return (
     <VoiceContext value={voice.controller}>
@@ -6047,7 +5877,7 @@ it("offers voice on Home's composer but not on a new task's", async () => {
         sending={false}
         staged={staged}
         text=""
-        underHeader={false}
+        avoidKeyboard={false}
         usageScope={{ deploymentId: "test-deployment", userId: "test-user" }}
         {...(home ? { voice: true } : {})}
       >
@@ -6080,7 +5910,7 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
   await drafts.load();
   const draftKey = newTaskDraftKey(newDraftId);
   await drafts.writeDraft(deploymentId, userId, draftKey, "Research this question");
-  await drafts.writeDraftPage(deploymentId, userId, draftKey, page);
+  await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [page]);
   harness.drafts = drafts;
   connectFixtureOutbox(host.client, drafts);
   harness.activeHost = host.client;
@@ -6108,7 +5938,7 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6165,16 +5995,16 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
-  expect(text(container)).toContain("What should your agent do?");
+  expect(text(container)).toContain("What do you want to get done?");
 
   await press(container, "Send message");
   expect(createThread).toHaveBeenCalledOnce();
   expect(onStarted).not.toHaveBeenCalled();
-  expect(text(container)).not.toContain("What should your agent do?");
+  expect(text(container)).not.toContain("What do you want to get done?");
   expect(occurrences(container, "Compare quotes")).toBe(1);
 
   await act(async () => made());
@@ -6182,12 +6012,12 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
   // Under the task fading in, this screen still shows what was sent.
   expect(occurrences(container, "Compare quotes")).toBe(1);
-  expect(text(container)).not.toContain("What should your agent do?");
+  expect(text(container)).not.toContain("What do you want to get done?");
   // Covered by the task, it is Home again for the next one.
   await act(async () => {
     for (const listener of harness.navigationListeners.get("transitionEnd") ?? []) listener();
   });
-  expect(text(container)).toContain("What should your agent do?");
+  expect(text(container)).toContain("What do you want to get done?");
   expect(occurrences(container, "Compare quotes")).toBe(0);
 });
 
@@ -6212,7 +6042,7 @@ it("never saves a moment holding neither the words sent nor the message they bec
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => true}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6237,14 +6067,14 @@ it("resumes New task creation under the same keys when Ask is opened again after
   const { container, drafts, root } = await mount(host, workId);
   await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Research this page");
   const included = includedPage();
-  await drafts.writeDraftPage(deploymentId, userId, newTaskDraftKey(newDraftId), included);
+  await drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [included]);
   const draw = () => (
     <NewTaskPane
       autoFocus={false}
       deploymentId={deploymentId}
       hostClient={host.client}
       onStarted={() => false}
-      underHeader={false}
+      avoidKeyboard={false}
     />
   );
   await act(async () => root.render(draw()));
@@ -6292,7 +6122,7 @@ it("says beside the held message when this phone couldn't queue it, and Retry ha
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6335,7 +6165,7 @@ it.each(["replacement login", "interrupted cleanup"] as const)(
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={onStarted}
-        underHeader={false}
+        avoidKeyboard={false}
       />
     );
     await act(async () => root.render(draw()));
@@ -6384,7 +6214,7 @@ it("doesn't start a new task offline, says so above the composer and keeps the d
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => false}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6427,7 +6257,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
         connection={null}
         deploymentId={deploymentId}
         name="Mac mini"
-        underHeader={false}
+        avoidKeyboard={false}
         userId={userId}
       />,
     ),
@@ -6450,7 +6280,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
         deploymentId={deploymentId}
         hostClient={host.client}
         onStarted={() => false}
-        underHeader={false}
+        avoidKeyboard={false}
       />,
     ),
   );
@@ -6495,7 +6325,7 @@ describe("a new task Ask started", () => {
           deploymentId={deploymentId}
           hostClient={host.client}
           onStarted={() => false}
-          underHeader={false}
+          avoidKeyboard={false}
         />,
       ),
     );
@@ -6509,7 +6339,9 @@ describe("a new task Ask started", () => {
     const files = new MemoryPrivateFilesystem();
     const first = await open(files);
     await act(() =>
-      first.drafts.writeDraftPage(deploymentId, userId, newTaskDraftKey(newDraftId), included()),
+      first.drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [
+        included(),
+      ]),
     );
     await type(first.container, "Message", "Compare these");
     expect(text(first.container)).toContain("Research page");
@@ -6518,7 +6350,7 @@ describe("a new task Ask started", () => {
     const again = await open(files);
     expect(field(again.container)).toBe("Compare these");
     expect(text(again.container)).toContain("Research page");
-    await press(again.container, "Remove page");
+    await press(again.container, "Remove Research page");
     await act(async () => again.root.render(<div />));
 
     // Removed, it stays removed; the words stay.
@@ -6557,15 +6389,88 @@ describe("a new task Ask started", () => {
       privateFiles: files,
     });
     // The reader before asked about this page and signed out without sending.
-    await seeded.writeDraftPage(
+    await seeded.writeDraftPlaces(
       deploymentId,
       "usr_previous-reader",
       newTaskDraftKey(newDraftId),
-      page,
+      [page],
     );
     const { container } = await open(files);
-    expect(text(container)).toContain("What should your agent do?");
+    expect(text(container)).toContain("What do you want to get done?");
     expect(text(container)).not.toContain("Research page");
+  });
+
+  it("dictates on Home, keeps into the draft, steps aside for voice, and sends directly from the dictation bar", async () => {
+    const speech = await enableDictation();
+    const voice = voiceController("idle");
+    const { NewTaskPane } = await import("../screens/new-task.js");
+    const files = new MemoryPrivateFilesystem();
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const drafts = createThreadDraftStore({
+      filePath: "/private/new-task.json",
+      now: () => new Date(at),
+      privateFiles: files,
+    });
+    await drafts.load();
+    harness.drafts = drafts;
+    harness.activeHost = host.client;
+    const key = newTaskDraftKey(newDraftId);
+    const createThread = vi.fn(async (_input: Record<string, unknown>) => ({ id: "thr_dictated" }));
+    Object.assign(host.client, { createThread });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <VoiceContext value={voice.controller}>
+          <NewTaskPane
+            autoFocus={false}
+            deploymentId={deploymentId}
+            hostClient={host.client}
+            onStarted={() => false}
+            avoidKeyboard={false}
+          />
+        </VoiceContext>,
+      ),
+    );
+    await settle();
+
+    expect(hasButton(container, "Start dictation (English)")).toBe(true);
+    await act(async () => voice.move("listening"));
+    expect(hasButton(container, "Start dictation (English)")).toBe(false);
+    await act(async () => voice.move("idle"));
+    expect(hasButton(container, "Start dictation (English)")).toBe(true);
+
+    // Live preview, cancel restores empty draft.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: [], volatile: ["Draft words"] });
+    expect(field(container)).toBe("Draft words");
+    await press(container, "Cancel dictation");
+    expect(field(container)).toBe("");
+
+    // Keep saves into Home's draft without sending.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: ["Check my calendar"], volatile: [] });
+    await press(container, "Stop dictation");
+    await speech.emit({ type: "ended", reason: "completed", error: null });
+    expect(drafts.readDraft(deploymentId, userId, key)?.text).toBe("Check my calendar");
+    expect(field(container)).toBe("Check my calendar");
+    expect(createThread).not.toHaveBeenCalled();
+
+    // Send directly from DictationBar stops, saves, and starts the new task with the combined words.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: ["for tomorrow"], volatile: [] });
+    await press(container, "Send message");
+    expect(speech.port.stop).toHaveBeenCalled();
+    await speech.emit({ type: "ended", reason: "completed", error: null });
+    expect(createThread).toHaveBeenCalledOnce();
+    expect(createThread.mock.calls[0]?.[0]).toMatchObject({
+      title: "Check my calendar for tomorrow",
+    });
   });
 });
 
@@ -6742,10 +6647,12 @@ describe("the Run's page above the conversation", () => {
       });
       const { container } = await mount(host, conversationId, { header: true });
       await layOut();
-      // Unresolved, the bar names the place and nothing draws it.
+      // Unresolved, the thumb-zone control names the place and nothing draws it.
       expect(card(container)).toBeNull();
       expect(
-        container.querySelector('header button[aria-label="Native place, Agent working"]'),
+        container.querySelector(
+          '[data-testid="floating-working-control"] button[aria-label="Native place, Agent working"]',
+        ),
       ).not.toBeNull();
       expect(container.querySelector("[data-native-preview]")).toBeNull();
       const session = {
@@ -6763,7 +6670,9 @@ describe("the Run's page above the conversation", () => {
         sessionId: session.sessionId,
         ...(kind === "window" ? { appKey: "com.apple.notes" } : {}),
       };
-      const folded = container.querySelector("header [data-native-preview]");
+      const folded = container.querySelector(
+        '[data-testid="floating-working-control"] [data-native-preview]',
+      );
       expect(JSON.parse(folded!.getAttribute("data-source")!)).toEqual(source);
       expect(card(container)).toBeNull();
       await act(() => harness.displayReport?.({ kind: "drawn", width: 300, height: 600 }));
@@ -6821,8 +6730,10 @@ describe("the Run's page above the conversation", () => {
     expect(size?.height).toBeGreaterThan(0);
     await press(container, "Fold page");
     expect(card(container)).toBeNull();
-    // Folded, the bar draws the picture the page held, from the same watch.
-    expect(container.querySelector("header img[src]")).not.toBeNull();
+    // Folded, the thumb-zone control draws the picture the page held, from the same watch.
+    expect(
+      container.querySelector('[data-testid="floating-working-control"] img[src]'),
+    ).not.toBeNull();
     await press(container, "Live page 1, example.com");
     expect(card(container)!.querySelector("img[src]")).not.toBeNull();
     expect(pageSize(container)).toEqual(size);
@@ -6847,6 +6758,54 @@ describe("the Run's page above the conversation", () => {
     harness.inView = true;
     await rerender();
     expect(host.client.retainBrowserWatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the conversation's other places in a strip under the bar, and starts the transcript below it", async () => {
+    const runId = createId("run");
+    const held = [{ taskId: conversationId }];
+    const initial = {
+      ...snapshotFor({
+        entries: [ran(runId)],
+        run: { id: runId, status: "running" },
+        threadId: conversationId,
+      }),
+      tabs: tabStoreFixture([
+        tabFixture({ tabId: pageTab, url: "https://example.com/", usedBy: held }),
+        tabFixture({ tabId: nextTab, usedBy: held }),
+      ]),
+    };
+    const host = fakeHost(initial);
+    const { container } = await mount(host, conversationId, { header: true });
+    await layOut();
+    const named = () =>
+      [...container.querySelectorAll('[data-testid="surface-strip"] button')].map((chip) =>
+        chip.getAttribute("aria-label"),
+      );
+    // No Run page: every place the conversation holds.
+    expect(named()).toEqual([pageTab, nextTab]);
+    const top = () => flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+    const before = top();
+    act(() =>
+      harness.layouts.get("surface-strip")?.({
+        nativeEvent: { layout: { height: 44, width: 390 } },
+      }),
+    );
+    expect(top()).toBe(before + 44);
+    // While the Run's page is open above the pane, the strip hides so nothing stacks under it.
+    await act(async () => host.runPlaces.accept(entered(runId, conversationId)));
+    host.paint();
+    expect(card(container)).not.toBeNull();
+    expect(named()).toEqual([]);
+    // Folding the Run's page into the bar brings the strip back with the other place.
+    await press(container, "Fold page");
+    expect(card(container)).toBeNull();
+    expect(named()).toEqual([nextTab]);
+    await press(container, nextTab);
+    expect(harness.dispatch).toHaveBeenLastCalledWith({
+      type: "PUSH",
+      name: "WorkspaceBrowser",
+      params: { deploymentId, threadId: conversationId, tabId: nextTab },
+    });
   });
 
   it("shows its tab in the browser page beside the conversation, in place", async () => {
@@ -6923,4 +6882,43 @@ it("keeps a declined message's text, files and quote without claiming or dispatc
   expect(host.dispatch).not.toHaveBeenCalledWith(
     expect.objectContaining({ type: "thread.sendMessage" }),
   );
+});
+
+it("hides the composer and shows the ended notice on the phone when the task's chat or connected agent ended", async () => {
+  for (const [origin, expected] of [
+    [
+      "chat",
+      "This chat ended, so this task takes no new messages. Start a new task, or add the chat again on Messaging.",
+    ],
+    [
+      "agent",
+      "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.",
+    ],
+  ] as const) {
+    const snap = snapshotFor({ entries: [], run: null, threadId: workId });
+    const host = fakeHost({
+      ...snap,
+      threads: snap.threads.map((candidate) =>
+        candidate.id === workId ? { ...candidate, endedOrigin: origin } : candidate,
+      ),
+    });
+    const { container } = await mount(host, workId);
+    expect(container.querySelector('[aria-label="Send message"]')).toBeNull();
+    expect(text(container)).toContain(expected);
+  }
+});
+
+it("reserves pillRowClearance above the transcript only while the connection is interrupted", async () => {
+  const connected = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+  await mount(connected, workId);
+  const connectedTop = flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+  expect(connectedTop).toBe(12);
+
+  const interrupted = fakeHost({
+    ...snapshotFor({ entries: [], run: null, threadId: workId }),
+    connectionInterrupted: true,
+  });
+  await mount(interrupted, workId);
+  const interruptedTop = flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+  expect(interruptedTop).toBeGreaterThan(connectedTop + 30);
 });

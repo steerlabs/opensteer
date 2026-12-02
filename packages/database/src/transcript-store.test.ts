@@ -89,3 +89,48 @@ test("a card is truncated only when its body holds more than the card draws", ()
   ]);
   expect(describe(many).view.truncated).toBe(true);
 });
+
+test("a claimed non-report input is visible immediately in the transcript before delivery", () => {
+  const base = {
+    kind: "input" as const,
+    content: ContentPartSchema.array().parse([{ type: "text", text: "Steer now" }]),
+    author,
+    edited: false,
+    admittedSeed: false,
+    seedInRun: false,
+    assigned: false,
+  };
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "pending" })).toMatchObject({
+    published: false,
+    visible: false,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "claimed" })).toMatchObject({
+    published: false,
+    visible: true,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "steer", state: "claimed" })).toMatchObject({
+    published: false,
+    visible: true,
+    isTurnStart: true,
+  });
+  expect(
+    describeTranscriptMessage({
+      ...base,
+      author: {
+        kind: "agent",
+        displayName: "Agent",
+        runId: createId("run"),
+        threadId: createId("thread"),
+      },
+      policy: "steer",
+      state: "claimed",
+    }),
+  ).toMatchObject({
+    published: false,
+    visible: true,
+    isTurnStart: false,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "delivered" })).toMatchObject(
+    { published: true, visible: true },
+  );
+});

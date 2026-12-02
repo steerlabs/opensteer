@@ -29,8 +29,6 @@ import {
   silentRunLabel,
   conversationTurnRevealing,
   activityStepHead,
-  displayCommand,
-  effectiveArguments,
   groupTranscriptEntries,
   passwordsSetupOffer,
   toolBody,
@@ -58,6 +56,7 @@ import {
   mockComputerUseToolRefs,
   mockComputerUseTurn,
 } from "../mock/mock-computer-use-transcript.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 let sequence = 0;
 
@@ -65,9 +64,9 @@ function at(second: number): string {
   return new Date(Date.UTC(2026, 7, 16, 10, 0, second)).toISOString();
 }
 
-function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
+function tool(overrides: Partial<Omit<ToolEntry, "step">> = {}): ToolEntry {
   sequence += 1;
-  return {
+  return withToolStep({
     arguments: {},
     callId: `call-${sequence}`,
     completedAt: at(4),
@@ -82,10 +81,10 @@ function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
     ...overrides,
-  };
+  });
 }
 
-function command(text: string, overrides: Partial<ToolEntry> = {}): ToolEntry {
+function command(text: string, overrides: Partial<Omit<ToolEntry, "step">> = {}): ToolEntry {
   return tool({ arguments: { command: text }, ...overrides });
 }
 
@@ -874,6 +873,36 @@ describe("a task's turn", () => {
     const failed = turns([run({ status: "failed" }), note, command("ls")])[0]!;
     expect(turnWords(failed)).toEqual([note]);
 
+    const unproven = activityFeedPresentation(
+      run({
+        error: {
+          code: "execution_termination_unproven",
+          message: "The Runner could not verify that all Run processes stopped.",
+          retryable: false,
+        },
+        status: "failed",
+      }),
+    );
+    expect(unproven.label).toBe("Couldn’t confirm this stopped");
+    expect(unproven.detail).toContain("may still be running on that device");
+
+    const retired = activityFeedPresentation(
+      run({
+        interruptedCause: "engine-retired",
+        status: "interrupted",
+      }),
+    );
+    expect(retired.label).toBe("Run cut short");
+    expect(retired.detail).toContain(
+      "end its shared engine to make sure another task had stopped; it will start again when work next needs it",
+    );
+    expect(retired.marker).toBe("stopped");
+
+    const stopped = activityFeedPresentation(run({ status: "interrupted" }));
+    expect(stopped.label).toBe("Run stopped.");
+    expect(stopped.detail).toBe("");
+    expect(stopped.marker).toBe("stopped");
+
     const joined = groupTranscriptEntries([
       run({ status: "running" }),
       command("ls"),
@@ -1278,7 +1307,7 @@ describe("toolPresentation", () => {
       ),
     ).toMatchObject({
       activeLabel: "Run the unit tests",
-      command: "cd /repo && pnpm test",
+      command: "pnpm test",
       describes: true,
       hint: "pnpm test",
       label: "Run the unit tests",
@@ -1326,11 +1355,16 @@ describe("toolPresentation", () => {
     const wrapped = `/bin/zsh -lc "${script.replace(/[\\"$`]/gu, "\\$&")}"`;
     const codex = (command: string, commandActions: unknown[]): ToolEntry =>
       tool({ arguments: createToolArguments({ command, cwd: "/repo", commandActions }) });
-    const fitted = toolPresentation(codex(wrapped, [{ type: "unknown" }]));
+    const fittedCall = codex(wrapped, [{ type: "unknown" }]);
+    const fitted = toolPresentation(fittedCall);
     expect(fitted.kind).toBe("command");
+    // The row keeps the command's head; the opened step has all the Home kept of it.
     expect(fitted.command?.slice(0, 31)).toBe(script.slice(0, 31));
-    expect(fitted.command?.endsWith('print("script tail")\nPY')).toBe(true);
-    expect(fitted.command).toMatch(/\n… \d+ bytes omitted …\n/u);
+    expect(fitted.command?.length).toBeLessThanOrEqual(400);
+    const opened = toolBody(fittedCall).command;
+    expect(opened?.slice(0, 31)).toBe(script.slice(0, 31));
+    expect(opened?.endsWith('print("script tail")\nPY')).toBe(true);
+    expect(opened).toMatch(/\n… \d+ bytes omitted …\n/u);
 
     const smallScript = 'python3 -c "print(1)"';
     const generic = toolPresentation(codex(smallScript, [{ type: "unknown" }]));
@@ -1455,22 +1489,7 @@ describe("toolPresentation", () => {
   });
 });
 
-describe("displayCommand", () => {
-  it("unwraps the login shell an engine runs every command in", () => {
-    expect(displayCommand(`/bin/zsh -lc "cat '/Applications/Opensteer.app/SKILL.md'"`)).toBe(
-      "cat '/Applications/Opensteer.app/SKILL.md'",
-    );
-    expect(displayCommand(`bash -lc 'rg "foo bar" src'`)).toBe(`rg "foo bar" src`);
-    expect(displayCommand(`/bin/bash -c 'echo '\\''hi'\\'''`)).toBe("echo 'hi'");
-    expect(displayCommand(`zsh -lc "echo \\"\\$HOME\\""`)).toBe(`echo "$HOME"`);
-    expect(displayCommand("sh -c ls -la")).toBe("ls -la");
-    expect(displayCommand("  pnpm test  ")).toBe("pnpm test");
-    expect(displayCommand("python -c 'print(1)'")).toBe("python -c 'print(1)'");
-    // More than one quoted word is more than a script; it is shown as run.
-    expect(displayCommand(`sh -c 'echo $0' 'arg'`)).toBe(`'echo $0' 'arg'`);
-    expect(displayCommand(`bash -c "echo "hi" there"`)).toBe(`"echo "hi" there"`);
-  });
-
+describe("command rows", () => {
   it("unwraps an argv command too", () => {
     expect(
       toolPresentation(tool({ arguments: { command: ["bash", "-lc", "pnpm build"] } })).command,
@@ -2426,7 +2445,18 @@ describe("threadWatch", () => {
         thread: { ...thread, status: "idle" },
         waitingRequests: [asked],
       }),
-    ).toEqual({ kind: "needs-you" });
+    ).toEqual({ kind: "needs-you", runId: null, stopping: false });
+  });
+
+  it("keeps the Run a question waits in, so the row can stop it as well as answer", () => {
+    expect(
+      threadWatch({
+        entries: [run({ status: "running" })],
+        runQueue: [{ ...queued, status: "running" }],
+        thread: { ...thread, status: "waiting" },
+        waitingRequests: [asked],
+      }),
+    ).toEqual({ kind: "needs-you", runId: "run-a", stopping: false });
   });
 
   it("says nothing for an idle Thread or another Thread's question", () => {
@@ -2841,22 +2871,6 @@ describe("page stops", () => {
   });
 });
 
-it("keeps a delivery-only turn visible after a Run ends without a reply", () => {
-  const entry = run({
-    startedBy: { kind: "platform", cause: "assignment-result" },
-    delivery: {
-      state: "blocked",
-      via: "final",
-      answerMessageId: null,
-      teamMessageId: null,
-      reason: "Channel unavailable",
-    },
-  });
-  expect(
-    conversationRows(groupTranscriptEntries([entry]), { live: false, atComputer: () => false }),
-  ).toHaveLength(1);
-});
-
 it("keeps one maintenance summary for completed, failed and interrupted Runs", () => {
   for (const [status, compaction] of [
     ["completed", "created"],
@@ -2892,26 +2906,5 @@ describe("ACP engine steps", () => {
     });
     expect(present("acp", "execute", { command: "pwd" })).toMatchObject({ kind: "command" });
     expect(present("acp", "edit", { path: "/a/b.ts" })).toMatchObject({ kind: "edit" });
-  });
-});
-
-describe("streamed tool arguments", () => {
-  it("parses a call's streamed text once for every entry any reader makes of it", () => {
-    const streamText = JSON.stringify({ command: "pnpm test --filter streamed-once" });
-    const first = tool({ streamText });
-    // A new reader of the same Thread makes a new entry for the same call.
-    const again = tool({ arguments: undefined, streamText });
-    const parsed = effectiveArguments(first);
-    expect(parsed).toEqual({ command: "pnpm test --filter streamed-once" });
-    expect(effectiveArguments(again)).toBe(parsed);
-  });
-
-  it("keeps an entry's own arguments when its streamed text is not JSON, or still streaming", () => {
-    const cut = '{"command": "pnpm te';
-    expect(effectiveArguments(tool({ streamText: cut }))).toEqual({});
-    expect(effectiveArguments(tool({ arguments: undefined, streamText: cut }))).toBeUndefined();
-    expect(
-      effectiveArguments(tool({ state: "running", streamText: JSON.stringify({ a: 1 }) })),
-    ).toEqual({});
   });
 });

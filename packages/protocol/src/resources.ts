@@ -1,6 +1,8 @@
 import {
+  BrowserSessionIdSchema,
   ExecutionPreferencesViewSchema,
   QuietTaskDaysSchema,
+  TabIdSchema,
   utf8ByteLength,
 } from "@opensteer/core";
 import { z } from "zod";
@@ -14,6 +16,7 @@ import {
 } from "./bootstrap.js";
 import {
   BrowserPlacementsViewSchema,
+  BrowserPoolReportsViewSchema,
   BrowserProfileDeletionsViewSchema,
   BrowserProfileHomesViewSchema,
   BrowserProfilesViewSchema,
@@ -47,8 +50,6 @@ export const personalResourceKinds = [
   "browser-availability",
   ...pluginChangeResources,
   "plugin-engine",
-  /** An accepted team reply was published; a client waiting on one rereads it. */
-  "team-replies",
 ] as const;
 
 export const PersonalRevisionSchema = z
@@ -120,7 +121,12 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("harness-catalog"),
     environments: PersonalEnvironmentsViewSchema,
   }),
-  z.object({ kind: z.enum(["tab", "tab-layout"]), tabs: TabBootstrapSchema }),
+  z.object({
+    kind: z.enum(["tab", "tab-layout"]),
+    tabs: TabBootstrapSchema,
+    /** Owner-only live session bindings for open page tabs on this page of the inventory. */
+    pageSessions: z.record(TabIdSchema, BrowserSessionIdSchema).optional(),
+  }),
   z.object({
     kind: z.literal("browser-profile"),
     profiles: BrowserProfilesViewSchema,
@@ -129,10 +135,12 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("browser-placement"),
     placements: BrowserPlacementsViewSchema,
+    /** Only from a Home with a pooled browser. */
+    pools: BrowserPoolReportsViewSchema.optional(),
   }),
   z.object({ kind: z.literal("browser-home"), homes: BrowserProfileHomesViewSchema }),
   z.object({ kind: z.literal("browser-availability"), available: z.boolean() }),
-  z.object({ kind: z.enum([...pluginChangeResources, "team-replies"]) }),
+  z.object({ kind: z.enum(pluginChangeResources) }),
   z.object({ kind: z.literal("plugin-engine"), engine: PluginEngineStateViewSchema }),
 ]);
 

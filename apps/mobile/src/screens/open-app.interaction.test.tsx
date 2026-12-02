@@ -36,6 +36,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0 }) }));
 vi.mock("../computers/app-mark.js", () => ({ MacAppIcon: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
@@ -125,27 +126,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  SectionList: (props: {
-    sections: readonly { key: string; data: readonly unknown[] }[];
-    ListHeaderComponent: ReactNode;
-    ListEmptyComponent: ReactNode;
-    renderSectionHeader: (info: { section: unknown }) => ReactNode;
-    renderItem: (info: { section: unknown; item: unknown; index: number }) => ReactNode;
-  }) => (
-    <div>
-      {props.ListHeaderComponent}
-      {props.sections.length === 0
-        ? props.ListEmptyComponent
-        : props.sections.map((section) => (
-            <section key={section.key}>
-              {props.renderSectionHeader({ section })}
-              {section.data.map((item, index) => (
-                <div key={index}>{props.renderItem({ section, item, index })}</div>
-              ))}
-            </section>
-          ))}
-    </div>
-  ),
+  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const chosenWindow = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000042");
@@ -321,6 +302,38 @@ it.each(["computer-view-limit", "locked-screen"])(
     );
   },
 );
+it.each([
+  [
+    "browser-pool-refused",
+    "Your Cloud Computer’s browser can’t start right now. Your tabs and sign-ins are kept.",
+  ],
+  [
+    "browser-pool-start-refused",
+    "Your Cloud Computer’s browser can’t start right now. Try again in a moment.",
+  ],
+  ["browser-pool-setting-up", "Setting up your browser… This can take a few minutes."],
+  [
+    "browser-pool-unreachable",
+    "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
+  ],
+])(
+  "shows the Cloud Computer pool reason (%s) when opening a new browser tab fails",
+  async (reason, expectedText) => {
+    const w = await setup();
+    w.open.mockRejectedValue(
+      new HostClientRequestError({
+        code: "conflict",
+        message: expectedText,
+        reason,
+        status: 409,
+      }),
+    );
+    await w.render();
+    await press("Guest");
+    expect(container.textContent).toContain(expectedText);
+    expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
+  },
+);
 it("retries the approved list and shows its empty state", async () => {
   const w = await setup();
   w.list.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue([]);
@@ -361,4 +374,17 @@ it("marks an app that already has a window tab as open", async () => {
   await w.render();
   expect(button("Notes, Open")).toBeDefined();
   expect(button("Calendar, No windows open")).toBeDefined();
+});
+it("draws the sheets' one bar and closes from it, opening nothing", async () => {
+  const w = await setup();
+  await w.render();
+  const bar = container.querySelector('[data-testid="sheet-bar"]')!;
+  expect(bar.querySelector("h1")?.textContent).toBe("Open");
+  expect(
+    [...bar.querySelectorAll("button")].map((each) => each.getAttribute("aria-label")),
+  ).toEqual(["Close"]);
+  await act(async () => bar.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+  expect(state.goBack).toHaveBeenCalledOnce();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  expect(w.open).not.toHaveBeenCalled();
 });

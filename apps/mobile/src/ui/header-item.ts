@@ -10,6 +10,7 @@ export type HeaderActionSpec = {
   readonly icon?:
     | "arrow.up"
     | "checklist"
+    | "chevron.left"
     | "clock"
     | "gearshape"
     | "globe"

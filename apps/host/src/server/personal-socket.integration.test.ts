@@ -19,6 +19,7 @@ import {
   cardWithProgress,
   HttpHostClient,
   nodeSubagentCard,
+  taskList,
   type NodeEntry,
   type WebSocketClient,
 } from "@opensteer/client/host";
@@ -55,7 +56,7 @@ async function connect(origin: URL, cookie: string) {
   const url = new URL("/v1/realtime", origin);
   url.protocol = "ws:";
   const socket = new WebSocket(url, {
-    headers: { ...apiVersionHeaders("personal"), cookie, origin: origin.origin },
+    headers: { ...apiVersionHeaders(), cookie, origin: origin.origin },
   });
   const frames: ScopedHostMessage[] = [];
   let terminal: Error | undefined;
@@ -626,9 +627,10 @@ it("retries a failed Host-owned finish without blocking another intent or bypass
     for (const { threadId, runId } of taskRuns) {
       const prefix = runId === failing.runId ? "poison-finish-" : "healthy-finish-";
       await sql`
-        insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,arguments,status,started_at)
+        insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,step,arguments,status,started_at)
         select ${prefix}||n,${threadId},${runId},'fixture-call-'||n,'host-harness',
-          '{"name":"read","namespace":"harness"}','{}','open',clock_timestamp()
+          '{"name":"read","namespace":"harness"}','{"kind":"other","effect":"write","name":"read"}',
+          '{}','open',clock_timestamp()
         from generate_series(1,130) n
       `.execute(db);
     }
@@ -694,103 +696,6 @@ it("retries a failed Host-owned finish without blocking another intent or bypass
         .execute(),
     ).toEqual([]);
   } finally {
-    await host?.close();
-    await database.drop();
-  }
-});
-
-it("publishes count-only approval changes to the subscribed task and shell", async () => {
-  const database = await cloneTestDatabase("host");
-  let host: PrivateMachineHost | undefined;
-  let socket: WebSocket | undefined;
-  try {
-    host = await startPrivateMachineHost(database.url, { logger: false });
-    const tasks = createPersonalRunFixturePort(host.store);
-    const { threadId } = await tasks.createTask({
-      ownerId: host.ownerId,
-      suffix: "approval-count",
-    });
-    await tasks.startTask(threadId, "Keep the task running");
-    const input = await host.store.enqueueThreadInput({
-      requestedBy: host.ownerId,
-      threadId,
-      content: [{ type: "text", text: "Approval-gated follow-up" }],
-      source: { kind: "human" },
-      policy: "queue",
-      idempotencyKey: "approval-follow-up",
-    });
-    const db = host.store.database;
-    const changeApproval = (state: "awaiting-approval" | "cancelled") =>
-      commitPersonalMutation(db, async (tx, mutation) => {
-        await tx
-          .selectFrom("threads")
-          .select("id")
-          .where("id", "=", input.message.threadId)
-          .forNoKeyUpdate()
-          .executeTakeFirstOrThrow();
-        mutation.touchThread(input.message.threadId);
-        await tx
-          .updateTable("threadInputs")
-          .set({
-            state,
-            ...(state === "cancelled" ? { cancelReason: "team-request-cancelled" } : {}),
-          })
-          .where("messageId", "=", input.message.id)
-          .execute();
-      });
-    await changeApproval("awaiting-approval");
-    const reader = await connect(host.origin, host.ownerHeaders.cookie!);
-    socket = reader.socket;
-    reader.send({
-      type: "client.attach",
-      apiVersion: hostApiVersion,
-      generation: 1,
-      interests: [],
-      installed: {},
-      selected: { subscriptionId: "detail:0", generation: 1, scope: { kind: "thread", threadId } },
-    });
-    for (const scope of ["shell", "thread"])
-      await reader.read(
-        (frame) => frame.type === "host.synchronized" && frame.scope.kind === scope,
-        `The ${scope} did not synchronize`,
-      );
-    expect(await host.store.getThreadForOwner(threadId, host.ownerId)).toMatchObject({
-      pendingRequests: 1,
-      status: "running",
-    });
-    await changeApproval("cancelled");
-    const current = await host.store.getThreadForOwner(threadId, host.ownerId);
-    expect(current).toMatchObject({
-      pendingRequests: 0,
-      status: "running",
-    });
-    const { revision } = await db
-      .selectFrom("threads")
-      .select("revision")
-      .where("id", "=", threadId)
-      .executeTakeFirstOrThrow();
-    for (const entityKind of ["thread", "task"] as const) {
-      const frame = await reader.read(
-        (frame) =>
-          frame.type === "host.changes" &&
-          frame.changes.some(
-            (change) => change.entityKind === entityKind && change.entityId === threadId,
-          ),
-        `The ${entityKind} retained its old approval count`,
-      );
-      expect(frame).toMatchObject({
-        throughSequence: revision,
-        changes: expect.arrayContaining([
-          expect.objectContaining({
-            entityKind,
-            entityId: threadId,
-            value: expect.objectContaining({ pendingRequestCount: 0, status: "running" }),
-          }),
-        ]),
-      });
-    }
-  } finally {
-    socket?.terminate();
     await host?.close();
     await database.drop();
   }
@@ -1583,6 +1488,83 @@ it("delivers detail snapshots between 512 KiB and 1 MiB over WebSocket and survi
     await attachAndVerify("reconnect");
   } finally {
     for (const socket of sockets) socket.terminate();
+    await runtime?.close();
+    await database.drop();
+  }
+});
+
+it("delivers task icon and color on shell snapshots and live updates for unopened tasks", async () => {
+  const database = await cloneTestDatabase("host");
+  let runtime: PrivateMachineHost | undefined;
+  let caller: Awaited<ReturnType<typeof connectCallerMachine>> | undefined;
+  let client: HttpHostClient | undefined;
+  try {
+    const host = (runtime = await startPrivateMachineHost(database.url));
+    caller = await connectCallerMachine(host, {
+      name: "Marks",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    const created = await host.api["commands.dispatch"]({
+      type: "thread.create",
+      environmentId: caller.environmentId,
+      harnessInstanceId: caller.harnessInstanceId,
+      idempotencyKey: "shell-marks-create",
+      modelSelection: { modelId: "gpt-5.6-sol", providerId: "openai", options: { effort: "low" } },
+      title: "Book flights",
+    });
+    if (!created.ok || created.data.type !== "thread.create")
+      throw new Error("Expected thread.create");
+    const taskId = created.data.thread.id;
+    const expectedColor = created.data.thread.color;
+    expect(expectedColor).toBeTruthy();
+    const initialIcon = await host.api["commands.dispatch"]({
+      type: "thread.icon.set",
+      threadId: taskId,
+      icon: "plane",
+      idempotencyKey: "shell-marks-seed-icon",
+    });
+    expect(initialIcon.ok).toBe(true);
+
+    client = new HttpHostClient({
+      baseUrl: host.origin,
+      fetch: (url, init) =>
+        fetch(url, {
+          ...init,
+          headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
+        }),
+      webSocketFactory: (url) =>
+        new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
+    });
+    // Never activate/open the task's detail scope: Tasks tab must read marks purely from the shell.
+    await client.load();
+    await vi.waitFor(() => {
+      const snapshot = client!.getSnapshot();
+      expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
+      const row = [...taskList(snapshot).working, ...taskList(snapshot).ready].find(
+        ({ threadId }) => threadId === taskId,
+      );
+      expect(row).toMatchObject({ threadId: taskId, icon: "plane", color: expectedColor });
+    });
+
+    // Live icon edit from another client reaches the unopened task over the shell feed.
+    const edited = await host.api["commands.dispatch"]({
+      type: "thread.icon.set",
+      threadId: taskId,
+      icon: "rocket",
+      idempotencyKey: "shell-marks-edit",
+    });
+    expect(edited.ok).toBe(true);
+    await vi.waitFor(() => {
+      const snapshot = client!.getSnapshot();
+      expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
+      const row = [...taskList(snapshot).working, ...taskList(snapshot).ready].find(
+        ({ threadId }) => threadId === taskId,
+      );
+      expect(row).toMatchObject({ threadId: taskId, icon: "rocket", color: expectedColor });
+    });
+  } finally {
+    client?.dispose();
+    await caller?.close();
     await runtime?.close();
     await database.drop();
   }

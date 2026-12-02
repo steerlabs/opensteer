@@ -10,11 +10,11 @@ import {
   type MessageAuthor,
   type MessageKind,
   type ToolOutputImage,
-  type TeamSource,
   utf8ByteLength,
   utf8Prefix,
 } from "@opensteer/core";
 import type { Insertable } from "kysely";
+import { toolCardStatus } from "@opensteer/protocol";
 import {
   TranscriptMessageRefsSchema,
   fitsInlineTranscriptText,
@@ -27,6 +27,25 @@ import type {
   ToolOutputImageTable,
   TranscriptPreview,
 } from "./personal-state-schema.js";
+
+/**
+ * A tool card's view as the Home writes it, from its call alone: what every app draws the
+ * step's row from. The call's arguments and output stay with the call.
+ */
+export function toolCardView(
+  call: Pick<ToolCallTable, "tool" | "integration" | "step" | "status" | "isError"> & {
+    readonly completedAt: Date | null;
+  },
+): TranscriptPreview {
+  return transcriptPreview({
+    title: call.tool?.name,
+    status: toolCardStatus(call),
+    tool: call.tool,
+    step: call.step,
+    ...(call.integration ? { integration: call.integration } : {}),
+    ...(call.completedAt ? { completedAt: call.completedAt.toISOString() } : {}),
+  });
+}
 
 export function transcriptIdentity(kind: string, ...parts: readonly (string | number | null)[]) {
   const key = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -119,7 +138,6 @@ export function describeTranscriptMessage(input: {
   readonly edited: boolean;
   readonly edit?: MessageEdit;
   readonly cancelReason?: string | null;
-  readonly teamSource?: TeamSource;
   readonly admittedSeed: boolean;
   readonly seedInRun: boolean;
   readonly assigned: boolean;
@@ -147,12 +165,17 @@ export function describeTranscriptMessage(input: {
           state: input.state,
         })
       : null;
-  const visible = Boolean(drawable && (published || input.admittedSeed || delivery));
+  // A claimed non-report input has already left the waiting queue to join a Run
+  // (as a steer, restart batch, or starting batch), so keep it visible in the
+  // transcript right away instead of hiding it until `run.started` / `message.injected`.
+  const claimed = input.policy !== "report" && input.state === "claimed";
+  const visible = Boolean(drawable && (published || input.admittedSeed || claimed || delivery));
   const isTurnStart =
     visible &&
     input.kind === "input" &&
     input.policy !== "report" &&
-    (input.author.kind === "human" || !input.assigned || input.seedInRun);
+    (input.author.kind === "human" ||
+      (input.policy !== "steer" && (!input.assigned || input.seedInRun)));
   const text = utf8Prefix(content.text, transcriptMessageTextBytes);
   const preview = stripRefs(text).trim();
   const refs = transcriptMessageRefs(content.richParts);
@@ -176,7 +199,6 @@ export function describeTranscriptMessage(input: {
       ...(messageKind ? { messageKind, messageAuthor: input.author } : {}),
       ...(input.edit ? { edit: input.edit } : {}),
       ...(delivery ? { delivery } : {}),
-      ...(input.teamSource ? { teamSource: input.teamSource } : {}),
       edited: input.edited,
       published,
       preview,

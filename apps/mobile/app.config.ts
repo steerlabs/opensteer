@@ -183,6 +183,24 @@ const config: ExpoConfig = {
     "./plugins/with-dictation.cjs",
     "./plugins/with-notification-preview.cjs",
     "expo-web-browser",
+    // The one display face, Fraunces, as the web sets its titles. Embedded at prebuild: iOS lists
+    // it in UIAppFonts and copies it into the bundle; Android gets a "Fraunces" font family. Both
+    // resolve `fontFamily: "Fraunces"` at weight 500 (`type.hero` in `src/theme.ts`); a build
+    // without it draws the system face instead.
+    [
+      "expo-font",
+      {
+        ios: { fonts: ["./assets/fonts/Fraunces-Medium.ttf"] },
+        android: {
+          fonts: [
+            {
+              fontFamily: "Fraunces",
+              fontDefinitions: [{ path: "./assets/fonts/Fraunces-Medium.ttf", weight: 500 }],
+            },
+          ],
+        },
+      },
+    ],
     [
       "expo-image-picker",
       {

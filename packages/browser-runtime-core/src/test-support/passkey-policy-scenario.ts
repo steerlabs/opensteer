@@ -29,10 +29,13 @@ export interface PasskeyPolicyDocumentReport {
   readonly callable: PasskeyPolicyAttempt;
   readonly conditional: PasskeyPolicyAttempt;
   readonly create: PasskeyPolicyAttempt;
+  readonly credentialsNative?: boolean;
   readonly get: PasskeyPolicyAttempt;
   readonly password: PasskeyPolicyAttempt;
   readonly publicKeyCredential: string;
 }
+
+export type PasskeyPolicyMode = "disabled-blink-feature" | "native-permissions-policy";
 
 export interface PasskeyPolicyScenarioReport {
   readonly agentTabCreatedMs: number;
@@ -43,6 +46,14 @@ export interface PasskeyPolicyScenarioReport {
 const policyMessage = "Passkeys aren't available in this browser.";
 const malformedPermissionsPolicy = "geolocation=(self), broken=";
 const slowSiteDelayMs = 3_000;
+const headerlessSyntheticDocuments = new Set([
+  "fresh-popup",
+  "written-popup",
+  "service-worker-popup",
+  "service-worker-popup-frame",
+  "service-worker-tab",
+  "service-worker-frame",
+]);
 const pageDocuments = [
   "cross-site-iframe",
   "cross-site-popup",
@@ -90,6 +101,11 @@ async function passkeyProbe(win) {
   const rpId = location.hostname;
   const credentials = win.navigator.credentials;
   const publicKeyCredential = typeof win.PublicKeyCredential;
+  const toSrc = Function.prototype.toString;
+  const credentialsNative =
+    typeof win.CredentialsContainer === "function" &&
+    toSrc.call(win.CredentialsContainer.prototype.get).includes("[native code]") &&
+    toSrc.call(win.CredentialsContainer.prototype.create).includes("[native code]");
   const [get, create, conditional, callable] = await Promise.all([
     attempt(() => credentials.get({ publicKey: { challenge: bytes(32), rpId, timeout: 60000 } })),
     attempt(() => credentials.create({ publicKey: {
@@ -105,7 +121,7 @@ async function passkeyProbe(win) {
     }))),
   ]);
   const password = await attempt(() => credentials.get({ password: true, publicKey: undefined }));
-  return { callable, conditional, create, get, password, publicKeyCredential };
+  return { callable, conditional, create, credentialsNative, get, password, publicKeyCredential };
 }
 function reportPasskeyProbe(label) {
   window.selfProbe = passkeyProbe(window);
@@ -171,6 +187,7 @@ window.tabReport = (async () => {
 export async function runPasskeyPolicyScenario(options: {
   readonly engine: string;
   readonly launcher: BrowserLauncher;
+  readonly mode?: PasskeyPolicyMode;
 }): Promise<PasskeyPolicyScenarioReport> {
   return withTimeout(runScenario(options), 120_000, {
     timeoutError: () => new Error(`Passkey page policy scenario timed out in ${options.engine}.`),
@@ -180,6 +197,7 @@ export async function runPasskeyPolicyScenario(options: {
 async function runScenario(options: {
   readonly engine: string;
   readonly launcher: BrowserLauncher;
+  readonly mode?: PasskeyPolicyMode;
 }): Promise<PasskeyPolicyScenarioReport> {
   const nonce = randomUUID();
   const crossSite = await listen((request, response) => {
@@ -309,7 +327,12 @@ async function runScenario(options: {
         await tab.close();
       }
     }
-    assertPolicy(options.engine, documents, agentTabCreatedMs);
+    assertPolicy(
+      options.engine,
+      documents,
+      agentTabCreatedMs,
+      options.mode ?? "disabled-blink-feature",
+    );
     return { agentTabCreatedMs, documents, engine: options.engine };
   } finally {
     await browser.close().catch(() => undefined);
@@ -321,24 +344,41 @@ function assertPolicy(
   engine: string,
   documents: Readonly<Record<string, PasskeyPolicyDocumentReport>>,
   agentTabCreatedMs: number,
+  mode: PasskeyPolicyMode,
 ): void {
   const failures: string[] = [];
   // An agent's tab opens at once even when its site is slow to answer.
   if (agentTabCreatedMs > 1_000) {
     failures.push(`agent tabs: Target.createTarget took ${agentTabCreatedMs} ms`);
   }
+  const nativePolicy = mode === "native-permissions-policy";
   for (const label of expectedDocuments) {
     const report = documents[label];
     if (!report) {
       failures.push(`${label}: never reported`);
       continue;
     }
-    if (report.publicKeyCredential !== "undefined") {
+    if (nativePolicy) {
+      if (report.publicKeyCredential !== "function") {
+        failures.push(`${label}: PublicKeyCredential is ${report.publicKeyCredential}`);
+      }
+      if (report.credentialsNative !== true) {
+        failures.push(`${label}: CredentialsContainer.prototype methods are not native`);
+      }
+    } else if (report.publicKeyCredential !== "undefined") {
       failures.push(`${label}: PublicKeyCredential is ${report.publicKeyCredential}`);
     }
+    const headerless = nativePolicy && headerlessSyntheticDocuments.has(label);
     for (const kind of ["get", "create", "conditional", "callable"] as const) {
       const attempt = report[kind];
-      if (attempt.outcome !== "NotAllowedError" || attempt.ms > 1_000) {
+      if (headerless) {
+        // Headerless about:blank popups and SW-synthesized responses bypass
+        // webRequest.onHeadersReceived; without app.configureWebAuthn no sheet
+        // opens and no WebAuthn credential may resolve.
+        if (attempt.outcome === "resolved") {
+          failures.push(`${label}: ${kind} unexpectedly resolved ${JSON.stringify(attempt)}`);
+        }
+      } else if (attempt.outcome !== "NotAllowedError" || attempt.ms > 1_000) {
         failures.push(`${label}: ${kind} ${JSON.stringify(attempt)}`);
       }
     }

@@ -3,6 +3,7 @@ import {
   changedTaskDraft,
   messageStorageFingerprint,
 } from "@opensteer/client/host";
+import { withPlace } from "@opensteer/client/composer-shelf";
 import {
   browserDraftHandoffKey,
   mutateBrowserMessageRecord,
@@ -149,25 +150,6 @@ export function holdsContent(draft: ComposerDraft): boolean {
     draft.files.length > 0 ||
     (draft.places ?? []).some((place) => !isAutomatic(place))
   );
-}
-
-export function composerPlaceKey(part: PlaceContentPart): string {
-  switch (part.type) {
-    case "browser-page":
-      return part.tabId;
-    case "phone":
-      return `phone:${part.machineId}:${part.display}`;
-    case "computer-app":
-      return `app:${part.machineId}:${part.app.bundleId.toLowerCase()}`;
-  }
-}
-
-/** Updates a place in its existing position or adds a new one at the end. */
-export function addComposerPlace(places: readonly PlaceContentPart[], part: PlaceContentPart) {
-  const key = composerPlaceKey(part);
-  return places.some((item) => composerPlaceKey(item) === key)
-    ? places.map((item) => (composerPlaceKey(item) === key ? part : item))
-    : [...places, part];
 }
 
 function holdsTaskStart(draft: ComposerDraft): boolean {
@@ -521,7 +503,10 @@ export function createComposerDraftStore(
       const held = read(key);
       if (expectedEditId !== undefined && held?.editId !== expectedEditId) return false;
       const draft = held ?? blank();
-      const places = returned.places?.reduce(addComposerPlace, draft.places ?? []);
+      const places = returned.places?.reduce<readonly PlaceContentPart[]>(
+        withPlace,
+        draft.places ?? [],
+      );
       const saved = write(key, {
         ...draft,
         ...(returned.files?.length ? { files: [...returned.files, ...draft.files] } : {}),

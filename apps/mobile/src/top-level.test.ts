@@ -22,7 +22,7 @@ vi.mock("@react-navigation/native", () => ({
   },
 }));
 
-const { openTopLevel, sidebarSwipes, topLevelIndex } = await import("./top-level.js");
+const { isTopLevel, openTopLevel, sidebarSwipes, topLevelIndex } = await import("./top-level.js");
 
 type Route = { readonly key: string; readonly name: string; readonly params?: object };
 
@@ -41,15 +41,15 @@ describe("the top-level screen", () => {
     expect(topLevelIndex(stack(home))).toBe(0);
     expect(topLevelIndex(stack(home, taskA, subagent))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "needs-you", name: "NeedsYou" }))).toBe(1);
-    expect(topLevelIndex(stack(home, { key: "apps", name: "Apps" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "tabs", name: "Tabs" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "deployment", name: "Deployment" }))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "setup", name: "SetUpPhone" }))).toBe(0);
-    expect(
-      topLevelIndex(stack(home, { key: "reply", name: "TeamThread", params: { teamId: "a" } })),
-    ).toBe(1);
-    expect(
-      topLevelIndex(stack(home, { key: "join", name: "JoinTeam", params: { teamId: "a" } })),
-    ).toBe(0);
-    expect(topLevelIndex(stack(home, { key: "sheet", name: "ThreadAround" }))).toBe(0);
+    // Apps and Automations are pushed from the Home's own page, so they keep its Back.
+    expect(topLevelIndex(stack(home, { key: "apps", name: "Apps" }))).toBe(0);
+    expect(topLevelIndex(stack(home, { key: "schedules", name: "Schedules" }))).toBe(0);
+    const homePage = { key: "deployment", name: "Deployment" };
+    expect(topLevelIndex(stack(home, homePage, { key: "apps", name: "Apps" }))).toBe(1);
+    expect(topLevelIndex(stack(home, { key: "sheet", name: "RunningNow" }))).toBe(0);
     expect(topLevelIndex(stack(taskA))).toBeNull();
   });
 
@@ -58,6 +58,19 @@ describe("the top-level screen", () => {
     expect(sidebarSwipes(subagent, stack(home, taskA, subagent))).toBe(false);
     const page = { key: "page", name: "WorkspaceBrowser", params: { tabId: "t" } };
     expect(sidebarSwipes(page, stack(home, page))).toBe(false);
+  });
+
+  it("leads only the top-level screen with the Menu: never a drill-in, a flow or the list of Homes", () => {
+    const deployments = { key: "deployments", name: "Deployments" };
+    const modal = { key: "modal", name: "AgentAuthorization" };
+    expect(isTopLevel(stack(deployments), "deployments")).toBe(false);
+    expect(isTopLevel(stack(deployments, modal), "modal")).toBe(false);
+    expect(isTopLevel(stack(home), "home")).toBe(true);
+    expect(isTopLevel(stack(home, taskA), "a")).toBe(true);
+    expect(isTopLevel(stack(home, taskA, subagent), "sub")).toBe(false);
+    expect(isTopLevel(stack(home, taskA, modal), "a")).toBe(true);
+    expect(isTopLevel(stack(home, taskA, modal), "modal")).toBe(false);
+    expect(isTopLevel(stack(home, modal, subagent), "sub")).toBe(false);
   });
 });
 

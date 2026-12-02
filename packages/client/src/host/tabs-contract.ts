@@ -25,10 +25,20 @@ export interface TabsClient {
    * only it arms a phone's one-shot screen wake; selection restore, renewal
    * and reconnect never do.
    */
-  activateTab(tabId: TabId, options?: { readonly wake?: boolean }): Promise<TabViewer>;
+  activateTab(
+    tabId: TabId,
+    options?: {
+      readonly wake?: boolean;
+      readonly signal?: AbortSignal;
+      /** V8: the tab as the Home read it after this activation, before the viewer is returned. */
+      readonly answered?: (tab: Tab) => void;
+    },
+  ): Promise<TabViewer>;
   organizeTabs(input: TabOrganizeInput): Promise<TabOrganizeResult>;
   updateTabGroup(input: TabGroupUpdateInput): Promise<TabGroup>;
   deleteTabGroup(groupId: TabGroupId): Promise<void>;
+  /** The Home closes the group's members as they are then, and the group once none is left. */
+  closeTabGroup(groupId: TabGroupId): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
   listApps(query?: string): Promise<App[]>;
   /** One app, as an app tab reads its origin chat. */
   getApp(appId: AppId): Promise<App>;
@@ -36,6 +46,13 @@ export interface TabsClient {
   startApp(appId: AppId): Promise<App>;
   stopApp(appId: AppId): Promise<App>;
   deleteApp(appId: AppId): Promise<void>;
+  /**
+   * Anyone with the link may open this page app; answers the new entry's id. Its link is read
+   * with the app (`getApp`, `listApps`), never from a command's answer.
+   */
+  shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<string>;
+  /** Ends one entry of the app's access list, or every one (the app is private again). */
+  unshareApp(appId: AppId, accessId?: string): Promise<number>;
 }
 export interface TabsReadModel {
   readonly rows: ReadonlyMap<TabId, Tab>;

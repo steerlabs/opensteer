@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DeviceNeedSchema, RequestIdSchema } from "@opensteer/core";
 
 /**
  * The local Runner's credentials, posted to its utility process rather than
@@ -29,3 +30,44 @@ export const RunnerWorkerEnginesRecheckMessageSchema = z.strictObject({
 export const runnerWorkerEnginesRecheckMessage: z.infer<
   typeof RunnerWorkerEnginesRecheckMessageSchema
 > = { type: "runner.worker.engines.recheck" };
+
+export const RunnerWorkerPowerMessageSchema = z.strictObject({
+  type: z.enum(["runner.worker.power.sleeping", "runner.worker.power.awake"]),
+});
+export type RunnerWorkerPowerMessage = z.infer<typeof RunnerWorkerPowerMessageSchema>;
+
+/** One Run the worker's Runner is doing work for, as this Mac may show it. */
+export const RunnerWorkerRunSchema = z.strictObject({
+  runId: z.string().min(1).max(200),
+  threadId: z.string().min(1).max(200).optional(),
+  startedAt: z.iso.datetime(),
+  purpose: z.enum(["task", "voice", "background-job"]),
+  engine: z.string().min(1).max(200),
+});
+export type RunnerWorkerRun = z.infer<typeof RunnerWorkerRunSchema>;
+
+/** Every Run the worker's Runner is doing work for, sent each time that changes. */
+export const RunnerWorkerActivityMessageSchema = z.strictObject({
+  runs: z.array(RunnerWorkerRunSchema).max(256),
+  type: z.literal("runner.worker.activity"),
+});
+
+/** On-device ask forwarded from a connected Home's `host.device.ask` frame. */
+export const RunnerWorkerDeviceAskSchema = z.strictObject({
+  requestId: RequestIdSchema,
+  homeName: z.string().min(1).max(160),
+  title: z.string().min(1).max(300),
+  detail: z.string().max(4_000).optional(),
+  needs: z.array(DeviceNeedSchema).min(1).max(32),
+});
+export type RunnerWorkerDeviceAsk = z.infer<typeof RunnerWorkerDeviceAskSchema>;
+
+export const RunnerWorkerDeviceAskMessageSchema = z.strictObject({
+  ask: RunnerWorkerDeviceAskSchema,
+  type: z.literal("runner.worker.device-ask"),
+});
+
+export const RunnerWorkerDeviceAskClearMessageSchema = z.strictObject({
+  requestId: RequestIdSchema,
+  type: z.literal("runner.worker.device-ask.clear"),
+});

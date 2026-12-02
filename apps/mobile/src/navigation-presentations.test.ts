@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, test } from "vitest";
 import {
+  isFirstStep,
   layoutRoute,
   presentedFrom,
-  pushedInPresentation,
   routesAbove,
   routeShown,
 } from "./navigation-presentations.js";
@@ -19,14 +19,14 @@ test("a page stays drawn under sheets, and under modals only where a modal is a 
   expect(routeShown(underTabs, "WorkspaceBrowser-1", "android")).toBe(true);
   expect(routeShown(underTabs, "Home-0", "ios")).toBe(false);
 
-  const underComputer = stack("WorkspaceBrowser", "Computer");
-  expect(routeShown(underComputer, "WorkspaceBrowser-0", "ios")).toBe(true);
-  expect(routeShown(underComputer, "WorkspaceBrowser-0", "android")).toBe(false);
+  const underFlow = stack("WorkspaceBrowser", "PluginConnect");
+  expect(routeShown(underFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
+  expect(routeShown(underFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
-  // A phone opened from Computer is presented as a modal too, as the native stack does.
-  const phoneFromComputer = stack("WorkspaceBrowser", "Computer", "WorkspaceBrowser");
-  expect(routeShown(phoneFromComputer, "WorkspaceBrowser-0", "ios")).toBe(true);
-  expect(routeShown(phoneFromComputer, "WorkspaceBrowser-0", "android")).toBe(false);
+  // A screen pushed inside a flow is presented as a modal too, as the native stack does.
+  const insideFlow = stack("WorkspaceBrowser", "PluginConnect", "Thread");
+  expect(routeShown(insideFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
+  expect(routeShown(insideFlow, "WorkspaceBrowser-0", "android")).toBe(false);
 
   // A page pushed over another, as a popup is, covers it; a sheet over that one does not uncover it.
   const underPopup = stack("WorkspaceBrowser", "WorkspaceBrowser", "BrowserTabs");
@@ -49,32 +49,45 @@ test("every screen's presentation is named in the presentation map", () => {
  * shell does not hold.
  */
 describe("the presented flow", () => {
-  it("starts at the first sheet or modal, and takes in every page pushed inside it", () => {
+  it("starts at the first sheet or modal, and takes in every screen over it", () => {
     expect(presentedFrom(stack("Home", "Thread"))).toBe(-1);
-    expect(presentedFrom(stack("Home", "Thread", "Settings", "SettingsDevices"))).toBe(2);
+    expect(presentedFrom(stack("Home", "Thread", "AgentAuthorization"))).toBe(2);
+    // Settings, every page under it and a device's page are pushed, never presented.
+    expect(
+      presentedFrom(stack("Home", "Deployment", "SettingsPlugins", "PluginDetail", "Chrome")),
+    ).toBe(-1);
+    expect(presentedFrom(stack("Home", "Thread", "SettingsDeviceDetail", "WorkspaceBrowser"))).toBe(
+      -1,
+    );
+    expect(presentedFrom(stack("Deployments", "Settings", "SettingsAiSharing"))).toBe(-1);
     expect(presentedFrom(stack("Home", "QuietlyMoved"))).toBe(1);
-    expect(presentedFrom(stack("Home", "AddDeployment", "AddServer"))).toBe(1);
+    expect(presentedFrom(stack("Home", "Add"))).toBe(1);
+    expect(presentedFrom(stack("Deployments", "Add"))).toBe(1);
   });
 
   it("leaves the screen beneath it in charge of the layout", () => {
     expect(layoutRoute(stack("Home", "Thread"))?.name).toBe("Thread");
-    expect(layoutRoute(stack("Home", "Thread", "Settings", "SettingsDevices"))?.name).toBe(
-      "Thread",
-    );
-    expect(layoutRoute(stack("Home", "Thread", "ThreadAround"))?.name).toBe("Thread");
+    expect(layoutRoute(stack("Home", "Thread", "AgentAuthorization"))?.name).toBe("Thread");
+    expect(layoutRoute(stack("Home", "Add"))?.name).toBe("Home");
+    expect(layoutRoute(stack("Home", "Thread", "RunningNow"))?.name).toBe("Thread");
   });
 });
 
-test("a page pushed inside a sheet needs its own way back; the sheet and a page beneath it do not", () => {
-  const settings = stack("Home", "Settings", "SettingsPlugins", "PluginDetail");
-  expect(pushedInPresentation(settings, "Home-0")).toBe(false);
-  expect(pushedInPresentation(settings, "Settings-1")).toBe(false);
-  expect(pushedInPresentation(settings, "SettingsPlugins-2")).toBe(true);
-  expect(pushedInPresentation(settings, "PluginDetail-3")).toBe(true);
-  // A sheet of its own over that page has its own control.
-  expect(
-    pushedInPresentation(stack("Settings", "PluginDetail", "PluginConnect"), "PluginConnect-2"),
-  ).toBe(false);
-  expect(pushedInPresentation(stack("Home", "SettingsDevices"), "SettingsDevices-1")).toBe(false);
-  expect(pushedInPresentation(settings, "Gone")).toBe(false);
+/*
+ * Which step of a flow that is its own stack carries the flow's way out. What can go wrong: a
+ * flow opened straight at a later step (the pairing form, from a link) shows Back to a step it
+ * never had, or a pushed step shows Cancel beside the platform's Back, two ways out.
+ */
+describe("a flow's steps", () => {
+  it("gives the way out to the step the flow opened at, whichever that is", () => {
+    const fromDoors = stack("AddDeployment", "AddServer");
+    expect(isFirstStep(fromDoors, "AddDeployment-0")).toBe(true);
+    expect(isFirstStep(fromDoors, "AddServer-1")).toBe(false);
+
+    const fromLink = stack("AddPersonal");
+    expect(isFirstStep(fromLink, "AddPersonal-0")).toBe(true);
+    const thenServer = stack("AddPersonal", "AddServer");
+    expect(isFirstStep(thenServer, "AddPersonal-0")).toBe(true);
+    expect(isFirstStep(thenServer, "AddServer-1")).toBe(false);
+  });
 });

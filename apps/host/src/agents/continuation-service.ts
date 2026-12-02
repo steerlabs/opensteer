@@ -1,7 +1,7 @@
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { dataAppName } from "../devices/access-requests.js";
 import { localTargetBlocked } from "../devices/target-blocked.js";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { commandAgentStatus, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { createHash } from "node:crypto";
 import {
   BrowserRequestOutcomeSchema,
@@ -179,12 +179,15 @@ export class ContinuationService {
     const undeliverable = (request: Request, reason: string) =>
       record({ requestId: request.id, reason, status: "undeliverable" });
     for (const { request } of continuations) {
-      if (request.originatingRunId === null) {
+      const targetRunId =
+        request.originatingRunId ??
+        (request.originatingHomeKey ? (request.settlement?.sourceRunId ?? null) : null);
+      if (targetRunId === null) {
         await undeliverable(request, triggerOriginatedContinuationReason);
       } else {
-        const group = groups.get(request.originatingRunId) ?? [];
+        const group = groups.get(targetRunId) ?? [];
         group.push(request);
-        groups.set(request.originatingRunId, group);
+        groups.set(targetRunId, group);
       }
     }
     for (const [runId, group] of groups) {
@@ -238,7 +241,7 @@ export class ContinuationService {
             cause: "request-resolved",
             kind: "platform",
             referenceId: request.id,
-            sourceRunId: request.originatingRunId!,
+            sourceRunId: runId,
           },
           threadId: request.originatingThreadId,
         });
@@ -292,6 +295,7 @@ export async function continuationMessage(
       return `Plugin execution ${execution} was ${request.cancellationReason === "plugin-expired" ? "expired" : "interrupted"}. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.`;
     return `The person ${request.status === "fulfilled" ? "answered" : "declined"} plugin Request ${request.id}. Call plugin_resume({executionId:${JSON.stringify(execution)}}) to collect the execution's result. Do not repeat the call or program; earlier effects are not rolled back.`;
   }
+  if (request.command) return commandContinuation(request);
   if (request.mode === "durable" && request.status === "cancelled") {
     return `Request ${request.id} was cancelled (${request.cancellationReason}). The requested resource or authority is no longer available. Continue without it; opensteer_request_answer shows status, not the answer.`;
   }
@@ -359,8 +363,12 @@ export async function continuationMessage(
           return `Request ${request.id} was fulfilled: copied ${response.sourceName}'s cookies for ${site} into the browser tab. Reload the page and check the account; the site may still refuse copied cookies.`;
         case "not-signed-in":
           return `Request ${request.id} ended: no connected Chrome is signed in to ${site}, so nothing was copied. The user did not decline.`;
+        case "chrome-unreachable":
+          return `Request ${request.id} ended: the person chose to sign in another way because Chrome was not connected, so nothing was copied. They did not decline signing in; try saved_login_request if appropriate, or show the tab and ask them to sign in there.`;
         case "session-closed":
           return `Request ${request.id} was allowed, but the browser tab had closed. Call chrome_cookies_request again with your current tabId.`;
+        case "unconfirmed":
+          return `Request ${request.id} ended without confirmation: the sign-in for ${site} may have been applied. Reload and check the page before calling chrome_cookies_request again.`;
       }
     }
     case "browser.password-sign-in": {
@@ -680,9 +688,68 @@ function passwordSignInContinuation(
   }
 }
 
+/** What became of a command the agent proposed, from the Request's own record of it. */
+export function commandContinuation(request: Request): string {
+  const command = request.command!;
+  // What the proposer reads back: what it sent (the type, the Request) and a value-free status,
+  // never the Home's sentence or anything the Home looked up (rule 5).
+  const asked = `your proposal ${command.type} (Request ${request.id})`;
+  const Asked = `${asked[0]!.toUpperCase()}${asked.slice(1)}`;
+  if (request.status === "withdrawn") return `${Asked} was withdrawn; nothing changed.`;
+  switch (commandAgentStatus(request)) {
+    case "closed":
+      return request.cancellationReason === "authority-revoked"
+        ? `${Asked} closed: you can no longer ask for it, so nothing changed.`
+        : `${Asked} closed before it was answered; nothing changed.`;
+    case "declined":
+      return [
+        `The person declined ${asked}.`,
+        "Nothing changed. The same proposal is answered as declined for a day; do not repeat it unless something changed.",
+      ].join("\n");
+    case "person-says-done":
+      return `The person says they did this themselves (${asked}). Nothing here shows that it happened, and your proposal did not run. Read the current state before relying on it.`;
+    case "done-by-person":
+      return `The person did what you proposed themselves, with their own command (${asked}); your proposal itself did not run.`;
+    case "approved-done":
+      return `The person approved ${asked}, and it was made.${!command.proposer.connectionId && command.outcome?.status === "done" && command.outcome.result !== undefined ? ` Result: ${JSON.stringify(command.outcome.result).slice(0, command.type === "plugins.install" ? 8_000 : 4_000)}` : ""}`;
+    case "approved-failed":
+      return `The person approved ${asked}, but it did not happen (${command.outcome?.status === "failed" ? command.outcome.code : "failed"}): ${command.outcome?.status === "failed" ? command.outcome.message : ""}`;
+    case "approved-unknown":
+      if (command.outcome?.status === "unknown" && command.outcome.progress)
+        return `The person approved ${asked}. ${command.outcome.progress.message}`;
+      return `The person approved ${asked}, but the Home does not know whether it took effect. Check the current state with a safe read before doing anything else; never repeat it blindly.`;
+    default:
+      return `The person approved ${asked}; it is still being made.`;
+  }
+}
+
 /** What the person said to a question the agent asked, beside each question as they saw it. */
 export function personQuestionContinuation(request: Request): string {
-  const { presentation, response } = request;
+  const { presentation, response, settlement } = request;
+  if (settlement?.subjectKind === "device-needs") {
+    const device = settlement.deviceName ?? "The device";
+    if (request.status === "declined") {
+      return `The person declined access on ${device} (Request ${request.id}). Continue without it; do not ask again unless something changed.`;
+    }
+    const includesFiles = settlement.needs?.some(
+      (need) => need.kind === "switch" && need.capability === "files",
+    );
+    return includesFiles
+      ? `${device} is ready (Request ${request.id}). This continuation Run rebuilds computer routes. Continue the task.`
+      : `${device} is ready (Request ${request.id}). Continue with what you were doing.`;
+  }
+  if (settlement?.subjectKind === "home-auth") {
+    if (request.status === "declined") {
+      return `The person dismissed the AI sign-in prompt (Request ${request.id}).`;
+    }
+    const switchedTo =
+      response?.kind === "external" && typeof response.value?.switchedTo === "string"
+        ? response.value.switchedTo
+        : null;
+    return switchedTo
+      ? `Switched to ${switchedTo} (Request ${request.id}). Continue where you left off.`
+      : `Your AI account is ready again (Request ${request.id}). Continue where you left off.`;
+  }
   const title = JSON.stringify(presentation.title);
   if (request.status === "declined")
     return `The person dismissed your question ${title} without answering (Request ${request.id}). Take that as no; do not ask it again unless something changed.`;

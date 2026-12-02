@@ -1,0 +1,360 @@
+import { DeviceIdSchema, createId, type DeviceNeed, type RequestId } from "@opensteer/core";
+import { expect } from "vitest";
+import { RequestStore } from "./request-store.js";
+import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+
+async function continuationsFor(f: StoreFixture, requestId: RequestId) {
+  return f.database
+    .selectFrom("requestContinuations")
+    .select(["requestId"])
+    .where("requestId", "=", requestId)
+    .execute();
+}
+
+describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
+  it("persists device facts and asleep_since on devices across reads", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("device-facts-persist");
+    const reported = await f.store.recordDeviceFacts(run.runnerId, {
+      permissions: {
+        accessibility: "denied",
+        "screen-recording": "granted",
+        "full-disk-access": "granted",
+      },
+      power: "awake",
+      runtimeVersion: "0.2.0",
+      passwordsAvailable: true,
+    });
+
+    expect(reported.changed).toBe(true);
+    expect(reported.deviceId).not.toBeNull();
+
+    const asleepAt = new Date("2026-11-20T12:00:00.000Z");
+    expect(await f.store.setDeviceAsleep(run.runnerId, asleepAt)).toBe(true);
+
+    const listed = await f.store.listDevices({
+      ownerId: run.userId,
+      includeDeployment: true,
+      limit: 50,
+    });
+    const device = listed.devices.find((entry) => entry.id === reported.deviceId);
+    expect(device).toBeDefined();
+    expect(device?.facts.permissions.accessibility).toBe("denied");
+    expect(device?.facts.permissions["screen-recording"]).toBe("granted");
+    expect(device?.facts.runtimeVersion).toBe("0.2.0");
+    expect(device?.facts.passwordsAvailable).toBe(true);
+    expect(device?.factsReportedAt).toBeInstanceOf(Date);
+    expect(device?.asleepSince?.toISOString()).toBe(asleepAt.toISOString());
+
+    // Clearing sleep on reconnect/wake clears persisted asleep_since.
+    expect(await f.store.setDeviceAsleep(run.runnerId, null)).toBe(true);
+    const afterWake = await f.store.listDevices({
+      ownerId: run.userId,
+      includeDeployment: true,
+      limit: 50,
+    });
+    expect(
+      afterWake.devices.find((entry) => entry.id === reported.deviceId)?.asleepSince,
+    ).toBeNull();
+  });
+
+  it("coalesces device-needs asks and auto-settles with a continuation once wake and OS permission are met", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("device-needs-auto-settle");
+    const deviceId = DeviceIdSchema.parse(
+      (await f.store.getSelfDeviceId(run.runnerId)) ?? createId("device"),
+    );
+
+    const needs: readonly DeviceNeed[] = [
+      {
+        kind: "awake",
+        deviceId,
+        deviceName: "Studio Mac",
+        settledOn: "device",
+      },
+      {
+        kind: "os-permission",
+        deviceId,
+        deviceName: "Studio Mac",
+        permission: "accessibility",
+        state: "denied",
+        settledOn: "device",
+      },
+    ];
+
+    const first = await f.store.requests.createDeviceNeedsRequest({
+      callId: "call_device_needs_1",
+      deviceId,
+      deviceName: "Studio Mac",
+      needs,
+      title: "Allow Accessibility on Studio Mac",
+      detail: "Opensteer needs Accessibility on Studio Mac to inspect apps.",
+      originatingRunId: run.run.id,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+    });
+
+    // Coalesces identical unmet needs on the same thread + device into a single Request.
+    const second = await f.store.requests.createDeviceNeedsRequest({
+      callId: "call_device_needs_2",
+      deviceId,
+      deviceName: "Studio Mac",
+      needs,
+      title: "Allow Accessibility on Studio Mac",
+      originatingRunId: run.run.id,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+    });
+    expect(second.request.id).toBe(first.request.id);
+    expect(first.request.settlement?.subjectKind).toBe("device-needs");
+
+    const pendingBefore = await f.store.requests.listPendingDeviceAsksForDevice(deviceId);
+    expect(pendingBefore.map((entry) => entry.id)).toContain(first.request.id);
+
+    // Waking without Accessibility granted leaves the ask pending.
+    const partial = await f.store.requests.settleDeviceNeedsForDevice(deviceId, {
+      deviceId,
+      online: true,
+      asleep: false,
+      switches: { browser: true, apps: true, files: true },
+      facts: { permissions: { accessibility: "denied" } },
+    });
+    expect(partial.requests).toEqual([]);
+    expect(await continuationsFor(f, first.request.id)).toEqual([]);
+
+    // Once awake AND Accessibility is granted, the ask auto-settles and enqueues a continuation.
+    const settled = await f.store.requests.settleDeviceNeedsForDevice(deviceId, {
+      deviceId,
+      online: true,
+      asleep: false,
+      switches: { browser: true, apps: true, files: true },
+      facts: { permissions: { accessibility: "granted" } },
+    });
+    expect(settled.requests.map((entry) => entry.id)).toEqual([first.request.id]);
+    expect(settled.requests[0]?.status).toBe("fulfilled");
+    expect(await continuationsFor(f, first.request.id)).toEqual([{ requestId: first.request.id }]);
+  });
+
+  it("creates Home-originated home-auth asks, coalesces duplicates, and auto-settles when the harness signs back in", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("home-auth-auto-settle");
+    const harnessInstanceId = createId("harnessInstance");
+
+    const created = await f.store.requests.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: run.run.id,
+      detail: "Sign in to Claude Code to continue this task.",
+    });
+
+    expect(created.request.status).toBe("pending");
+    expect(created.request.originatingHomeKey).toBeTruthy();
+    expect(created.request.settlement).toMatchObject({
+      subjectKind: "home-auth",
+      harnessInstanceId,
+      authReason: "signed-out",
+      sourceRunId: run.run.id,
+    });
+
+    // Same thread + user + harnessInstanceId coalesces cleanly.
+    const duplicate = await f.store.requests.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}:retry`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: run.run.id,
+    });
+    expect(duplicate.request.id).toBe(created.request.id);
+
+    // Signing back in auto-settles the ask and enqueues its continuation.
+    const settled = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId);
+    expect(settled.requests.map((entry) => entry.id)).toEqual([created.request.id]);
+    expect(settled.requests[0]?.status).toBe("fulfilled");
+    expect(await continuationsFor(f, created.request.id)).toEqual([
+      { requestId: created.request.id },
+    ]);
+  });
+
+  it("keeps usage-limit asks pending on ready catalog, settles on engine switch, skips continuation on dismiss, and seeds cache across restarts (H4 & H7)", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("home-auth-usage-limit");
+    const harnessInstanceId = "harness_claude_limit";
+
+    const usageLimit = await f.store.requests.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}:limit`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "usage-limit",
+      sourceRunId: run.run.id,
+    });
+    expect(usageLimit.request.status).toBe("pending");
+
+    // Simulate Host restart: a brand-new RequestStore seeds its pending-ask cache from DB.
+    const restarted = new RequestStore(f.database);
+    await restarted.seedPendingUnifiedAsks();
+    expect(restarted.mayHavePendingHomeAuth(harnessInstanceId)).toBe(true);
+    expect(restarted.mayHavePendingHomeAuth("harness_unrelated")).toBe(false);
+
+    // Ready catalog observation alone must NOT settle a usage-limit ask (would loop).
+    const onReady = await restarted.settleHomeAuthForHarness(harnessInstanceId);
+    expect(onReady.requests).toEqual([]);
+    expect((await restarted.get(usageLimit.request.id))?.status).toBe("pending");
+
+    // Switching the task to another engine DOES settle the usage-limit ask and enqueues continuation.
+    const onSwitch = await restarted.settleHomeAuthForHarness(harnessInstanceId, {
+      threadId: run.thread.id,
+      switchedToHarnessLabel: "Codex",
+    });
+    expect(onSwitch.requests.map((entry) => entry.id)).toEqual([usageLimit.request.id]);
+    expect(onSwitch.requests[0]?.status).toBe("fulfilled");
+    expect(await continuationsFor(f, usageLimit.request.id)).toEqual([
+      { requestId: usageLimit.request.id },
+    ]);
+
+    // Dismissing a home-auth ask declines it WITHOUT enqueuing a continuation (prevents failure loop).
+    const second = await restarted.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}:dismiss`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: run.run.id,
+    });
+    const declined = await restarted.answerPersonQuestion({
+      requestId: second.request.id,
+      expectedRevision: (await restarted.revision(second.request.id))!,
+      resolvedBy: run.userId,
+      response: { kind: "external", value: { decision: "declined" } },
+    });
+    expect(declined.request.status).toBe("declined");
+    expect(await continuationsFor(f, second.request.id)).toEqual([]);
+  });
+
+  it("separates signed-out and usage-limit coalescing, rejects stale inspectedAt, and settles usage-limit with skipContinuation", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("home-auth-guardrails");
+    const harnessInstanceId = createId("harnessInstance");
+
+    const signedOut = await f.store.requests.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}:signed-out`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: run.run.id,
+    });
+    // A usage-limit ask on the same thread + harness must NOT coalesce into the signed-out ask.
+    const usageLimit = await f.store.requests.createHomeAuthRequest({
+      callId: `home-auth:${run.run.id}:usage-limit`,
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "claude",
+      harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "usage-limit",
+      sourceRunId: run.run.id,
+    });
+    expect(usageLimit.request.id).not.toBe(signedOut.request.id);
+
+    // A capture started before the ask was created must NOT settle it.
+    const staleInspectedAt = new Date(new Date(signedOut.request.createdAt).getTime() - 1_000);
+    const staleResult = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+      inspectedAt: staleInspectedAt,
+    });
+    expect(staleResult.requests).toEqual([]);
+    expect((await f.store.requests.get(signedOut.request.id))?.status).toBe("pending");
+
+    // A capture started strictly after the ask was created settles signed-out (leaving usage-limit pending).
+    const freshInspectedAt = new Date(new Date(signedOut.request.createdAt).getTime() + 1_000);
+    const freshResult = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+      inspectedAt: freshInspectedAt,
+    });
+    expect(freshResult.requests.map((entry) => entry.id)).toEqual([signedOut.request.id]);
+    expect((await f.store.requests.get(usageLimit.request.id))?.status).toBe("pending");
+
+    // Settling usage-limit on run.completed uses includeUsageLimit + skipContinuation (no duplicate run).
+    expect(f.store.requests.mayHavePendingHomeAuth()).toBe(true);
+    const completedSettled = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+      threadId: run.thread.id,
+      includeUsageLimit: true,
+      skipContinuation: true,
+    });
+    expect(completedSettled.requests.map((entry) => entry.id)).toEqual([usageLimit.request.id]);
+    expect(completedSettled.requests[0]?.status).toBe("fulfilled");
+    expect(await continuationsFor(f, usageLimit.request.id)).toEqual([]);
+  });
+
+  it("excludes connection-lineage device asks from listPendingDeviceAsksForDevice (Rule 3)", async ({
+    storeFixture: f,
+  }) => {
+    const ownerRun = await f.startRunFixture("device-ask-owner");
+    const lineageRun = await f.startRunFixture("device-ask-lineage");
+    const deviceId = DeviceIdSchema.parse(
+      (await f.store.getSelfDeviceId(ownerRun.runnerId)) ?? createId("device"),
+    );
+    const needs: readonly DeviceNeed[] = [
+      {
+        kind: "os-permission",
+        deviceId,
+        deviceName: "Studio Mac",
+        permission: "accessibility",
+        state: "denied",
+        settledOn: "device",
+      },
+    ];
+
+    // Mark lineageRun's Run row as belonging to a connected agent's lineage (even on an owner thread).
+    await f.database
+      .updateTable("runs")
+      .set({ connectionId: "mcn_lineage_test" })
+      .where("id", "=", lineageRun.run.id)
+      .execute();
+
+    const ownerAsk = await f.store.requests.createDeviceNeedsRequest({
+      callId: "call_owner_ask",
+      deviceId,
+      deviceName: "Studio Mac",
+      needs,
+      title: "Allow Accessibility on Studio Mac",
+      originatingRunId: ownerRun.run.id,
+      originatingThreadId: ownerRun.thread.id,
+      requestedBy: ownerRun.userId,
+    });
+    const lineageAsk = await f.store.requests.createDeviceNeedsRequest({
+      callId: "call_lineage_ask",
+      deviceId,
+      deviceName: "Studio Mac",
+      needs,
+      title: "Allow Accessibility on Studio Mac",
+      detail: "Connected agent detail that must not be replayed over host.device.ask",
+      originatingRunId: lineageRun.run.id,
+      originatingThreadId: lineageRun.thread.id,
+      requestedBy: lineageRun.userId,
+    });
+
+    const replayable = await f.store.requests.listPendingDeviceAsksForDevice(deviceId);
+    const replayableIds = replayable.map((entry) => entry.id);
+    expect(replayableIds).toContain(ownerAsk.request.id);
+    expect(replayableIds).not.toContain(lineageAsk.request.id);
+  });
+});

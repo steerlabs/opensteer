@@ -19,7 +19,10 @@ import { newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   Cause,
   ConfigProvider,
+  Context,
+  Deferred,
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -27,8 +30,8 @@ import {
   Queue,
   Redacted,
   Schema,
+  Scope,
   Stream,
-  type Scope,
 } from "effect";
 import { Hex } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -49,7 +52,7 @@ import type { DurableDeclarations } from "../contracts/declarations.ts";
 import { runtimeAdapter } from "./runtime.ts";
 
 import { connectedWorkerdApps, TransportClosed, workerdHostHandler } from "./workerd-client.ts";
-import { workerdHostModules } from "./workerd-bundle.ts";
+import { fileConfig, workerdHostArtifact } from "./workerd-artifact.ts";
 import { appWorkerIdleSeconds, appWorkerLimit } from "./app-worker-residency.ts";
 import { runtimeHops, type SocketRecord } from "./runtime-hop.ts";
 import { repeatingAtConnect, repeatUnopened, type Opening } from "./runtime-connect.ts";
@@ -113,6 +116,11 @@ const selfOriginBinding: BindingHook = Effect.succeed({
   name: "SELF",
   service: { name: SELF_ORIGIN_SERVICE },
 });
+
+const COMPILER_SERVICE = "pluginEngine:compiler-files";
+class CompilerFiles extends AlchemyPlugin.Service<CompilerFiles>()(
+  "cloudflare-runtime/plugin/pluginEngine-compiler-files",
+) {}
 
 const engineFailure = () => new WorkflowFailure({ reason: "engine", retryable: true });
 const protocolFailure = () => new RuntimeProtocolFailed();
@@ -185,127 +193,261 @@ export const workerdApps = (options: {
       if ((yield* fs.exists(directory)) && (yield* fs.readDirectory(directory)).length > 0)
         return yield* new WorkerdMigrationRequired({ directory });
     }
+    // Capture the outer startup context and construct the host callback handler once
+    // here — before any caller fiber runs — so workerd can boot lazily on the first
+    // actual runtime/workflow call (skipping the ~90 MiB workerd + compiler WASM
+    // footprint on metadata-only engine wakes like list, catalog, icons, or OAuth)
+    // without ever inheriting request-scoped Context.Reference values (such as
+    // CurrentPluginRequest) from whichever caller triggered lazy startup.
+    const ownerServices = yield* Effect.context<
+      Scope.Scope | FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+    >();
+    const ownerScope = yield* Scope.Scope;
     const handler = yield* workerdHostHandler(options);
-    // The runtime reads extra V8 flags for the workerd it starts from this variable. `gc` lets each
-    // app bridge collect its isolate's garbage after a call; see worker-bridge.ts. Without
-    // `--no-flush-liftoff-code`, each new isolate drops and recompiles the build's WebAssembly code
-    // and the process keeps the dropped pages; see the self-host runtime config.
-    const flags = (process.env.ALCHEMY_WORKERD_V8_FLAGS ?? "").split(/\s+/).filter(Boolean);
-    process.env.ALCHEMY_WORKERD_V8_FLAGS = [
-      ...flags,
-      ...["--expose-gc", "--no-flush-liftoff-code"].filter((flag) => !flags.includes(flag)),
-    ].join(" ");
-    const runtimeContext = yield* Layer.build(
-      layerLocalRuntime({ directory: options.directory }).pipe(
-        // Registered as runtime plugins so their services reach the generated workerd config.
-        Layer.provide(publicEgress),
-        Layer.provide(
-          options.selfOrigin === undefined
-            ? Layer.empty
-            : selfOriginService(options.selfOrigin.address),
-        ),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
-        Layer.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              CLOUDFLARE_RUNTIME_HOME: path.join(options.directory, "runtime"),
-            }),
-          ),
-        ),
-      ),
-    );
-    const engine = yield* LocalRuntime.pipe(Effect.provideContext(runtimeContext));
-    // A workerd that exits on its own, such as when V8 runs out of heap, is replaced on the same
-    // ports, and every RPC session into it breaks. Record each replacement so a failed call can be
-    // matched to one. Only the exit's code and signal are kept: its stderr can quote app output.
-    const services = yield* Effect.context<never>();
-    let restarts = 0;
-    let lastRestartAt: number | undefined;
-    const restarted = (exit: {
-      readonly exitCode: number | null;
-      readonly signal: string | null;
-    }) => {
-      restarts += 1;
-      lastRestartAt = performance.now();
-      Effect.runForkWith(services)(
-        Effect.logWarning("App runtime restarted").pipe(
-          Effect.annotateLogs({
-            restarts,
-            ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
-            ...(exit.signal === null ? {} : { signal: exit.signal }),
-          }),
-        ),
+    type StartedWorkerd = {
+      readonly origin: URL;
+      readonly headers: { readonly authorization: string };
+      readonly hops: ReturnType<typeof runtimeHops>;
+      readonly connect: (pathname: string) => NodeWebSocket;
+    };
+    const startFailureCooldownMs = 2_000;
+    let started: StartedWorkerd | undefined;
+    let inFlight:
+      Deferred.Deferred<StartedWorkerd, RuntimeBuildFailed | WorkflowFailure> | undefined;
+    let lastFailure:
+      { readonly at: number; readonly error: RuntimeBuildFailed | WorkflowFailure } | undefined;
+
+    const startWorkerd: Effect.Effect<StartedWorkerd, RuntimeBuildFailed | WorkflowFailure> =
+      Effect.gen(function* () {
+        // Fork a child scope per start attempt so a failed startup cleans up its
+        // resources immediately instead of leaking finalizers into ownerScope on retry.
+        const attemptScope = yield* Scope.fork(ownerScope);
+        return yield* Effect.gen(function* () {
+          const artifact = yield* workerdHostArtifact;
+          // The runtime reads extra V8 flags for the workerd it starts from this variable. `gc` lets each
+          // app bridge collect its isolate's garbage after a call; see worker-bridge.ts. Without
+          // `--no-flush-liftoff-code`, each new isolate drops and recompiles the build's WebAssembly code
+          // and the process keeps the dropped pages; see the self-host runtime config.
+          const flags = (process.env.ALCHEMY_WORKERD_V8_FLAGS ?? "").split(/\s+/).filter(Boolean);
+          process.env.ALCHEMY_WORKERD_V8_FLAGS = [
+            ...flags,
+            ...["--expose-gc", "--no-flush-liftoff-code"].filter((flag) => !flags.includes(flag)),
+          ].join(" ");
+          const runtimeContext = yield* Layer.build(
+            layerLocalRuntime({ directory: options.directory }).pipe(
+              // Registered as runtime plugins so their services reach the generated workerd config.
+              Layer.provide(publicEgress),
+              Layer.provide(
+                Layer.succeed(CompilerFiles, {
+                  services: [
+                    {
+                      name: COMPILER_SERVICE,
+                      disk: {
+                        path: path.join(artifact.directory, "compiler"),
+                        writable: false,
+                      },
+                    },
+                  ],
+                }),
+              ),
+              Layer.provide(
+                options.selfOrigin === undefined
+                  ? Layer.empty
+                  : selfOriginService(options.selfOrigin.address),
+              ),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromUnknown({
+                    CLOUDFLARE_RUNTIME_HOME: path.join(options.directory, "runtime"),
+                  }),
+                ),
+              ),
+            ),
+          );
+          const engine = yield* LocalRuntime.pipe(Effect.provideContext(runtimeContext));
+          // A workerd that exits on its own, such as when V8 runs out of heap, is replaced on the same
+          // ports, and every RPC session into it breaks. Record each replacement so a failed call can be
+          // matched to one. Only the exit's code and signal are kept: its stderr can quote app output.
+          const services = yield* Effect.context<never>();
+          let restarts = 0;
+          let lastRestartAt: number | undefined;
+          const restarted = (exit: {
+            readonly exitCode: number | null;
+            readonly signal: string | null;
+          }) => {
+            restarts += 1;
+            lastRestartAt = performance.now();
+            Effect.runForkWith(services)(
+              Effect.logWarning("App runtime restarted").pipe(
+                Effect.annotateLogs({
+                  restarts,
+                  ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
+                  ...(exit.signal === null ? {} : { signal: exit.signal }),
+                }),
+              ),
+            );
+          };
+          const secret = crypto.randomUUID();
+          const privateAppFetch = options.allowPrivateAppFetch === true;
+          const origin = yield* engine
+            .start({
+              name: "pluginEngine-apps",
+              compatibilityDate: "2026-07-30",
+              // The trusted host worker keeps the default network. Only app isolates are restricted.
+              compatibilityFlags: ["nodejs_compat", "no_brotli_content_encoding"],
+              modules: [],
+              textConfig: fileConfig(artifact.directory, artifact.runtime),
+              durableObjectNamespaces: [
+                {
+                  className: "AppDataSupervisor",
+                  sql: true,
+                  uniqueKey: "pluginEngine-app-data",
+                },
+              ],
+              workflows: [
+                { workflowName: "pluginEngine-app-workflows", className: "AppWorkflows" },
+              ],
+              bindings: [
+                WorkerLoader.local("LOADER"),
+                DurableObjectNamespace.local({
+                  binding: "DATA",
+                  className: "AppDataSupervisor",
+                }),
+                Workflows.local({
+                  binding: "RUNS",
+                  workflowName: "pluginEngine-app-workflows",
+                  className: "AppWorkflows",
+                }),
+                JsonBinding.local("AUTH", secret),
+                JsonBinding.local(
+                  "CREDENTIAL_SECRET",
+                  yield* credentialHandleSecret(options.encryptionKey),
+                ),
+                JsonBinding.local("APPS_PRIVATE_FETCH", privateAppFetch),
+                JsonBinding.local("APP_WORKERS", Option.getOrNull(yield* appWorkerLimit)),
+                JsonBinding.local(
+                  "APP_WORKER_IDLE_SECONDS",
+                  Option.getOrNull(yield* appWorkerIdleSeconds),
+                ),
+                publicEgressBinding,
+                JsonBinding.local("SELF_ORIGIN", options.selfOrigin?.origin ?? ""),
+                JsonBinding.local("NPM_REGISTRY", options.npmRegistry ?? ""),
+                JsonBinding.local("COMPILER_FILES", artifact.compiler),
+                Effect.succeed({
+                  name: "COMPILER_ASSETS",
+                  service: { name: COMPILER_SERVICE },
+                }),
+                ...(options.selfOrigin === undefined ? [] : [selfOriginBinding]),
+                Loopback.local({
+                  binding: "HOST",
+                  name: "pluginEngine-workflow-host",
+                  handler,
+                }),
+              ],
+              // Raw authored console output is not a host log. Apps return bounded telemetry through their protocol.
+              logging: { onOutput: () => {} },
+              onRestart: restarted,
+            })
+            .pipe(Effect.provideContext(runtimeContext));
+          const headers = { authorization: `Bearer ${secret}` };
+          // How far a failed exchange with the runtime got, with its restarts; see runtime-hop.ts. A
+          // supervisor's probe events would go in `probe`.
+          const hops = runtimeHops({
+            restarts: () => ({ count: restarts, lastAt: lastRestartAt }),
+            probe: () => ({}),
+          });
+          const websocketUrl = (pathname: string) => {
+            const url = new URL(pathname, origin);
+            url.protocol = "ws:";
+            return url.href;
+          };
+          // Loopback RPC does not need compression. With permessage-deflate negotiated between
+          // ws and workerd, frames written after a large compressed invocation are sometimes never
+          // delivered to the host Worker. The session then waits forever for its result.
+          const connect = (pathname: string) =>
+            new NodeWebSocket(websocketUrl(pathname), { headers, perMessageDeflate: false });
+          const created: StartedWorkerd = { origin, headers, hops, connect };
+          started = created;
+          return created;
+        }).pipe(
+          Effect.provideService(Scope.Scope, attemptScope),
+          Effect.onError((cause) => Scope.close(attemptScope, Exit.failCause(cause))),
+        );
+      }).pipe(
+        // Replace the forked fiber's entire Context with ownerServices instead of merging
+        // via provideContext, so caller Context.Reference entries never leak into workerd.
+        Effect.updateContext((_: Context.Context<never>) => ownerServices),
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause);
+          if (Cause.hasInterrupts(cause)) return Effect.interrupt;
+          return Effect.fail(Schema.is(RuntimeBuildFailed)(error) ? error : engineFailure());
+        }),
       );
-    };
-    const secret = crypto.randomUUID();
-    const privateAppFetch = options.allowPrivateAppFetch === true;
-    const origin = yield* engine
-      .start({
-        name: "pluginEngine-apps",
-        compatibilityDate: "2026-07-30",
-        // The trusted host worker keeps the default network. Only app isolates are restricted.
-        compatibilityFlags: ["nodejs_compat", "no_brotli_content_encoding"],
-        modules: yield* workerdHostModules,
-        durableObjectNamespaces: [
-          { className: "AppDataSupervisor", sql: true, uniqueKey: "pluginEngine-app-data" },
-        ],
-        workflows: [{ workflowName: "pluginEngine-app-workflows", className: "AppWorkflows" }],
-        bindings: [
-          WorkerLoader.local("LOADER"),
-          DurableObjectNamespace.local({ binding: "DATA", className: "AppDataSupervisor" }),
-          Workflows.local({
-            binding: "RUNS",
-            workflowName: "pluginEngine-app-workflows",
-            className: "AppWorkflows",
-          }),
-          JsonBinding.local("AUTH", secret),
-          JsonBinding.local(
-            "CREDENTIAL_SECRET",
-            yield* credentialHandleSecret(options.encryptionKey),
-          ),
-          JsonBinding.local("APPS_PRIVATE_FETCH", privateAppFetch),
-          JsonBinding.local("APP_WORKERS", Option.getOrNull(yield* appWorkerLimit)),
-          JsonBinding.local(
-            "APP_WORKER_IDLE_SECONDS",
-            Option.getOrNull(yield* appWorkerIdleSeconds),
-          ),
-          publicEgressBinding,
-          JsonBinding.local("SELF_ORIGIN", options.selfOrigin?.origin ?? ""),
-          JsonBinding.local("NPM_REGISTRY", options.npmRegistry ?? ""),
-          ...(options.selfOrigin === undefined ? [] : [selfOriginBinding]),
-          Loopback.local({ binding: "HOST", name: "pluginEngine-workflow-host", handler }),
-        ],
-        // Raw authored console output is not a host log. Apps return bounded telemetry through their protocol.
-        logging: { onOutput: () => {} },
-        onRestart: restarted,
-      })
-      .pipe(Effect.provideContext(runtimeContext));
-    const headers = { authorization: `Bearer ${secret}` };
-    // How far a failed exchange with the runtime got, with its restarts; see runtime-hop.ts. A
-    // supervisor's probe events would go in `probe`.
-    const hops = runtimeHops({
-      restarts: () => ({ count: restarts, lastAt: lastRestartAt }),
-      probe: () => ({}),
-    });
-    const websocketUrl = (pathname: string) => {
-      const url = new URL(pathname, origin);
-      url.protocol = "ws:";
-      return url.href;
-    };
-    // Loopback RPC does not need compression. With permessage-deflate negotiated between
-    // ws and workerd, frames written after a large compressed invocation are sometimes never
-    // delivered to the host Worker. The session then waits forever for its result.
-    const connect = (pathname: string) =>
-      new NodeWebSocket(websocketUrl(pathname), { headers, perMessageDeflate: false });
+
+    // Fork the shared startup into `ownerScope` behind a Deferred so interrupting
+    // the first caller never aborts startup for other concurrent callers.
+    const ensureStarted: Effect.Effect<StartedWorkerd, RuntimeBuildFailed | WorkflowFailure> =
+      Effect.suspend(() => {
+        if (started !== undefined) return Effect.succeed(started);
+        if (inFlight !== undefined) return Deferred.await(inFlight);
+        if (lastFailure !== undefined && Date.now() - lastFailure.at < startFailureCooldownMs) {
+          return Effect.fail(lastFailure.error);
+        }
+        return Effect.gen(function* () {
+          if (started !== undefined) return started;
+          if (inFlight !== undefined) return yield* Deferred.await(inFlight);
+          const deferred = yield* Deferred.make<
+            StartedWorkerd,
+            RuntimeBuildFailed | WorkflowFailure
+          >();
+          inFlight = deferred;
+          yield* Effect.forkIn(
+            startWorkerd.pipe(
+              Effect.matchCauseEffect({
+                onSuccess: (created) =>
+                  Effect.sync(() => {
+                    lastFailure = undefined;
+                    inFlight = undefined;
+                  }).pipe(Effect.andThen(Deferred.succeed(deferred, created))),
+                onFailure: (cause) =>
+                  Effect.sync(() => {
+                    inFlight = undefined;
+                    const error = Cause.squash(cause);
+                    if (!Cause.hasInterrupts(cause)) {
+                      lastFailure = {
+                        at: Date.now(),
+                        error: Schema.is(RuntimeBuildFailed)(error) ? error : engineFailure(),
+                      };
+                    }
+                  }).pipe(Effect.andThen(Deferred.failCause(deferred, cause))),
+              }),
+            ),
+            ownerScope,
+          );
+          return yield* Deferred.await(deferred);
+        });
+      });
+
+    const startProtocolFailure = (error: RuntimeBuildFailed | WorkflowFailure) =>
+      Schema.is(RuntimeBuildFailed)(error) && error.message !== undefined
+        ? new RuntimeProtocolFailed({ message: error.message })
+        : protocolFailure();
+
     // An RPC exchange sends nothing until its socket has opened. One whose socket never opened is
     // run once more from `session`'s start; see runtime-connect.ts.
     const rpc = <A, E>(
       work: (api: RpcStub<WorkerdAppApi>, signal: AbortSignal) => Effect.Effect<A, E>,
     ) =>
-      repeatUnopened((opening) =>
-        session(opening, (api, signal) => Effect.andThen(opening.opened, () => work(api, signal))),
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(startProtocolFailure)), (runtime) =>
+        repeatUnopened((opening) =>
+          session(runtime, opening, (api, signal) =>
+            Effect.andThen(opening.opened, () => work(api, signal)),
+          ),
+        ),
       );
     const session = <A, E>(
+      runtime: StartedWorkerd,
       opening: Opening,
       work: (api: RpcStub<WorkerdAppApi>, signal: AbortSignal) => Effect.Effect<A, E>,
     ) =>
@@ -318,9 +460,9 @@ export const workerdApps = (options: {
           let socketRecord: SocketRecord | undefined;
           const peer = yield* Effect.acquireRelease(
             Effect.sync(() => {
-              const socket = connect("/rpc");
+              const socket = runtime.connect("/rpc");
               // Measured only, for a failed call's span: see runtime-hop.ts.
-              socketRecord = hops.track(socket);
+              socketRecord = runtime.hops.track(socket);
               opening.watch(socket);
               // Registered before Cap'n Web's own listeners, so the session knows its socket
               // closed by the time it breaks; see `TransportClosed`.
@@ -350,44 +492,51 @@ export const workerdApps = (options: {
                 }
               }).pipe(Effect.catchCause(() => Effect.void)),
           );
-          return yield* hops.rpc(() => socketRecord, work(peer, lifetime.signal));
+          return yield* runtime.hops.rpc(() => socketRecord, work(peer, lifetime.signal));
         }),
       );
     const changes = (app: string) =>
-      Stream.callback<number, RuntimeProtocolFailed>(
-        (queue) =>
-          Effect.gen(function* () {
-            const socket = yield* Effect.acquireRelease(
-              Effect.sync(() => connect(`/changes?app=${encodeURIComponent(app)}`)),
-              (socket) => Effect.sync(() => socket.close()),
-            );
-            const changed = (data: import("ws").RawData) => {
-              try {
-                const { revision } = Schema.decodeUnknownSync(
-                  Schema.fromJsonString(Schema.Struct({ revision: Schema.Int })),
-                )(data.toString());
-                Queue.offerUnsafe(queue, revision);
-              } catch {
-                Queue.failCauseUnsafe(queue, Cause.fail(protocolFailure()));
-              }
-            };
-            const failed = () => {
-              Queue.failCauseUnsafe(queue, Cause.fail(protocolFailure()));
-            };
-            socket.on("message", changed);
-            socket.on("close", failed);
-            // Keep the error listener for the socket's whole life. Closing a socket that is
-            // still connecting emits "error" after release; with no listener, the EventEmitter
-            // throws and terminates the host process. Failing the finished queue is a no-op.
-            socket.on("error", failed);
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                socket.off("message", changed);
-                socket.off("close", failed);
-              }),
-            );
-          }),
-        { bufferSize: 1, strategy: "sliding" },
+      Stream.unwrap(
+        ensureStarted.pipe(
+          Effect.mapError(startProtocolFailure),
+          Effect.map((runtime) =>
+            Stream.callback<number, RuntimeProtocolFailed>(
+              (queue) =>
+                Effect.gen(function* () {
+                  const socket = yield* Effect.acquireRelease(
+                    Effect.sync(() => runtime.connect(`/changes?app=${encodeURIComponent(app)}`)),
+                    (socket) => Effect.sync(() => socket.close()),
+                  );
+                  const changed = (data: import("ws").RawData) => {
+                    try {
+                      const { revision } = Schema.decodeUnknownSync(
+                        Schema.fromJsonString(Schema.Struct({ revision: Schema.Int })),
+                      )(data.toString());
+                      Queue.offerUnsafe(queue, revision);
+                    } catch {
+                      Queue.failCauseUnsafe(queue, Cause.fail(protocolFailure()));
+                    }
+                  };
+                  const failed = () => {
+                    Queue.failCauseUnsafe(queue, Cause.fail(protocolFailure()));
+                  };
+                  socket.on("message", changed);
+                  socket.on("close", failed);
+                  // Keep the error listener for the socket's whole life. Closing a socket that is
+                  // still connecting emits "error" after release; with no listener, the EventEmitter
+                  // throws and terminates the host process. Failing the finished queue is a no-op.
+                  socket.on("error", failed);
+                  yield* Effect.addFinalizer(() =>
+                    Effect.sync(() => {
+                      socket.off("message", changed);
+                      socket.off("close", failed);
+                    }),
+                  );
+                }),
+              { bufferSize: 1, strategy: "sliding" },
+            ),
+          ),
+        ),
       );
     // workerd closes an idle keep-alive connection after 5 seconds, and reconciliation polls
     // every 5 seconds. A pooled socket can then close while a request is written to it, and
@@ -395,46 +544,50 @@ export const workerdApps = (options: {
     // closed after the response. Bun can still send it on an idle pooled connection, which only a
     // request without that header would leave; none to this origin does.
     const backend = (operation: "start" | "status" | "terminate", run: WorkflowRunId) =>
-      repeatingAtConnect(
-        Effect.gen(function* () {
-          const request = yield* HttpClientRequest.post(new URL("/workflow", origin), {
-            headers: { ...headers, connection: "close" },
-          }).pipe(HttpClientRequest.bodyJson({ operation, run }));
-          return yield* hops.http("/workflow", http.execute(request), (response) =>
-            Effect.gen(function* () {
-              if (response.status !== 200) return yield* engineFailure();
-              return yield* response.json.pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(WorkflowBackendState)),
-              );
-            }),
-          );
-        }),
-      ).pipe(Effect.mapError(engineFailure));
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(engineFailure)), (runtime) =>
+        repeatingAtConnect(
+          Effect.gen(function* () {
+            const request = yield* HttpClientRequest.post(new URL("/workflow", runtime.origin), {
+              headers: { ...runtime.headers, connection: "close" },
+            }).pipe(HttpClientRequest.bodyJson({ operation, run }));
+            return yield* runtime.hops.http("/workflow", http.execute(request), (response) =>
+              Effect.gen(function* () {
+                if (response.status !== 200) return yield* engineFailure();
+                return yield* response.json.pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(WorkflowBackendState)),
+                );
+              }),
+            );
+          }),
+        ).pipe(Effect.mapError(engineFailure)),
+      );
     // Each command asks for its connection to be closed after the response, like workflow requests
     // above.
     const evaluated = (app: string, command: EvaluatedCommand) =>
-      repeatingAtConnect(
-        Effect.gen(function* () {
-          const url = new URL("/evaluated", origin);
-          url.searchParams.set("app", app);
-          const request = HttpClientRequest.post(url, {
-            headers: { ...headers, connection: "close" },
-          }).pipe(
-            HttpClientRequest.bodyText(
-              yield* Schema.encodeEffect(EvaluatedCommandJson)(command),
-              "application/json",
-            ),
-          );
-          return yield* hops.http("/evaluated", http.execute(request), (response) =>
-            Effect.gen(function* () {
-              if (response.status !== 200) return yield* protocolFailure();
-              return yield* response.text.pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(EvaluatedReplyJson)),
-              );
-            }),
-          );
-        }),
-      ).pipe(Effect.mapError(protocolFailure));
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(startProtocolFailure)), (runtime) =>
+        repeatingAtConnect(
+          Effect.gen(function* () {
+            const url = new URL("/evaluated", runtime.origin);
+            url.searchParams.set("app", app);
+            const request = HttpClientRequest.post(url, {
+              headers: { ...runtime.headers, connection: "close" },
+            }).pipe(
+              HttpClientRequest.bodyText(
+                yield* Schema.encodeEffect(EvaluatedCommandJson)(command),
+                "application/json",
+              ),
+            );
+            return yield* runtime.hops.http("/evaluated", http.execute(request), (response) =>
+              Effect.gen(function* () {
+                if (response.status !== 200) return yield* protocolFailure();
+                return yield* response.text.pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(EvaluatedReplyJson)),
+                );
+              }),
+            );
+          }),
+        ).pipe(Effect.mapError(protocolFailure)),
+      );
     return yield* connectedWorkerdApps(options.blobs, { rpc, changes, evaluated, backend });
   }).pipe(
     Effect.provide(NodeServices.layer),

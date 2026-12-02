@@ -3,14 +3,18 @@ import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
 import {
+  useBrowserSleep,
   useBrowserViewerSurface,
   usePlaceActivity,
   useTab,
   useTabStrip,
 } from "@opensteer/client/react";
 import {
+  browserRestartFailure,
+  browserSleepWords,
   passkeyNotice,
   passwordSaveResultMessage,
+  restartPooledBrowser,
   browserSiteForTab,
   browserTabTitle,
   parseNavigationInput,
@@ -20,7 +24,7 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type BrowserPageContentPart } from "@opensteer/core";
-import { browserPromptTextMaxLength, browserViewportFits } from "@opensteer/protocol";
+import { browserViewportFits } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
@@ -34,13 +38,13 @@ import {
   type Ref,
 } from "react";
 import {
+  AccessibilityInfo,
   Alert,
   I18nManager,
   Linking,
   Pressable,
   Share,
   StyleSheet,
-  TextInput,
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
@@ -72,21 +76,23 @@ import {
 } from "../../modules/remote-text-input/src/editing-proxy.js";
 import { LegacyInput } from "../../modules/remote-text-input/src/legacy-input.js";
 import type { EditingTargetAbilities } from "@opensteer/client/editing";
-import { color, material, radius, space, touchTarget, type as textType } from "../theme.js";
+import { color, material, radius, space, touchTarget } from "../theme.js";
+import type { ComputerSymbol } from "../screens/settings-model.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, exit, move } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
-import { AddressCapsule, AddressEditor, type PageDevice } from "./address-bar.js";
+import { AddressCapsule, AddressEditor } from "./address-bar.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import { ChromeSignInAction } from "./chrome-sign-in-action.js";
 import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage } from "./surface-route.js";
-import { ToolbarAsk, ToolbarLeave, useNativeBarAway } from "./place-bar.js";
-import { FloatingPlaceStatus, PlaceVoiceDock, usePlaceStatus } from "./place-foot.js";
+import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
+import { FitToScreenChip } from "./fit-chip.js";
+import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -95,6 +101,8 @@ import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.j
 import { systemBrowserLabel } from "./system-browser.js";
 import { failureWords, refusal } from "../ui/client-feedback.js";
 import { tabActionSpecs } from "../tabs/tab-actions.js";
+import type { SentencePart } from "../ui/sentence-parts.js";
+import { PageDialog } from "./page-dialog.js";
 
 /** The shape a page takes before its first picture says otherwise. */
 const defaultPageAspect = 16 / 9;
@@ -115,13 +123,24 @@ const fitWordsWidth = 160;
 /** How far a page can be pinched in: enough to read a desktop page's small print. */
 const maxZoom = 4;
 
+/** Where a page runs, when that is another device than the one in the person's hand. */
+export interface PageDevice {
+  readonly glyph: ComputerSymbol;
+  readonly name: string;
+  readonly online: boolean;
+  /** That device's own page. */
+  readonly onOpen: () => void;
+}
+
 /**
  * One browser page, used as Safari is used on a phone: the page as large as
  * its place allows, with one bar and nothing else around it: the way out, the
- * page's address, the tabs, Ask and ⋯, which holds its history. It sits under
- * the page; where the page has a regular width it sits over it instead, with
- * Back and Forward beside the address, as Safari on iPad has it. Opened from a
- * conversation, the page's foot says what that conversation is doing.
+ * page's address with the agent leading the tab under it, Ask, the tabs and
+ * ⋯. It sits under the page, with the page's history in ⋯, and first there
+ * the device the page runs on where that is not this phone; where the page has
+ * a regular width it sits over it instead, with Back and Forward beside the
+ * address, as Safari on iPad has it. While an agent in the tab waits on the
+ * person, a banner at the page's foot says so, with Answer.
  *
  * The page is drawn at its own shape, as wide as its place and pinned to the
  * top; a page taller than the room fits by its height. It is never resized by
@@ -149,8 +168,6 @@ export function BrowserPage(props: {
   readonly onOpenTab: (url: string) => void;
   /** Another tab of this browser, chosen from its address or its suggestions. */
   readonly onSwitchTab: (tabId: string) => void;
-  /** This browser's tabs, as a sheet. */
-  readonly onShowTabs: () => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
   readonly arrival?: -1 | 0 | 1;
   /** The device the page runs on, where that is not this one. */
@@ -166,7 +183,39 @@ export function BrowserPage(props: {
   const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
   // This tab's own row, and the exact page a viewer holds: nothing of the other tabs.
   const listed = useTab(hostClient, tabId);
+  // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
+  // nothing of it.
   const viewer = useBrowserViewerSurface(hostClient, session.id, tabId);
+  const sleep = useBrowserSleep(hostClient, tabId, viewer?.reopenedAt);
+  const pooledComputer = sleep.browser.kind === "not-pooled" ? null : sleep.browser.computerId;
+  const [restarting, setRestarting] = useState(false);
+  const restartBrowser = () => {
+    if (pooledComputer === null) return;
+    setRestarting(true);
+    void restartPooledBrowser(hostClient, pooledComputer)
+      .catch((error: unknown) =>
+        Alert.alert(browserSleepWords.restartRefusedTitle, browserRestartFailure(error)),
+      )
+      .finally(() => setRestarting(false));
+  };
+  const askRestart = () =>
+    Alert.alert(browserSleepWords.restartTitle, browserSleepWords.restartBody, [
+      { style: "cancel", text: browserSleepWords.restartCancel },
+      { onPress: restartBrowser, style: "destructive", text: browserSleepWords.restartConfirm },
+    ]);
+  // The note a page that came back by reloading says once: until it is dismissed, the page is
+  // touched, or the person leaves it.
+  const noteShown = props.presence.shown && sleep.note !== null;
+  const shownNote = useRef<{ readonly key: string; readonly seen: () => void } | null>(null);
+  useEffect(() => {
+    const key = noteShown ? sleep.noteKey : null;
+    if (shownNote.current && shownNote.current.key !== key) shownNote.current.seen();
+    shownNote.current = key ? { key, seen: sleep.seen } : null;
+  }, [noteShown, sleep.noteKey, sleep.seen]);
+  const noteWords = noteShown && sleep.note ? `${sleep.note.title}. ${sleep.note.detail}` : null;
+  useEffect(() => {
+    if (noteWords !== null) AccessibilityInfo.announceForAccessibility(noteWords);
+  }, [noteWords]);
   // The row as the page chrome reads it: the viewer's page adds what the page shows now.
   const row = useMemo(
     () =>
@@ -234,8 +283,19 @@ export function BrowserPage(props: {
   );
   const [mayType, setMayType] = useState(false);
   const [typing, setTyping] = useState(false);
+  const tapContextId = useRef<string | null>(null);
+  const tapReopenUntil = useRef(0);
+  const tapReopenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearTapReopen = useCallback(() => {
+    tapContextId.current = null;
+    tapReopenUntil.current = 0;
+    if (tapReopenTimer.current !== null) {
+      clearTimeout(tapReopenTimer.current);
+      tapReopenTimer.current = null;
+    }
+  }, []);
+  useEffect(() => clearTapReopen, [clearTapReopen]);
   const [pageFocused, setPageFocused] = useState(true);
-  const [dragSelect, setDragSelect] = useState(false);
   const [inputEpoch, setInputEpoch] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   useEffect(() => () => onTyping(false), [onTyping]);
@@ -288,7 +348,18 @@ export function BrowserPage(props: {
   useEffect(() => {
     if (!editable) {
       setTyping(false);
-      setMayType(false);
+      const remaining = tapReopenUntil.current - Date.now();
+      if (remaining > 0) {
+        setMayType(true);
+        if (tapReopenTimer.current !== null) clearTimeout(tapReopenTimer.current);
+        tapReopenTimer.current = setTimeout(() => {
+          tapReopenTimer.current = null;
+          tapReopenUntil.current = 0;
+          setMayType(false);
+        }, remaining);
+      } else {
+        setMayType(false);
+      }
     }
   }, [editable]);
   useEffect(() => {
@@ -308,7 +379,10 @@ export function BrowserPage(props: {
     const timer = setTimeout(() => setFillNotice(null), fillNoticeMs);
     return () => clearTimeout(timer);
   }, [fillNotice]);
-  const [saveNotice, setSaveNotice] = useState<{ title: string; detail: string } | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{
+    title: string;
+    detail: string | readonly SentencePart[];
+  } | null>(null);
   useEffect(() => {
     if (saveNotice === null) return;
     const timer = setTimeout(() => setSaveNotice(null), fillNoticeMs);
@@ -330,7 +404,11 @@ export function BrowserPage(props: {
         said.ok && offer.kind === "save"
           ? {
               title: said.message,
-              detail: `${offer.username} · ${pageSite(offer.origin) ?? offer.origin}`,
+              detail: [
+                { address: offer.username },
+                " · ",
+                { address: pageSite(offer.origin) ?? offer.origin },
+              ],
             }
           : { title: "Your login wasn’t saved", detail: said.message },
       );
@@ -375,12 +453,19 @@ export function BrowserPage(props: {
   // tap on a field does in Safari. Only a page that reports its fields can say
   // so; on an older one the tap offers the keyboard instead.
   const fieldFocused = editingState.negotiated && editingState.context?.field != null;
+  const fieldContextId = editingState.context?.contextId ?? null;
   useEffect(() => {
     if (mayType && fieldFocused && ready) {
-      setMayType(false);
-      setTyping(true);
+      if (!typing) {
+        clearTapReopen();
+        setMayType(false);
+        setTyping(true);
+      } else if (fieldContextId !== tapContextId.current) {
+        clearTapReopen();
+        setMayType(false);
+      }
     }
-  }, [fieldFocused, mayType, ready]);
+  }, [clearTapReopen, fieldContextId, fieldFocused, mayType, ready, typing]);
 
   const viewed = tab === undefined ? null : viewedPage(session, { ...tab, navigationFailed });
   const viewedKey =
@@ -420,11 +505,11 @@ export function BrowserPage(props: {
         : { height, width: stageWidth },
     );
   };
-  const status = usePlaceStatus(lifted);
-  // Where the page rests: its place, less the status row's room at its foot.
+  const banner = usePlaceBanner(hostClient, tabId, lifted);
+  // Where the page rests: its place, less the banner's room at its foot.
   const rested = useMemo(
-    () => ({ height: Math.max(0, room.height - status.height), width: room.width }),
-    [room.height, room.width, status.height],
+    () => ({ height: Math.max(0, room.height - banner.height), width: room.width }),
+    [room.height, room.width, banner.height],
   );
   const picture = pictureBox(rested, aspect);
 
@@ -518,13 +603,15 @@ export function BrowserPage(props: {
   const pageUrl = site === null ? null : (tab?.url ?? null);
   // An agent acts in this very tab now, as the Host's activity for it says.
   const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
   const loading = liveTab?.loading === true || catalogTab?.loading === true;
   // A browser that reports where its history goes says so; one that does not
   // leaves both ways open, as it did before it could say.
   const canGoBack = catalogTab?.canGoBack !== false;
   const canGoForward = catalogTab?.canGoForward !== false;
 
-  // The pages of this same browser, profile and computer, in the one list's order.
+  // The pages of this same browser, profile and computer, in the one list's order: the address
+  // swipes between them.
   const strip = useTabStrip(hostClient);
   const browser =
     listed?.kind === "page"
@@ -558,7 +645,6 @@ export function BrowserPage(props: {
     Math.abs(picture.height - rested.height) <= 2;
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
-    setDragSelect(false);
     editing.dismissMenu();
   }, [ready, navigationKey, editing]);
   const pageMenu =
@@ -580,11 +666,17 @@ export function BrowserPage(props: {
         (action === "cut" && !pageMenu.editable)
       )
         return;
-      editing.send({ kind: action });
-    } else if (action === "select-all") editing.send({ kind: "command", command: "selectAll" });
-    else if (action === "paste") {
+      const contextId = editingState.menuContext;
+      if (contextId) editing.send({ kind: action, contextId });
+    } else if (action === "select-all") {
+      // CZ3: made for the field the menu was opened in, and refused in any other.
+      const contextId = editingState.menuContext;
+      if (contextId) editing.send({ kind: "command", command: "selectAll", contextId });
+    } else if (action === "paste") {
       if (!pageMenu.editable) return;
-      const context = editingState.context?.contextId;
+      // CZ5: made for the field the menu was opened in, and refused in any other.
+      const context = editingState.menuContext;
+      if (!context) return;
       void Clipboard.getStringAsync()
         .then((text) => {
           if (
@@ -599,7 +691,12 @@ export function BrowserPage(props: {
             setProblem("Clipboard too large.");
             return;
           }
-          if (bytes.length) editing.send({ kind: "paste", items: [{ type: "text/plain", bytes }] });
+          if (bytes.length)
+            editing.send({
+              kind: "paste",
+              items: [{ type: "text/plain", bytes }],
+              contextId: context,
+            });
         })
         .catch(() => setProblem("Clipboard unavailable."));
     } else if (action === "copy-link" && pageMenu.linkUrl) {
@@ -655,10 +752,22 @@ export function BrowserPage(props: {
         : null,
     [edge, floating.onPageScroll, floats, footHeight, headHeight, local],
   );
-  // A phone's bar has room for what it is used for most; Drag/select waits in More.
-  const dragButtonFits = regular && pair === null;
+  // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
+  const barWidth = width > 0 ? width : null;
+  const tabsInMore = useTabsInMore(barWidth);
+  const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
     [
+      ...(device === null
+        ? []
+        : [
+            {
+              icon: device.glyph,
+              id: "device",
+              label: `Runs on ${device.online ? device.name : `${device.name} · Offline`}`,
+              onPress: device.onOpen,
+            } satisfies NativeMenuOption,
+          ]),
       {
         disabled: !ready,
         icon: "arrow.clockwise",
@@ -702,16 +811,6 @@ export function BrowserPage(props: {
               onPress: fit,
             } satisfies NativeMenuOption,
           ]),
-      ...(dragButtonFits
-        ? []
-        : [
-            {
-              disabled: !ready,
-              id: "drag-select",
-              label: dragSelect ? "Done selecting" : "Drag/select",
-              onPress: () => setDragSelect((value) => !value),
-            } satisfies NativeMenuOption,
-          ]),
     ],
     pageUrl === null
       ? []
@@ -745,7 +844,21 @@ export function BrowserPage(props: {
             onPress: () => setSigningIn(true),
           },
         ],
+    tabsInMore === null ? [] : [tabsInMore],
     ...(pair?.menu ?? []),
+    ...(pooledComputer === null
+      ? []
+      : [
+          [
+            {
+              // No mark: Reload's arrow would say it does the same thing.
+              disabled: restarting || sleep.browser.kind === "restarting",
+              id: "restart-browser",
+              label: browserSleepWords.restart,
+              onPress: askRestart,
+            } satisfies NativeMenuOption,
+          ],
+        ]),
     [
       {
         destructive: true,
@@ -758,8 +871,9 @@ export function BrowserPage(props: {
     ],
   ];
 
-  const address = (
+  const addressCapsule = (
     <AddressCapsule
+      place={place}
       acting={acting}
       arriving={arrival !== 0}
       back={
@@ -767,7 +881,6 @@ export function BrowserPage(props: {
           ? { enabled: ready && canGoBack, onPress: () => void send({ type: "navigation.back" }) }
           : null
       }
-      device={props.device ?? null}
       favicon={liveTab?.favicon ?? null}
       forward={
         regular
@@ -777,37 +890,21 @@ export function BrowserPage(props: {
             }
           : null
       }
+      hideAgentPill={pair !== null}
       loading={loading}
       onEdit={() => setAddressOpen(true)}
       onSwitch={canSwitch ? switchBy : null}
       secure={tab?.url.startsWith("https://") === true}
       site={site}
-    />
-  );
-  const tabsButton = (
-    <ToolbarButton
-      accessibilityHint="Shows this browser’s tabs"
-      count={tabIds.length}
-      label={`Tabs, ${tabIds.length}`}
-      onPress={props.onShowTabs}
+      wide={regular}
     />
   );
   const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
   const bar = (
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
       <ToolbarLeave />
-      {address}
-      {tabsButton}
-      {pair === null ? <ToolbarAsk /> : null}
-      {dragButtonFits ? (
-        <ToolbarButton
-          disabled={!ready}
-          label={dragSelect ? "Done selecting" : "Drag/select"}
-          selected={dragSelect}
-          symbol="cursorarrow"
-          onPress={() => setDragSelect((value) => !value)}
-        />
-      ) : null}
+      {addressCapsule}
+      <ToolbarTabs width={barWidth} />
       {more}
     </Toolbar>
   );
@@ -841,9 +938,9 @@ export function BrowserPage(props: {
   const zoom = usePageZoom(picture, keyboardOpen || addressOpen);
   const offer =
     ready && tab !== undefined && !lifted && !zoom.zoomed ? fitOffer(rested, picture) : null;
-  // The page's box follows the status row's room on the UI thread, so the
+  // The page's box follows the banner's room on the UI thread, so the
   // page eases into the room it leaves rather than jumping when it comes or goes.
-  const { reserve } = status;
+  const { reserve } = banner;
   const roomHeight = room.height;
   const roomWidth = room.width;
   const box = useAnimatedStyle(() => {
@@ -916,7 +1013,7 @@ export function BrowserPage(props: {
             label={label}
             lead={
               <>
-                <FloatingPlaceStatus />
+                <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
                 <PlaceVoiceDock />
               </>
             }
@@ -942,11 +1039,6 @@ export function BrowserPage(props: {
         />
       ) : null}
       {top ? (addressOpen ? editor : bar) : null}
-      {dragSelect ? (
-        <AppText role="caption" tone="muted">
-          Drag/select · Drag once to select or move content
-        </AppText>
-      ) : null}
       {props.nativeContent ?? (
         <GestureDetector gesture={zoom.gesture}>
           <View onLayout={onStage} style={styles.stage}>
@@ -967,19 +1059,21 @@ export function BrowserPage(props: {
                   interactive
                   inputEnabled={interactive && !addressOpen && pageMenu === null}
                   inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
-                  dragSelect={dragSelect}
-                  onDragEnd={() => setDragSelect(false)}
                   label={label}
                   onPageSize={onPageSize}
                   onPresentedGeometry={setDrawnGeometry}
                   onPointerDown={() => {
+                    if (sleep.note) sleep.seen();
                     setPageFocused(true);
                     menuInteraction.current++;
                     editing.dismissMenu();
                     proxy.current?.interrupt();
                   }}
                   zoom={zoom.scale}
-                  onScroll={() => setMayType(false)}
+                  onScroll={() => {
+                    clearTapReopen();
+                    setMayType(false);
+                  }}
                   onTap={() => {
                     setAddressOpen(false);
                     setAddressDraft(null);
@@ -987,6 +1081,8 @@ export function BrowserPage(props: {
                     // A page that reports its fields keeps the keyboard up from one
                     // field to the next and puts it away when nothing has focus.
                     if (!editing.get().negotiated) setTyping(false);
+                    tapContextId.current = editing.get().context?.contextId ?? null;
+                    if (typing) tapReopenUntil.current = Date.now() + 500;
                     setMayType(true);
                   }}
                   session={session}
@@ -1003,35 +1099,15 @@ export function BrowserPage(props: {
                   styles.fitBand,
                   offer.place === "below"
                     ? {
-                        bottom: status.height,
+                        bottom: banner.height,
                         height: rested.height - picture.height,
                         left: 0,
                         right: 0,
                       }
-                    : { bottom: status.height, right: 0, top: 0, width: picture.left },
+                    : { bottom: banner.height, right: 0, top: 0, width: picture.left },
                 ]}
               >
-                <Pressable
-                  accessibilityHint="Resizes the page to fill your screen"
-                  accessibilityLabel="Fit to screen"
-                  accessibilityRole="button"
-                  onPress={fit}
-                  style={({ pressed }) => pressed && styles.pressed}
-                >
-                  <GlassSurface
-                    interactive
-                    shape="capsule"
-                    style={offer.words ? styles.fitChip : styles.fitGlyph}
-                  >
-                    <Symbol
-                      name="arrow.up.left.and.arrow.down.right"
-                      size={14}
-                      tint={color.ember}
-                      weight="semibold"
-                    />
-                    {offer.words ? <AppText role="secondaryMedium">Fit to screen</AppText> : null}
-                  </GlassSurface>
-                </Pressable>
+                <FitToScreenChip onPress={fit} words={offer.words} />
               </Animated.View>
             ) : null}
             {addressOpen ? (
@@ -1049,7 +1125,8 @@ export function BrowserPage(props: {
             !feed.inputError &&
             !passkey &&
             !fillNotice &&
-            !saveNotice ? null : (
+            !saveNotice &&
+            !sleep.note ? null : (
               <View pointerEvents="box-none" style={styles.top}>
                 {passkey ? (
                   <View style={styles.card}>
@@ -1073,6 +1150,15 @@ export function BrowserPage(props: {
                   <Animated.View entering={appear} exiting={exit}>
                     <Notice detail={saveNotice.detail} title={saveNotice.title} tone="neutral" />
                   </Animated.View>
+                ) : sleep.note !== null ? (
+                  <Animated.View entering={appear} exiting={exit}>
+                    <Notice
+                      action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
+                      detail={sleep.note.detail}
+                      title={sleep.note.title}
+                      tone="neutral"
+                    />
+                  </Animated.View>
                 ) : null}
               </View>
             )}
@@ -1083,7 +1169,7 @@ export function BrowserPage(props: {
             !signingIn &&
             !keyboardOpen ? (
               <PasswordSaveBanner
-                bottom={space[12] + status.height}
+                bottom={space[12] + banner.height}
                 onAnswer={(save) => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   editing.answerPasswordSave(save);
@@ -1092,7 +1178,7 @@ export function BrowserPage(props: {
               />
             ) : null}
             {signingIn && signInSite !== null && tab !== undefined ? (
-              <View style={[styles.card, styles.bottom, { bottom: space[12] + status.height }]}>
+              <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
                 <View style={styles.row}>
                   <View style={styles.grow}>
                     <ChromeSignInAction
@@ -1120,7 +1206,7 @@ export function BrowserPage(props: {
               <Animated.View
                 entering={appear}
                 exiting={exit}
-                style={[styles.keyboard, { bottom: space[12] + status.height }]}
+                style={[styles.keyboard, { bottom: space[12] + banner.height }]}
               >
                 <Pressable
                   accessibilityHint="Types into the page"
@@ -1138,7 +1224,7 @@ export function BrowserPage(props: {
                 </Pressable>
               </Animated.View>
             ) : null}
-            {status.row}
+            {banner.row}
           </View>
         </GestureDetector>
       )}
@@ -1153,11 +1239,13 @@ export function BrowserPage(props: {
           focused={pageFocused}
           softKeyboard={keyboardOpen}
           onBlur={() => {
+            clearTapReopen();
             setPageFocused(false);
             setTyping(false);
             setMayType(false);
           }}
           onDone={() => {
+            clearTapReopen();
             setTyping(false);
             setMayType(false);
           }}
@@ -1380,81 +1468,6 @@ export function slideFor(caret: EditingCaret | null, pageHeight: number, visible
   return Math.max(lowest, Math.min(0, visible * 0.4 - top));
 }
 
-/**
- * A page's own alert, confirm or prompt, drawn as the system draws an alert
- * and naming the site that asks, so it is never taken for Opensteer's own. It
- * is the app's view rather than the system alert because the page can answer
- * or withdraw it from another screen, and only a view of the app's own goes
- * away when it does.
- */
-function PageDialog(props: {
-  readonly channelReady: boolean;
-  readonly dialog: NonNullable<BrowserSessionSummary["dialog"]>;
-  readonly onAnswer: (accept: boolean) => void;
-  readonly onPrompt: (text: string) => void;
-  readonly promptText: string;
-  readonly site: string | null;
-}): ReactNode {
-  const { dialog } = props;
-  return (
-    <Animated.View entering={appear} exiting={exit} style={styles.dialogScrim}>
-      <View accessibilityViewIsModal style={styles.dialog}>
-        <View style={styles.dialogFrom}>
-          <Symbol name="globe" size={12} tint={color.muted} />
-          <AppText numberOfLines={1} role="caption" tone="muted">
-            {props.site === null ? "This page says" : `${props.site} says`}
-          </AppText>
-        </View>
-        <AppText role="secondary" style={styles.dialogMessage}>
-          {dialog.message}
-        </AppText>
-        {dialog.type === "prompt" ? (
-          <TextInput
-            accessibilityLabel="Your answer"
-            autoFocus
-            editable={props.channelReady}
-            key={dialog.id}
-            keyboardAppearance="dark"
-            maxLength={browserPromptTextMaxLength}
-            onChangeText={props.onPrompt}
-            selectionColor={color.ember}
-            style={styles.input}
-            value={props.promptText}
-          />
-        ) : null}
-        <View style={styles.dialogActions}>
-          {dialog.type === "alert" ? null : (
-            <Pressable
-              accessibilityHint="Dismisses this page’s dialog"
-              accessibilityLabel="Cancel"
-              accessibilityRole="button"
-              onPress={() => props.onAnswer(false)}
-              style={({ pressed }) => [styles.dialogButton, pressed && styles.pressed]}
-            >
-              <AppText role="secondaryMedium">Cancel</AppText>
-            </Pressable>
-          )}
-          <Pressable
-            accessibilityHint="Accepts this page’s dialog"
-            accessibilityLabel="OK"
-            accessibilityRole="button"
-            onPress={() => props.onAnswer(true)}
-            style={({ pressed }) => [
-              styles.dialogButton,
-              styles.dialogPrimary,
-              pressed && styles.pressed,
-            ]}
-          >
-            <AppText role="secondaryMedium" style={styles.dialogPrimaryText}>
-              OK
-            </AppText>
-          </Pressable>
-        </View>
-      </View>
-    </Animated.View>
-  );
-}
-
 function noop(): void {}
 
 /**
@@ -1537,70 +1550,14 @@ const styles = StyleSheet.create({
     gap: space[8],
     padding: space[12] - (1 - StyleSheet.hairlineWidth),
   },
-  dialog: {
-    ...material.float,
-    borderRadius: radius.xxl + space[4],
-    gap: space[10],
-    maxWidth: 320,
-    paddingBottom: space[14],
-    paddingHorizontal: space[18],
-    paddingTop: space[18],
-    width: "100%",
-  },
-  dialogActions: { flexDirection: "row", gap: space[8], marginTop: space[6] },
-  dialogButton: {
-    alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.full,
-    flex: 1,
-    justifyContent: "center",
-    minHeight: touchTarget,
-  },
-  dialogFrom: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[6],
-    justifyContent: "center",
-  },
-  dialogMessage: { textAlign: "center" },
-  dialogPrimary: { backgroundColor: color.ember },
-  dialogPrimaryText: { color: color.inkOnEmber },
-  dialogScrim: {
-    ...StyleSheet.absoluteFill,
-    alignItems: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.45)",
-    justifyContent: "center",
-    padding: space[24],
-  },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.5)" },
   fitBand: { alignItems: "center", justifyContent: "center", position: "absolute" },
-  fitChip: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    height: 40,
-    paddingHorizontal: space[16],
-  },
-  fitGlyph: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget,
-  },
   grow: { flex: 1, minWidth: 0 },
   iconButton: {
     alignItems: "center",
     height: touchTarget,
     justifyContent: "center",
     width: touchTarget,
-  },
-  input: {
-    ...material.control,
-    ...textType.secondary,
-    borderRadius: radius.md,
-    color: color.text,
-    minHeight: touchTarget,
-    paddingHorizontal: space[12],
   },
   // A round control in the corner, clear of the page's own controls along its edges.
   keyboard: { bottom: space[12], position: "absolute", right: space[12], zIndex: 6 },

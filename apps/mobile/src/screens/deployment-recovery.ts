@@ -7,7 +7,7 @@ type DeploymentRecoveryClient = Pick<
 >;
 
 type DeploymentRecoveryNavigation = {
-  navigate(route: "AddPersonal"): void;
+  navigate(route: "Add", params: { readonly screen: "AddPersonal" }): void;
 };
 
 /** Opens the proof door named by the row instead of retrying the failed proof. */
@@ -17,7 +17,7 @@ export async function runDeploymentRecovery(
   row: DeploymentRow,
 ): Promise<void> {
   if (row.signIn === "pairing-code") {
-    navigation.navigate("AddPersonal");
+    navigation.navigate("Add", { screen: "AddPersonal" });
     return;
   }
   if (row.sessionFailure === "account-required") {

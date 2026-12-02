@@ -284,6 +284,27 @@
   --transcript-max-width: 46rem;
   --touch-target: 44px;
 
+  /* ---- Composer shelf ----
+     What a message carries beside its words sits inside the composer, one
+     row of pieces. Every corner follows the composer's: a piece's radius is
+     the composer's minus its rim and the inset, a well's is the piece's minus
+     the well's own inset (4 reads truer than the exact 3). A composer that
+     rounds differently re-resolves --piece-radius where it sets its own
+     --composer-radius (composer-shelf.css). */
+  --composer-radius: var(--radius-lg);
+  --shelf-inset: var(--space-6);
+  --shelf-gap: var(--space-6);
+  --shelf-tile: 52px;
+  --shelf-line: var(--control-height);
+  --shelf-well: calc(var(--shelf-tile) - 2 * var(--shelf-inset));
+  --piece-radius: calc(var(--composer-radius) - 1px - var(--shelf-inset));
+  --well-radius: 4px;
+  --piece-min: 136px;
+  --piece-max: 240px;
+  /* Grounds that must read over any photo: a remove badge, an upload's veil. */
+  --scrim-badge: rgb(8 8 8 / 72%);
+  --scrim-media: rgb(8 8 8 / 46%);
+
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.3, 0.5, 1);
   /* A real spring, sampled: it settles without a visible bounce, as a bubble does in Messages. */

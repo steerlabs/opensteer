@@ -6,17 +6,23 @@ import { desktopBridgeChannels as channels } from "../bridge/desktop-bridge-chan
 import { PageAutofill } from "./page-autofill.js";
 
 const fakes = vi.hoisted(() => ({
-  window: null as { visible: boolean; bounds: DesktopWindowRect | null } | null,
+  window: null as {
+    options: Record<string, unknown>;
+    visible: boolean;
+    bounds: DesktopWindowRect | null;
+  } | null,
   contents: null as (EventEmitter & { ipc: EventEmitter; mainFrame: object }) | null,
 }));
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     BaseWindow: class {
+      readonly options: Record<string, unknown>;
       visible = false;
       bounds: DesktopWindowRect | null = null;
       contentView = { addChildView: () => {} };
-      constructor() {
+      constructor(options: Record<string, unknown>) {
+        this.options = options;
         fakes.window = this;
       }
       isDestroyed() {
@@ -81,6 +87,24 @@ it("shows only a main-frame measurement of the current scene and refuses stale p
     },
   });
   try {
+    expect(fakes.window!.options).toMatchObject({
+      parent,
+      transparent: true,
+      frame: false,
+      focusable: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      closable: false,
+      thickFrame: false,
+      acceptFirstMouse: true,
+      hasShadow: false,
+      show: false,
+      skipTaskbar: true,
+      backgroundColor: "#00000000",
+    });
     const geometry = {
       page: { x: 0, y: 0, width: 800, height: 600 },
       stage: { x: 0, y: 0, width: 800, height: 600 },

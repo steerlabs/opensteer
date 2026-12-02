@@ -14,11 +14,19 @@ import {
 } from "@opensteer/protocol/browser";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { lastResortOnly } from "./page-ownership.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError } from "../errors.js";
-import type { BrowserContext, BrowserPage, CdpSession, PageGeometry, Viewport } from "./backend.js";
+import type {
+  BrowserContext,
+  BrowserPage,
+  CdpSession,
+  NativeFaviconObserver,
+  PageGeometry,
+  Viewport,
+} from "./backend.js";
 import { TabLease } from "./tab-lease.js";
 import { PageFavicon } from "./favicon.js";
 import {
@@ -45,7 +53,12 @@ export type SurfaceLedgerEvent =
     }
   | { surfaces: BrowserSurface[]; type: "snapshot" }
   /** The viewer whose own input opened this popup; see `recordViewerInput`. */
-  | { consumerToken: string; surfaceId: BrowserSurfaceId; type: "popup" }
+  | {
+      consumerToken: string;
+      openerId: BrowserSurfaceId | null;
+      surfaceId: BrowserSurfaceId;
+      type: "popup";
+    }
   /** A size that waited for a page's dialog reached it once the dialog closed. */
   | { surfaceId: BrowserSurfaceId; type: "resized" }
   /** A page's JavaScript dialog opened or closed. */
@@ -80,8 +93,17 @@ interface SurfaceLedgerOptions {
    * Makes a page this ledger registers reachable by the session's agents. It
    * runs before the page is announced; throwing refuses the page.
    */
-  claimTarget?: (targetId: string) => void;
-  releaseTarget?: (targetId: string) => void;
+  claimTarget?: (
+    targetId: string,
+    openerId?: string,
+    /**
+     * Only for this ledger's own wake of a tab it put to sleep, from its own record: the slept
+     * target, and whether the tab itself woke (not a fresh page opened at its address).
+     */
+    woke?: { readonly from: string; readonly itself: boolean },
+  ) => string | undefined | void;
+  /** `asleep`: the ledger put the tab to sleep; its target ends, the tab does not. */
+  releaseTarget?: (targetId: string, asleep?: boolean) => void;
   /** The size the session starts at, until the person's view gives it one. */
   initialViewport?: Viewport;
   rootPages?: readonly BrowserPage[];
@@ -165,6 +187,7 @@ export interface TabRecord {
   live: LivePage | null;
   lastTargetId: string;
   origin: "agent" | "person";
+  creatorAttachmentId?: string;
   personUsed: boolean;
   agentActed: boolean;
   typed: boolean;
@@ -172,6 +195,19 @@ export interface TabRecord {
   lastPolicyTouchAt?: number;
   unrestorable: boolean;
   restore: { url: string; engine: unknown | null; bytes: number } | null;
+  /** V1: why the last sleep of this tab was refused, for the last resort to weigh. */
+  lastRefusal?: SleepBlocker;
+  /**
+   * TS7: when the last wake opened this tab again at its address, so what it held is gone; the
+   * person is told, as after a browser restart. Cleared when the tab next sleeps.
+   */
+  reopenedAt?: number;
+  /**
+   * Z4: a wake began and its page has not been seen to finish loading. Set when the wake begins,
+   * before any caller can give up; ended by the tab's next finished load at its address (its
+   * woken document, or one it navigated to since), a sleep, or the tab's close.
+   */
+  wakeLoad?: true;
 }
 
 export interface LivePage {
@@ -210,8 +246,9 @@ export interface LivePage {
    * here instead of in a queue. `answering` holds off a second answer.
    */
   dialog: (Omit<BrowserDialog, "surfaceId"> & { answering: boolean }) | null;
-  faviconReader: PageFavicon | null;
+  faviconReader: PageFavicon | NativeFaviconObserver | null;
   scriptTargets: PageScriptTargets | null;
+  stopNativeSurface: (() => void) | undefined;
   onDialogClosed: (parameters: unknown) => void;
   onDialogOpening: (parameters: unknown) => void;
   onMetadataChanged: () => void;
@@ -331,13 +368,17 @@ export class SurfaceLedger {
     surfaceId: BrowserSurfaceId,
     watcher: (target: ScriptTarget) => void,
   ): () => void {
-    return this.liveRecord(surfaceId)?.live.scriptTargets?.watch(watcher) ?? (() => undefined);
+    const live = this.liveRecord(surfaceId)?.live;
+    if (!live) return () => undefined;
+    if (live.page.nativeSurface?.watchScriptTargets)
+      return live.page.nativeSurface.watchScriptTargets(watcher);
+    return live.scriptTargets?.watch(watcher) ?? (() => undefined);
   }
   private discoveries = 0;
   private activeId: BrowserSurfaceId | null = null;
   private readonly adoptedTargetIds = new Set<string>();
   private readonly releaseTarget: SurfaceLedgerOptions["releaseTarget"];
-  private readonly claimTarget: ((targetId: string) => void) | undefined;
+  private readonly claimTarget: SurfaceLedgerOptions["claimTarget"];
   private readonly beforeResize: SurfaceLedgerOptions["beforeResize"];
   private closed = false;
   private tearingDown = false;
@@ -365,7 +406,15 @@ export class SurfaceLedger {
   private sequence = 0;
   private started = false;
   private readonly viewportMutex = new AsyncMutex();
+  private poolDrop: (() => void) | undefined;
   private readonly onPage = (page: BrowserPage) => {
+    if (this.tearingDown) {
+      if (this.pages.sessionOf(page) === this.session && !this.pageIds.has(page)) {
+        this.poolDrop?.();
+        this.pages.destroy(page, "session-ended");
+      }
+      return;
+    }
     this.discoveries++;
     void this.registerDiscovered(page)
       .finally(() => {
@@ -439,6 +488,10 @@ export class SurfaceLedger {
   faviconOf(id: BrowserSurfaceId): string | null {
     return this.records.get(id)?.favicon ?? null;
   }
+  /** V7: the tab's wake in flight, for a viewer to be bound to the tab it wakes into. */
+  waking(id: BrowserSurfaceId): Promise<void> | null {
+    return this.records.get(id)?.lease.waking ?? null;
+  }
   demand(id: BrowserSurfaceId): void {
     this.records.get(id)?.lease.demand();
   }
@@ -485,6 +538,15 @@ export class SurfaceLedger {
   untabbedPages(): number {
     return this.pages.untabbed(this.session);
   }
+  releaseRestore(record: TabRecord): void {
+    if (!record.restore || record.restore.engine == null) return;
+    const engine = record.restore.engine;
+    record.restore.engine = null;
+    record.restore.bytes = 0;
+    // It can no longer wake as itself: its place in any lineage ends (run 12).
+    if (!record.live) this.releaseTarget?.(record.lastTargetId);
+    void Promise.resolve(this.context.releaseRestore?.(engine)).catch(() => undefined);
+  }
   /** The sleeper's reason for skipping a due page, or null when nothing blocks it. */
   noteSleepBlocker(id: BrowserSurfaceId, reason: SleepBlocker | null): void {
     const page = this.records.get(id)?.live?.page;
@@ -499,6 +561,8 @@ export class SurfaceLedger {
   async sleep(
     id: BrowserSurfaceId,
     blocked: (record: TabRecord) => SleepBlocker | null,
+    /** V1: the out-of-memory last resort, where a last-resort protection gives way. */
+    options: { readonly lastResort?: boolean } = {},
   ): Promise<boolean> {
     const record = this.liveRecord(id);
     if (!record) {
@@ -508,8 +572,14 @@ export class SurfaceLedger {
     const live = record.live;
     const refused = (reason: SleepBlocker) => {
       this.pages.noteSleepRefusal(live.page, reason);
+      record.lastRefusal = reason;
       return false;
     };
+    // V1: a page's own protection, as this sleep weighs it (a last-resort one gives way only to
+    // the last resort).
+    const holds = (reason: SleepBlocker | null) =>
+      reason && !(options.lastResort && lastResortOnly(reason)) ? reason : null;
+    let thaw: (() => Promise<void>) | undefined;
     if (this.closing) return refused("closing");
     const precheck = blocked(record);
     if (precheck) return refused(precheck);
@@ -517,8 +587,9 @@ export class SurfaceLedger {
     const documentId = record.documentId;
     let stage: "protection" | "capture" = "protection";
     let slept = false;
+    let captured = false;
     try {
-      const protection = await this.engineProtection(record);
+      const protection = holds(await this.engineProtection(record));
       if (protection) return refused(protection);
       stage = "capture";
       const engine = await withTimeout(
@@ -526,6 +597,7 @@ export class SurfaceLedger {
         2_000,
         { timeoutError: () => new Error("Tab capture timed out.") },
       );
+      captured = true;
       if (
         live.page.captureRestore &&
         engine === null &&
@@ -533,8 +605,13 @@ export class SurfaceLedger {
         record.documentId === documentId
       )
         record.unrestorable = true;
+      // V1: decided on a page that can no longer change: frozen first, then every protection is
+      // read again on it; a sleep that does not go ahead thaws it.
+      thaw = await withTimeout(live.page.freeze?.() ?? Promise.resolve(undefined), 2_000, {
+        timeoutError: () => new Error("Tab freeze timed out."),
+      });
       stage = "protection";
-      const finalProtection = await this.engineProtection(record);
+      const finalProtection = holds(await this.engineProtection(record));
       const late = record.lease.demanded
         ? "demanded"
         : record.lease.state !== "sleeping"
@@ -548,23 +625,39 @@ export class SurfaceLedger {
                 : (blocked(record) ??
                   finalProtection ??
                   (record.unrestorable ? "unrestorable" : null));
-      if (late) return refused(late);
+      if (late) {
+        await thaw?.().catch(() => undefined);
+        return refused(late);
+      }
+      delete record.lastRefusal;
       this.pages.noteSleepRefusal(live.page, null);
       record.restore = {
         url: record.url,
         engine,
         bytes: engine == null ? 0 : Buffer.byteLength(JSON.stringify(engine)),
       };
-      this.detachLive(record);
+      delete record.reopenedAt;
+      delete record.wakeLoad;
+      // Only a tab that can wake as itself keeps its place in a lineage (run 12); without the
+      // helper a sleep closes the tab, and its closed target is kept nowhere (finding 10).
+      this.detachLive(record, engine != null && live.page.sleepsAsItself?.() !== false);
       record.lease.endSleep(true);
       this.pages.destroy(live.page, "slept");
       this.emit({ type: "changed", change: "updated", surface: this.toSurface(record) });
       slept = true;
     } catch {
-      if (record.live === live && record.documentId === documentId) {
+      // Only a capture that failed leaves the tab unrestorable; a freeze or a protection read
+      // that timed out is this pass's refusal, and the next pass tries again.
+      if (
+        stage === "capture" &&
+        !captured &&
+        record.live === live &&
+        record.documentId === documentId
+      ) {
         record.unrestorable = true;
         if (record.restore) record.restore = { url: record.url, engine: null, bytes: 0 };
       }
+      await thaw?.().catch(() => undefined);
       return refused(`${stage}-failed`);
     } finally {
       if (record.lease.state === "sleeping") record.lease.endSleep(false);
@@ -593,90 +686,170 @@ export class SurfaceLedger {
   async wake(id: BrowserSurfaceId): Promise<SurfaceBinding> {
     const record = this.records.get(id);
     if (!record) throw new BrowserRuntimeError("not_found", "The browser tab closed.");
-    let resumed = false;
-    await record.lease.resume(async () => {
-      // No new page while an earlier one may live; asking again drives its cleanup.
-      if (!(await this.pages.tabSettled(this.session, id, "wake-failed", pageCloseWaitMs)))
-        throw stillClosing();
-      return this.creationLock.run(async () => {
-        if (this.records.get(id) !== record || record.lease.state === "closing")
-          throw new BrowserRuntimeError("not_found", "The browser tab closed.");
-        const restore = record.restore;
-        if (!restore || this.closing)
-          throw new BrowserRuntimeError("not_found", "The browser session closed.");
-        await withTimeout(Promise.resolve(this.creatingPage), 18_000, {
-          timeoutError: () =>
-            new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
-              retryable: true,
+    if (!record.live && (record.lease.state === "suspended" || record.lease.state === "sleeping"))
+      record.wakeLoad = true;
+    await record.lease.resume(
+      async () => {
+        // No new page while an earlier one may live; asking again drives its cleanup.
+        if (!(await this.pages.tabSettled(this.session, id, "wake-failed", pageCloseWaitMs)))
+          throw stillClosing();
+        return this.creationLock.run(async () => {
+          if (this.records.get(id) !== record || record.lease.state === "closing")
+            throw new BrowserRuntimeError("not_found", "The browser tab closed.");
+          const restore = record.restore;
+          if (!restore || this.closing)
+            throw new BrowserRuntimeError("not_found", "The browser session closed.");
+          await withTimeout(Promise.resolve(this.creatingPage), 18_000, {
+            timeoutError: () =>
+              new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
+                retryable: true,
+              }),
+          });
+          const created = Promise.withResolvers<void>();
+          this.creatingPage = created.promise;
+          let page: BrowserPage | undefined;
+          const creation = this.pages.create(this.session, id, "wake-failed", (own, signal) =>
+            this.context.createPage({
+              ...(restore.engine === null ? {} : { restore: restore.engine }),
+              own,
+              signal,
             }),
-        });
-        const created = Promise.withResolvers<void>();
-        this.creatingPage = created.promise;
-        let page: BrowserPage | undefined;
-        const creation = this.pages.create(this.session, id, "wake-failed", (own) =>
-          this.context.createPage({
-            ...(restore.engine === null ? {} : { restore: restore.engine }),
-            own,
-          }),
-        );
-        try {
-          page = await withTimeout(creation.page, 18_000, {
-            timeoutError: () =>
-              new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
-                retryable: true,
-              }),
-          });
-          await withTimeout(this.registerOnce(page, false, undefined, id, record), 18_000, {
-            timeoutError: () =>
-              new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
-                retryable: true,
-              }),
-          });
-          if (this.records.get(id) !== record || this.closing)
-            throw new BrowserRuntimeError("not_found", "The browser tab closed.");
-          if (restore.engine === null && isLive(record))
-            await this.navigateLive(record, restore.url);
-          if (this.records.get(id) !== record || !record.live)
-            throw new BrowserRuntimeError("not_found", "The browser tab closed.");
-          record.restore = null;
-          record.usedAt = Date.now();
-          resumed = true;
-        } catch (error) {
-          // The tab lets go first, so the failed page's confirmation finds no binding.
-          if (isLive(record)) this.detachLive(record);
-          else this.releaseTarget?.(record.lastTargetId);
-          creation.abandon();
-          if (record.restore) {
-            record.restore.engine = null;
-            record.restore.bytes = 0;
-          }
-          if (error instanceof BrowserRuntimeError) throw error;
-          throw new BrowserRuntimeError(
-            "conflict",
-            "Resuming this tab failed. Retry to reopen its address.",
-            { cause: error, retryable: true },
           );
-        } finally {
-          this.creatingPage = null;
-          created.resolve();
-        }
-      });
-    });
+          try {
+            page = await withTimeout(creation.page, 18_000, {
+              timeoutError: () =>
+                new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
+                  retryable: true,
+                }),
+            });
+            await withTimeout(this.registerOnce(page, false, undefined, id, record), 18_000, {
+              timeoutError: () =>
+                new BrowserRuntimeError("conflict", "Resuming this tab timed out.", {
+                  retryable: true,
+                }),
+            });
+            if (this.records.get(id) !== record || this.closing)
+              throw new BrowserRuntimeError("not_found", "The browser tab closed.");
+            if ((restore.engine === null || page.openedFresh) && isLive(record)) {
+              await this.navigateLive(record, restore.url);
+              record.reopenedAt = Date.now();
+            }
+            if (this.records.get(id) !== record || !record.live)
+              throw new BrowserRuntimeError("not_found", "The browser tab closed.");
+            record.restore = null;
+            record.usedAt = Date.now();
+          } catch (error) {
+            // The tab lets go first, so the failed page's confirmation finds no binding.
+            if (isLive(record)) this.detachLive(record);
+            else this.releaseTarget?.(record.lastTargetId);
+            creation.abandon();
+            if (record.restore) {
+              const stale = record.restore.engine;
+              record.restore.engine = null;
+              record.restore.bytes = 0;
+              if (stale != null) {
+                void Promise.resolve(this.context.releaseRestore?.(stale)).catch(() => undefined);
+              }
+            }
+            if (error instanceof BrowserRuntimeError) throw error;
+            throw new BrowserRuntimeError(
+              "conflict",
+              "Resuming this tab failed. Retry to reopen its address.",
+              { cause: error, retryable: true },
+            );
+          } finally {
+            this.creatingPage = null;
+            created.resolve();
+          }
+        });
+      },
+      () => {
+        // V2: announced once the lease is live, inside the one resume every caller waits on: the
+        // announcement says live, and each caller returns after it.
+        const woke = this.binding(id);
+        if (woke) this.emit({ type: "changed", change: "updated", surface: woke.surface });
+      },
+    );
     const binding = this.binding(id);
     if (!binding || record.lease.state === "closing")
       throw new BrowserRuntimeError("not_found", "The browser tab closed.");
-    if (resumed) this.emit({ type: "changed", change: "updated", surface: binding.surface });
     return binding;
+  }
+
+  /**
+   * TS11: true once the tab's own document has loaded (its main frame is not loading, no
+   * navigation is pending, and the document is complete at an address other than the blank one a
+   * new page starts at); false past `boundMs`. A tab that closes meanwhile throws.
+   */
+  async documentLoaded(
+    id: BrowserSurfaceId,
+    boundMs: number,
+    signal?: AbortSignal,
+  ): Promise<"loaded" | "loading" | "asleep"> {
+    const deadline = Date.now() + boundMs;
+    while (Date.now() < deadline) {
+      // V3: the wait ends with the operation it was started for.
+      if (signal?.aborted)
+        throw new BrowserRuntimeError("conflict", "The browser command was cancelled.", {
+          reason: "browser-command-cancelled",
+        });
+      const record = this.records.get(id);
+      if (!record || record.lease.state === "closing")
+        throw new BrowserRuntimeError("not_found", "The browser tab closed.");
+      const live = record.live;
+      // V3: a tab that went back to sleep is not waited for: it is said at once.
+      if (!live && (record.lease.state === "suspended" || record.lease.state === "sleeping"))
+        return "asleep";
+      // A page showing a dialog is a running document, and its scripts wait on the answer: it
+      // cannot say its ready state until the dialog closes, and the agent must see it to answer.
+      if (live?.dialog) return "loaded";
+      if (live && !live.loading && live.pendingNavigations.size === 0) {
+        const read = (await withTimeout(
+          live.cdp.send("Runtime.evaluate", {
+            expression: "[document.readyState, location.href]",
+            returnByValue: true,
+          }),
+          // Never past the wait's own deadline or its operation's end.
+          Math.max(1, Math.min(1_000, deadline - Date.now())),
+          {
+            ...(signal ? { signal } : {}),
+            timeoutError: () => new Error("The page did not answer in time."),
+          },
+        ).catch(() => null)) as { result?: { value?: unknown } } | null;
+        const [readyState, href] = Array.isArray(read?.result?.value) ? read.result.value : [];
+        if (
+          readyState === "complete" &&
+          (href !== "about:blank" || record.url === "about:blank") &&
+          record.live === live
+        ) {
+          delete record.wakeLoad;
+          return "loaded";
+        }
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 100);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+    return "loading";
   }
 
   /**
    * The tab lets go of its live page now: no lookup, operation or event
    * reaches it again. Native cleanup of the page is its owner's.
    */
-  private detachLive(record: SurfaceRecord): void {
+  private detachLive(record: SurfaceRecord, asleep = false): void {
     const live = record.live;
     this.pageIds.delete(live.page);
-    this.releaseTarget?.(live.targetId);
+    if (asleep) this.releaseTarget?.(live.targetId, true);
+    else this.releaseTarget?.(live.targetId);
     (record as TabRecord).live = null;
     void this.disposeLive(live).catch(() => undefined);
   }
@@ -696,6 +869,7 @@ export class SurfaceLedger {
       icon: record.favicon ? createHash("sha256").update(record.favicon).digest("base64url") : null,
       order: record.order,
       openerId: record.openerId,
+      ...(record.creatorAttachmentId ? { creatorAttachmentId: record.creatorAttachmentId } : {}),
       documentId: record.documentId,
       geometryRevision: record.geometryRevision,
       loading: record.live?.loading ?? false,
@@ -703,6 +877,7 @@ export class SurfaceLedger {
       canGoBack: record.live?.navigation?.canGoBack ?? false,
       canGoForward: record.live?.navigation?.canGoForward ?? false,
       sizedByAgent: record.agentMetrics !== null,
+      ...(record.reopenedAt ? { reopenedAt: record.reopenedAt } : {}),
     };
   }
 
@@ -734,14 +909,17 @@ export class SurfaceLedger {
         record.live.pendingNavigations.delete(record.live.pendingNavigations.keys().next().value!);
     }
     try {
-      const result = z
-        .object({
-          frameId: z.string().optional(),
-          loaderId: z.string().optional(),
-          errorText: z.string().optional(),
-          isDownload: z.boolean().optional(),
-        })
-        .parse(await record.live.cdp.send("Page.navigate", { url }));
+      const native = record.live.page.nativeSurface;
+      const result = native
+        ? await native.navigate(url)
+        : z
+            .object({
+              frameId: z.string().optional(),
+              loaderId: z.string().optional(),
+              errorText: z.string().optional(),
+              isDownload: z.boolean().optional(),
+            })
+            .parse(await record.live.cdp.send("Page.navigate", { url }));
       if (attempt === record.live.navigationAttempt)
         this.setNavigationFailed(record, !!result.errorText);
       if (!pending || !navigationId || record.live.pendingNavigations.get(navigationId) !== pending)
@@ -750,7 +928,7 @@ export class SurfaceLedger {
         this.records.get(surfaceId) !== record ||
         result.errorText ||
         result.isDownload ||
-        (!result.loaderId && (!result.frameId || !pending.sameDocument))
+        (!result.loaderId && (!("frameId" in result && result.frameId) || !pending.sameDocument))
       ) {
         record.live.pendingNavigations.delete(navigationId);
         return result;
@@ -929,10 +1107,32 @@ export class SurfaceLedger {
       const record = this.liveRecord(surfaceId);
       if (!record)
         throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-      return record.sizeLock.run(() => {
-        if (this.closed || this.records.get(surfaceId) !== record || record.live.page.isClosed())
+      const live = record.live;
+      return record.sizeLock.run(async () => {
+        if (
+          this.closed ||
+          this.records.get(surfaceId) !== record ||
+          record.live !== live ||
+          live.page.isClosed()
+        )
           throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-        return operation(record.live.cdp, record.live.appliedGeometry);
+        if (live.appliedGeometry === null && !live.dialog) {
+          const write = await this.applyMetrics(
+            record,
+            this.metricsFor(record, record.agentMetrics),
+            undefined,
+          );
+          if (
+            this.closed ||
+            this.records.get(surfaceId) !== record ||
+            record.live !== live ||
+            live.page.isClosed()
+          )
+            throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
+          if (write.changed && record.announced)
+            this.emit({ surfaceId: record.id, type: "resized" });
+        }
+        return operation(live.cdp, live.appliedGeometry);
       });
     });
   }
@@ -943,6 +1143,11 @@ export class SurfaceLedger {
   }
 
   /** The JavaScript dialog open on one page, if any, until it is answered. */
+  /** Z4: whether a wake of this tab began and its page has not yet been seen to load. */
+  wakeUnfinished(surfaceId: BrowserSurfaceId): boolean {
+    return this.records.get(surfaceId)?.wakeLoad === true;
+  }
+
   dialogOf(surfaceId: BrowserSurfaceId): BrowserDialog | null {
     const dialog = this.liveRecord(surfaceId)?.live.dialog;
     if (!dialog || dialog.answering) return null;
@@ -974,12 +1179,14 @@ export class SurfaceLedger {
     dialog.answering = true;
     this.emit({ surfaceId, type: "dialog" });
     try {
-      await this.use(surfaceId, () =>
-        record.live.cdp.send("Page.handleJavaScriptDialog", {
+      await this.use(surfaceId, () => {
+        const native = record.live.page.nativeSurface;
+        if (native) return native.handleDialog(accept, promptText);
+        return record.live.cdp.send("Page.handleJavaScriptDialog", {
           accept,
           ...(promptText === undefined ? {} : { promptText }),
-        }),
-      );
+        });
+      });
     } catch (error) {
       dialog.answering = false;
       this.emit({ surfaceId, type: "dialog" });
@@ -1148,11 +1355,16 @@ export class SurfaceLedger {
    * ID is authoritative because callers may only pass the result of a
    * successful, session-scoped Target.createTarget.
    */
-  async adoptTarget(targetId: string): Promise<boolean> {
+  async adoptTarget(targetId: string, creatorAttachmentId?: string): Promise<boolean> {
     if (this.closed) throw new BrowserRuntimeError("conflict", "The surface ledger is closed.");
     if (this.recordForTarget(targetId)) {
       const record = this.recordForTarget(targetId)!;
       record.origin = "agent";
+      if (creatorAttachmentId && !record.creatorAttachmentId) {
+        record.creatorAttachmentId = creatorAttachmentId;
+        if (record.announced)
+          this.emit({ type: "changed", change: "updated", surface: this.toSurface(record) });
+      }
       await this.settleTarget(targetId);
       return this.recordForTarget(targetId) !== undefined;
     }
@@ -1165,6 +1377,12 @@ export class SurfaceLedger {
     await this.register(page, false);
     if (!this.pageIds.has(page)) this.adoptedTargetIds.delete(targetId);
     return this.pageIds.has(page);
+  }
+
+  async retireUnadoptedTarget(targetId: string): Promise<void> {
+    this.adoptedTargetIds.delete(targetId);
+    const page = await this.pages.findTarget(targetId, this.session, pageAppearanceTimeoutMs);
+    if (page) this.pages.destroy(page, "open-failed");
   }
 
   /** The full address of the document a page has committed, before any display bound. */
@@ -1245,13 +1463,18 @@ export class SurfaceLedger {
     this.creatingPage = new Promise<void>((resolve) => {
       created = resolve;
     });
+    let releaseCreation = () => {
+      this.creatingPage = null;
+      created();
+      releaseCreation = () => undefined;
+    };
     let page: BrowserPage;
     // Whatever page this creation yields is the session's; an abandoned one is ended.
     const creation = this.pages.create(
       this.session,
       options.surfaceId ?? null,
       "open-failed",
-      (own) => this.context.createPage({ own }),
+      (own, signal) => this.context.createPage({ own, signal }),
     );
     try {
       page = await withTimeout(creation.page, 18_000, {
@@ -1262,7 +1485,10 @@ export class SurfaceLedger {
       options.signal?.addEventListener("abort", abort, { once: true });
       try {
         await withTimeout(
-          this.register(page, options.activate ?? true, options.viewport, options.surfaceId),
+          this.register(page, options.activate ?? true, options.viewport, options.surfaceId, {
+            explicitOpen: true,
+            onAdmitted: () => releaseCreation(),
+          }),
           18_000,
           {
             ...(options.signal ? { signal: options.signal } : {}),
@@ -1277,8 +1503,7 @@ export class SurfaceLedger {
       creation.abandon();
       throw error;
     } finally {
-      this.creatingPage = null;
-      created();
+      releaseCreation();
     }
     const id = this.pageIds.get(page);
     const record = id ? this.liveRecord(id) : undefined;
@@ -1302,17 +1527,37 @@ export class SurfaceLedger {
     return record.geometryRevision;
   }
 
-  sealLastSurface(surfaceId: BrowserSurfaceId): boolean {
+  sealLastSurface(surfaceId?: BrowserSurfaceId): boolean {
     if (
       this.inventorySealed ||
-      this.records.size !== 1 ||
-      !this.records.has(surfaceId) ||
+      this.records.size !== (surfaceId === undefined ? 0 : 1) ||
+      (surfaceId !== undefined && !this.records.has(surfaceId)) ||
       this.discoveries > 0 ||
       this.registrations.size > 0
     )
       return false;
     this.inventorySealed = true;
     return true;
+  }
+
+  fenceDurableClose(surfaceId: BrowserSurfaceId): void {
+    this.pages.retainTabClose(this.session, surfaceId);
+    const record = this.records.get(surfaceId);
+    if (!record) return;
+    record.lease.close();
+    this.releaseTarget?.(record.lastTargetId);
+  }
+
+  async closeDurableSurface(surfaceId: BrowserSurfaceId): Promise<void> {
+    const record = this.records.get(surfaceId);
+    this.fenceDurableClose(surfaceId);
+    if (
+      !(await this.pages.tabSettled(this.session, surfaceId, "host-closed", tabCloseWaitMs, true))
+    )
+      throw stillClosing("This tab is still closing.");
+    if (record && !(await this.releaseSleepingRestore(record, tabCloseWaitMs)))
+      throw stillClosing("This tab is still closing.");
+    if (record) await this.remove(record);
   }
 
   /**
@@ -1328,11 +1573,15 @@ export class SurfaceLedger {
     const record = this.records.get(surfaceId);
     if (!record) throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
     record.lease.close();
+    // As a durable close: its place in any lineage ends now, not once the close is confirmed.
+    this.releaseTarget?.(record.lastTargetId);
     const live = record.live;
     // The row stays listed until confirmation; no binding, lookup or attach reaches the page.
     for (const page of this.pages.tabPages(this.session, surfaceId))
       this.pages.destroy(page, reason);
     if (live && !(await this.pages.confirmed(live.page, tabCloseWaitMs)))
+      throw stillClosing("This tab is still closing.");
+    if (!(await this.releaseSleepingRestore(record, tabCloseWaitMs)))
       throw stillClosing("This tab is still closing.");
     await this.remove(record);
   }
@@ -1385,15 +1634,98 @@ export class SurfaceLedger {
     this.agentCommandListeners.clear();
   }
 
+  private async releaseSleepingRestore(record: TabRecord, timeoutMs: number): Promise<boolean> {
+    const engine = record.restore?.engine;
+    if (engine == null) return true;
+    const release = this.context.releaseRestore;
+    if (!release) {
+      if (record.restore) {
+        record.restore.engine = null;
+        record.restore.bytes = 0;
+      }
+      return true;
+    }
+    try {
+      const outcome = await withTimeout(
+        Promise.resolve(release.call(this.context, engine)),
+        timeoutMs,
+        { timeoutError: () => new Error("Restore cleanup is still running.") },
+      );
+      const released = outcome !== false;
+      if (released && record.restore?.engine === engine) {
+        record.restore.engine = null;
+        record.restore.bytes = 0;
+      }
+      return released;
+    } catch {
+      return false;
+    }
+  }
+
+  private async releaseSleepingRestores(
+    records: readonly TabRecord[],
+    confirm: boolean,
+  ): Promise<boolean> {
+    const pending = records.filter((record) => record.restore?.engine != null);
+    if (pending.length === 0) return true;
+    const results = await Promise.all(
+      pending.map((record) => this.releaseSleepingRestore(record, pageCloseWaitMs)),
+    );
+    return confirm ? results.every(Boolean) : true;
+  }
+
   /**
    * Ends every page this session holds, tabs and pages not yet admitted alike;
    * pages the engine has not confirmed by the bound stay owned and retried.
    */
-  async closeOwnedPages(reason: PageEndReason = "session-ended"): Promise<void> {
+  async closeOwnedPages(reason: PageEndReason = "session-ended", confirm = false): Promise<void> {
     this.tearingDown = true;
-    await withTimeout(this.pages.endSession(this.session, reason), pageCloseWaitMs, {
+    const ended = withTimeout(this.pages.endSession(this.session, reason), pageCloseWaitMs, {
       timeoutError: () => new Error("Pages are still closing."),
-    }).catch(() => undefined);
+    });
+    const restores = this.releaseSleepingRestores([...this.records.values()], confirm);
+    if (confirm) {
+      const [_, confirmed, restoresConfirmed] = await Promise.all([
+        ended,
+        this.pages.endOtherPages(this.session, new Set(), pageCloseWaitMs, reason),
+        restores,
+      ]);
+      if (!confirmed || !restoresConfirmed) throw new Error("Pages are still closing.");
+    } else {
+      await Promise.all([ended.catch(() => undefined), restores.catch(() => undefined)]);
+    }
+  }
+
+  /** A pooled park keeps every page; a page this session opens meanwhile is ended and reported. */
+  suspendForPool(onDrop: () => void): void {
+    this.tearingDown = true;
+    this.poolDrop = onDrop;
+  }
+
+  async suspendForRelayRestart(): Promise<void> {
+    this.tearingDown = true;
+    const records = [...this.records.values()];
+    const keep = new Set(
+      records
+        .filter((record): record is SurfaceRecord => isLive(record) && record.origin === "person")
+        .map((record) => record.live.page),
+    );
+    const agentRecords = records.filter((record) => record.origin === "agent");
+    const [confirmed, restoresConfirmed] = await Promise.all([
+      this.pages.endOtherPages(this.session, keep, pageCloseWaitMs),
+      this.releaseSleepingRestores(agentRecords, true),
+    ]);
+    if (!confirmed || !restoresConfirmed) throw new Error("Agent pages are still closing.");
+    // A copy: removing a record awaits, and records can be added meanwhile.
+    for (const record of agentRecords) await this.remove(record);
+  }
+
+  resumeAfterRelayRestart(): string[] {
+    this.tearingDown = false;
+    this.poolDrop = undefined;
+    return [...this.records.values()]
+      .filter(isLive)
+      .flatMap(({ live }) => (live.page.isClosed() ? [] : [live.targetId]));
   }
 
   private liveRecord(id: BrowserSurfaceId): SurfaceRecord | undefined {
@@ -1436,9 +1768,11 @@ export class SurfaceLedger {
     makeActive: boolean,
     viewport?: Viewport,
     surfaceId?: BrowserSurfaceId,
+    options?: { explicitOpen?: boolean; onAdmitted?: () => void },
   ): Promise<void> {
     const existing = this.registrations.get(page);
     if (existing || this.pageIds.has(page)) {
+      options?.onAdmitted?.();
       await existing;
       // The engine announced the page and another path registered it first;
       // an explicit open still decides its size and selection.
@@ -1448,7 +1782,14 @@ export class SurfaceLedger {
       if (makeActive) await this.activate(id);
       return;
     }
-    const registration = this.registerOnce(page, makeActive, viewport, surfaceId).finally(() => {
+    const registration = this.registerOnce(
+      page,
+      makeActive,
+      viewport,
+      surfaceId,
+      undefined,
+      options,
+    ).finally(() => {
       this.registrations.delete(page);
     });
     this.registrations.set(page, registration);
@@ -1461,6 +1802,7 @@ export class SurfaceLedger {
     requestedViewport: Viewport | undefined,
     surfaceId: BrowserSurfaceId | undefined,
     waking?: TabRecord,
+    options?: { explicitOpen?: boolean; onAdmitted?: () => void },
   ): Promise<void> {
     // Only this session's page, never one asked to end, however late discovery reaches it.
     if (this.closed || this.pageIds.has(page) || !this.pages.claim(page, this.session)) return;
@@ -1498,10 +1840,25 @@ export class SurfaceLedger {
           this.nativeGone(id, gone, end),
         );
         if (!incarnation) throw new BrowserRuntimeError("not_found", "The browser page closed.");
-        this.claimTarget?.(targetId);
         const size = requestedViewport ?? this.startingSize(opener);
         const openerId = opener ? this.pageIds.get(opener) : undefined;
         const openerRecord = openerId ? this.liveRecord(openerId) : undefined;
+        // A wake of a tab this ledger put to sleep: the woken target follows the slept one, by
+        // this record alone, only when the tab itself woke with its state; a page opened at its
+        // address instead is a new page (run 12). A Mac restore from the state the runtime
+        // captured (history and session storage into a view it made) is the tab itself, on purpose.
+        const woke =
+          waking && waking.restore
+            ? {
+                from: waking.lastTargetId,
+                itself: waking.restore.engine != null && page.openedFresh !== true,
+              }
+            : undefined;
+        const creatorAttachmentId = this.claimTarget?.(
+          targetId,
+          openerRecord?.lastTargetId,
+          ...(woke ? [woke] : []),
+        );
         const answersPerson =
           openerRecord?.userActivity?.kind === "click" &&
           openerRecord.userActivitySequence > openerRecord.agentSequence;
@@ -1536,9 +1893,11 @@ export class SurfaceLedger {
             popupInputSequence: 0,
             lease: new TabLease(() => this.policyChanged()),
             lastTargetId: targetId,
+            ...(creatorAttachmentId ? { creatorAttachmentId } : {}),
             origin:
-              openerRecord?.origin ??
-              (this.adoptedTargetIds.has(targetId) ? "agent" : this.creationOrigin),
+              creatorAttachmentId || this.adoptedTargetIds.has(targetId)
+                ? "agent"
+                : (openerRecord?.origin ?? this.creationOrigin),
             personUsed: false,
             agentActed: false,
             typed: false,
@@ -1631,7 +1990,7 @@ export class SurfaceLedger {
                 this.loadingChanged(record, parameters, true),
               onFrameStoppedLoading: (parameters: unknown) =>
                 this.loadingChanged(record, parameters, false),
-              loading: false,
+              loading: page.navigations?.read().pending ?? false,
               applied: null,
               appliedGeometry: null,
               stopObservingHumanInput: undefined,
@@ -1640,6 +1999,7 @@ export class SurfaceLedger {
               dialog: null,
               faviconReader: null,
               scriptTargets: null,
+              stopNativeSurface: undefined,
               onDialogClosed: (parameters: unknown) => {
                 this.emit({
                   type: "dialog-event",
@@ -1659,6 +2019,8 @@ export class SurfaceLedger {
                 if (!record.live.applied)
                   this.keepForDialog(record, record.ordinary, true, undefined);
                 announce();
+                record.live.scriptTargets?.start();
+                void this.refresh(id).catch(() => undefined);
                 sawDialog();
               },
               onMetadataChanged: () => {
@@ -1700,7 +2062,6 @@ export class SurfaceLedger {
         announce = () => {
           if (waking || record.announced || this.closed || this.records.get(id) !== record) return;
           record.announced = true;
-          record.live.scriptTargets?.start();
           if (forward || !this.activeId) this.activeId = id;
           this.emit({
             change: "created",
@@ -1708,8 +2069,13 @@ export class SurfaceLedger {
             type: "changed",
           });
           if (forward) this.emitSnapshot();
-          if (follower) this.emit({ consumerToken: follower, surfaceId: id, type: "popup" });
-          void this.refresh(id).catch(() => undefined);
+          if (follower)
+            this.emit({
+              consumerToken: follower,
+              openerId: record.openerId,
+              surfaceId: id,
+              type: "popup",
+            });
         };
         registered = record;
         record.live.unbindGeometry = page.bindGeometry?.(
@@ -1725,7 +2091,8 @@ export class SurfaceLedger {
         this.records.set(id, record);
         if (previousTargetId) this.surfaceIdsByTarget.delete(previousTargetId);
         this.surfaceIdsByTarget.set(targetId, id);
-        record.live.faviconReader = new PageFavicon(acquiredCdp, targetId, (favicon) => {
+        const native = page.nativeSurface;
+        const publishFavicon = (favicon: string | null) => {
           if (
             this.records.get(id) !== record ||
             record.live.restoring ||
@@ -1735,87 +2102,196 @@ export class SurfaceLedger {
           record.favicon = favicon;
           if (record.announced)
             this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
-        });
-        record.live.scriptTargets = new PageScriptTargets(acquiredCdp);
-        record.live.titleReader = new PageTitleReader(
-          acquiredCdp,
-          targetId,
-          () =>
-            this.records.get(id) === record && !page.isClosed() && !record.live.restoring
-              ? {
-                  committedUrl: record.live.committedUrl,
-                  documentId: record.documentId,
-                  loaderId: record.live.loaderId,
-                }
-              : null,
-          (documentId, loaderId) => {
-            if (record.documentId === documentId && record.live.loaderId === null)
-              record.live.loaderId = loaderId;
-          },
-          (documentId, title) => {
-            const next = normalizeTitle(title);
-            if (this.records.get(id) !== record || record.documentId !== documentId) return;
-            if (next === record.title) return;
-            record.title = next;
-            if (record.announced)
-              this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
-          },
-        );
+        };
+        record.live.faviconReader = native
+          ? native.observeFavicon(publishFavicon)
+          : new PageFavicon(acquiredCdp, targetId, publishFavicon);
+        record.live.scriptTargets = native?.watchScriptTargets
+          ? null
+          : new PageScriptTargets(acquiredCdp);
+        const publishTitle = (documentId: string, title: string) => {
+          const next = normalizeTitle(title);
+          if (this.records.get(id) !== record || record.documentId !== documentId) return;
+          if (next === record.title) return;
+          record.title = next;
+          if (record.announced)
+            this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+        };
+        if (native) {
+          record.live.stopNativeSurface = native.onEvent((event) => {
+            if (this.records.get(id) !== record || record.live.page !== page) return;
+            switch (event.type) {
+              case "frameNavigated":
+                record.live.onFrameNavigated({
+                  frame: {
+                    id: targetId,
+                    loaderId: event.loaderId,
+                    url: event.url,
+                    ...(event.unreachableUrl ? { unreachableUrl: event.unreachableUrl } : {}),
+                  },
+                });
+                break;
+              case "sameDocumentNavigation":
+                record.live.onSameDocumentNavigation({
+                  frameId: targetId,
+                  url: event.url,
+                  ...(event.fragment ? { navigationType: "fragment" } : {}),
+                });
+                break;
+              case "loadingChanged":
+                this.loadingChanged(record, { frameId: targetId }, event.loading);
+                break;
+              case "titleChanged":
+                if (
+                  !record.live.restoring &&
+                  normalizeUrl(event.href) === normalizeUrl(record.live.committedUrl)
+                )
+                  publishTitle(record.documentId, event.title);
+                break;
+              case "dialogOpening":
+                record.live.onDialogOpening(event.dialog);
+                break;
+              case "dialogClosed":
+                record.live.onDialogClosed({});
+                break;
+            }
+          });
+        } else {
+          record.live.titleReader = new PageTitleReader(
+            acquiredCdp,
+            targetId,
+            () =>
+              this.records.get(id) === record && !page.isClosed() && !record.live.restoring
+                ? {
+                    committedUrl: record.live.committedUrl,
+                    documentId: record.documentId,
+                    loaderId: record.live.loaderId,
+                  }
+                : null,
+            (documentId, loaderId) => {
+              if (record.documentId === documentId && record.live.loaderId === null)
+                record.live.loaderId = loaderId;
+            },
+            publishTitle,
+          );
+          acquiredCdp.on("Page.frameNavigated", record.live.onFrameNavigated);
+          acquiredCdp.on("Page.navigatedWithinDocument", record.live.onSameDocumentNavigation);
+          acquiredCdp.on("Page.frameStartedLoading", record.live.onFrameStartedLoading);
+          acquiredCdp.on("Page.frameStoppedLoading", record.live.onFrameStoppedLoading);
+          acquiredCdp.on("Page.javascriptDialogClosed", record.live.onDialogClosed);
+          acquiredCdp.on("Page.javascriptDialogOpening", record.live.onDialogOpening);
+        }
         this.pageIds.set(page, id);
         record.live.stopObservingHumanInput = page.observeHumanInput?.((observation) => {
           this.recordHumanActivity(id, observation);
         });
         page.onMetadataChanged(record.live.onMetadataChanged);
-        acquiredCdp.on("Page.frameNavigated", record.live.onFrameNavigated);
-        acquiredCdp.on("Page.navigatedWithinDocument", record.live.onSameDocumentNavigation);
-        acquiredCdp.on("Page.frameStartedLoading", record.live.onFrameStartedLoading);
-        acquiredCdp.on("Page.frameStoppedLoading", record.live.onFrameStoppedLoading);
-        acquiredCdp.on("Page.javascriptDialogClosed", record.live.onDialogClosed);
-        acquiredCdp.on("Page.javascriptDialogOpening", record.live.onDialogOpening);
       });
       const record = registered;
       if (!record) return;
-      // Target metadata is browser-side. Page.enable and size writes also
-      // reach the renderer, which answers neither while its dialog is open.
-      // The record and listeners exist first, so that dialog can be answered.
-      const initialized = record.sizeLock.run(async () => {
-        await acquiredCdp.send("Page.enable");
+      // Identity is bound to the ledger: release creation ordering before slow
+      // renderer initialization so background popup discovery never queues behind it.
+      options?.onAdmitted?.();
+      // Target metadata is browser-side: announce the tab immediately once admitted
+      // so the sidebar and switcher never wait on a busy renderer's Page.enable,
+      // getFrameTree, or initial size write.
+      if (!waking) announce();
+      const runInitialization = async () => {
+        const native = page.nativeSurface;
+        if (!native) await acquiredCdp.send("Page.enable");
         if (record.live?.page !== page || page.isClosed()) return;
+        if (page.navigations) {
+          const pending = page.navigations.read().pending;
+          if (record.live.loading !== pending) {
+            record.live.loading = pending;
+            if (!pending && record.wakeLoad && !record.live.committedUrl.startsWith("about:blank"))
+              delete record.wakeLoad;
+            if (!pending) this.touch(record.id);
+            if (record.announced && this.records.get(id) === record)
+              this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+          }
+        }
         await this.initializeDocument(record);
         await this.refreshNavigation(record);
         if (this.closed || this.records.get(id) !== record || page.isClosed()) return;
-        if (record.live.dialog) {
-          this.keepForDialog(record, record.ordinary, true, undefined);
+        await record.sizeLock.run(async () => {
+          if (
+            this.closed ||
+            this.records.get(id) !== record ||
+            record.live?.page !== page ||
+            page.isClosed()
+          )
+            return;
+          if (record.live.dialog) {
+            this.keepForDialog(record, record.ordinary, true, undefined);
+            return;
+          }
+          const write = await this.applyMetrics(
+            record,
+            this.metricsFor(record, record.agentMetrics),
+            undefined,
+          );
+          if (write.changed && record.announced)
+            this.emit({ surfaceId: record.id, type: "resized" });
+        });
+        if (
+          this.closed ||
+          this.records.get(id) !== record ||
+          record.live?.page !== page ||
+          page.isClosed()
+        )
           return;
-        }
-        const write = await this.applyMetrics(
-          record,
-          this.metricsFor(record, record.agentMetrics),
-          undefined,
-        );
-        // A first-script dialog can announce the page before initialization
-        // finishes. Publish its eventual geometry before a stream uses it.
-        if (write.changed && record.announced) this.emit({ surfaceId: record.id, type: "resized" });
+        record.live.scriptTargets?.start();
+        if (record.announced) void this.refresh(id).catch(() => undefined);
+      };
+      // Hold an active lease while initializing so TabSleeper cannot race this incarnation.
+      const initialized = waking ? runInitialization() : record.lease.use(runInitialization);
+      let dialogResolved = false;
+      const dialogRace = dialogOpening.then(() => {
+        dialogResolved = true;
       });
-      // A dialog makes the page reachable immediately; initialization keeps
-      // its per-page lock until Chromium answers, without holding other pages.
+      const preserveOnFailure = () =>
+        Boolean(
+          waking ||
+          dialogResolved ||
+          (!options?.explicitOpen && record.announced && record.url !== "about:blank"),
+        );
+      // A dialog or recoverable announced tab lets registration preserve the row
+      // as asleep if background initialization later fails on this incarnation.
       void initialized
         .catch(() => {
-          if (record.live?.page !== page || (!waking && !record.announced)) return;
+          if (record.live?.page !== page || !preserveOnFailure()) return;
           // A listed tab whose page failed lets go first and sleeps; nobody asked to close it.
           this.keepAsleep(record);
           this.pages.destroy(page, ending);
         })
         .catch(() => undefined);
-      await Promise.race([initialized, dialogOpening]);
-      announce();
+      await Promise.race([initialized, dialogRace]);
     } catch (error) {
-      // A waking tab lets go first, so its failed page's confirmation finds no binding.
-      if (waking && registered?.live?.page === page) this.detachLive(registered);
+      const sameIncarnation = registered?.live?.page === page;
+      const preserveRow = Boolean(
+        waking ||
+        (sameIncarnation &&
+          !options?.explicitOpen &&
+          registered?.announced &&
+          registered.url !== "about:blank"),
+      );
+      // A waking or recoverable announced tab lets go first, so its failed page's
+      // confirmation finds no binding and never closes the listed row.
+      if (sameIncarnation && registered) {
+        if (waking) this.detachLive(registered);
+        else if (preserveRow) this.keepAsleep(registered);
+      }
       // Owned until confirmed; a caller's creation lock never waits on the engine.
       this.pages.destroy(page, ending);
       const cleanup = await Promise.allSettled(
-        registered ? (waking ? [] : [this.remove(registered)]) : cdp ? [cdp.detach()] : [],
+        registered
+          ? preserveRow || !sameIncarnation
+            ? []
+            : [this.remove(registered)]
+          : cdp
+            ? [cdp.detach()]
+            : [],
       );
       const cleanupFailures = cleanup.flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
@@ -1938,14 +2414,15 @@ export class SurfaceLedger {
     beforeResize: BeforePageResize | undefined,
     agentSizeRemoved: boolean,
   ): Promise<PageSizeWrite> {
+    const live = record.live;
     const next = this.metricsFor(record, record.agentMetrics);
     // An agent's size that would follow a larger view past the frame bound
     // stays where it is until the agent changes it or the person fits.
     if (!metricsFit(next)) return { changed: false };
-    const before = record.live.applied ? metricsSize(record.live.applied) : null;
+    const before = live.applied ? metricsSize(live.applied) : null;
     const write = await this.applyMetrics(record, next, beforeResize);
-    if (this.records.get(record.id) !== record) return write;
-    const after = record.live.applied ? metricsSize(record.live.applied) : null;
+    if (this.records.get(record.id) !== record || record.live !== live) return write;
+    const after = live.applied ? metricsSize(live.applied) : null;
     if (
       after &&
       before &&
@@ -2017,30 +2494,31 @@ export class SurfaceLedger {
     beforeResize: BeforePageResize | undefined,
     agent: CdpParameters | null = record.agentMetrics,
   ): Promise<PageSizeWrite> {
+    const live = record.live;
     const geometry: PageGeometry = {
       person: { ...record.ordinary },
       agent: agent ? resolveAgentSize(record.ordinary, agent) : null,
     };
-    const same = record.live.applied && sameMetrics(record.live.applied, next);
+    const same = live.applied && sameMetrics(live.applied, next);
     if (
       same &&
-      (!record.live.page.applyGeometry ||
-        canonicalJson(record.live.appliedGeometry) === canonicalJson(geometry))
+      (!live.page.applyGeometry || canonicalJson(live.appliedGeometry) === canonicalJson(geometry))
     )
       return { changed: false };
     if (!same) await beforeResize?.();
+    if (this.records.get(record.id) !== record || record.live !== live) return { changed: false };
     try {
-      if (record.live.page.applyGeometry) await record.live.page.applyGeometry(geometry);
-      else await record.live.cdp.send("Emulation.setDeviceMetricsOverride", next);
+      if (live.page.applyGeometry) await live.page.applyGeometry(geometry);
+      else await live.cdp.send("Emulation.setDeviceMetricsOverride", next);
     } catch (error) {
-      if (!record.live.page.isClosed()) throw error;
+      if (!live.page.isClosed()) throw error;
       throw new BrowserRuntimeError("not_found", "The browser surface does not exist.", {
         cause: error,
       });
     }
-    if (this.records.get(record.id) === record) {
-      record.live.applied = next;
-      record.live.appliedGeometry = geometry;
+    if (this.records.get(record.id) === record && record.live === live) {
+      live.applied = next;
+      live.appliedGeometry = geometry;
       if (!same) record.geometryRevision++;
       this.emit({
         type: "geometry",
@@ -2070,6 +2548,7 @@ export class SurfaceLedger {
 
   private async removeOnce(record: TabRecord): Promise<void> {
     let disposing: LivePage | null = null;
+    let releasedRestore: unknown = null;
     await this.viewportMutex.run(async () => {
       if (!this.records.delete(record.id)) return;
       this.surfaceIdsByTarget.delete(record.lastTargetId);
@@ -2077,6 +2556,11 @@ export class SurfaceLedger {
       this.adoptedTargetIds.delete(record.lastTargetId);
       this.releaseTarget?.(record.lastTargetId);
       if (record.live) this.pageIds.delete(record.live.page);
+      if (!this.tearingDown && record.restore?.engine != null) {
+        releasedRestore = record.restore.engine;
+        record.restore.engine = null;
+        record.restore.bytes = 0;
+      }
       const wasActive = this.activeId === record.id;
       if (wasActive) this.activeId = null;
       disposing = record.live;
@@ -2100,6 +2584,15 @@ export class SurfaceLedger {
       await withTimeout(this.disposeLive(disposing), pageCloseWaitMs, {
         timeoutError: () => new Error("Page cleanup is still running."),
       }).catch(() => undefined);
+    if (releasedRestore != null) {
+      await withTimeout(
+        Promise.resolve(this.context.releaseRestore?.(releasedRestore)),
+        pageCloseWaitMs,
+        {
+          timeoutError: () => new Error("Restore cleanup is still running."),
+        },
+      ).catch(() => undefined);
+    }
   }
 
   /** The engine confirmed an incarnation gone; only the tab's current one ends the tab. */
@@ -2135,6 +2628,7 @@ export class SurfaceLedger {
     live.pendingNavigations.clear();
     live.recentCommits.clear();
     live.titleReader?.close();
+    live.stopNativeSurface?.();
     live.stopObservingHumanInput?.();
     live.unbindGeometry?.();
     live.page.offMetadataChanged(live.onMetadataChanged);
@@ -2162,6 +2656,10 @@ export class SurfaceLedger {
     )
       return;
     record.live.loading = loading;
+    // Z4: a finished load at the tab's address ends its wake's wait (the blank page a fresh wake
+    // starts on is not it).
+    if (!loading && record.wakeLoad && !record.live.committedUrl.startsWith("about:blank"))
+      delete record.wakeLoad;
     if (!loading) {
       this.touch(record.id);
       void this.refreshNavigation(record).catch(() => undefined);
@@ -2174,6 +2672,33 @@ export class SurfaceLedger {
     const live = record.live;
     const documentId = record.documentId;
     const committedUrl = live.committedUrl;
+    const native = live.page.nativeSurface;
+    if (native) {
+      const current = native.currentDocument();
+      live.loading = current.loading;
+      if (
+        (live.restoring && current.url !== "about:blank") ||
+        current.url !== live.committedUrl ||
+        (live.loaderId !== null && current.loaderId !== live.loaderId) ||
+        attemptedAddress(current.unreachableUrl ?? "") !== live.unreachableUrl
+      ) {
+        live.onFrameNavigated({
+          frame: {
+            id: live.targetId,
+            loaderId: current.loaderId,
+            url: current.url,
+            ...(current.unreachableUrl ? { unreachableUrl: current.unreachableUrl } : {}),
+          },
+        });
+      } else {
+        live.loaderId ??= current.loaderId;
+      }
+      if (!live.restoring && current.title) {
+        const next = normalizeTitle(current.title);
+        if (next !== record.title) record.title = next;
+      }
+      return;
+    }
     // Page.enable does not replay a commit that raced renderer initialization.
     const snapshot = await live.cdp.send("Page.getFrameTree");
     if (

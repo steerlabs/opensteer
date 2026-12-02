@@ -36,6 +36,23 @@ describe("composerView", () => {
     expect(composerView({ ...idle, voice: false }).action).toBe("send");
   });
 
+  it("opens for a place chosen for the message and sends it alone, but waits for its read", () => {
+    // A chosen place counts as something the message carries; the page the bar
+    // picked up by itself is never counted, so it leaves the capsule at rest.
+    const chosen = composerView({ ...idle, attachments: 1 });
+    expect(chosen).toMatchObject({ canSend: true, expanded: true, shape: "rounded" });
+    expect(composerView({ ...idle, attachments: 1, attachmentsReady: false }).canSend).toBe(false);
+    expect(composerView(idle)).toMatchObject({ canSend: false, expanded: false, shape: "capsule" });
+  });
+
+  it("opens to show the message a draft answers, which is never sent alone", () => {
+    expect(composerView({ ...idle, quote: true })).toMatchObject({
+      canSend: false,
+      expanded: true,
+      shape: "rounded",
+    });
+  });
+
   it("keeps Send in the slot when a run is answered by typing", () => {
     const view = composerView({ ...idle, running: true, text: "stop after this" });
     expect(view.action).toBe("send");

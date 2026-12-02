@@ -1,0 +1,26 @@
+# The provisioner saw a pool-labelled durable profile disk that Account does not track.
+# Runbook: docs/cloud-computer-operations.md, "Untracked browser pool profile disk".
+displayName: "Opensteer: An untracked browser pool profile disk remains"
+severity: WARNING
+userLabels:
+  opensteer_alert: digest
+documentation:
+  mimeType: text/markdown
+  subject: "Opensteer: An untracked browser pool profile disk remains"
+  content: |-
+    The provisioner observed a pool-labelled durable profile disk in Compute Engine that Account does not track. Durable profile disks are never deleted automatically so live user data cannot be lost to a bookkeeping bug, but untracked disks must be verified and removed within the retention deadline.
+
+    Open the runbook, docs/cloud-computer-operations.md, section "Untracked browser pool profile disk".
+combiner: OR
+conditions:
+  - displayName: "An untracked browser pool profile disk remains"
+    conditionMatchedLog:
+      filter: >-
+        resource.type="k8s_container" AND resource.labels.namespace_name="opensteer-system" AND jsonPayload.event="home-provisioner.pool.untracked-profile-disk"
+      labelExtractors:
+        service: EXTRACT(jsonPayload.service)
+        event: EXTRACT(jsonPayload.event)
+alertStrategy:
+  notificationRateLimit:
+    period: 86400s
+  autoClose: 604800s

@@ -29,7 +29,6 @@ export function transcriptCard(
         kind: "message",
         author,
         ...(item.edit ? { edit: item.edit } : {}),
-        ...(item.teamSource ? { teamSource: item.teamSource } : {}),
         ...(item.delivery ? { delivery: item.delivery } : {}),
         messageKind,
         body: item.text ?? preview,
@@ -45,7 +44,10 @@ export function transcriptCard(
     case "tool": {
       const detail = body?.kind === "tool" ? body : undefined;
       const state =
-        view.status === "running" || view.status === "failed" || view.status === "stopped"
+        view.status === "running" ||
+        view.status === "failed" ||
+        view.status === "stopped" ||
+        view.status === "declined"
           ? view.status
           : "done";
       return {
@@ -55,8 +57,9 @@ export function transcriptCard(
         itemRevision: item.revision,
         callId: item.toolCallId,
         arguments: detail?.arguments,
-        integration: detail?.integration ?? null,
+        integration: item.integration ?? null,
         isError: state === "failed",
+        step: item.step,
         ...(item.nodeId ? { nodeId: item.nodeId } : {}),
         output: detail?.output,
         state,
@@ -107,9 +110,11 @@ export function transcriptCard(
         error: item.failure ?? null,
         replyMessageId: item.replyMessageId ?? null,
         ...(item.endedAt ? { endedAt: item.endedAt } : {}),
+        ...(item.interruptedCause ? { interruptedCause: item.interruptedCause } : {}),
+        ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),
         ...(item.usage ? { usage: item.usage } : {}),
-        ...(item.delivery ? { delivery: item.delivery } : {}),
         ...(item.retry ? { retry: item.retry } : {}),
+        ...(item.attempt !== undefined ? { attempt: item.attempt } : {}),
         ...(view.status === "background" ? { background: true } : {}),
         status,
       };

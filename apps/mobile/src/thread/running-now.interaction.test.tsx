@@ -3,6 +3,7 @@
 import type { HostClient, TranscriptFixtureSnapshot, NodeEntry } from "@opensteer/client/host";
 import { MockHostClient, type MockSubagentScene } from "@opensteer/client/mock";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
+import { createId, ThreadIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,8 +15,11 @@ import { testHostConnection } from "@opensteer/client/test-support";
  * wrong: the capsule stays after the last one settles, or appears with
  * nothing running; the sheet offers Stop where the engine can't stop one, or
  * on a question; a row opens inside the sheet instead of over the
- * conversation; the sheet stays open and empty once nothing runs; iOS loses
- * its Done, or Android draws one where system back is the way out.
+ * conversation; the sheet stays open and empty once nothing runs; the sheet's
+ * one way out differs between iOS and Android; a task the conversation
+ * handed out has no row because no Run of its own handed it out, or a task
+ * that needs the reader is listed below one that does not, or the capsule
+ * does not say one needs the reader.
  */
 
 const harness = vi.hoisted(() => ({
@@ -64,8 +68,15 @@ vi.mock("react-native", () => {
       </button>
     ),
     StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
-    View: (props: Children & { readonly accessibilityLabel?: string }) => (
-      <div aria-label={props.accessibilityLabel}>{props.children}</div>
+    View: (
+      props: Children & {
+        readonly accessibilityLabel?: string;
+        readonly accessibilityRole?: string;
+      },
+    ) => (
+      <div aria-label={props.accessibilityLabel} role={props.accessibilityRole}>
+        {props.children}
+      </div>
     ),
     useWindowDimensions: () => ({ fontScale: 1, height: 844, width: 390 }),
   };
@@ -83,6 +94,7 @@ vi.mock("../ui/primitives.js", () => ({
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/glass.js", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  useLiquidGlass: () => harness.os === "ios",
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../ui/composer-editor.js", () => ({ dismissKeyboard: vi.fn() }));
@@ -167,6 +179,41 @@ async function scene(name: MockSubagentScene) {
       (entry): entry is NodeEntry => entry.kind === "node" && entry.title === title,
     )!;
   return { hostClient, move, node, settle, snapshot: () => current, threadId: thread.id };
+}
+
+/**
+ * The mock Host's conversation that handed out a task, "Book a table for
+ * Friday", which waits on the reader's answer: on a Host the test moves by hand.
+ */
+async function handedOut() {
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  await client.load();
+  let current: TranscriptFixtureSnapshot = { ...client.getSnapshot(), connection: "connected" };
+  const threadId = "thr_00000000-0000-4000-8000-000000000001";
+  const task = Object.values(current.assignments).find(
+    ({ parentThreadId, status }) => parentThreadId === threadId && status === "open",
+  )!;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const hostClient = {
+    ...client,
+    ...scopedTranscriptFixture(() => current, subscribe),
+    getSnapshot: () => current,
+    subscribe,
+  } as unknown as HostClient;
+  Object.assign(hostClient, { connection: testHostConnection(hostClient) });
+  harness.hostClient = hostClient;
+  const move = (next: TranscriptFixtureSnapshot) => {
+    current = next;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+  };
+  return { hostClient, move, snapshot: () => current, task, threadId };
 }
 
 function render(element: ReactNode): HTMLElement {
@@ -273,15 +320,103 @@ describe("Running now on a phone", () => {
     expect(harness.goBack).toHaveBeenCalledOnce();
   });
 
-  it("offers Done on iOS, and leaves closing to system back on Android", async () => {
+  it("has one title and the same Close on iOS and Android", async () => {
     const { threadId } = await scene("three");
-    expect(
-      render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />).textContent,
-    ).toContain("Done");
-    harness.os = "android";
-    expect(
-      render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />).textContent,
-    ).not.toContain("Done");
+    for (const os of ["ios", "android"] as const) {
+      harness.os = os;
+      harness.goBack.mockReset();
+      const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
+      expect(sheet.querySelectorAll('[role="header"]')).toHaveLength(1);
+      expect(sheet.querySelector('[role="header"]')?.textContent).toBe("Running now");
+      expect(sheet.textContent).not.toContain("Done");
+      const close = sheet.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]');
+      expect(close).toHaveLength(1);
+      act(() => close[0]!.click());
+      expect(harness.goBack).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("lists a task an automation of the conversation handed out, first while it needs the reader, and says so in amber", async () => {
+    const { hostClient, move, snapshot, task, threadId } = await handedOut();
+    const other = snapshot().threads.find(({ title }) => title === "Review storage integration")!;
+    // A task its Run handed out and one an automation did: Running now's own model lists only the first.
+    const working = createId("delegation");
+    move({
+      ...snapshot(),
+      assignments: {
+        ...snapshot().assignments,
+        [task.id]: { ...task, origin: "trigger" },
+        [working]: {
+          ...task,
+          id: working,
+          currentRunStatus: "running",
+          workerThread: {
+            ...task.workerThread,
+            id: ThreadIdSchema.parse(other.id),
+            pendingRequests: 0,
+            title: other.title,
+          },
+        },
+      },
+    });
+    const capsule = render(
+      <RunningNowCapsule
+        hostClient={hostClient}
+        observed
+        onOpen={() => undefined}
+        reachable
+        threadId={threadId}
+      />,
+    );
+    expect(labels(capsule)[0]).toBe("Running now: 2 tasks, 1 needs you, 1 working. Show the list");
+    // The reader's attention, as the app draws it everywhere: amber, on the mark of the one asking.
+    expect(capsule.querySelector('[data-dot="amber"]')).not.toBeNull();
+    const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
+    const tasks = labels(sheet).filter((label) => label.startsWith("Task "));
+    expect(tasks.map((label) => label.split(",").slice(0, 2).join(","))).toEqual([
+      "Task Book a table for Friday, Needs you",
+      `Task ${other.title}, Working`,
+    ]);
+    act(() => sheet.querySelector<HTMLButtonElement>(`button[aria-label="${tasks[0]}"]`)!.click());
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "Thread",
+      params: { deploymentId, threadId: task.workerThread.id },
+      type: "PUSH",
+    });
+  });
+
+  it("lists a task the reader paused as paused, and leaves once it settles", async () => {
+    const { hostClient, move, snapshot, task, threadId } = await handedOut();
+    move({
+      ...snapshot(),
+      assignments: {
+        ...snapshot().assignments,
+        [task.id]: {
+          ...task,
+          currentRunStatus: "interrupted",
+          workerThread: { ...task.workerThread, pendingRequests: 0 },
+        },
+      },
+      waitingRequests: [],
+    });
+    const capsule = render(
+      <RunningNowCapsule
+        hostClient={hostClient}
+        observed
+        onOpen={() => undefined}
+        reachable
+        threadId={threadId}
+      />,
+    );
+    expect(labels(capsule)[0]).toBe("Running now: 1 task, 1 paused. Show the list");
+    move({
+      ...snapshot(),
+      assignments: {
+        ...snapshot().assignments,
+        [task.id]: { ...task, finishedAt: new Date().toISOString(), status: "completed" },
+      },
+    });
+    expect(capsule.querySelector("button")).toBeNull();
   });
 
   it("says what was last known, with no Stop, while the computer is out of reach", async () => {

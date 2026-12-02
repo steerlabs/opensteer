@@ -4,6 +4,10 @@ import { desktopBridge } from "./desktop/desktop-bridge.js";
 const listeners = new Set<() => void>();
 let nativeVisible = false;
 let stop: (() => void) | null = null;
+let observedBridge: ReturnType<typeof desktopBridge> = null;
+let unsubscribeBridge: (() => void) | undefined;
+let bridgeGeneration = 0;
+let notifyVisibilityChanged: (() => void) | null = null;
 
 /** The one local viewing decision, shared by transport and picture retainers. */
 export function pageVisible(): boolean {
@@ -13,13 +17,70 @@ export function pageVisible(): boolean {
   );
 }
 
+function syncPageHiddenAttribute(visible: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.pageHidden = visible ? "false" : "true";
+}
+
+function detachDesktopBridge(): void {
+  bridgeGeneration += 1;
+  unsubscribeBridge?.();
+  unsubscribeBridge = undefined;
+  observedBridge = null;
+  nativeVisible = false;
+}
+
+/**
+ * Reconciles the native visibility subscription with `desktopBridge()` so bridges
+ * attached asynchronously after module startup (for example preview/mock desktop
+ * bridges) are observed instead of leaving `nativeVisible` stuck at `false`.
+ */
+export function syncPageVisibilityBridge(): void {
+  if (stop === null) {
+    syncPageHiddenAttribute(pageVisible());
+    return;
+  }
+  const current = desktopBridge();
+  if (current === observedBridge) return;
+  detachDesktopBridge();
+  observedBridge = current;
+  if (current !== null) {
+    const generation = bridgeGeneration;
+    let receivedChange = false;
+    unsubscribeBridge = current.onLocalVisibilityChanged((visible) => {
+      if (bridgeGeneration !== generation) return;
+      receivedChange = true;
+      nativeVisible = visible;
+      notifyVisibilityChanged?.();
+    });
+    void current
+      .getLocalVisibility()
+      .then((visible) => {
+        // A lock delivered after the read began wins over its older reply.
+        if (bridgeGeneration !== generation || receivedChange) return;
+        nativeVisible = visible;
+        notifyVisibilityChanged?.();
+      })
+      .catch(() => undefined);
+  }
+  notifyVisibilityChanged?.();
+}
+
+/** Keeps `html[data-page-hidden]` in sync so hidden windows pause CSS animations and blur. */
+export function installPageVisibilityAttribute(): () => void {
+  syncPageHiddenAttribute(pageVisible());
+  return observePageVisibility(() => syncPageHiddenAttribute(pageVisible()));
+}
+
 export function observePageVisibility(listener: () => void): () => void {
   listeners.add(listener);
   if (stop === null) {
     let previous = pageVisible();
     let previousInputs = "";
+    syncPageHiddenAttribute(previous);
     const changed = () => {
       const visible = pageVisible();
+      syncPageHiddenAttribute(visible);
       const documentVisibility = document.visibilityState;
       const inputs = `${documentVisibility}:${nativeVisible}:${visible}`;
       if (inputs !== previousInputs) {
@@ -35,34 +96,16 @@ export function observePageVisibility(listener: () => void): () => void {
       previous = visible;
       for (const notify of listeners) notify();
     };
+    notifyVisibilityChanged = changed;
     changed();
     document.addEventListener("visibilitychange", changed);
-    const bridge = desktopBridge();
-    let active = true;
-    let receivedChange = false;
-    const unsubscribe = bridge?.onLocalVisibilityChanged((visible) => {
-      receivedChange = true;
-      nativeVisible = visible;
-      changed();
-    });
-    if (bridge) {
-      void bridge
-        .getLocalVisibility()
-        .then((visible) => {
-          // A lock delivered after the read began wins over its older reply.
-          if (!active || receivedChange) return;
-          nativeVisible = visible;
-          changed();
-        })
-        .catch(() => undefined);
-    }
     stop = () => {
-      active = false;
       document.removeEventListener("visibilitychange", changed);
-      unsubscribe?.();
-      nativeVisible = false;
+      detachDesktopBridge();
+      notifyVisibilityChanged = null;
     };
   }
+  syncPageVisibilityBridge();
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {

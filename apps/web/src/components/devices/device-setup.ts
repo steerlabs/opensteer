@@ -4,7 +4,7 @@ import { outcomeWords, runAction } from "../use-action.js";
 
 /**
  * Why this Mac is not a finished device yet, with the one move that fixes it.
- * `remote` is Home's Use from anywhere, which admitting a new device needs.
+ * `remote` is Home's Remote access, which admitting a new device needs.
  */
 export type FinishSetupCause =
   | { readonly kind: "use-from-anywhere"; readonly homeName: string }
@@ -18,7 +18,7 @@ export function finishSetupLine(cause: FinishSetupCause): {
   switch (cause.kind) {
     case "use-from-anywhere":
       return {
-        text: `Turn on Use from anywhere on ${cause.homeName} to finish`,
+        text: `Turn on Remote access on ${cause.homeName} to finish`,
         action: "Turn on",
       };
     case "bind":
@@ -29,7 +29,7 @@ export function finishSetupLine(cause: FinishSetupCause): {
 }
 
 export interface DeviceSetupPorts {
-  /** Home's Use from anywhere, or null when it can't be read from here. */
+  /** Home's Remote access, or null when it can't be read from here. */
   readonly remoteAccessMode: () => Promise<"off" | "connect" | "private" | null>;
   readonly prepare: (name: string) => Promise<DevicePreparedIdentity>;
   readonly mint: (input: {
@@ -60,46 +60,53 @@ export async function setUpThisDevice(
     readonly access: DeviceInitialAccess;
     readonly devicesAvailable: boolean;
     readonly homeName: string;
+    /** Already enrolled on this Mac: apply choices and bind without minting another enrollment. */
+    readonly enrolledRunnerId?: string | null;
   },
   onStage: (stage: DeviceSetupStage) => void = () => undefined,
 ): Promise<DeviceSetupResult> {
-  onStage("checking");
-  const mode = await ports.remoteAccessMode().catch(() => null);
-  if (mode === "off")
-    return {
-      ok: false,
-      cause: { kind: "use-from-anywhere", homeName: input.homeName },
-      runnerId: null,
-    };
-  // Each step is said in the app's words; the ports' own exception text never is.
-  onStage("joining");
-  const joined = await runAction(null, {
-    label: "add this Mac",
-    done: "added",
-    happened: "this Mac was added",
-    execute: async () => {
-      const preparedIdentity = input.devicesAvailable ? await ports.prepare(input.name) : undefined;
-      const { token } = await ports.mint({
-        ...(preparedIdentity ? { preparedIdentity } : {}),
-        name: input.name,
-        access: input.devicesAvailable ? input.access : null,
-      });
-      return (await ports.setUp({ token, name: input.name })).runnerId;
-    },
-  });
-  if (joined.kind !== "confirmed")
-    return {
-      ok: false,
-      cause: { kind: "failed", detail: outcomeWords(joined) ?? "" },
-      runnerId: null,
-    };
-  const runnerId = joined.value;
-  if (runnerId === null)
-    return {
-      ok: false,
-      cause: { kind: "failed", detail: "This Mac didn’t finish joining." },
-      runnerId: null,
-    };
+  let runnerId: string | null = input.enrolledRunnerId ?? null;
+  if (runnerId === null) {
+    onStage("checking");
+    const mode = await ports.remoteAccessMode().catch(() => null);
+    if (mode === "off")
+      return {
+        ok: false,
+        cause: { kind: "use-from-anywhere", homeName: input.homeName },
+        runnerId: null,
+      };
+    // Each step is said in the app's words; the ports' own exception text never is.
+    onStage("joining");
+    const joined = await runAction(null, {
+      label: "add this Mac",
+      done: "added",
+      happened: "this Mac was added",
+      execute: async () => {
+        const preparedIdentity = input.devicesAvailable
+          ? await ports.prepare(input.name)
+          : undefined;
+        const { token } = await ports.mint({
+          ...(preparedIdentity ? { preparedIdentity } : {}),
+          name: input.name,
+          access: input.devicesAvailable ? input.access : null,
+        });
+        return (await ports.setUp({ token, name: input.name })).runnerId;
+      },
+    });
+    if (joined.kind !== "confirmed")
+      return {
+        ok: false,
+        cause: { kind: "failed", detail: outcomeWords(joined) ?? "" },
+        runnerId: null,
+      };
+    runnerId = joined.value;
+    if (runnerId === null)
+      return {
+        ok: false,
+        cause: { kind: "failed", detail: "This Mac didn’t finish joining." },
+        runnerId: null,
+      };
+  }
   if (!input.devicesAvailable) return { ok: true, runnerId };
   const applied = await runAction(null, {
     label: "set what this Mac allows",

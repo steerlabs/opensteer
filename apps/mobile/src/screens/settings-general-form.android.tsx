@@ -41,7 +41,7 @@ export function GeneralSettingsForm(
   const quietTasks = props.quietTasks ?? null;
   return (
     <>
-      <Section title="Deployment">
+      <Section title="Home">
         <LinkRow
           detail={props.deployment.status}
           onPress={props.onDeploymentAction}

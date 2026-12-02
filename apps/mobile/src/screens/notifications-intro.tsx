@@ -1,13 +1,15 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useEffect, type ReactNode } from "react";
-import { Image, Platform, Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, radius, space } from "../theme.js";
+import { Image, Platform, ScrollView, StyleSheet, View } from "react-native";
+import { color, displayFontScaleLimit, radius, space } from "../theme.js";
 import { useHostValue } from "../ui/mobile-client-context.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
+import { useFitSheetHeight } from "../ui/fit-sheet.js";
 import { useContentInsets } from "../ui/pane.js";
-import { AppText, PrimaryButton } from "../ui/primitives.js";
+import { AppText, DisplayTitle, PrimaryButton } from "../ui/primitives.js";
 import { useGutter } from "../ui/screen.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 const selectConnected = (snapshot: HostSnapshot): boolean => snapshot.connection === "connected";
 
@@ -37,15 +39,21 @@ export function useNotificationsIntro(hostClient: HostClient | null): void {
 }
 
 /**
- * Why to allow notifications, before the system asks. iOS gets one button that
- * leads to its own prompt and leaves by the sheet's dismissal; Android offers
- * both answers, and asks only after Enable.
+ * Why to allow notifications, before the system asks. Its one button leads on (iOS to its own
+ * prompt; Android asks only after Enable); not now is the bar's Close, or the sheet's dismissal.
+ *
+ * The sheet sizes to its bar and what it holds, but never past `useFitSheetHeight`: at the
+ * largest text sizes its words, the iOS caption among them, scroll between the bar and the
+ * button, which stays in view below them, sized as controls are. Its title grows as far as
+ * `displayFontScaleLimit`, where its widest word still fits the narrowest phone, so it never
+ * breaks inside a word.
  */
 export function NotificationsIntroScreen(): ReactNode {
   const navigation = useNavigation();
   const { registration } = useMobileNotifications();
   const insets = useContentInsets();
   const gutter = useGutter();
+  const tallest = useFitSheetHeight();
   const ios = Platform.OS === "ios";
   const enable = (): void => {
     // The system's prompt is its own window, so the sheet can leave as it opens.
@@ -53,52 +61,43 @@ export function NotificationsIntroScreen(): ReactNode {
     navigation.goBack();
   };
   return (
-    <View
-      style={[
-        styles.sheet,
-        {
-          paddingBottom: insets.bottom + space[16],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
-        },
-      ]}
-    >
-      <View style={styles.copy}>
-        <AppText role="displayLarge" style={styles.centred}>
-          Know when you’re needed
-        </AppText>
-        <AppText role="body" style={styles.centred} tone="soft">
-          Get notified when an agent finishes or needs your answer.
-        </AppText>
-      </View>
-      <NotificationPreview />
-      <View style={styles.actions}>
+    <View style={[styles.sheet, { maxHeight: tallest, paddingBottom: insets.bottom + space[16] }]}>
+      <SheetBar onClose={() => navigation.goBack()} title="Notifications" />
+      <View
+        style={[
+          styles.body,
+          { paddingLeft: gutter + insets.left, paddingRight: gutter + insets.right },
+        ]}
+      >
+        <ScrollView contentContainerStyle={styles.words} style={styles.scroll}>
+          <View style={styles.copy}>
+            <DisplayTitle style={styles.centred}>Know when you’re needed</DisplayTitle>
+            <AppText role="body" style={styles.centred} tone="soft">
+              Get notified when an agent finishes or needs your answer.
+            </AppText>
+          </View>
+          <NotificationPreview />
+          {ios ? (
+            <AppText role="caption" style={styles.centred} tone="muted">
+              Next, iOS asks to allow notifications.
+            </AppText>
+          ) : null}
+        </ScrollView>
         <PrimaryButton
           label={ios ? "Continue" : "Enable notifications"}
           onPress={enable}
           prominent
         />
-        {ios ? (
-          <AppText role="caption" style={styles.centred} tone="muted">
-            Next, iOS asks to allow notifications.
-          </AppText>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => navigation.goBack()}
-            style={({ pressed }) => [styles.notNow, pressed && styles.pressed]}
-          >
-            <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="action" tone="ember">
-              Not now
-            </AppText>
-          </Pressable>
-        )}
       </View>
     </View>
   );
 }
 
-/** What one arriving looks like: the app's icon at banner size, a task and its ask. */
+/**
+ * What one arriving looks like: the app's icon at banner size, a task and its ask. It is a picture
+ * of a banner, read as one image by its label, so its words grow only as far as the title's: a
+ * person who needs them larger hears them whole.
+ */
 function NotificationPreview(): ReactNode {
   return (
     <View
@@ -109,14 +108,24 @@ function NotificationPreview(): ReactNode {
       <Image source={require("../../assets/icon.png") as number} style={styles.previewIcon} />
       <View style={styles.previewCopy}>
         <View style={styles.previewHead}>
-          <AppText numberOfLines={1} role="secondaryMedium" style={styles.previewTitle}>
+          <AppText
+            maxFontSizeMultiplier={displayFontScaleLimit}
+            numberOfLines={1}
+            role="secondaryMedium"
+            style={styles.previewTitle}
+          >
             Update the pricing page
           </AppText>
-          <AppText role="caption" tone="muted">
+          <AppText maxFontSizeMultiplier={displayFontScaleLimit} role="caption" tone="muted">
             now
           </AppText>
         </View>
-        <AppText numberOfLines={2} role="secondary" tone="soft">
+        <AppText
+          maxFontSizeMultiplier={displayFontScaleLimit}
+          numberOfLines={2}
+          role="secondary"
+          tone="soft"
+        >
           Needs your answer: publish the new prices today?
         </AppText>
       </View>
@@ -125,16 +134,11 @@ function NotificationPreview(): ReactNode {
 }
 
 const styles = StyleSheet.create({
-  actions: { gap: space[12] },
+  // Shrinks with the words, so the button stays in a sheet held short of the screen's top.
+  body: { flexShrink: 1, gap: space[24], paddingTop: space[16] },
   centred: { textAlign: "center" },
   copy: { gap: space[8] },
-  notNow: {
-    alignItems: "center",
-    borderRadius: radius.full,
-    justifyContent: "center",
-    minHeight: 44,
-  },
-  pressed: { backgroundColor: color.surfacePressed },
+  scroll: { flexGrow: 0, flexShrink: 1 },
   preview: {
     alignItems: "center",
     backgroundColor: color.surfaceRaised,
@@ -147,9 +151,6 @@ const styles = StyleSheet.create({
   previewHead: { alignItems: "baseline", flexDirection: "row", gap: space[8] },
   previewIcon: { borderRadius: 8, height: 34, width: 34 },
   previewTitle: { flex: 1 },
-  sheet: {
-    backgroundColor: color.surfaceElevated,
-    gap: space[24],
-    paddingTop: space[32],
-  },
+  sheet: { backgroundColor: color.surfaceElevated },
+  words: { gap: space[24] },
 });

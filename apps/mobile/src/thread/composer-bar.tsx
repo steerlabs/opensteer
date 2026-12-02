@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { LinearTransition, useReducedMotion } from "react-native-reanimated";
-import { color, space, touchTarget } from "../theme.js";
+import { barRadius, color, space, touchTarget } from "../theme.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, exit } from "../ui/motion.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
@@ -18,10 +18,16 @@ import type { ComposerShape } from "./composer-model.js";
  * it — so the bar grows without its corners ever changing.
  *
  * The field is never remounted between the two shapes: a TextInput that
- * remounts drops the keyboard mid-word. So the tree is fixed — the field's
- * line, then the toolbar — and only the toolbar's position changes. At rest it
- * lies over the field's line and the line leaves room at either end for what
- * the toolbar holds there; open, it sits below.
+ * remounts drops the keyboard mid-word. So the tree is fixed — the shelf's
+ * slot, the field's line, then the toolbar — and only what fills the slots and
+ * the toolbar's position change. At rest the toolbar lies over the field's
+ * line and the line leaves room at either end for what the toolbar holds
+ * there; open, it sits below.
+ *
+ * What the message carries beside its words — the message it answers, the
+ * places and files on it — is the shelf, inside the glass above the words
+ * while the bar is open. At rest the capsule keeps its one line: a page the
+ * bar picked up by itself is only its mark in the lane, before the words.
  *
  * It is glass because it floats over the foot of the transcript, which scrolls
  * on under it to the pane's bottom edge (`composer-dock.tsx`). Where there is no Liquid Glass the same shape is the opaque
@@ -35,7 +41,7 @@ import type { ComposerShape } from "./composer-model.js";
 /** The capsule's height: a 44-point control with two points of glass around it. */
 const restHeight = 48;
 const inset = (restHeight - touchTarget) / 2;
-const composerBarRadius = restHeight / 2;
+const composerBarRadius = barRadius;
 
 /** The height of the field's line at rest: a control's, so words and controls share a centre. */
 export const composerLaneHeight = touchTarget;
@@ -48,12 +54,17 @@ export function ComposerBar(props: {
   readonly accessory?: ReactNode;
   /** The trailing controls: the microphone, then send or stop. */
   readonly action?: ReactNode;
-  /** A line above the field: what sending will decide, or why it cannot. */
-  readonly caption?: ReactNode;
   readonly field: ReactNode;
   /** The `+` and its menu. */
   readonly leading?: ReactNode;
+  /**
+   * At rest only, in the capsule's lane before the words: the mark of a page
+   * the bar picked up by itself, so "Ask about this page…" says which page.
+   */
+  readonly restLeading?: ReactNode;
   readonly shape: ComposerShape;
+  /** What the message carries beside its words, inside the glass above them while open. */
+  readonly shelf?: ReactNode;
 }): ReactNode {
   const reduceMotion = useReducedMotion();
   // Anything in the toolbar's middle — the settings, or dictation's live bar —
@@ -65,9 +76,10 @@ export function ComposerBar(props: {
   const [actionWidth, setActionWidth] = useState(0);
   const motion = reduceMotion ? {} : { layout: reshape };
   return (
-    <Animated.View {...motion} style={styles.frame}>
+    <Animated.View {...motion} style={styles.frame} testID="composer-bar">
       <GlassSurface radius={composerBarRadius} style={styles.bar} tint={color.floatTint}>
-        {props.caption === undefined ? null : <View style={styles.caption}>{props.caption}</View>}
+        {/* Each slot stays where it is whether filled or not, so the field after them never remounts. */}
+        {open && props.shelf != null ? <View>{props.shelf}</View> : null}
         <Animated.View
           {...motion}
           style={
@@ -76,6 +88,9 @@ export function ComposerBar(props: {
               : [styles.fieldRest, { paddingLeft: leadingWidth, paddingRight: actionWidth }]
           }
         >
+          {!open && props.restLeading != null ? (
+            <View style={styles.restLeading}>{props.restLeading}</View>
+          ) : null}
           {props.field}
         </Animated.View>
         <Animated.View
@@ -127,9 +142,13 @@ const styles = StyleSheet.create({
     minHeight: restHeight,
     overflow: "hidden",
   },
-  caption: { paddingHorizontal: space[14], paddingTop: space[10] },
   fieldOpen: { paddingHorizontal: space[14], paddingTop: space[10] },
-  fieldRest: { minHeight: restHeight, paddingVertical: inset },
+  fieldRest: {
+    alignItems: "center",
+    flexDirection: "row",
+    minHeight: restHeight,
+    paddingVertical: inset,
+  },
   frame: { borderRadius: composerBarRadius },
   glyph: {
     alignItems: "center",
@@ -138,6 +157,8 @@ const styles = StyleSheet.create({
     width: touchTarget,
   },
   glyphMuted: { opacity: 0.45 },
+  // Clear of the `+` before it, a gap from the words after it.
+  restLeading: { marginLeft: space[2], marginRight: space[6] },
   // Between the ends at rest nothing is drawn, and a touch there reaches the field.
   middle: { flex: 1, justifyContent: "center", minWidth: 0 },
   toolbar: {

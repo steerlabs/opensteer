@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import {
   executionSelectionForPlacement,
   lastExecutionSelection,
+  mutationIdempotencyKey,
   placementForSelection,
   resolveExecutionSelection,
   type ExecutionSelection,
@@ -37,18 +38,25 @@ export function SetupAiStep({
   const {
     addHarnessAccount,
     desktopBridge,
+    desktopDeployment,
     executionPreferences,
     hostClient,
     openHarnessAuthentication,
     placements,
     refreshHarnessCatalog,
     snapshot,
+    thisMachineId,
   } = useShell();
-  const { more, rows } = useMemo(
-    () => setupAiRows(placements, snapshot.environments),
-    [placements, snapshot.environments],
-  );
   const main = snapshot.environments.find((environment) => environment.kind === "main") ?? null;
+  const preferBrowser =
+    main !== null &&
+    ((thisMachineId != null && main.runnerId === thisMachineId) ||
+      desktopDeployment?.onThisComputer === true ||
+      typeof desktopBridge?.receiveLoopbackAuthCallback === "function");
+  const { more, rows } = useMemo(
+    () => setupAiRows(placements, snapshot.environments, { preferBrowser }),
+    [placements, preferBrowser, snapshot.environments],
+  );
   // Right after this computer starts, its Runner has not said which engines
   // it has. That is a wait, not an empty computer.
   const discovering = main !== null && main.connected && main.harnessDrivers.length === 0;
@@ -62,11 +70,24 @@ export function SetupAiStep({
       ? executionSelectionForPlacement(ready[0])
       : null;
   const selected = selection ? (placementForSelection(ready, selection) ?? null) : null;
+  const selectedRow =
+    selected !== null
+      ? (rows.find(
+          (row): row is Extract<SetupAiRow, { kind: "ready" }> =>
+            row.kind === "ready" && row.placement.harnessInstanceId === selected.harnessInstanceId,
+        ) ?? null)
+      : null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [installing, setInstalling] = useState<readonly string[]>([]);
-  const addPlan = usePlanAccount({ addHarnessAccount, harnesses: snapshot.harnesses });
+  const [startingInstall, setStartingInstall] = useState<readonly string[]>([]);
+  const [installErrors, setInstallErrors] = useState<Readonly<Record<string, string>>>({});
+  const addPlan = usePlanAccount({
+    addHarnessAccount,
+    harnesses: snapshot.harnesses,
+    preferBrowser,
+  });
 
   // Coming back to this window is when a sign-in finished in a browser or a
   // CLI installed in a terminal should show: look again then, and only then.
@@ -86,6 +107,53 @@ export function SetupAiStep({
     return () => window.removeEventListener("focus", check);
   }, [desktopBridge, placements, refreshHarnessCatalog]);
 
+  const startInstall = async (
+    planId: string,
+    planName: string,
+    environmentId: string,
+    driverKind: string,
+  ) => {
+    if (startingInstall.includes(planId)) return;
+    setStartingInstall((current) => [...current, planId]);
+    setInstallErrors((current) => {
+      if (!(planId in current)) return current;
+      const next = { ...current };
+      delete next[planId];
+      return next;
+    });
+    try {
+      await owned(
+        hostClient,
+        {
+          label: `install ${planName}`,
+          done: "installed",
+          happened: `${planName} install started`,
+        },
+        async () => {
+          const result = await hostClient.dispatch({
+            driverKind,
+            environmentId,
+            idempotencyKey: mutationIdempotencyKey(
+              `harness-install:${environmentId}:${driverKind}`,
+            ),
+            type: "harness.install",
+          });
+          if (result.type !== "harness.install") {
+            throw new Error("AI engine install command mismatch.");
+          }
+          await hostClient.refresh();
+        },
+      );
+    } catch (reason) {
+      setInstallErrors((current) => ({
+        ...current,
+        [planId]: failureWords(reason) ?? "Installation failed.",
+      }));
+    } finally {
+      setStartingInstall((current) => current.filter((id) => id !== planId));
+    }
+  };
+
   const act = (row: SetupAiRow) => {
     if (row.kind !== "plan") return;
     const { action, plan } = row;
@@ -96,6 +164,8 @@ export function SetupAiStep({
       );
     } else if (action.kind === "add") {
       addPlan(plan, action.environmentId, main?.name ?? "this computer");
+    } else if (action.kind === "install") {
+      void startInstall(plan.id, plan.name, action.environmentId, action.driverKind);
     } else if (action.kind === "get") {
       setInstalling((current) => (current.includes(plan.id) ? current : [...current, plan.id]));
       void openExternal(desktopBridge, action.installUrl);
@@ -125,10 +195,15 @@ export function SetupAiStep({
 
   const rowView = (row: SetupAiRow) => (
     <AiRow
-      installing={row.kind === "plan" && installing.includes(row.plan.id)}
+      installError={row.kind === "plan" ? (installErrors[row.plan.id] ?? null) : null}
+      installing={
+        row.kind === "plan" &&
+        (installing.includes(row.plan.id) || startingInstall.includes(row.plan.id))
+      }
       key={row.key}
       onAct={() => act(row)}
       onChoose={(placement) => setChosen(executionSelectionForPlacement(placement))}
+      onOpenDocs={(url) => void openExternal(desktopBridge, url)}
       row={row}
       selected={
         row.kind === "ready" && selected?.harnessInstanceId === row.placement.harnessInstanceId
@@ -167,6 +242,19 @@ export function SetupAiStep({
         </SetupList>
       ) : (
         <>
+          {selectedRow ? (
+            <p className="setup-frame__note" role="status">
+              Using <strong>{selectedRow.name}</strong>
+              {more.length > 0 ? (
+                <>
+                  {" · "}
+                  <button className="link-btn" onClick={() => setMoreOpen(true)} type="button">
+                    Change
+                  </button>
+                </>
+              ) : null}
+            </p>
+          ) : null}
           <SetupList label="AI on this computer">
             {rows.map(rowView)}
             {more.length > 0 ? (
@@ -210,15 +298,19 @@ export function SetupAiStep({
 }
 
 function AiRow({
+  installError,
   installing,
   onAct,
   onChoose,
+  onOpenDocs,
   row,
   selected,
 }: {
+  readonly installError: string | null;
   readonly installing: boolean;
   readonly onAct: () => void;
   readonly onChoose: (placement: ThreadPlacementOption) => void;
+  readonly onOpenDocs: (url: string) => void;
   readonly row: SetupAiRow;
   readonly selected: boolean;
 }) {
@@ -252,6 +344,62 @@ function AiRow({
         icon={icon}
         title={plan.name}
         trailing={<span aria-hidden className="spinner" />}
+      />
+    );
+  }
+  if (action.kind === "attention") {
+    return <SetupRow detail={action.detail} icon={icon} title={plan.name} tone="missing" />;
+  }
+  if (action.kind === "install") {
+    const busy = installing || action.status === "installing";
+    if (busy) {
+      return (
+        <SetupRow
+          detail="Installing…"
+          icon={icon}
+          title={plan.name}
+          trailing={<span aria-hidden className="spinner" />}
+        />
+      );
+    }
+    const failure = installError ?? (action.status === "failed" ? action.detail : null);
+    if (failure !== null || action.status === "failed") {
+      return (
+        <SetupRow
+          detail={failure ?? "Installation failed."}
+          icon={icon}
+          title={plan.name}
+          tone="missing"
+          trailing={
+            <>
+              {action.installUrl ? (
+                <button
+                  className="btn btn--ghost btn--small"
+                  onClick={() => onOpenDocs(action.installUrl!)}
+                  type="button"
+                >
+                  Docs
+                </button>
+              ) : null}
+              <button className="btn btn--small" onClick={onAct} type="button">
+                Try again
+              </button>
+            </>
+          }
+        />
+      );
+    }
+    return (
+      <SetupRow
+        detail="Not on this computer"
+        icon={icon}
+        title={plan.name}
+        tone="missing"
+        trailing={
+          <button className="btn btn--small" onClick={onAct} type="button">
+            Install
+          </button>
+        }
       />
     );
   }

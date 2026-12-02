@@ -1,17 +1,21 @@
 import { foldedSubagentSummary, turnSubagentCount } from "./subagent-model.js";
 import { pageSiteLabel } from "./surfaces.js";
 import {
-  imageGenerationToolName,
-  isIntegrationGatewayTool,
+  runTerminationUnprovenCode,
   type AnsweredQuestion,
   type AssignmentSummary,
   type WaitingRequest,
   type MessageAuthor,
   type IntegrationCallSubject,
 } from "@opensteer/core";
-import { readComputerUseResultHeadline, readComputerStepHeadline } from "@opensteer/protocol";
+import {
+  commandFrom,
+  savedLoginPasswordsNeed,
+  type CardAccessResult,
+  type PasswordsNeed,
+  type ToolStep,
+} from "@opensteer/protocol";
 import type { TranscriptDeferredWork } from "@opensteer/protocol/transcript";
-import { BoundedCache } from "@opensteer/shared/boundedCache";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
   AppEntry,
@@ -26,16 +30,8 @@ import type {
   ToolEntry,
   TranscriptEntry,
 } from "./client.js";
-import { savedLoginPasswordsNeed, type PasswordsNeed } from "@opensteer/protocol";
 import { browserSiteLabel } from "./browser-sign-in.js";
-import { readCardUseResult } from "./cards.js";
-import {
-  chromeCookiesStep,
-  readChromeCookiesResult,
-  readSavedLoginResult,
-  savedLoginStep,
-  type SignInStep,
-} from "./passwords.js";
+import { chromeCookiesStep, savedLoginStep, type SignInStep } from "./passwords.js";
 import { requestWaitingOnAssignment } from "./waiting-requests.js";
 import { isTerminalRunEntryStatus } from "./transcript.js";
 
@@ -100,7 +96,6 @@ export type ActivityFeedEntry = Exclude<
       | "assignment"
       | "assignment-return"
       | "delivery"
-      | "run-delivery"
       | "message"
       | "place"
       | "request-wait"
@@ -342,12 +337,7 @@ function computeGroupTranscriptEntries(
     // A withdrawn message left nothing to read, and an outcome whose message
     // is not loaded has nothing to sit on; their markers, and an open wait's,
     // only serve a page merge.
-    if (
-      entry.kind === "withdrawn" ||
-      entry.kind === "delivery" ||
-      entry.kind === "run-delivery" ||
-      entry.kind === "request-wait"
-    )
+    if (entry.kind === "withdrawn" || entry.kind === "delivery" || entry.kind === "request-wait")
       continue;
     if (entry.kind === "run" && entry.runId === null) continue;
     if (open === null || open.runId !== entry.runId) {
@@ -574,17 +564,17 @@ export function callPasswordsOffer(
 
 /** What one step says about Passwords: an offer, a definite no, or nothing yet (`undefined`). */
 function stepPasswordsOffer(entry: TranscriptEntry): PasswordsSetupOffer | null | undefined {
-  if (entry.kind !== "tool" || entry.tool?.namespace !== "opensteer" || !entry.output)
-    return undefined;
-  if (entry.tool.name === "card_request") {
-    const result = readCardUseResult(entry.output.text);
-    if (!result || result.status === "resolved") return undefined;
+  if (entry.kind !== "tool") return undefined;
+  const access = entry.step.result?.access;
+  if (access?.credential === "card") {
+    const result = access.result;
+    if (result.status === "resolved") return undefined;
     const need = result.status === "unavailable" ? cardOfferNeed(result.reason) : null;
     return need ? { credential: "card", need, site: result.site } : null;
   }
-  if (entry.tool.name !== "saved_login_request" || entry.state !== "done") return undefined;
-  const result = readSavedLoginResult(entry.output.text);
-  if (result === null || (result.status === "pending" && result.replayed)) return undefined;
+  if (access?.credential !== "login" || entry.state !== "done") return undefined;
+  const result = access.result;
+  if (result.status === "pending" && result.replayed) return undefined;
   const need = savedLoginPasswordsNeed(result);
   return need ? { credential: "login", need, site: result.site } : null;
 }
@@ -828,7 +818,6 @@ function conversationTurnShows(turn: Turn, { atComputer, live }: ConversationRow
       : hasRunOutcome(turn.run) || (turn.run.attempt ?? 1) > 1);
   return (
     reply !== null ||
-    (!turn.continued && turn.run?.delivery != null) ||
     turn.assignments.length > 0 ||
     ended ||
     (live && (composing || startHold !== null || atComputer(turn)))
@@ -1129,18 +1118,6 @@ export function workSummary(turn: Turn): WorkSummary | null {
   };
 }
 
-/** One app on a Mac, or the whole phone, named by the Host's resolved subject. */
-type ComputerPlace =
-  | ({ readonly kind: "app" } & Readonly<NonNullable<IntegrationCallSubject["computerApp"]>>)
-  | ({ readonly kind: "phone" } & Readonly<NonNullable<IntegrationCallSubject["phone"]>>);
-
-function computerPlace(tool: ToolEntry): ComputerPlace | null {
-  const subject = tool.integration;
-  if (subject?.computerApp) return { kind: "app", ...subject.computerApp };
-  if (subject?.phone) return { kind: "phone", ...subject.phone };
-  return null;
-}
-
 /**
  * Where a live turn's latest step happened. A failed step that never reached
  * the computer is not the agent being there. A phone's action leaves its name
@@ -1387,6 +1364,9 @@ export function workRows(work: readonly WorkEntry[]): WorkRow[] {
       continue;
     }
     if (entry.kind === "reasoning") {
+      // Drop empty / redacted reasoning blocks that finished with no visible text so
+      // non-thinking or redacted-thinking models never leave blank "Thought" rows.
+      if (entry.state !== "streaming" && !hasVisibleReasoning(entry)) continue;
       result.push({ entry, key: `reasoning:${entry.id}`, kind: "reasoning" });
       continue;
     }
@@ -1533,7 +1513,7 @@ function rowHead(
   const errors = errorCount(tools);
   const tone: ActivityTone = running
     ? "running"
-    : tools.some((entry) => entry.state === "stopped")
+    : tools.some((entry) => entry.state === "stopped" || entry.state === "declined")
       ? "stopped"
       : errors === tools.length
         ? "error"
@@ -1607,14 +1587,18 @@ function rowHead(
       // Every search here was a Mac listing its apps, or some were integration lookups.
       const listingApps = tools.every(listsAppsOnMac);
       const searches = tools.filter(
-        (entry) => entry.tool?.name === "computer_apps" || entry.tool?.name === "plugin_search",
+        (entry) =>
+          entry.step.kind === "tools" &&
+          (entry.step.action === "apps" ||
+            entry.step.action === "devices" ||
+            entry.step.action === "search"),
       );
       const looked = [...new Set(presentations.map((presentation) => presentation.hint))];
       return {
         detail:
           liveDetail ??
           (searches.length > 0
-            ? searchedFor(searches.map((entry) => stringField(effectiveArguments(entry), "query")))
+            ? searchedFor(searches.map((entry) => entry.step.target))
             : looked.filter(Boolean).join(", ")),
         detailKind: "prose",
         duration: null,
@@ -1735,10 +1719,7 @@ function computerStepPlace(tool: ToolEntry): string {
 }
 
 function listsAppsOnMac(tool: ToolEntry): boolean {
-  return (
-    (tool.tool?.name === "computer_apps" || tool.tool?.name === "plugin_search") &&
-    stringField(effectiveArguments(tool), "computerId") !== null
-  );
+  return tool.step.kind === "tools" && tool.step.action === "apps";
 }
 
 function exploreCounts(presentations: readonly ToolPresentation[]): string {
@@ -1752,12 +1733,290 @@ function exploreCounts(presentations: readonly ToolPresentation[]): string {
     .join(", ");
 }
 
-function thoughtHead(thoughts: readonly ReasoningEntry[]): ActivityStepHead {
-  const streaming = thoughts.some((entry) => entry.state === "streaming");
+/** Whether a reasoning entry carries text worth showing (or truncated text to fetch on open). */
+export function hasVisibleReasoning(
+  entry: Pick<ReasoningEntry, "previewTruncated" | "text">,
+): boolean {
+  return entry.text.trim().length > 0 || entry.previewTruncated === true;
+}
+
+/**
+ * One collapsible stretch of non-prose work (`reasoning`, `steps`, `place`, `task`)
+ * between visible assistant messages or subagent cards. Folding heterogeneous stretches
+ * keeps streaming and settled turns scannable across every harness and screen size.
+ */
+export interface WorkTraceGroup {
+  readonly duration: string | null;
+  readonly errors: number;
+  readonly icon: ActivityIcon;
+  readonly key: string;
+  readonly live: boolean;
+  readonly liveLabel: string;
+  readonly liveThought: string | null;
+  readonly onlyThinking: boolean;
+  readonly places: readonly PlaceEntry[];
+  readonly rows: readonly WorkRow[];
+  readonly settledLabel: string;
+  readonly stepCount: number;
+  readonly thoughtCount: number;
+  readonly tone: ActivityTone;
+}
+
+export type WorkTraceItem =
+  | { readonly key: string; readonly kind: "row"; readonly row: WorkRow }
+  | { readonly group: WorkTraceGroup; readonly key: string; readonly kind: "work-group" };
+
+/**
+ * Groups consecutive non-prose `WorkRow` items (thoughts, mixed tool calls, places,
+ * background tasks) between visible assistant messages (`note`) and subagent cards.
+ * Single-row stretches stay unnested; stretches with 2+ rows fold into one `WorkTraceGroup`.
+ */
+export function workTraceGroups(
+  rows: readonly WorkRow[],
+  options: { readonly active?: boolean; readonly minGroupSize?: number } = {},
+): WorkTraceItem[] {
+  const active = options.active === true;
+  const minGroupSize = Math.max(2, options.minGroupSize ?? 2);
+  const segments: (
+    | { readonly kind: "single"; readonly row: WorkRow }
+    | { readonly kind: "stretch"; readonly rows: WorkRow[] }
+  )[] = [];
+  let stretch: WorkRow[] = [];
+  const flush = () => {
+    if (stretch.length === 0) return;
+    if (stretch.length < minGroupSize) {
+      for (const row of stretch) segments.push({ kind: "single", row });
+    } else {
+      segments.push({ kind: "stretch", rows: stretch });
+    }
+    stretch = [];
+  };
+  for (const row of rows) {
+    if (row.kind === "note" || row.kind === "subagent") {
+      flush();
+      segments.push({ kind: "single", row });
+    } else {
+      stretch.push(row);
+    }
+  }
+  flush();
+
+  const lastStretchIndex = segments.findLastIndex((segment) => segment.kind === "stretch");
+  return segments.map((segment, index): WorkTraceItem => {
+    if (segment.kind === "single") {
+      return { key: segment.row.key, kind: "row", row: segment.row };
+    }
+    const group = buildWorkTraceGroup(segment.rows, {
+      active,
+      trailing: index === lastStretchIndex,
+    });
+    return { group, key: group.key, kind: "work-group" };
+  });
+}
+
+function buildWorkTraceGroup(
+  rows: readonly WorkRow[],
+  { active, trailing }: { readonly active: boolean; readonly trailing: boolean },
+): WorkTraceGroup {
+  const first = rows[0]!;
+  const thoughts: ReasoningEntry[] = [];
+  const placesByTab = new Map<string, PlaceEntry>();
+  let stepCount = 0;
+  let errors = 0;
+  let anyRunning = false;
+  let anyStopped = false;
+  let activeHead: ActivityStepHead | null = null;
+  let latestStepHead: ActivityStepHead | null = null;
+  let latestThought: ReasoningEntry | null = null;
+  const timestamps: { start: number; end: number }[] = [];
+
+  for (const row of rows) {
+    if (row.kind === "reasoning") {
+      thoughts.push(row.entry);
+      latestThought = row.entry;
+      if (active && row.entry.state === "streaming") anyRunning = true;
+      const start = Date.parse(row.entry.createdAt);
+      const end = Date.parse(row.entry.completedAt ?? row.entry.createdAt);
+      if (Number.isFinite(start) && Number.isFinite(end)) timestamps.push({ start, end });
+      continue;
+    }
+    if (row.kind === "place") {
+      stepCount += 1;
+      placesByTab.set(row.entry.tabId, row.entry);
+      continue;
+    }
+    if (row.kind === "task") {
+      stepCount += 1;
+      latestStepHead = row.head;
+      if (active && row.head.tone === "running") {
+        anyRunning = true;
+        activeHead = row.head;
+      }
+      if (row.head.tone === "error") errors += 1;
+      if (row.head.tone === "stopped") anyStopped = true;
+      continue;
+    }
+    if (row.kind === "steps") {
+      for (const place of row.places) placesByTab.set(place.tabId, place);
+      const concrete = row.entries.filter((entry) => entry.kind !== "place");
+      stepCount += Math.max(1, concrete.length);
+      errors += row.head.errors;
+      latestStepHead = row.head;
+      if (active && row.head.tone === "running") {
+        anyRunning = true;
+        activeHead = row.head;
+      }
+      if (row.head.tone === "stopped") anyStopped = true;
+      for (const entry of concrete) {
+        if (entry.kind === "tool") {
+          const start = Date.parse(entry.createdAt);
+          const end = Date.parse(entry.completedAt ?? entry.createdAt);
+          if (Number.isFinite(start) && Number.isFinite(end)) timestamps.push({ start, end });
+        }
+      }
+    }
+  }
+
+  const onlyThinking = stepCount === 0 && thoughts.length > 0;
+  const live = active && (anyRunning || trailing);
+  const places = [...placesByTab.values()];
+  const started = timestamps.length > 0 ? Math.min(...timestamps.map((t) => t.start)) : null;
+  const completed = timestamps.length > 0 ? Math.max(...timestamps.map((t) => t.end)) : null;
+  const elapsed =
+    started !== null && completed !== null && completed >= started ? completed - started : null;
+  const duration = elapsed !== null && elapsed >= 1_000 ? formatDuration(elapsed) : null;
+
+  const latestThoughtText = latestThought ? liveThoughtLine(latestThought.text) : "";
+  const liveLabel = activeHead
+    ? activeHead.label
+    : live && latestThought?.state === "streaming"
+      ? "Thinking"
+      : latestStepHead
+        ? latestStepHead.label
+        : onlyThinking
+          ? "Thinking"
+          : "Working";
+  const liveThought =
+    live && latestThoughtText && latestThoughtText !== liveLabel ? latestThoughtText : null;
+
+  const siteLabels = places
+    .map((entry) => (entry.site ? pageSiteLabel(entry.site) : null) || entry.title)
+    .filter((label): label is string => Boolean(label));
+  const settledLabel = onlyThinking
+    ? duration
+      ? `Thought for ${duration}`
+      : "Thought"
+    : buildWorkGroupSettledLabel({
+        duration,
+        siteLabels,
+        stepCount,
+        thoughtCount: thoughts.length,
+      });
+
+  const icon: ActivityIcon = activeHead
+    ? activeHead.icon
+    : onlyThinking
+      ? "asterisk"
+      : places.length > 0
+        ? "browser"
+        : (latestStepHead?.icon ?? "sparkles");
+
+  const tone: ActivityTone = live
+    ? "running"
+    : errors > 0 && errors >= stepCount && stepCount > 0
+      ? "error"
+      : anyStopped
+        ? "stopped"
+        : "done";
+
+  return {
+    duration,
+    errors,
+    icon,
+    key: `group:${first.key}`,
+    live,
+    liveLabel,
+    liveThought,
+    onlyThinking,
+    places: places.slice(0, 3),
+    rows,
+    settledLabel,
+    stepCount,
+    thoughtCount: thoughts.length,
+    tone,
+  };
+}
+
+/**
+ * Turn-aware trace layout shared by Web and Mobile.
+ *
+ * A turn with its own `WorkStatus` header already folds a single contiguous stretch
+ * of work behind that header, so wrapping a single-stretch turn inside another closed
+ * `WorkGroup` would create double-folding. `turnTraceItems` therefore folds stretches
+ * into `WorkGroup`s when:
+ *   - there is no outer turn status line (`hasTurnStatus === false`, e.g. Chat Activity), or
+ *   - intermediate prose precedes work (multiple interleaved stretches around prose).
+ *
+ * Single-stretch turns stay unnested directly under `WorkStatus` (and callers may cap
+ * long live stretches inside a bounded auto-following scroll viewport).
+ */
+export function turnTraceItems(
+  rows: readonly WorkRow[],
+  options?: {
+    readonly active?: boolean;
+    readonly folded?: boolean;
+    readonly hasTurnStatus?: boolean;
+  },
+): WorkTraceItem[] {
+  const active = options?.active ?? false;
+  const folded = options?.folded ?? false;
+  const hasTurnStatus = options?.hasTurnStatus ?? true;
+  if (folded) {
+    return rows.map((row) => ({ key: row.key, kind: "row", row }));
+  }
+  const hasProseBeforeWork = rows.some(
+    (row, index) =>
+      row.kind === "note" &&
+      rows.slice(index + 1).some((after) => after.kind !== "note" && after.kind !== "subagent"),
+  );
+  if (!hasTurnStatus || hasProseBeforeWork) {
+    return workTraceGroups(rows, { active, minGroupSize: 3 });
+  }
+  return rows.map((row) => ({ key: row.key, kind: "row", row }));
+}
+
+function buildWorkGroupSettledLabel({
+  duration,
+  siteLabels,
+  stepCount,
+  thoughtCount,
+}: {
+  readonly duration: string | null;
+  readonly siteLabels: readonly string[];
+  readonly stepCount: number;
+  readonly thoughtCount: number;
+}): string {
+  const parts: string[] = [];
+  if (siteLabels.length > 0) {
+    const names =
+      siteLabels.length > 2
+        ? `${siteLabels.slice(0, 2).join(", ")} +${siteLabels.length - 2}`
+        : siteLabels.join(" & ");
+    parts.push(`Used ${names}`);
+  } else if (thoughtCount > 0) {
+    parts.push("Thought");
+  }
+  if (stepCount > 0) parts.push(countNoun(stepCount, "step"));
+  if (parts.length === 0) return duration ? `Worked for ${duration}` : "Worked";
+  return parts.join(" · ");
+}
+
+function thoughtHead(thoughts: readonly ReasoningEntry[], active = true): ActivityStepHead {
+  const streaming = active && thoughts.some((entry) => entry.state === "streaming");
   const last = thoughts.at(-1);
   const elapsed = thoughts.reduce((sum, entry) => sum + (elapsedMilliseconds(entry) ?? 0), 0);
   return {
-    detail: last ? reasoningHeadline(last.text) : "",
+    detail: last ? liveThoughtLine(last.text) : "",
     detailKind: "prose",
     duration: null,
     errors: 0,
@@ -1793,6 +2052,7 @@ export interface ActivityStepHead {
 
 export function activityStepHead(
   entry: DelegationEntry | NodeEntry | ReasoningEntry | RequestReceiptEntry | ToolEntry,
+  options?: { readonly active?: boolean },
 ): ActivityStepHead {
   switch (entry.kind) {
     case "node":
@@ -1812,21 +2072,22 @@ export function activityStepHead(
         tone: entry.declined || entry.succeeded === false ? "stopped" : "decided",
       };
     case "reasoning":
-      return thoughtHead([entry]);
+      return thoughtHead([entry], options?.active ?? true);
     case "tool": {
       const presentation = toolPresentation(entry);
       const tone = toolTone(entry);
+      const running = entry.state === "running" && options?.active !== false;
       return {
         detail: presentation.hint,
         detailKind: presentation.hintKind,
-        duration: entry.state === "running" ? null : significantDuration(entry),
+        duration: running ? null : significantDuration(entry),
         errors: tone === "error" ? 1 : 0,
         icon: presentation.icon,
-        label: entry.state === "running" ? presentation.activeLabel : presentation.label,
+        label: running ? presentation.activeLabel : presentation.label,
         ...(presentation.surface && entry.state === "done"
           ? { surface: presentation.surface }
           : {}),
-        tone,
+        tone: running ? "running" : tone === "running" ? "stopped" : tone,
       };
     }
   }
@@ -1867,6 +2128,7 @@ function toolTone(tool: ToolEntry): ActivityTone {
         : "stopped";
     }
     case "stopped":
+    case "declined":
       return "stopped";
     case "done":
       // A sign-in that came back without signing in must not read as done.
@@ -1895,7 +2157,7 @@ function delegationHead(entry: DelegationEntry): ActivityStepHead {
   }
   if (entry.outcome === "failed") {
     return {
-      detail: entry.failure?.message ?? entry.resultPreview ?? "",
+      detail: entry.failure?.ownerMessage ?? entry.failure?.message ?? entry.resultPreview ?? "",
       detailKind: "prose",
       duration: null,
       errors: 1,
@@ -1926,17 +2188,32 @@ function delegationHead(entry: DelegationEntry): ActivityStepHead {
   };
 }
 
+/**
+ * A reasoning trace's single-line preview across every model and harness:
+ * extracts a leading bold `**Heading**` (Codex, Gemini/Antigravity, Muse) when
+ * present, otherwise strips Markdown markup and returns the first clean sentence
+ * (including CJK sentence punctuation).
+ */
+export function liveThoughtLine(markdown: string): string {
+  const cleaned = markdown.replace(/<\/?thought>/giu, "");
+  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/u.exec(cleaned)?.[1];
+  const text = (heading ?? cleaned)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gmu, "")
+    .replace(/`+|\*\*|__|~~/gu, "")
+    .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/gu, "$1$2")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!text) return "";
+  if (heading !== undefined) return text;
+  // CJK sentences end in full-width marks with no space after them.
+  const end = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/u.exec(text);
+  return end ? text.slice(0, end.index + end[0].length) : text;
+}
+
 /** A reasoning summary's first line, without the Markdown that dresses it as a heading. */
 export function reasoningHeadline(text: string): string {
-  const line = text
-    .split("\n")
-    .map((candidate) => candidate.trim())
-    .find(Boolean);
-  if (!line) return "";
-  return line
-    .replace(/^#{1,6}\s+/u, "")
-    .replace(/^(\*\*|__)(.+)\1$/u, "$2")
-    .trim();
+  return liveThoughtLine(text);
 }
 
 /**
@@ -1996,10 +2273,7 @@ export type StepKind =
 export interface ToolPresentation {
   /** How the step reads while the call is still open. */
   activeLabel: string;
-  /**
-   * The command the step ran, as a person would type it. A command too long
-   * for its record keeps its start and end around a note of what was omitted.
-   */
+  /** The command the step ran, as a person would type it. */
   command: string | null;
   /** True when the label is the engine's own description of the step. */
   describes: boolean;
@@ -2014,82 +2288,57 @@ export interface ToolPresentation {
   surface?: ActivitySurface;
 }
 
-function isIntegrationGateway(tool: ToolEntry): boolean {
-  return tool.tool != null && isIntegrationGatewayTool(tool.tool);
-}
-
 /**
- * Provider-neutral display mapping over the identities each driver reports.
- * Each engine names the same handful of tools its own way; they all read the
- * same here. A tool no table knows still reads as a named step.
+ * How a step reads, from the step the Home recorded with its card. Each
+ * engine's name for an act became one kind of step there, so a step reads the
+ * same whichever engine took it, and the same before and after it is opened.
  */
 export function toolPresentation(tool: ToolEntry): ToolPresentation {
-  const identity = tool.tool;
-  const args = effectiveArguments(tool);
-  if (identity?.name === imageGenerationToolName)
-    return step({
-      activeLabel: "Generating image",
-      label: "Generate image",
-      hint: stringField(args, "prompt") ?? "",
-      icon: "sparkles",
-      kind: "tool",
-    });
-  if (identity?.name === "computer_use" && isIntegrationGateway(tool))
-    return step({
-      activeLabel: "Running computer code",
-      label: "Ran computer code",
-      hint: "",
-      icon: "laptop",
-      kind: "tool",
-    });
-  const place = computerPlace(tool);
-  if (tool.integration && place && isComputerUseCall(tool))
-    return computerPresentation(tool, tool.integration, place);
-  const kind = identity ? toolKinds.get(`${identity.namespace}/${identity.name}`) : undefined;
-
-  if (identity?.namespace === "opensteer") {
-    const present = opensteerSteps.get(identity.name);
-    if (present) return present(tool, args);
-  }
-
-  if (identity && isIntegrationGateway(tool)) {
-    const presentation = integrationPresentation(tool, identity.name, args);
-    if (presentation) return presentation;
-  }
-
-  switch (kind) {
+  const { step } = tool;
+  const paths = step.paths ?? [];
+  // A read, search or listing the engine did by running a command keeps it.
+  const command = step.action === "command" ? (step.target ?? null) : null;
+  switch (step.kind) {
     case "command":
-      return commandPresentation(args);
-    case "read": {
-      const paths = pathsFrom(args);
-      return step({
-        activeLabel: "Reading a file",
-        hint: paths.join(", ") || (stringField(args, "query") ?? ""),
+      return commandPresentation(step);
+    case "read":
+      return present({
+        activeLabel: step.subject
+          ? `Reading ${step.subject}`
+          : paths.length > 1
+            ? "Reading files"
+            : "Reading a file",
+        command,
+        hint: paths.join(", ") || (step.target ?? ""),
         icon: "file",
         kind: "read",
-        label: "Read a file",
+        label: step.subject
+          ? `Read ${step.subject}`
+          : paths.length > 1
+            ? `Read ${paths.length} files`
+            : "Read a file",
         paths,
       });
-    }
     case "search":
-      return step({
-        activeLabel: "Searching the code",
-        hint: stringField(args, "pattern", "query", "regex") ?? pathsFrom(args).join(", "),
+      return present({
+        activeLabel: step.subject ? `Searching for ${step.subject}` : "Searching the code",
+        command,
+        hint: step.target ?? paths.join(", "),
         icon: "search",
         kind: "search",
-        label: "Searched the code",
+        label: step.subject ? `Searched for ${step.subject}` : "Searched the code",
       });
     case "list":
-      return step({
+      return present({
         activeLabel: "Listing files",
-        hint: stringField(args, "pattern", "globPattern", "glob") ?? pathsFrom(args).join(", "),
+        command,
+        hint: step.target ?? paths.join(", "),
         icon: "folder",
         kind: "list",
         label: "Listed files",
       });
-    case "edit": {
-      const paths = pathsFrom(args);
-      return step({
+    case "edit":
+      return present({
         activeLabel: "Editing files",
         hint: paths.join(", "),
         icon: "pencil",
@@ -2097,103 +2346,354 @@ export function toolPresentation(tool: ToolEntry): ToolPresentation {
         label: paths.length === 1 ? `Edited ${baseName(paths[0] ?? "")}` : "Edited files",
         paths,
       });
-    }
     case "web-search":
-      return webSearchPresentation(args);
+      return present({
+        activeLabel: "Searching the web",
+        hint: step.target ?? "",
+        icon: "globe",
+        kind: "web-search",
+        label: "Searched the web",
+      });
     case "web-page":
-      return step({
+      return present({
         activeLabel: "Reading a page",
-        hint: stringField(args, "url") ?? "",
+        hint: step.target ?? "",
         icon: "globe",
         kind: "web-page",
         label: "Read a page",
       });
     case "plan":
-      return step({
+      return present({
         activeLabel: "Updating the plan",
-        hint: planSummary(args),
+        hint: step.target ?? "",
         icon: "list",
         kind: "plan",
         label: "Updated the plan",
       });
-    case "delegate": {
-      const description = stringField(args, "description");
-      return step({
+    case "delegate":
+      return present({
         activeLabel: "Running a subagent",
-        hint: description ?? stringField(args, "prompt") ?? "",
+        hint: step.target ?? "",
         icon: "share",
         kind: "delegate",
         label: "Ran a subagent",
       });
+    case "image":
+      return present({
+        activeLabel: "Generating an image",
+        hint: step.target ?? "",
+        hintKind: "prose",
+        icon: "sparkles",
+        kind: "tool",
+        label: "Generated an image",
+      });
+    case "tools":
+      return lookupPresentation(tool, step);
+    case "integration":
+      return integrationPresentation(tool, step);
+    case "computer":
+      return computerStepPresentation(tool, step);
+    case "home":
+      return (homeSteps.get(step.name ?? "") ?? unknownHomeStep)(tool, step);
+    case "mcp":
+    case "other": {
+      const label = humanizeToolName(step.name ?? tool.tool?.name ?? "");
+      return present({
+        activeLabel: label,
+        hint: step.target ?? "",
+        icon: step.kind === "mcp" ? "puzzle" : "sparkles",
+        kind: "tool",
+        label,
+      });
     }
   }
-
-  const label = humanizeToolName(identity?.name ?? "");
-  return step({
-    activeLabel: label,
-    // A gateway tool's arguments carry opaque references, never words.
-    hint: isIntegrationGateway(tool) ? "" : summarizeUnknown(args),
-    icon:
-      identity?.namespace === "opensteer.integrations" ||
-      identity?.namespace.startsWith("mcp:") ||
-      identity?.namespace === "opensteer"
-        ? "puzzle"
-        : "sparkles",
-    kind: "tool",
-    label,
-  });
 }
 
-function step(
+function present(
   presentation: Partial<ToolPresentation> &
     Pick<ToolPresentation, "activeLabel" | "hint" | "icon" | "kind" | "label">,
 ): ToolPresentation {
   return { command: null, describes: false, hintKind: "code", paths: [], ...presentation };
 }
 
-type OpensteerStep = (tool: ToolEntry, args: unknown) => ToolPresentation;
+function commandPresentation(step: ToolStep): ToolPresentation {
+  if (step.action === "browser")
+    return present({
+      activeLabel: "Using the browser",
+      command: step.target ?? null,
+      hint: "Browser page work",
+      hintKind: "prose",
+      icon: "browser",
+      kind: "browser",
+      label: "Used the browser",
+    });
+  const command = step.target ?? null;
+  if (step.description) {
+    const label = sentence(step.description);
+    return present({
+      activeLabel: label,
+      command,
+      describes: true,
+      hint: command ?? "",
+      icon: "terminal",
+      kind: "command",
+      label,
+    });
+  }
+  return present({
+    activeLabel: "Running a command",
+    command,
+    hint: command ?? "",
+    icon: "terminal",
+    kind: "command",
+    label: "Ran a command",
+  });
+}
+
+/** Finding what there is to use: tools, an app's tools, the apps on a Mac, the devices. */
+function lookupPresentation(tool: ToolEntry, step: ToolStep): ToolPresentation {
+  const lookup = (activeLabel: string, label: string, hint = "") =>
+    present({
+      activeLabel,
+      hint,
+      hintKind: "prose",
+      icon: "puzzle",
+      kind: "integration-lookup",
+      label,
+    });
+  switch (step.action) {
+    case "load":
+      return lookup("Loading tools", "Loaded tools", step.target ?? "");
+    case "mcp":
+      return step.subject
+        ? lookup(`Loading ${step.subject} tools`, `Loaded ${step.subject} tools`)
+        : lookup("Loading MCP tools", "Loaded MCP tools");
+    case "describe":
+      return lookup(
+        "Reading plugin tools",
+        tool.integration ? `Looked up ${tool.integration.operation.title}` : "Read plugin tools",
+      );
+    case "apps":
+      return lookup("Listing installed apps", "Listed installed apps", searchedFor([step.target]));
+    case "devices":
+      return lookup(
+        "Listing Macs and phones",
+        "Listed Macs and phones",
+        searchedFor([step.target]),
+      );
+    default:
+      return lookup("Finding plugin tools", "Found plugin tools", searchedFor([step.target]));
+  }
+}
+
+/**
+ * A connected app, read by what each call addressed: the subject the Home
+ * resolved when it recorded the call. A call without one still names the
+ * operation it asked for; only a call recorded by opaque reference says no more.
+ */
+function integrationPresentation(tool: ToolEntry, step: ToolStep): ToolPresentation {
+  switch (step.action) {
+    case "call": {
+      const subject = tool.integration;
+      return present({
+        activeLabel: subject ? `Using ${subject.integration}` : "Calling plugin tools",
+        hint: subject ? `${subject.integration} · ${subject.account}` : "",
+        hintKind: "prose",
+        icon: "puzzle",
+        kind: "integration-call",
+        label:
+          subject?.operation.title ??
+          (step.target ? `Called ${step.target}` : "Called plugin tools"),
+      });
+    }
+    case "access":
+    case "server-access": {
+      const target = step.action === "server-access" ? "local server access" : "app access";
+      return present({
+        activeLabel: `Requesting ${target}`,
+        hint: step.target ?? "",
+        hintKind: "prose",
+        icon: "puzzle",
+        kind: "integration-request",
+        label: `Requested ${target}`,
+      });
+    }
+    default: {
+      // A gateway tool newer than this app, named the way the Home recorded it: its arguments
+      // carry opaque references, never words.
+      const label = humanizeToolName(step.name ?? tool.tool?.name ?? "");
+      return present({ activeLabel: label, hint: "", icon: "puzzle", kind: "tool", label });
+    }
+  }
+}
+
+/** One app on a Mac, or the whole phone, named by the Home's resolved subject. */
+type ComputerPlace =
+  | ({ readonly kind: "app" } & Readonly<NonNullable<IntegrationCallSubject["computerApp"]>>)
+  | ({ readonly kind: "phone" } & Readonly<NonNullable<IntegrationCallSubject["phone"]>>);
+
+function computerPlace(tool: ToolEntry): ComputerPlace | null {
+  const subject = tool.integration;
+  if (subject?.computerApp) return { kind: "app", ...subject.computerApp };
+  if (subject?.phone) return { kind: "phone", ...subject.phone };
+  return null;
+}
+
+/** An observe or act on an app or phone, as opposed to running code or reading how to act. */
+function isComputerUseCall(tool: ToolEntry): boolean {
+  return (
+    tool.step.kind === "computer" &&
+    tool.step.action !== "code" &&
+    tool.step.action !== "describe" &&
+    computerPlace(tool) !== null
+  );
+}
+
+/** The headline a Computer use result opened with, once the call returned one. */
+function computerUseHeadline(tool: ToolEntry): string | null {
+  return tool.state === "running" || !isComputerUseCall(tool)
+    ? null
+    : (tool.step.result?.line ?? null);
+}
+
+function computerStepPresentation(tool: ToolEntry, step: ToolStep): ToolPresentation {
+  if (step.action === "code")
+    return present({
+      activeLabel: "Running computer code",
+      hint: "",
+      icon: "laptop",
+      kind: "tool",
+      label: "Ran computer code",
+    });
+  const place = computerPlace(tool);
+  if (step.action === "describe" || !place)
+    return present({
+      activeLabel: "Reading plugin tools",
+      hint: place?.kind === "phone" ? place.computer : "",
+      hintKind: "prose",
+      icon: place ? "laptop" : "puzzle",
+      kind: place ? "computer" : "integration-lookup",
+      label: tool.integration
+        ? `Looked up ${tool.integration.operation.title}`
+        : "Read plugin tools",
+    });
+  return computerPresentation(tool, place);
+}
+
+/**
+ * A Computer use step says what happened in the app. A finished observe or
+ * act opens with the Home's own sentence for it, even when it stopped short;
+ * a failure that never reached the app has no such sentence, so it says which
+ * app it could not use and keeps the reason as its detail. An act's headline
+ * names only its actions, because the row it sits in names the app, so a step
+ * shown outside that row names the app beside it.
+ */
+function computerPresentation(tool: ToolEntry, place: ComputerPlace): ToolPresentation {
+  const looks = tool.integration?.effect === "read";
+  const target = place.kind === "app" ? place.app : place.computer;
+  const headline = computerUseHeadline(tool);
+  const failed = tool.state === "failed" && headline === null;
+  return present({
+    activeLabel: looks ? `Looking at ${target}` : actingLabel(tool.step.action, place),
+    describes: headline !== null,
+    hint: failed ? (tool.step.result?.error ?? "") : "",
+    hintKind: "prose",
+    icon: "laptop",
+    kind: "computer",
+    label:
+      headline ??
+      (failed
+        ? looks
+          ? `Couldn't look at ${target}`
+          : `Couldn't use ${target}`
+        : tool.state === "stopped" || tool.state === "declined"
+          ? looks
+            ? `Stopped looking at ${target}`
+            : `Stopped using ${target}`
+          : looks
+            ? `Looked at ${target}`
+            : `Used ${target}`),
+  });
+}
+
+/** What a running act is doing, from its first action that is not a wait. */
+function actingLabel(action: string | undefined, place: ComputerPlace): string {
+  const verb =
+    action === "wait"
+      ? "Waiting"
+      : action === undefined
+        ? undefined
+        : (place.kind === "phone" ? phoneActingVerbs : actingVerbs)[action];
+  if (place.kind === "phone") return verb ?? "Using";
+  return verb ? `${verb} in ${place.app}` : `Using ${place.app}`;
+}
+
+const actingVerbs: Partial<Record<string, string>> = {
+  click: "Clicking",
+  key: "Pressing keys",
+  scroll: "Scrolling",
+  setValue: "Setting a value",
+  type: "Typing",
+};
+
+const phoneActingVerbs: Partial<Record<string, string>> = {
+  tap: "Tapping",
+  longPress: "Pressing",
+  swipe: "Swiping",
+  drag: "Dragging",
+  type: "Typing",
+  clear: "Clearing a field",
+  navigate: "Navigating",
+  launch: "Opening an app",
+  scroll: "Scrolling",
+  wake: "Waking the screen",
+};
+
+/**
+ * Whether a Computer use step's own words name its place: an act's headline
+ * names only its actions, and a lookup names the operation.
+ */
+function computerStepNamesPlace(tool: ToolEntry): boolean {
+  if (!isComputerUseCall(tool)) return false;
+  if (computerPlace(tool)?.kind === "phone" && tool.state === "running")
+    return tool.integration?.effect === "read";
+  return tool.integration?.effect === "read" || computerUseHeadline(tool) === null;
+}
+
+/* ---- Opensteer's own tools ---- */
+
+type HomeStep = (tool: ToolEntry, step: ToolStep) => ToolPresentation;
 type StepWords = readonly [active: string, done: string];
 
 /** A step that reads the same whatever it was given. */
-function said([activeLabel, label]: StepWords, icon: ActivityIcon): OpensteerStep {
-  return () => step({ activeLabel, hint: "", icon, kind: "tool", label });
+function said([activeLabel, label]: StepWords, icon: ActivityIcon): HomeStep {
+  return () => present({ activeLabel, hint: "", icon, kind: "tool", label });
 }
 
 /**
  * A step that says which of its tool's actions it took, and the name it gave
- * when there is one. An action from a newer Host reads as `otherwise`.
+ * when `named`. An action from a newer Home reads as `otherwise`.
  */
 function saidByAction<Action extends string>(
   words: Readonly<Record<Action, StepWords>>,
   otherwise: StepWords,
   icon: ActivityIcon,
-  named: string | null = null,
-): OpensteerStep {
+  named = false,
+): HomeStep {
   const byAction = new Map<string, StepWords>(Object.entries<StepWords>(words));
-  return (_tool, args) => {
-    const [activeLabel, label] = byAction.get(stringField(args, "action") ?? "") ?? otherwise;
-    const hint = named === null ? "" : (stringField(args, named) ?? "");
-    return step({ activeLabel, hint, hintKind: "prose", icon, kind: "tool", label });
+  return (_tool, step) => {
+    const [activeLabel, label] = byAction.get(step.action ?? "") ?? otherwise;
+    const hint = named ? (step.subject ?? "") : "";
+    return present({ activeLabel, hint, hintKind: "prose", icon, kind: "tool", label });
   };
 }
 
-/** A step whose words follow one boolean argument, such as `done` or `paused`. */
-function saidByFlag(
-  field: string,
-  whenTrue: StepWords,
-  whenFalse: StepWords,
-  icon: ActivityIcon,
-): OpensteerStep {
-  return (tool, args) =>
-    said(isRecord(args) && args[field] === false ? whenFalse : whenTrue, icon)(tool, args);
-}
-
 /** A step that names what it started: its title, else the first words it was given. */
-function startedTask([activeLabel, label]: StepWords): OpensteerStep {
-  return (_tool, args) =>
-    step({
+function startedTask([activeLabel, label]: StepWords): HomeStep {
+  return (_tool, step) =>
+    present({
       activeLabel,
-      hint: stringField(args, "title") ?? stringField(args, "message") ?? "",
+      hint: step.subject ?? "",
       hintKind: "prose",
       icon: "share",
       kind: "task",
@@ -2201,8 +2701,13 @@ function startedTask([activeLabel, label]: StepWords): OpensteerStep {
     });
 }
 
+const unknownHomeStep: HomeStep = (tool, step) => {
+  const label = humanizeToolName(step.name ?? tool.tool?.name ?? "");
+  return present({ activeLabel: label, hint: "", icon: "puzzle", kind: "tool", label });
+};
+
 /** Transcripts outlive their tool inventory, so removed names stay readable. */
-const opensteerSteps = new Map<string, OpensteerStep>([
+const homeSteps = new Map<string, HomeStep>([
   ["opensteer_task_list", said(["Looking up tasks", "Looked up tasks"], "list")],
   ["opensteer_task_read", said(["Reading a task", "Read a task"], "list")],
   ["opensteer_task_create", startedTask(["Starting a task", "Started a task"])],
@@ -2226,17 +2731,15 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ],
   [
     "opensteer_task_update",
-    (_tool, args) => {
-      const done = isRecord(args) ? args["done"] : undefined;
-      const [activeLabel, label]: StepWords =
-        done === true
-          ? ["Marking a task done", "Marked a task done"]
-          : done === false
-            ? ["Reopening a task", "Reopened a task"]
-            : ["Renaming a task", "Renamed a task"];
-      const hint = stringField(args, "title") ?? "";
-      return step({ activeLabel, hint, hintKind: "prose", icon: "pencil", kind: "tool", label });
-    },
+    saidByAction(
+      {
+        done: ["Marking a task done", "Marked a task done"],
+        reopen: ["Reopening a task", "Reopened a task"],
+      },
+      ["Renaming a task", "Renamed a task"],
+      "pencil",
+      true,
+    ),
   ],
   ["opensteer_task_configure", said(["Changing a task’s AI", "Changed a task’s AI"], "pencil")],
   [
@@ -2263,11 +2766,11 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ["opensteer_automation_read", said(["Reading an automation", "Read an automation"], "list")],
   [
     "opensteer_automation_create",
-    saidByAction({}, ["Creating an automation", "Created an automation"], "pencil", "name"),
+    saidByAction({}, ["Creating an automation", "Created an automation"], "pencil", true),
   ],
   [
     "opensteer_automation_update",
-    saidByAction({}, ["Changing an automation", "Changed an automation"], "pencil", "name"),
+    saidByAction({}, ["Changing an automation", "Changed an automation"], "pencil", true),
   ],
   [
     "opensteer_automation_control",
@@ -2285,29 +2788,13 @@ const opensteerSteps = new Map<string, OpensteerStep>([
     ),
   ],
 
-  ["opensteer_team_read", said(["Reading team context", "Read team context"], "list")],
-  [
-    "opensteer_team_file_download",
-    said(["Downloading a team file", "Downloaded a team file"], "folder"),
-  ],
-  ["opensteer_team_search", said(["Searching team messages", "Searched team messages"], "search")],
-  ["opensteer_team_post", said(["Replying to the team", "Replied to the team"], "share")],
-  [
-    "opensteer_knowledge_topic_list",
-    said(["Looking up team topics", "Looked up team topics"], "list"),
-  ],
-  ["opensteer_knowledge_search", said(["Searching team notes", "Searched team notes"], "search")],
-  ["opensteer_knowledge_read", said(["Reading team notes", "Read team notes"], "list")],
-  [
-    "opensteer_knowledge_save",
-    (tool, args) =>
-      (stringField(args, "noteId") !== null
-        ? said(["Updating a team note", "Updated a team note"], "pencil")
-        : said(["Saving a team note", "Saved a team note"], "pencil"))(tool, args),
-  ],
-  ["opensteer_knowledge_remove", said(["Deleting a team note", "Deleted a team note"], "pencil")],
-
   ["opensteer_ai_account_list", said(["Looking up AI accounts", "Looked up AI accounts"], "list")],
+  [
+    "opensteer_commands",
+    said(["Looking up what it can change", "Looked up what it can change"], "list"),
+  ],
+  ["opensteer_command", said(["Changing Opensteer", "Changed Opensteer"], "pencil")],
+  ["opensteer_state", said(["Reading Opensteer's settings", "Read Opensteer's settings"], "list")],
   [
     "opensteer_ai_account_update",
     saidByAction(
@@ -2320,7 +2807,7 @@ const opensteerSteps = new Map<string, OpensteerStep>([
       },
       ["Changing an AI account", "Changed an AI account"],
       "pencil",
-      "name",
+      true,
     ),
   ],
   [
@@ -2357,21 +2844,23 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ["computer_list", said(["Looking up computers", "Looked up computers"], "laptop")],
   [
     "computer_update",
-    saidByAction({}, ["Renaming a computer", "Renamed a computer"], "laptop", "name"),
+    saidByAction({}, ["Renaming a computer", "Renamed a computer"], "laptop", true),
   ],
   [
     "computer_remove",
-    (tool, args) =>
-      (stringField(args, "target") === "session"
-        ? said(["Ending computer access", "Ended computer access"], "laptop")
-        : said(["Removing a computer", "Removed a computer"], "laptop"))(tool, args),
+    saidByAction(
+      { session: ["Ending computer access", "Ended computer access"] },
+      ["Removing a computer", "Removed a computer"],
+      "laptop",
+    ),
   ],
   [
     "computer_access_request",
-    (tool, args) =>
-      (stringField(args, "access") === "full_disk_access"
-        ? said(["Asking for full access to a Mac", "Asked for full access to a Mac"], "laptop")
-        : said(["Asking for computer access", "Asked for computer access"], "laptop"))(tool, args),
+    saidByAction(
+      { full_disk_access: ["Asking for full access to a Mac", "Asked for full access to a Mac"] },
+      ["Asking for computer access", "Asked for computer access"],
+      "laptop",
+    ),
   ],
 
   [
@@ -2380,28 +2869,19 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ],
   [
     "browser_profile_update",
-    saidByAction(
-      {},
-      ["Renaming a browser profile", "Renamed a browser profile"],
-      "browser",
-      "name",
-    ),
+    saidByAction({}, ["Renaming a browser profile", "Renamed a browser profile"], "browser", true),
   ],
   [
     "browser_profile_remove",
-    (tool, args) => {
-      const target = stringField(args, "target");
-      return said(
-        target === "history"
-          ? ["Clearing browser history", "Cleared browser history"]
-          : target === "history_url"
-            ? ["Removing a history entry", "Removed a history entry"]
-            : target === "site"
-              ? ["Forgetting a website", "Forgot a website"]
-              : ["Deleting a browser profile", "Deleted a browser profile"],
-        "browser",
-      )(tool, args);
-    },
+    saidByAction(
+      {
+        history: ["Clearing browser history", "Cleared browser history"],
+        history_url: ["Removing a history entry", "Removed a history entry"],
+        site: ["Forgetting a website", "Forgot a website"],
+      },
+      ["Deleting a browser profile", "Deleted a browser profile"],
+      "browser",
+    ),
   ],
   [
     "browser_profile_request",
@@ -2411,23 +2891,23 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ["chrome_cookies_request", signInPresentation("Copying your Chrome sign-in for")],
   [
     "card_request",
-    (tool, args) => {
-      const result = tool.output ? readCardUseResult(tool.output.text) : null;
-      const site = result?.site ?? stringField(args, "site");
+    (tool, step) => {
+      const access = cardAccess(tool);
+      const site = access?.site ?? step.subject;
       const domain = site ? browserSiteLabel(site) : "the site";
-      return step({
+      return present({
         activeLabel: `Requesting card use on ${domain}`,
         label:
-          result?.status === "ready"
+          access?.status === "ready"
             ? `Card ready to fill on ${domain}`
-            : result?.status === "declined"
+            : access?.status === "declined"
               ? "Card use not allowed"
               : `Card use on ${domain}`,
         hint:
-          result?.status === "pending"
+          access?.status === "pending"
             ? "Waiting for you"
-            : result?.status === "unavailable"
-              ? result.reason
+            : access?.status === "unavailable"
+              ? access.reason
               : "",
         hintKind: "prose",
         icon: "browser",
@@ -2436,22 +2916,18 @@ const opensteerSteps = new Map<string, OpensteerStep>([
     },
   ],
 
-  [
-    "opensteer_messaging_bridge_list",
-    said(["Looking up messaging bridges", "Looked up messaging bridges"], "share"),
-  ],
+  ["opensteer_messaging_bridge_list", said(["Looking up chats", "Looked up chats"], "share")],
   [
     "opensteer_messaging_bridge_update",
-    saidByFlag(
-      "paused",
-      ["Pausing a messaging bridge", "Paused a messaging bridge"],
-      ["Resuming a messaging bridge", "Resumed a messaging bridge"],
+    saidByAction(
+      { resume: ["Resuming a chat", "Resumed a chat"] },
+      ["Pausing a chat", "Paused a chat"],
       "share",
     ),
   ],
   [
     "opensteer_messaging_bridge_remove",
-    said(["Removing a messaging bridge", "Removed a messaging bridge"], "share"),
+    said(["Disconnecting a chat", "Disconnected a chat"], "share"),
   ],
 
   ["opensteer_plugin_list", said(["Looking up plugins", "Looked up plugins"], "puzzle")],
@@ -2465,10 +2941,10 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ],
   [
     "opensteer_plugin_install",
-    (_tool, args) =>
-      step({
+    (_tool, step) =>
+      present({
         activeLabel: "Installing a plugin",
-        hint: stringField(args, "directory") ?? "",
+        hint: step.subject ?? "",
         hintKind: "prose",
         icon: "folder",
         kind: "tool",
@@ -2501,14 +2977,24 @@ const opensteerSteps = new Map<string, OpensteerStep>([
     "browser_profile_save",
     said(["Saving the browser profile", "Saved the browser profile"], "browser"),
   ],
+  ["browser_use", said(["Running a browser script", "Ran a browser script"], "browser")],
+  [
+    "browser_connect",
+    said(["Opening direct browser control", "Opened direct browser control"], "browser"),
+  ],
   ["browser_session_close", said(["Closing the browser", "Closed the browser"], "browser")],
   ["browser_session_list", said(["Looking up browsers", "Looked up browsers"], "browser")],
   [
     "browser_session_open",
-    (_tool, args) =>
-      step({
+    (_tool, step) =>
+      present({
         activeLabel: "Opening a browser",
-        hint: browserSessionHint(args),
+        hint:
+          step.action === "existing"
+            ? "Existing session"
+            : step.action === "profile"
+              ? "Saved profile"
+              : "Fresh session",
         icon: "browser",
         kind: "browser",
         label: "Opened a browser",
@@ -2522,291 +3008,18 @@ const opensteerSteps = new Map<string, OpensteerStep>([
   ["tab_group_update", said(["Updating a tab group", "Updated a tab group"], "browser")],
 ]);
 
-/** Every engine's name for each kind of step it shares with the others. */
-const toolKinds = new Map<string, StepKind>(
-  (
-    [
-      [
-        "command",
-        [
-          "codex/shell",
-          "claude/Bash",
-          "claude/PowerShell",
-          "cursor/shell",
-          "pi/bash",
-          "pi/powershell",
-          "opencode/bash",
-          "antigravity/run_command",
-          "acp/execute",
-        ],
-      ],
-      [
-        "read",
-        [
-          "claude/Read",
-          "cursor/read",
-          "pi/read",
-          "opencode/read",
-          "antigravity/view_file",
-          "acp/read",
-        ],
-      ],
-      [
-        "search",
-        [
-          "claude/Grep",
-          "cursor/grep",
-          "pi/grep",
-          "opencode/grep",
-          "antigravity/grep_search",
-          "acp/search",
-        ],
-      ],
-      [
-        "list",
-        [
-          "claude/Glob",
-          "claude/LS",
-          "cursor/glob",
-          "cursor/ls",
-          "pi/find",
-          "pi/ls",
-          "opencode/glob",
-          "opencode/list",
-          "antigravity/list_dir",
-          "antigravity/find_by_name",
-        ],
-      ],
-      [
-        "edit",
-        [
-          "codex/apply_patch",
-          "claude/Edit",
-          "claude/MultiEdit",
-          "claude/Write",
-          "claude/NotebookEdit",
-          "cursor/edit",
-          "cursor/write",
-          "pi/edit",
-          "pi/write",
-          "opencode/edit",
-          "opencode/write",
-          "opencode/patch",
-          "opencode/multiedit",
-          "antigravity/write_to_file",
-          "antigravity/replace_file_content",
-          "antigravity/multi_replace_file_content",
-          "acp/edit",
-        ],
-      ],
-      [
-        "web-search",
-        [
-          "codex/web_search",
-          "claude/WebSearch",
-          "cursor/web_search",
-          "opencode/websearch",
-          "antigravity/search_web",
-        ],
-      ],
-      [
-        "web-page",
-        ["claude/WebFetch", "opencode/webfetch", "antigravity/read_url_content", "acp/fetch"],
-      ],
-      ["plan", ["codex.dynamic/update_plan", "claude/TodoWrite", "opencode/todowrite"]],
-      ["delegate", ["claude/Task", "opencode/task"]],
-    ] as const
-  ).flatMap(([kind, names]) => names.map((name) => [name, kind] as const)),
-);
-
-function commandPresentation(args: unknown): ToolPresentation {
-  const command = commandFrom(args);
-  if (command?.includes("OPENSTEER_BROWSER_HARNESS"))
-    return step({
-      activeLabel: "Using the browser",
-      command,
-      hint: "Browser page work",
-      hintKind: "prose",
-      icon: "browser",
-      kind: "browser",
-      label: "Used the browser",
-    });
-  const shown = command === null ? "" : withoutWorkingDirectory(command);
-  const description = stringField(args, "description");
-  if (description) {
-    const label = sentence(description);
-    return step({
-      activeLabel: label,
-      command,
-      describes: true,
-      hint: shown,
-      icon: "terminal",
-      kind: "command",
-      label,
-    });
-  }
-  const action = codexCommandAction(args);
-  if (action) return { ...action, command };
-  return step({
-    activeLabel: "Running a command",
-    command,
-    hint: shown,
-    icon: "terminal",
-    kind: "command",
-    label: "Ran a command",
-  });
-}
-
 /**
- * Codex parses every command it runs into what the command does. When all of
- * a command's parts are reads, or all searches, the step is that — a `cat` is
- * a read however it was spelled.
- */
-function codexCommandAction(args: unknown): ToolPresentation | null {
-  if (!isRecord(args) || !Array.isArray(args.commandActions)) return null;
-  const actions = args.commandActions.filter(isRecord);
-  if (actions.length === 0 || actions.length !== args.commandActions.length) return null;
-  const type = actions[0]?.type;
-  if (!actions.every((action) => action.type === type)) return null;
-  const shown = actions
-    .map((action) => (typeof action.command === "string" ? action.command : ""))
-    .filter(Boolean)
-    .join(" && ");
-  switch (type) {
-    case "read": {
-      const paths = actions
-        .map((action) => (typeof action.path === "string" ? action.path : ""))
-        .filter(Boolean);
-      const names = actions
-        .map((action) => (typeof action.name === "string" ? action.name : ""))
-        .filter(Boolean);
-      return step({
-        activeLabel: names.length === 1 ? `Reading ${names[0]}` : "Reading files",
-        hint: paths.join(", ") || shown,
-        icon: "file",
-        kind: "read",
-        label: names.length === 1 ? `Read ${names[0]}` : `Read ${actions.length} files`,
-        paths,
-      });
-    }
-    case "search": {
-      const query = actions.length === 1 ? stringField(actions[0], "query") : null;
-      return step({
-        activeLabel: query ? `Searching for ${query}` : "Searching the code",
-        hint: shown,
-        icon: "search",
-        kind: "search",
-        label: query ? `Searched for ${query}` : "Searched the code",
-      });
-    }
-    case "listFiles":
-      return step({
-        activeLabel: "Listing files",
-        hint: shown,
-        icon: "folder",
-        kind: "list",
-        label: "Listed files",
-      });
-    default:
-      return null;
-  }
-}
-
-function webSearchPresentation(args: unknown): ToolPresentation {
-  const action = isRecord(args) && isRecord(args.action) ? args.action : null;
-  if (action?.type === "openPage" || action?.type === "findInPage") {
-    return step({
-      activeLabel: "Reading a page",
-      hint: stringField(action, "url") ?? "",
-      icon: "globe",
-      kind: "web-page",
-      label: "Read a page",
-    });
-  }
-  return step({
-    activeLabel: "Searching the web",
-    hint:
-      stringField(args, "query", "search_term", "searchTerm") ?? stringField(action, "query") ?? "",
-    icon: "globe",
-    kind: "web-search",
-    label: "Searched the web",
-  });
-}
-
-/**
- * The integration gateway, read by what each call addressed: the subject the
- * Host resolved when it recorded the call. A call without one still names the
- * operation it asked for; only a call recorded by opaque reference says no more.
- */
-function integrationPresentation(
-  tool: ToolEntry,
-  name: string,
-  args: unknown,
-): ToolPresentation | null {
-  const subject = tool.integration;
-  const place = computerPlace(tool);
-  const input = isRecord(args) && isRecord(args.calls) ? args.calls : args;
-  const asked = stringField(input, "path");
-  switch (name) {
-    case "plugin_call":
-      return gatewayStep({
-        activeLabel: subject ? `Using ${subject.integration}` : "Calling plugin tools",
-        hint: subject ? `${subject.integration} · ${subject.account}` : "",
-        kind: "integration-call",
-        label: subject?.operation.title ?? (asked ? `Called ${asked}` : "Called plugin tools"),
-      });
-    case "plugin_describe":
-      return gatewayStep({
-        activeLabel: "Reading plugin tools",
-        hint: place?.kind === "phone" ? place.computer : "",
-        kind: place ? "computer" : "integration-lookup",
-        label: subject ? `Looked up ${subject.operation.title}` : "Read plugin tools",
-      });
-    case "plugin_search":
-      return gatewayStep({
-        activeLabel: "Finding plugin tools",
-        hint: searchedFor([stringField(args, "query")]),
-        kind: "integration-lookup",
-        label: "Found plugin tools",
-      });
-    case "computer_apps": {
-      const onComputer = stringField(args, "computerId") !== null;
-      return gatewayStep({
-        activeLabel: onComputer ? "Listing installed apps" : "Listing Macs and phones",
-        hint: searchedFor([stringField(args, "query")]),
-        kind: "integration-lookup",
-        label: onComputer ? "Listed installed apps" : "Listed Macs and phones",
-      });
-    }
-    case "app_access_request": {
-      const target = stringField(args, "server") ? "local server access" : "app access";
-      return gatewayStep({
-        activeLabel: `Requesting ${target}`,
-        hint: stringField(args, "reason") ?? "",
-        kind: "integration-request",
-        label: `Requested ${target}`,
-      });
-    }
-    default:
-      return null;
-  }
-}
-
-/**
- * A sign-in step reads by what it came to, from the result the Host returned:
+ * A sign-in step reads by what it came to, from the result the Home recorded:
  * a check when it did what it asked, an alert when it did not, and the browser
- * while it is still on its way. Output it cannot read never reads as done.
+ * while it is still on its way.
  */
-function signInPresentation(
-  activeVerb: string,
-): (tool: ToolEntry, args: unknown) => ToolPresentation {
-  return (tool, args) => {
-    const site = stringField(args, "site");
-    const domain = site === null ? "a site" : browserSiteLabel(site);
+function signInPresentation(activeVerb: string): HomeStep {
+  return (tool, step) => {
+    const domain = step.subject ? browserSiteLabel(step.subject) : "a site";
     const result = signInStep(tool);
-    return step({
+    return present({
       activeLabel: `${activeVerb} ${domain}`,
-      hint: result?.hint ?? (site === null ? "" : domain),
+      hint: result?.hint ?? (step.subject ? domain : ""),
       hintKind: "prose",
       icon:
         result?.succeeded === true
@@ -2820,279 +3033,36 @@ function signInPresentation(
   };
 }
 
+function cardAccess(tool: ToolEntry): CardAccessResult | null {
+  const access = tool.step.result?.access;
+  return access?.credential === "card" ? access.result : null;
+}
+
 function cardUseFailed(tool: ToolEntry): boolean {
-  if (tool.tool?.namespace !== "opensteer" || tool.tool.name !== "card_request" || !tool.output)
-    return false;
-  const result = readCardUseResult(tool.output.text);
-  return (
-    result?.status === "declined" ||
-    result?.status === "unavailable" ||
-    result?.status === "needs-approval"
-  );
+  const status = cardAccess(tool)?.status;
+  return status === "declined" || status === "unavailable" || status === "needs-approval";
 }
 
-/** What a finished sign-in step came to, or null for any other step or unreadable output. */
+/** What a finished sign-in step came to, or null for any other step. */
 function signInStep(tool: ToolEntry): SignInStep | null {
-  if (tool.tool?.namespace !== "opensteer" || tool.state !== "done" || !tool.output) return null;
-  if (tool.tool.name === "saved_login_request") {
-    const result = readSavedLoginResult(tool.output.text);
-    return result && savedLoginStep(result);
-  }
-  if (tool.tool.name === "chrome_cookies_request") {
-    const result = readChromeCookiesResult(tool.output.text);
-    return result && chromeCookiesStep(result);
-  }
+  if (tool.state !== "done") return null;
+  const access = tool.step.result?.access;
+  if (access?.credential === "login") return savedLoginStep(access.result);
+  if (access?.credential === "chrome") return chromeCookiesStep(access.result);
   return null;
-}
-
-/** A gateway step's hint is always words about the step, never a reference. */
-function gatewayStep(
-  presentation: Pick<ToolPresentation, "activeLabel" | "hint" | "kind" | "label">,
-): ToolPresentation {
-  return step({ ...presentation, hintKind: "prose", icon: "puzzle" });
 }
 
 /**
  * What searches looked for, as the queries they were: quoted, so a query
  * reads as something asked rather than something found.
  */
-function searchedFor(queries: readonly (string | null)[]): string {
-  const quoted = [...new Set(queries.filter((query): query is string => query !== null))].map(
-    (query) => `"${query}"`,
-  );
+function searchedFor(queries: readonly (string | null | undefined)[]): string {
+  const quoted = [
+    ...new Set(queries.filter((query): query is string => typeof query === "string" && !!query)),
+  ].map((query) => `"${query}"`);
   if (quoted.length === 0) return "";
   const last = quoted.pop();
   return `for ${quoted.length > 0 ? `${quoted.join(", ")} and ${last}` : last}`;
-}
-
-/**
- * A Computer use step says what happened in the app. A finished observe or
- * act result opens with the Host's own sentence for it, even when it stopped
- * short; a failure that never reached the app has no such sentence, so it
- * says which app it could not use and keeps the reason as its detail. An
- * act's headline names only its actions, because the row it sits in names
- * the app, so a step shown outside that row names the app beside it.
- */
-function computerPresentation(
-  tool: ToolEntry,
-  subject: IntegrationCallSubject,
-  place: ComputerPlace,
-): ToolPresentation {
-  const looks = subject.effect === "read";
-  const target = place.kind === "app" ? place.app : place.computer;
-  const headline = computerUseHeadline(tool);
-  const failed = tool.state === "failed" && headline === null;
-  return step({
-    activeLabel: looks ? `Looking at ${target}` : actingLabel(tool, place),
-    describes: headline !== null,
-    hint: failed ? firstLine(toolOutputText(tool)).trim() : "",
-    hintKind: "prose",
-    icon: "laptop",
-    kind: "computer",
-    label:
-      headline ??
-      (failed
-        ? looks
-          ? `Couldn't look at ${target}`
-          : `Couldn't use ${target}`
-        : tool.state === "stopped"
-          ? looks
-            ? `Stopped looking at ${target}`
-            : `Stopped using ${target}`
-          : looks
-            ? `Looked at ${target}`
-            : `Used ${target}`),
-  });
-}
-
-/**
- * What a running act is doing, from the first thing its batch does: a wait
- * only paces the actions around it, so a batch is named by its first action
- * that is not one.
- */
-function actingLabel(tool: ToolEntry, place: ComputerPlace): string {
-  const sent = effectiveArguments(tool);
-  const operation = tool.tool?.name.startsWith("computer.")
-    ? tool.tool.name.slice("computer.".length)
-    : null;
-  const inner = isRecord(sent) && isRecord(sent.arguments) ? sent.arguments : null;
-  const actions = Array.isArray(inner?.actions) ? inner.actions.filter(isRecord) : [];
-  const first = actions.find((action) => action.type !== "wait");
-  const verb =
-    actions.length > 0 && first === undefined
-      ? "Waiting"
-      : operation && operation !== "act"
-        ? (place.kind === "phone" ? phoneActingVerbs : actingVerbs)[operation]
-        : typeof first?.type === "string"
-          ? (place.kind === "phone" ? phoneActingVerbs : actingVerbs)[first.type]
-          : undefined;
-  if (place.kind === "phone") return verb ?? "Using";
-  return verb ? `${verb} in ${place.app}` : `Using ${place.app}`;
-}
-
-const actingVerbs: Partial<Record<string, string>> = {
-  click: "Clicking",
-  key: "Pressing keys",
-  scroll: "Scrolling",
-  setValue: "Setting a value",
-  type: "Typing",
-};
-
-const phoneActingVerbs: Partial<Record<string, string>> = {
-  tap: "Tapping",
-  longPress: "Pressing",
-  swipe: "Swiping",
-  drag: "Dragging",
-  type: "Typing",
-  clear: "Clearing a field",
-  navigate: "Navigating",
-  launch: "Opening an app",
-  scroll: "Scrolling",
-  wake: "Waking the screen",
-};
-
-/**
- * Whether a Computer use step's own words name its place: an
- * act's headline names only its actions, and a lookup names the operation.
- */
-function computerStepNamesPlace(tool: ToolEntry): boolean {
-  if (!isComputerUseCall(tool)) return false;
-  if (computerPlace(tool)?.kind === "phone" && tool.state === "running") {
-    return tool.integration?.effect === "read";
-  }
-  return tool.integration?.effect === "read" || computerUseHeadline(tool) === null;
-}
-
-/** An observe or act, as opposed to reading how to do one. */
-function isComputerUseCall(tool: ToolEntry): boolean {
-  return (
-    computerPlace(tool) !== null &&
-    tool.tool?.name !== "computer_use" &&
-    tool.tool?.name !== "plugin_describe" &&
-    tool.tool?.name !== "plugin_search"
-  );
-}
-
-/** The headline a Computer use result opens with, once the call has returned one. */
-function computerUseHeadline(tool: ToolEntry): string | null {
-  if (computerPlace(tool) === null || tool.state === "running" || !tool.output) return null;
-  return tool.tool?.name.startsWith("computer.")
-    ? readComputerStepHeadline(tool.output.text) || null
-    : readComputerUseResultHeadline(tool.output.text);
-}
-
-/**
- * Streamed arguments, parsed, by their text: every reader of a Thread, and every entry a new
- * reader makes for the same call, parses them once. Text that is not JSON is kept as `unparsed`.
- * Parsed values are shared, so nothing may change them.
- */
-const parsedStreamText = new BoundedCache<string, unknown>({ maxSize: 2_000_000 });
-const unparsed = Symbol("unparsed");
-
-/** Claude streams arguments as partial JSON; recover them once complete. */
-export function effectiveArguments(tool: ToolEntry): unknown {
-  const args = tool.arguments;
-  const isEmptyObject =
-    args !== null &&
-    typeof args === "object" &&
-    !Array.isArray(args) &&
-    Object.keys(args as Record<string, unknown>).length === 0;
-  if (args !== undefined && args !== null && !isEmptyObject) return args;
-  const text = tool.streamText;
-  if (tool.state === "running" || !text) return args;
-  let value = parsedStreamText.get(text);
-  if (value === undefined) {
-    try {
-      value = JSON.parse(text) as unknown;
-    } catch {
-      value = unparsed;
-    }
-    parsedStreamText.set(text, value, text.length);
-  }
-  return value === unparsed ? args : value;
-}
-
-function commandFrom(args: unknown): string | null {
-  if (!isRecord(args)) return null;
-  const command = args.command ?? args.cmd ?? args.command_line;
-  if (typeof command === "string" && command.trim()) return displayCommand(command);
-  if (Array.isArray(command) && command.length > 0) {
-    const parts = command.map(String);
-    const [program, flag, script] = parts;
-    if (
-      parts.length === 3 &&
-      program &&
-      flag &&
-      script &&
-      isShell(program) &&
-      /^-l?c$|^-cl$/u.test(flag)
-    ) {
-      return script.trim();
-    }
-    return parts.map(shellWord).join(" ");
-  }
-  return null;
-}
-
-/** One argv word as a shell would need it typed. */
-function shellWord(word: string): string {
-  return /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
-}
-
-/**
- * The command a person would type. Engines wrap every command in a login
- * shell (`/bin/zsh -lc "…"`); that wrapper is how it ran, not what it was.
- */
-export function displayCommand(command: string): string {
-  const trimmed = command.trim();
-  const wrapped = /^(\S+)\s+-(?:l?c|cl)\s+([\s\S]+)$/u.exec(trimmed);
-  if (!wrapped?.[1] || !wrapped[2] || !isShell(wrapped[1])) return trimmed;
-  const script = wrapped[2].trim();
-  const quote = script[0];
-  if ((quote !== "'" && quote !== '"') || script.length < 2 || !script.endsWith(quote)) {
-    return script;
-  }
-  const body = script.slice(1, -1);
-  // Only a script that is one quoted word unwraps; `sh -c 'a' 'b'` passes more
-  // than a script, and stripping its outer quotes would print a different command.
-  if (quote === "'") {
-    return body.replaceAll(`'\\''`, "").includes("'")
-      ? script
-      : body.replaceAll(`'\\''`, "'").trim();
-  }
-  return /(^|[^\\])"/u.test(body) ? script : body.replace(/\\([\\"$`])/gu, "$1").trim();
-}
-
-function isShell(program: string): boolean {
-  return /^(?:\S*\/)?(?:ba|z|da|fi)?sh$/u.test(program);
-}
-
-/** A one-line preview drops the `cd` that only says where the command ran. */
-function withoutWorkingDirectory(command: string): string {
-  return command.replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/u, "");
-}
-
-function pathsFrom(args: unknown): string[] {
-  if (!isRecord(args)) return [];
-  for (const key of [
-    "file_path",
-    "path",
-    "filePath",
-    "notebook_path",
-    "target_file",
-    "absolute_path",
-  ]) {
-    const value = args[key];
-    if (typeof value === "string" && value) return [value];
-  }
-  const changes = args.changes;
-  if (isRecord(changes)) return Object.keys(changes);
-  if (Array.isArray(changes)) {
-    return changes
-      .map((change) => (isRecord(change) && typeof change.path === "string" ? change.path : null))
-      .filter((path): path is string => path !== null);
-  }
-  return [];
 }
 
 function baseName(path: string): string {
@@ -3104,55 +3074,18 @@ function baseName(path: string): string {
   );
 }
 
-/** Plan payloads differ per harness; surface whatever step is in flight. */
-function planSummary(args: unknown): string {
-  if (!isRecord(args)) return "";
-  const steps = args.plan ?? args.todos ?? args.steps;
-  if (!Array.isArray(steps)) return stringField(args, "explanation", "plan") ?? "";
-  const active = steps.find(
-    (candidate) =>
-      isRecord(candidate) && (candidate.status === "in_progress" || candidate.status === "pending"),
-  );
-  const chosen = active ?? steps.at(-1);
-  if (typeof chosen === "string") return chosen;
-  if (isRecord(chosen)) return stringField(chosen, "step", "content", "title", "activeForm") ?? "";
-  return "";
-}
-
-function stringField(args: unknown, ...keys: string[]): string | null {
-  if (!isRecord(args)) return null;
-  for (const key of keys) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim()) return value;
-  }
-  return null;
-}
-
-function summarizeUnknown(args: unknown): string {
-  if (typeof args === "string") return args;
-  if (!isRecord(args)) return "";
-  const first = Object.values(args).find((value) => typeof value === "string");
-  return typeof first === "string" ? first : "";
-}
-
 function sentence(text: string): string {
   const line = firstLine(text).trim().replace(/\.$/u, "");
   return line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : line;
 }
 
-/** Which identity the session opened with — the one thing the arguments say. */
-function browserSessionHint(args: unknown): string {
-  if (stringField(args, "sessionId")) return "Existing session";
-  if (stringField(args, "profileId")) return "Saved profile";
-  return "Fresh session";
-}
-
 export function humanizeToolName(name: string): string {
   const label = name
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
     .replaceAll(/[._-]+/g, " ")
     .replaceAll(/\s+/g, " ")
     .trim();
-  return label ? label.charAt(0).toLocaleUpperCase() + label.slice(1) : "Used a tool";
+  return label ? label.charAt(0).toLocaleUpperCase() + label.slice(1).toLowerCase() : "Used a tool";
 }
 
 export function firstLine(text: string): string {
@@ -3180,26 +3113,35 @@ export interface ToolBody {
   summary: string;
 }
 
-/** Everything a step's detail shows, wording included. */
+/** Everything a step's detail shows, wording included, from its body once it is read. */
 export function toolBody(tool: ToolEntry): ToolBody {
   const presentation = toolPresentation(tool);
   if (presentation.kind === "computer") return computerBody(tool);
   if (presentation.kind === "task" && tool.state !== "failed") {
+    const args = tool.arguments;
+    const task =
+      isRecord(args) && typeof args.task === "string" && args.task.trim() ? args.task : "";
     return {
       argumentsText: "",
       collapsed: false,
       command: null,
-      output: stringField(effectiveArguments(tool), "task") ?? "",
+      output: task,
       outputLabel: "Task",
       summary: "",
     };
   }
+  // The body holds the whole command; the step keeps a line of it.
+  const command =
+    presentation.command === null ? null : (commandFrom(tool.arguments) ?? presentation.command);
   return {
-    argumentsText: presentation.command === null ? toolArgumentsText(tool) : "",
+    argumentsText: command === null ? toolArgumentsText(tool) : "",
     // A gateway result is written for the model: catalogs, schemas and the
     // references it passes back, none of it the step's story.
-    collapsed: isIntegrationGateway(tool),
-    command: presentation.command,
+    collapsed:
+      tool.step.kind === "integration" ||
+      tool.step.kind === "tools" ||
+      tool.step.kind === "computer",
+    command,
     output: toolOutputText(tool),
     outputLabel: outputLabel(tool),
     summary: "",
@@ -3209,7 +3151,7 @@ export function toolBody(tool: ToolEntry): ToolBody {
 /**
  * A Computer use step is titled by its headline, so its detail need not say
  * it again. What the app looked like afterwards is the rest of the result —
- * the observation the Host returned, header, tree and notes — and it follows
+ * the observation the Home returned, header, tree and notes — and it follows
  * under its own name. A failure that never reached the app has only its error
  * sentence, which the step's title cannot hold, so that is the summary.
  */
@@ -3224,17 +3166,15 @@ function computerBody(tool: ToolEntry): ToolBody {
       outputLabel: "Output",
       summary: "",
     };
-  if (headline !== null) {
+  if (headline !== null)
     return {
       ...base,
       output: text.slice(text.indexOf("\n") + 1),
       outputLabel: "Observation",
       summary: "",
     };
-  }
-  if (tool.state === "failed") {
+  if (tool.state === "failed")
     return { ...base, output: "", outputLabel: "Error", summary: text.trim() };
-  }
   return { ...base, output: text, outputLabel: outputLabel(tool), summary: "" };
 }
 
@@ -3244,6 +3184,8 @@ function outputLabel(tool: ToolEntry): string {
       return "Output so far";
     case "stopped":
       return "Output before it stopped";
+    case "declined":
+      return "Response";
     case "failed":
       return "Error";
     case "done":
@@ -3262,10 +3204,13 @@ export function toolStatusLabel(tool: ToolEntry): string {
         : signInStep(tool)?.succeeded === false
           ? "Didn’t sign in"
           : "Done";
+    case "declined":
+      return "Declined";
     case "failed":
       return toolTone(tool) === "stopped" ? "Stopped before finishing" : "Returned an error";
     case "stopped":
-      return "Stopped before it finished";
+      // Cut off before it returned: a read changed nothing, a write may have happened.
+      return tool.step.effect === "read" ? "Stopped before it finished" : "Stopped · may have run";
   }
 }
 
@@ -3282,8 +3227,8 @@ export function toolArgumentsText(tool: ToolEntry): string {
 
 /** Show the called tool's input; the wrapper adds no information to a single call. */
 function shownArguments(tool: ToolEntry): unknown {
-  const args = effectiveArguments(tool);
-  if (tool.tool?.name === "plugin_call" && isRecord(args)) {
+  const args = tool.arguments;
+  if (tool.step.kind === "integration" && tool.step.action === "call" && isRecord(args)) {
     if (isRecord(args.calls)) return args.calls.input;
     if (typeof args.calls === "string") return args.calls;
   }
@@ -3301,6 +3246,50 @@ function clipText(value: string): string {
   return value.length <= max ? value : `…${value.slice(value.length - max)}`;
 }
 
+export { runTerminationUnprovenCode };
+
+export function isRunTerminationUnproven(run: Pick<RunEntry, "error" | "status">): boolean {
+  return run.status === "failed" && run.error?.code === runTerminationUnprovenCode;
+}
+
+export function isRunEngineRetired(run: Pick<RunEntry, "interruptedCause" | "status">): boolean {
+  return run.status === "interrupted" && run.interruptedCause === "engine-retired";
+}
+
+export function runInterruptedTitle(
+  run: Pick<RunEntry, "interruptedCause" | "status">,
+  options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },
+): string {
+  if (isRunEngineRetired(run)) return "Run cut short";
+  if (options?.conversation === true) return "Stopped.";
+  return options?.mobile === true ? "This run stopped." : "Run stopped.";
+}
+
+export function runInterruptedMessage(
+  run: Pick<RunEntry, "interruptedCause" | "status">,
+): string | null {
+  if (isRunEngineRetired(run)) {
+    return "This Run was cut short: Opensteer had to end its shared engine to make sure another task had stopped; it will start again when work next needs it. What it was doing at that moment may not have finished; send a message to continue.";
+  }
+  return null;
+}
+
+export function runOutcomeTitle(
+  run: Pick<RunEntry, "error" | "status">,
+  options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },
+): string {
+  if (isRunTerminationUnproven(run)) return "Couldn’t confirm this stopped";
+  if (options?.conversation === true) return "Opensteer couldn’t finish";
+  return options?.mobile === true ? "This run failed" : "Run failed";
+}
+
+export function runOutcomeMessage(run: Pick<RunEntry, "error" | "status">): string | null {
+  if (isRunTerminationUnproven(run)) {
+    return "Stopping could not be confirmed. Something from this Run may still be running on that device.";
+  }
+  return run.error?.ownerMessage ?? run.error?.message ?? null;
+}
+
 interface ActivityFeedPresentation {
   detail: string;
   detailKind: "code" | "prose";
@@ -3311,11 +3300,20 @@ interface ActivityFeedPresentation {
 
 export function activityFeedPresentation(entry: ActivityFeedEntry): ActivityFeedPresentation {
   if (entry.kind === "run") {
+    if (entry.status === "interrupted") {
+      return {
+        detail: runInterruptedMessage(entry) ?? "",
+        detailKind: "prose",
+        icon: isRunEngineRetired(entry) ? "alert-circle" : "stop",
+        label: runInterruptedTitle(entry),
+        marker: "stopped",
+      };
+    }
     return {
-      detail: entry.error?.message ?? "",
+      detail: runOutcomeMessage(entry) ?? "",
       detailKind: "prose",
       icon: "alert-circle",
-      label: "Run failed",
+      label: runOutcomeTitle(entry),
       marker: "failed",
     };
   }
@@ -3327,7 +3325,9 @@ export function activityFeedPresentation(entry: ActivityFeedEntry): ActivityFeed
       ? head.detail
       : computerPlace(entry)
         ? head.detail || computerStepPlace(entry)
-        : isIntegrationGateway(entry)
+        : entry.step.kind === "integration" ||
+            entry.step.kind === "tools" ||
+            entry.step.kind === "computer"
           ? head.detail
           : head.detail || toolOutputText(entry) || toolArgumentsText(entry);
   return {
@@ -3337,14 +3337,4 @@ export function activityFeedPresentation(entry: ActivityFeedEntry): ActivityFeed
     label: head.label,
     marker: head.tone,
   };
-}
-
-export function teamDeliveryLabel(
-  delivery: NonNullable<RunEntry["delivery"]>,
-  channelName: string,
-): string {
-  if (delivery.state === "sent")
-    return `${delivery.via === "tool" ? "Replied in" : "Sent to"} #${channelName}`;
-  if (delivery.state === "sending") return "Sending…";
-  return `Not sent: ${delivery.reason ?? "Unavailable"}`;
 }

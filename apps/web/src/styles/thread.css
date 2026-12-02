@@ -855,8 +855,6 @@ label.action-row input {
 }
 
 .composer {
-  /* What a chip set into it follows to keep its corners concentric. */
-  --composer-radius: var(--radius-lg);
   max-width: var(--composer-max-width);
   margin: 0 auto;
   border: 1px solid var(--rim-plate);
@@ -1589,45 +1587,6 @@ fieldset.action-panel {
 
 /* ---- Home: quoting, review, reading position, find ---- */
 
-/* An update the next message answers, named and removable. The excerpt is
-   there so the reader knows what they are asking about; only the source id
-   travels with the send. */
-.composer-quote {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  margin: var(--space-10) var(--space-10) 0;
-  padding: var(--space-8) var(--space-10);
-  border-left: 2px solid var(--ember-line);
-  border-radius: var(--radius-sm);
-  background: var(--fill-quiet);
-}
-
-.composer-quote__mark {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-
-.composer-quote__text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-
-.composer-quote__attribution {
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-strong);
-}
-
-.composer-quote__excerpt {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
 /* The review step, in the place the picker was. */
 .switch-review {
   display: flex;
@@ -2333,4 +2292,63 @@ fieldset.action-panel {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---- Unified device-needs & home-auth Request cards ---- */
+.unified-ask {
+  display: grid;
+  gap: var(--space-3, 12px);
+}
+
+.unified-ask__checklist {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+}
+
+.unified-ask__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+}
+
+.unified-ask__row:last-child {
+  border-bottom: none;
+}
+
+.unified-ask__row--met {
+  color: var(--muted);
+}
+
+.unified-ask__row--met .unified-ask__status {
+  color: var(--green);
+}
+
+.unified-ask__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--amber);
+  flex: none;
+}
+
+.unified-ask__label {
+  flex: 1;
+  min-width: 0;
+}
+
+.unified-ask__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
 }

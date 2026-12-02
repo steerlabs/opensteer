@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WebContents } from "electron";
-import { BrowserPaintTimeoutError } from "@opensteer/browser-runtime-core";
 import type { NativePresentationSource, PresentedSurface } from "@opensteer/browser-runtime-core";
 import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import type { ElectronAppWindow } from "../app/electron-window.js";
@@ -17,7 +16,33 @@ vi.mock("electron", () => ({
 vi.mock("./electron-browser-launcher.js", () => ({
   electronPagePresentation: (page: { native: unknown }) => page.native,
 }));
-const glass = vi.hoisted(() => ({ update: vi.fn(), close: vi.fn() }));
+const glass = vi.hoisted(() => ({
+  update: vi.fn(),
+  close: vi.fn(),
+  orderAboveStage: vi.fn(),
+}));
+const stages = vi.hoisted(
+  () =>
+    [] as {
+      window: {
+        contentView: {
+          children: unknown[];
+          addChildView: ReturnType<typeof vi.fn<(view: unknown) => void>>;
+        };
+        isDestroyed: () => boolean;
+        isFocused: () => boolean;
+        focus: ReturnType<typeof vi.fn>;
+      };
+      visible: boolean;
+      focused: boolean;
+      update: ReturnType<typeof vi.fn>;
+      orderViews: ReturnType<typeof vi.fn>;
+      sync: ReturnType<typeof vi.fn>;
+      focus: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+      onFocusChange: (focused: boolean) => void;
+    }[],
+);
 const popups = vi.hoisted(
   () =>
     [] as {
@@ -47,6 +72,76 @@ vi.mock("./page-glass.js", () => ({
   PageGlass: class {
     update = glass.update;
     close = glass.close;
+    orderAboveStage = glass.orderAboveStage;
+  },
+}));
+vi.mock("./page-stage.js", () => ({
+  PageStage: class {
+    readonly window: {
+      contentView: {
+        children: unknown[];
+        addChildView: ReturnType<typeof vi.fn<(view: unknown) => void>>;
+      };
+      isDestroyed: () => boolean;
+      isFocused: () => boolean;
+      focus: ReturnType<typeof vi.fn>;
+    };
+    visible = false;
+    focused = false;
+    update = vi.fn((bounds: unknown, mode: "hidden" | "covered" | "front") => {
+      this.visible = Boolean(bounds && mode === "front");
+    });
+    orderViews = vi.fn((views: readonly unknown[]) => {
+      const children = this.window.contentView.children;
+      for (const view of views) {
+        if (children.includes(view)) children.splice(children.indexOf(view), 1);
+        children.push(view);
+      }
+    });
+    sync = vi.fn();
+    focus = vi.fn();
+    close = vi.fn();
+    isFocused = () => this.focused;
+    isVisible = () => this.visible;
+    constructor(
+      _parent: unknown,
+      callbacks: {
+        isGroupFocused: () => boolean;
+        onFocusChange: (focused: boolean) => void;
+        onOrdered: () => void;
+      },
+    ) {
+      const children: unknown[] = [];
+      this.window = {
+        contentView: {
+          children,
+          addChildView: vi.fn((view: unknown) => {
+            if (children.includes(view)) children.splice(children.indexOf(view), 1);
+            children.push(view);
+          }),
+        },
+        isDestroyed: () => false,
+        isFocused: () => this.focused,
+        focus: vi.fn(),
+      };
+      stages.push({
+        window: this.window,
+        get visible() {
+          return this.visible;
+        },
+        set visible(_v: boolean) {},
+        focused: false,
+        update: this.update,
+        orderViews: this.orderViews,
+        sync: this.sync,
+        focus: this.focus,
+        close: this.close,
+        onFocusChange: (f: boolean) => {
+          this.focused = f;
+          callbacks.onFocusChange(f);
+        },
+      });
+    }
   },
 }));
 vi.mock("../app/electron-window.js", () => ({ desktopQuitShortcut: () => false }));
@@ -76,10 +171,19 @@ function fixture(
   },
 ) {
   let observe = (_event: DesktopBrowserSocketObservation) => {};
+  let observeControl = (_event: {
+    type: "presentation";
+    connectionId: string;
+    ownerId: number;
+    sessionId: typeof sessionId;
+    mode: "control";
+    surfaceId: string | null;
+  }) => {};
   let input = () => {};
   let humanInput = () => {};
   const passkeyConsumerToken = vi.fn<() => string | null>(() => null);
   const viewerConsumerToken = vi.fn<() => string | null>(() => null);
+  const closeSocketsForOwner = vi.fn();
   const manager = new DesktopBrowserPresentationManager({
     transport: {
       passkeyConsumerToken,
@@ -88,7 +192,11 @@ function fixture(
         observe = fn;
         return () => {};
       },
-      closeSocketsForOwner: vi.fn(),
+      observeBrowserControl: (fn) => {
+        observeControl = fn as typeof observeControl;
+        return () => {};
+      },
+      closeSocketsForOwner,
     },
     autofillPreload: "unused",
     glassPreload: "unused",
@@ -103,10 +211,11 @@ function fixture(
     focus: vi.fn(),
     getZoomFactor: () => 1,
   });
-  const children: unknown[] = [];
+  const appView = {};
+  const children: unknown[] = [appView];
   const window = Object.assign(new EventEmitter(), {
     webContents: contents,
-    appView: {},
+    appView,
     isDestroyed: () => false,
     isFocused: () => true,
     isVisible: () => true,
@@ -132,11 +241,19 @@ function fixture(
   });
   const native = {
     view: { webContents: pageContents },
+    // As the launcher does: the view joins the window at placement, then it reports.
     mount: vi.fn(
-      (_window: unknown, _stage: unknown, placed: (placement: NativePlacement) => void) =>
-        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null }),
+      (
+        targetWindow: { contentView: { addChildView(v: unknown): void } },
+        _stage: unknown,
+        placed: (placement: NativePlacement) => void,
+      ) => {
+        targetWindow.contentView.addChildView(native.view);
+        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+      },
     ),
     unmount: vi.fn(),
+    setParked: vi.fn(),
     setStage: vi.fn(),
     isFullscreen: () => false,
     inputOutstanding: vi.fn(() => false),
@@ -179,12 +296,28 @@ function fixture(
   const request = { sessionId, surfaceId, rect };
   const socket = (type: "admitted" | "closed", connectionId = "control", ownerId = 1) =>
     observe({ type, connectionId, ownerId, sessionId, mode: "control" });
+  const controlPresentation = (
+    presentedSurfaceId: string | null,
+    connectionId = "control",
+    selected?: boolean,
+    ownerId = 1,
+  ) =>
+    observeControl({
+      type: "presentation",
+      connectionId,
+      ownerId,
+      sessionId,
+      mode: "control",
+      surfaceId: presentedSurfaceId,
+      ...(selected !== undefined ? { selected } : {}),
+    });
   return {
     manager,
     window,
     sender,
     request,
     socket,
+    controlPresentation,
     source,
     surface,
     native,
@@ -192,10 +325,77 @@ function fixture(
     unregister,
     passkeyConsumerToken,
     viewerConsumerToken,
+    closeSocketsForOwner,
     input: () => input(),
     humanInput: () => humanInput(),
   };
 }
+
+describe("a hidden window", () => {
+  it("parks the shown tab on hide and minimise, and brings it back on show and restore", async () => {
+    const f = fixture();
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    let visible = true;
+    let minimized = false;
+    Object.assign(f.window, { isVisible: () => visible, isMinimized: () => minimized });
+    visible = false;
+    f.window.emit("hide");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+    visible = true;
+    f.window.emit("show");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+    minimized = true;
+    f.window.emit("minimize");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+    minimized = false;
+    f.window.emit("restore");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+  });
+
+  it("never pulls a tab that got its first frame while hidden into the hidden window", async () => {
+    const f = fixture();
+    f.native.waitForPaint = () => Promise.resolve();
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000002");
+    const next = {
+      ...f.native,
+      view: {
+        webContents: Object.assign(new EventEmitter(), {
+          isCrashed: () => false,
+          stopFindInPage: vi.fn(),
+        }),
+      },
+      mount:
+        vi.fn<(window: unknown, stage: unknown, placed: (p: NativePlacement) => void) => void>(),
+      setParked: vi.fn(),
+      unmount: vi.fn(),
+      waitForPaint: () => new Promise<void>(() => {}),
+    };
+    f.source.presentSurface.mockImplementation(
+      () =>
+        ({
+          ...f.surface,
+          surfaceId: nextId,
+          page: { ...f.surface.page, native: next },
+          release: vi.fn(),
+        }) as unknown as PresentedSurface,
+    );
+    await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
+    Object.assign(f.window, { isVisible: () => false });
+    f.window.emit("hide");
+    expect(next.setParked).toHaveBeenLastCalledWith(true);
+    // The launcher keeps the parked view in its own host; its first frame arrives.
+    next.mount.mock.calls[0]![2]({
+      bounds: rect,
+      crop: { right: false, bottom: false },
+      emulation: null,
+    });
+    expect(f.window.contentView.children).not.toContain(next.view);
+  });
+});
 
 describe("native presentation authority (retired A01–A07)", () => {
   it("requires admitted control, rather than local membership, before exposing a page", async () => {
@@ -307,7 +507,11 @@ describe("native presentation authority (retired A01–A07)", () => {
     const popupCall = vi.mocked(Menu.buildFromTemplate).mock.results.at(-1)?.value as {
       popup: ReturnType<typeof vi.fn>;
     };
-    expect(popupCall.popup).toHaveBeenCalledWith({ window: f.window, frame });
+    const hostWindow =
+      process.platform === "darwin" || process.platform === "win32"
+        ? stages.at(-1)!.window
+        : f.window;
+    expect(popupCall.popup).toHaveBeenCalledWith({ window: hostWindow, frame });
   });
 });
 
@@ -315,8 +519,6 @@ it("publishes committed native bounds after an origin-only stage move without a 
   const f = fixture();
   const initial = { ...rect, x: 44 };
   let committed = initial;
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = () => paint.promise;
   f.native.mount.mockImplementation((_window, _stage, placed) =>
     placed({ bounds: committed, crop: { right: false, bottom: false }, emulation: null }),
   );
@@ -328,9 +530,6 @@ it("publishes committed native bounds after an origin-only stage move without a 
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed");
   f.socket("admitted");
   const target = await f.manager.present(f.sender, { ...f.request, rect: initial });
-  expect(placements()).toEqual([]);
-  paint.resolve();
-  await paint.promise;
   expect(placements()).toHaveLength(1);
   f.contents.send.mockClear();
 
@@ -440,8 +639,8 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
   f.socket("admitted");
   const target = await f.manager.present(f.sender, f.request);
   await Promise.resolve();
-  const { appView, contentView } = f.window;
-  expect(contentView.children).toEqual([appView, f.native.view]);
+  const stage = stages.at(-1)!;
+  expect(stage.window.contentView.children).toEqual([f.native.view]);
   const scene = {
     croppedBottom: true,
     croppedRight: false,
@@ -475,27 +674,45 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
   );
   await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
   expect(next.mount).toHaveBeenCalledOnce();
-  expect(contentView.children).toEqual([appView, f.native.view]);
-  expect(glass.update).toHaveBeenLastCalledWith(rect, null, true);
+  // The outgoing page stays mounted (inert, without glass or passkeys) until the incoming
+  // page attaches at placement, avoiding a blank-stage flash during resize switches.
+  expect(f.native.unmount).not.toHaveBeenCalled();
+  expect(stage.window.contentView.children).toContain(f.native.view);
+  expect(stage.window.contentView.children).not.toContain(next.view);
+  expect(
+    f.manager.passkeyBinding(f.sender.id, f.request.sessionId, f.request.surfaceId),
+  ).toBeNull();
+  expect(glass.update).toHaveBeenLastCalledWith(null, null, true);
+  // Ordinary keyboard and mouse input on the outgoing page is intercepted while B waits for placement.
+  const keyEvent = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyEvent, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyEvent.preventDefault).toHaveBeenCalledOnce();
+  const mouseEvent = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-mouse-event", mouseEvent, { type: "mouseDown" });
+  expect(mouseEvent.preventDefault).toHaveBeenCalledOnce();
+  stage.window.contentView.addChildView(next.view);
   next.mount.mock.calls[0]![2]({
     bounds: rect,
     crop: { right: false, bottom: false },
     emulation: null,
   });
-  expect(contentView.children).toEqual([appView, next.view, f.native.view]);
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(stage.window.contentView.children.at(-1)).toBe(next.view);
 });
 
-it("keeps the previous native view when first paint is late and retries on update", async () => {
-  const onError = vi.fn();
-  const f = fixture(onError);
+it("disposes a closing outgoing page during a switch without ending the incoming page", async () => {
+  const f = fixture();
   f.socket("admitted");
-  f.native.waitForPaint = async () => {};
   const target = await f.manager.present(f.sender, f.request);
-  await Promise.resolve();
-
-  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000003");
-  const first = Promise.withResolvers<void>();
-  const lateFrame = Promise.withResolvers<void>();
+  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000004");
   const next = {
     ...f.native,
     view: {
@@ -505,8 +722,164 @@ it("keeps the previous native view when first paint is late and retries on updat
         stopFindInPage: vi.fn(),
       }),
     },
+    mount: vi.fn<(window: unknown, stage: unknown, placed: (p: NativePlacement) => void) => void>(),
     unmount: vi.fn(),
-    waitForPaint: vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(lateFrame.promise),
+  };
+  f.source.presentSurface.mockReturnValue({
+    ...f.surface,
+    surfaceId: nextId,
+    page: { ...f.surface.page, native: next },
+    onEvent: vi.fn(() => () => {}),
+    release: vi.fn(),
+  } as unknown as PresentedSurface);
+
+  await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
+  // Outgoing page closes before incoming page finishes placing.
+  f.native.view.webContents.emit("render-process-gone");
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(next.unmount).not.toHaveBeenCalled();
+
+  const hostView =
+    process.platform === "darwin" || process.platform === "win32"
+      ? stages.at(-1)!.window.contentView
+      : f.window.contentView;
+  hostView.addChildView(next.view);
+  next.mount.mock.calls[0]![2]({
+    bounds: rect,
+    crop: { right: false, bottom: false },
+    emulation: null,
+  });
+  expect(hostView.children.at(-1)).toBe(next.view);
+  expect(next.unmount).not.toHaveBeenCalled();
+});
+
+it("keeps a visible tab interactive across background control sockets while blocking input during retarget and A->B->C", async () => {
+  const f = fixture();
+  f.socket("admitted", "main");
+  f.controlPresentation(surfaceId, "main");
+  const target = await f.manager.present(f.sender, f.request);
+
+  // Background control socket (e.g. background tab reload) in the same session does NOT block A.
+  f.socket("admitted", "bg");
+  f.controlPresentation("bg-surface", "bg", false);
+  const keyOnA = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyOnA, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyOnA.preventDefault).not.toHaveBeenCalled();
+  f.socket("closed", "bg");
+
+  // Demoting the last selected socket (e.g. switching away while a background reload keeps it open)
+  // leaves surfaces empty, yet A MUST immediately block input while the next tab's socket opens.
+  f.controlPresentation(null, "main", false);
+  const keyAfterDemote = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyAfterDemote, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyAfterDemote.preventDefault).toHaveBeenCalledOnce();
+
+  // Main control socket starts retargeting away from A (surfaceId: null) BEFORE #swap runs:
+  // A immediately blocks keyboard/mouse input during Host admission wait.
+  f.controlPresentation(null, "main");
+  const keyDuringAdmission = { preventDefault: vi.fn() };
+  f.native.view.webContents.emit("before-input-event", keyDuringAdmission, {
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyDuringAdmission.preventDefault).toHaveBeenCalledOnce();
+
+  // Rapid A -> B -> C: B is mounted while main socket has already retargeted to C (null);
+  // B's delayed placement commit MUST still block input because no socket holds B.
+  const bId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000005");
+  const bNative = {
+    ...f.native,
+    view: {
+      webContents: Object.assign(new EventEmitter(), {
+        isCrashed: () => false,
+        isFocused: () => false,
+        getZoomFactor: () => 1,
+        stopFindInPage: vi.fn(),
+      }),
+    },
+    mount: vi.fn<(window: unknown, stage: unknown, placed: (p: NativePlacement) => void) => void>(),
+    unmount: vi.fn(),
+  };
+  f.source.presentSurface.mockReturnValue({
+    ...f.surface,
+    surfaceId: bId,
+    page: { ...f.surface.page, native: bNative },
+    release: vi.fn(),
+  } as unknown as PresentedSurface);
+  await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: bId });
+  f.window.contentView.addChildView(bNative.view);
+  bNative.mount.mock.calls[0]![2]({
+    bounds: rect,
+    crop: { right: false, bottom: false },
+    emulation: null,
+  });
+  const keyOnStaleB = { preventDefault: vi.fn() };
+  bNative.view.webContents.emit("before-input-event", keyOnStaleB, {
+    type: "keyDown",
+    key: "b",
+    code: "KeyB",
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+  });
+  expect(keyOnStaleB.preventDefault).toHaveBeenCalledOnce();
+});
+
+it("promotes a switched native view immediately without waiting on renderer paint", async () => {
+  const onError = vi.fn();
+  const f = fixture(onError);
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  const hostView =
+    process.platform === "darwin" || process.platform === "win32"
+      ? stages.at(-1)!.window.contentView
+      : f.window.contentView;
+  expect(hostView.children.at(-1)).toBe(f.native.view);
+
+  const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000003");
+  const next = {
+    ...f.native,
+    view: {
+      webContents: Object.assign(new EventEmitter(), {
+        isCrashed: () => false,
+        getZoomFactor: () => 1,
+        stopFindInPage: vi.fn(),
+      }),
+    },
+    mount: vi.fn(
+      (
+        targetWindow: { contentView: { addChildView(v: unknown): void } },
+        _stage: unknown,
+        placed: (placement: NativePlacement) => void,
+      ) => {
+        targetWindow.contentView.addChildView(next.view);
+        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+      },
+    ),
+    unmount: vi.fn(),
+    waitForPaint: vi.fn(() => new Promise<void>(() => {})),
   };
   f.source.presentSurface.mockReturnValue({
     ...f.surface,
@@ -515,67 +888,39 @@ it("keeps the previous native view when first paint is late and retries on updat
     release: vi.fn(),
   } as unknown as PresentedSurface);
   await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
-  const timeout = new BrowserPaintTimeoutError();
-  // Production reports terminal handoff errors to main; record them here.
-  const error = expect(first.promise).rejects.toBe(timeout);
-  first.reject(timeout);
-  await error;
   expect(onError).not.toHaveBeenCalled();
-  expect(f.native.unmount).not.toHaveBeenCalled();
-  expect(next.unmount).not.toHaveBeenCalled();
-  await f.manager.update(f.sender, { presentationId: target.presentationId, rect });
-  expect(next.waitForPaint).toHaveBeenCalledTimes(2);
-  lateFrame.resolve();
-  await lateFrame.promise;
+  expect(next.waitForPaint).not.toHaveBeenCalled();
   expect(f.native.unmount).toHaveBeenCalledOnce();
   expect(next.unmount).not.toHaveBeenCalled();
+  expect(hostView.children.at(-1)).toBe(next.view);
 });
 
-it("promotes a placed pending page on paint timeout when no incumbent page is on screen", async () => {
+it("keeps an unplaced incoming page out of the window until its placement arrives", async () => {
   const onError = vi.fn();
   const f = fixture(onError);
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = vi.fn(() => paint.promise);
-  const invalidate = vi.fn();
-  (f.native.view.webContents as unknown as { invalidate: ReturnType<typeof vi.fn> }).invalidate =
-    invalidate;
-  f.socket("admitted");
-  await f.manager.present(f.sender, f.request);
-
-  const timeout = new BrowserPaintTimeoutError();
-  const settled = expect(paint.promise).rejects.toBe(timeout);
-  paint.reject(timeout);
-  await settled;
-  await Promise.resolve();
-
-  expect(onError).not.toHaveBeenCalled();
-  expect(invalidate).toHaveBeenCalledOnce();
-  expect(f.window.contentView.children.at(-1)).toBe(f.native.view);
-  expect(f.native.unmount).not.toHaveBeenCalled();
-});
-
-it("promotes a pending page when placement arrives after a paint timeout with no incumbent page", async () => {
-  const onError = vi.fn();
-  const f = fixture(onError);
-  const paint = Promise.withResolvers<void>();
-  f.native.waitForPaint = vi.fn(() => paint.promise);
+  const waitForPaint = vi.fn(() => new Promise<void>(() => {}));
+  f.native.waitForPaint = waitForPaint;
   let deliverPlacement!: (placement: NativePlacement) => void;
-  f.native.mount = vi.fn((_window, _stage, placed) => {
-    deliverPlacement = placed;
+  f.native.mount = vi.fn((targetWindow, _stage, placed) => {
+    deliverPlacement = (placement) => {
+      // As the launcher does: the view joins the window at placement, then it reports.
+      targetWindow.contentView.addChildView(f.native.view);
+      placed(placement);
+    };
   });
   f.socket("admitted");
   await f.manager.present(f.sender, f.request);
 
-  const timeout = new BrowserPaintTimeoutError();
-  const settled = expect(paint.promise).rejects.toBe(timeout);
-  paint.reject(timeout);
-  await settled;
-  await Promise.resolve();
-  expect(f.window.contentView.children).not.toContain(f.native.view);
+  const hostView =
+    process.platform === "darwin" || process.platform === "win32"
+      ? stages.at(-1)!.window.contentView
+      : f.window.contentView;
+  expect(waitForPaint).not.toHaveBeenCalled();
+  expect(hostView.children).not.toContain(f.native.view);
 
   deliverPlacement({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
   expect(onError).not.toHaveBeenCalled();
-  expect(f.window.contentView.children.at(-1)).toBe(f.native.view);
+  expect(hostView.children.at(-1)).toBe(f.native.view);
 });
 
 it("attributes native page input only to the window's admitted presentation consumer", async () => {
@@ -748,7 +1093,16 @@ it.each([
       presentationId: f.target.presentationId,
       surfaceId: BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000002"),
     });
-  } else f.window.emit(reason);
+  } else {
+    if (reason === "blur") {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+    f.window.emit(reason);
+    if (reason === "blur") vi.advanceTimersByTime(0);
+  }
   expect(f.popup.update).toHaveBeenLastCalledWith(null, null);
   expect(f.contents.send).toHaveBeenCalledWith(expect.any(String), {
     type: "autofill-dismiss",
@@ -758,6 +1112,34 @@ it.each([
   f.contents.send.mockClear();
   f.popup.choose(1, autofillScene.accounts[0]!.id);
   expect(f.contents.send).not.toHaveBeenCalled();
+});
+
+it("keeps autofill and group focus intact when focus moves from the app window to PageStage", async () => {
+  onPlatform("darwin");
+  const f = await autofillFixture();
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const stage = stages.at(-1)!;
+  f.contents.send.mockClear();
+  f.window.emit("blur");
+  stage.onFocusChange(true);
+  vi.advanceTimersByTime(0);
+  expect(f.manager.windowFocused(f.sender)).toBe(true);
+  expect(f.contents.send).not.toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ type: "autofill-dismiss" }),
+  );
+  // Leaving both windows dismisses autofill and emits window-focus: false.
+  stage.onFocusChange(false);
+  vi.advanceTimersByTime(0);
+  expect(f.manager.windowFocused(f.sender)).toBe(false);
+  expect(f.contents.send).toHaveBeenCalledWith(expect.any(String), {
+    type: "autofill-dismiss",
+    presentationId: f.target.presentationId,
+    sceneRevision: 1,
+  });
 });
 
 it("forwards page keys once while the chooser is shown and restores page keys on dismissal", async () => {
@@ -793,4 +1175,169 @@ it("forwards page keys once while the chooser is shown and restores page keys on
   );
   expect(preventDefault).not.toHaveBeenCalled();
   expect(f.contents.send).not.toHaveBeenCalled();
+});
+
+it("tears down presentations on window close but waits for webContents destroyed before closing Host WebSockets", async () => {
+  const f = fixture();
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  expect(f.native.unmount).not.toHaveBeenCalled();
+  expect(f.closeSocketsForOwner).not.toHaveBeenCalled();
+
+  f.window.emit("closed");
+  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(f.surface.release).toHaveBeenCalledOnce();
+  expect(f.closeSocketsForOwner).not.toHaveBeenCalled();
+
+  f.contents.emit("destroyed");
+  expect(f.closeSocketsForOwner).toHaveBeenCalledOnce();
+  expect(f.closeSocketsForOwner).toHaveBeenCalledWith(f.contents.id);
+});
+
+it("updates PageStage bounds immediately when a focused pane resizes ahead of ledger follow", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  let geometry = {
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+  };
+  let surfaceListener:
+    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  f.surface.geometry = () => geometry;
+  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
+    (listener) => {
+      surfaceListener = listener;
+      return () => {
+        surfaceListener = null;
+      };
+    };
+  let deliverPlacement: ((placement: NativePlacement) => void) | null = null;
+  f.native.mount.mockImplementation((_window, _stage, placed) => {
+    deliverPlacement = placed;
+    placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+  });
+  f.native.waitForPaint = () => Promise.resolve();
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  const stage = stages.at(-1)!;
+
+  const resized = { ...rect, width: rect.width - 120 };
+  await f.manager.update(f.sender, { ...target, rect: resized });
+  stage.update.mockClear();
+  f.contents.send.mockClear();
+  deliverPlacement!({ bounds: resized, crop: { right: false, bottom: false }, emulation: null });
+
+  // PageStage follows the new native bounds immediately without waiting on ledger follow,
+  // while the renderer "placed" event still waits for the matching geometry revision.
+  expect(stage.update).toHaveBeenLastCalledWith(resized, "front");
+  expect(
+    f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
+  ).toEqual([]);
+
+  geometry = {
+    geometry: { person: { width: resized.width, height: resized.height }, agent: null },
+    geometryRevision: 2,
+  };
+  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  expect(
+    f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
+  ).toEqual([expect.objectContaining({ type: "placed", geometryRevision: 2, bounds: resized })]);
+});
+
+it("keeps PageStage front and PageGlass visible for ambient overlays, intercepts outside clicks, and switches to covered on upgrade", async () => {
+  onPlatform("darwin");
+  glass.update.mockClear();
+  const f = fixture();
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  const stage = stages.at(-1)!;
+  const scene = {
+    croppedBottom: false,
+    croppedRight: true,
+    cursors: [],
+    geometryRevision: 0,
+    reducedMotion: true,
+  };
+  f.manager.setGlass(f.sender, { ...target, scene });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+
+  // Ambient overlay (e.g. model picker or task menu in the chat pane) never hides PageStage or glass.
+  const overlayId = "00000000-0000-4000-8000-000000000010";
+  f.manager.acquireOverlay(f.sender, { overlayId, mode: "ambient" });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+
+  // Clicking inside the live PageStage intercepts the click and notifies the renderer to dismiss.
+  f.contents.send.mockClear();
+  const preventDown = vi.fn();
+  f.native.view.webContents.emit(
+    "before-mouse-event",
+    { preventDefault: preventDown },
+    { type: "mouseDown" },
+  );
+  expect(preventDown).toHaveBeenCalledOnce();
+  expect(f.contents.send).toHaveBeenCalledWith(expect.any(String), {
+    type: "overlay-outside-pointer",
+  });
+  const preventUp = vi.fn();
+  f.native.view.webContents.emit(
+    "before-mouse-event",
+    { preventDefault: preventUp },
+    { type: "mouseUp" },
+  );
+  expect(preventUp).toHaveBeenCalledOnce();
+
+  // Upgrading the same overlay to "cover" transitions PageStage to "covered" (not "hidden") and hides glass.
+  f.manager.acquireOverlay(f.sender, { overlayId, mode: "cover" });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "covered");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, false);
+
+  // Releasing restores PageStage to "front" and restores glass.
+  f.manager.releaseOverlay(f.sender, { overlayId });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+});
+
+it("captures a JPEG overlay backing frame on PageStage and returns null on Linux or empty captures", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  (
+    f.native.view.webContents as unknown as {
+      capturePage?: () => Promise<{
+        isEmpty: () => boolean;
+        getSize: () => { width: number; height: number };
+        toJPEG: (quality: number) => Buffer;
+      }>;
+    }
+  ).capturePage = vi.fn(async () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 1280, height: 800 }),
+    toJPEG: () => jpegBytes,
+  }));
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+
+  const backing = await f.manager.captureOverlayBacking(f.sender);
+  expect(backing).toEqual({
+    bytes: Uint8Array.from(jpegBytes),
+    height: 800,
+    mimeType: "image/jpeg",
+    presentationId: target.presentationId,
+    revision: target.revision,
+    surfaceId: f.request.surfaceId,
+    width: 1280,
+  });
+
+  // On Linux there is no PageStage child window, so no backing snapshot is needed.
+  onPlatform("linux");
+  const linux = fixture();
+  linux.socket("admitted");
+  await linux.manager.present(linux.sender, linux.request);
+  await Promise.resolve();
+  expect(await linux.manager.captureOverlayBacking(linux.sender)).toBeNull();
 });

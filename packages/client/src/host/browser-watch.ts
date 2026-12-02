@@ -27,6 +27,27 @@ export interface BrowserWatchState {
   readonly inputError?: ClientIssue | null;
 }
 const openFailed: ClientIssue = { code: "open-failed", resource: "this page" };
+/**
+ * How long the page's refusal of the person's input stays said after its latest refusal. The
+ * browser answers an input only when it refuses it, so nothing tells this view that a later one
+ * was taken: the words end with time, never with the person's next key, which would wipe them
+ * before they could be read at typing speed.
+ */
+export const browserInputRefusalShownMs = 4_000;
+/**
+ * Quiet interval after a `browser-input-overload` key refusal before typing resumes, so the rest of
+ * an in-progress burst stops cleanly instead of sending trailing keys past a dropped prefix.
+ */
+export const browserTypingBurstQuietMs = 300;
+const maxTrackedTypingSequences = 512;
+function isTypingCommand(command: BrowserCommand): boolean {
+  return (
+    command.type === "input.key" ||
+    command.type === "input.text" ||
+    command.type === "input.command" ||
+    command.type === "input.compose"
+  );
+}
 /** A Host or Browser Runtime too old for targeted viewing: refused for good, until it updates. */
 class TargetedViewingUnsupported extends Error {}
 const empty: BrowserWatchState = { frame: null, status: "unavailable", error: null };
@@ -42,19 +63,45 @@ export function browserCommandNeedsNoView(command: BrowserCommand): boolean {
     command.type.startsWith("cursor.")
   );
 }
+interface ControlConnection {
+  readonly sessionId: string;
+  readonly socket: WebSocketClient;
+  readonly icons: Map<string, string>;
+  readonly openedAt: number;
+  readonly input: BrowserInputMode;
+  readonly snapshot: Extract<BrowserServerMessage, { type: "browser.snapshot" }>;
+  target: Watch | null;
+  /** Monotonic per-socket revision sent on every Control stream.subscribe. */
+  subscriptionRevision: number;
+  /** Highest subscriptionRevision confirmed by a non-null browser.surface for the current target. */
+  confirmedRevision: number;
+  /** Surface currently confirmed admitted by a non-null browser.surface, or null while pending/rejected. */
+  confirmedSurfaceId: string | null;
+  /** Retired surfaces on this socket (fallback fencing when a Host/mock omits subscriptionRevision). */
+  readonly retiredSurfaces: Set<string>;
+  admissionId: string;
+  /** Outlet-wide monotonic input sequence matching the Host's outlet.inputSequence. */
+  sequence: number;
+  generation: number;
+  closed: boolean;
+}
 interface Watch {
   readonly sessionId: string;
   readonly surfaceId: string;
   holds: number;
   pictureHolds: number;
   asleepHolds: number;
+  /** Holds that keep this target and its last picture without asking for a socket. */
+  socketlessHolds: number;
   captureRegionHolds: number;
   frameWindowHolds: number;
   rasterDemandHolds: number;
+  selectedHolds: number;
   /** The density this socket last asked for since its latest subscription. */
   demanded: BrowserRasterDensity | null;
   synchronized: boolean;
   socket: WebSocketClient | null;
+  connection: ControlConnection | null;
   state: BrowserWatchState;
   readonly awaiting: Map<string, { readonly receivedAt: number; claimed: boolean }>;
   timer: ReturnType<typeof setTimeout> | null;
@@ -66,6 +113,16 @@ interface Watch {
   terminal: boolean;
   sequence: number;
   generation: number;
+  /** Ends the shown refusal of the person's input. */
+  refusalTimer: ReturnType<typeof setTimeout> | null;
+  /** Physical key codes whose press left this viewer and whose release has not yet gone out. */
+  readonly heldKeys: Set<string>;
+  /** Recent typing command sequences so overload replies map accurately back to typing. */
+  readonly typingSequences: Set<number>;
+  lastInputKind: "typing" | "other" | null;
+  /** True after a typing overload refusal until the burst goes quiet or a new pointer/cancel runs. */
+  typingStopped: boolean;
+  typingQuietTimer: ReturnType<typeof setTimeout> | null;
 }
 /** One producer per exact target, with newest-frame storage and Watch credit. */
 export class BrowserWatchStore {
@@ -92,8 +149,10 @@ export class BrowserWatchStore {
   }
   readonly #authorityDenied = new Set<string>();
   #authorized: (sessionId: string, surfaceId: string) => boolean = () => true;
+  /** No socket at all: the client is offline, or nobody can see it. */
   #suspended = false;
-  #keepControlOnly = false;
+  /** Sockets already open stay, and nothing opens: the client is hidden, inside its grace. */
+  #keeping = false;
   #allowed: (sessionId: string, surfaceId: string, asleep: boolean) => boolean = () => true;
   #isAllowed(target: Watch): boolean {
     return this.#allowed(target.sessionId, target.surfaceId, target.asleepHolds > 0);
@@ -109,6 +168,8 @@ export class BrowserWatchStore {
     this.onDisconnect?.(target.sessionId, target.surfaceId, hadSurface);
   }
   readonly #targets = new Map<string, Watch>();
+  /** Admitted Control sockets parked for same-turn handoff to another surface in the same session. */
+  readonly #handoff = new Map<string, ControlConnection[]>();
   /** Presenter leases by exact target; a lease may exist before or after its target. */
   readonly #demands = new Map<string, Map<object, BrowserRasterDensity>>();
   readonly #demandPending = new Set<string>();
@@ -133,10 +194,12 @@ export class BrowserWatchStore {
   readonly captureRegions: () => boolean;
   readonly frameWindows: () => boolean;
   readonly rasterDemands: () => boolean;
+  readonly controlRetarget: () => boolean;
   readonly onMessage:
     ((sessionId: string, message: BrowserServerMessage, surfaceId: string) => void) | undefined;
   readonly onDisconnect:
     ((sessionId: string, surfaceId: string, hadSurface: boolean) => void) | undefined;
+  readonly onTerminal: ((sessionId: string, surfaceId: string, code: number) => void) | undefined;
   constructor(
     connect: (sessionId: string, surfaceId: string, asleep: boolean) => WebSocketClient,
     mode: "watch" | "control",
@@ -147,9 +210,13 @@ export class BrowserWatchStore {
     onDisconnect?: (sessionId: string, surfaceId: string, hadSurface: boolean) => void,
     frameWindows: () => boolean = () => false,
     rasterDemands: () => boolean = () => false,
+    onTerminal?: (sessionId: string, surfaceId: string, code: number) => void,
+    controlRetarget: () => boolean = () => false,
   ) {
     this.rasterDemands = rasterDemands;
+    this.controlRetarget = controlRetarget;
     this.onDisconnect = onDisconnect;
+    this.onTerminal = onTerminal;
     this.captureRegions = captureRegions;
     this.frameWindows = frameWindows;
     this.connect = connect;
@@ -162,31 +229,99 @@ export class BrowserWatchStore {
   }
   send(sessionId: string, surfaceId: string, command: BrowserCommand): void {
     const target = this.#targets.get(this.#key(sessionId, surfaceId));
-    if (this.mode !== "control" || !target?.synchronized || target.socket?.readyState !== 1) {
-      // A connecting socket has admitted no input; a departed socket's Host
-      // producer cleanup releases its held state.
+    if (
+      this.mode !== "control" ||
+      !target?.synchronized ||
+      target.socket?.readyState !== 1 ||
+      (target.connection &&
+        (target.connection.confirmedSurfaceId !== target.surfaceId ||
+          target.connection.confirmedRevision !== target.connection.subscriptionRevision))
+    ) {
+      // A connecting or re-targeting socket has admitted no input; a departed socket's
+      // Host producer cleanup releases its held state.
       if (command.type === "input.cancel" && target) target.generation++;
       if (browserCommandNeedsNoView(command)) return;
       throw new Error("The targeted browser control is not synchronized.");
     }
     if (target.state.input === "basic" && !browserBasicInputAllows(command)) return;
-    if (
-      target.state.inputError &&
-      command.type !== "input.wheel" &&
-      !(command.type === "input.pointer" && command.action === "move") &&
-      command.type !== "viewport.follow"
-    )
-      this.#set(target, { ...target.state, inputError: null });
+    if (target.typingStopped && isTypingCommand(command)) {
+      this.#holdTypingStop(target);
+      // Keep reserved releases for keys already sent before overload so no key stays stuck down.
+      if (
+        command.type === "input.key" &&
+        command.action === "up" &&
+        command.code &&
+        target.heldKeys.has(command.code)
+      ) {
+        target.heldKeys.delete(command.code);
+      } else {
+        return;
+      }
+    } else if (command.type === "input.cancel") {
+      this.#clearTypingStop(target);
+      target.heldKeys.clear();
+      target.lastInputKind = "other";
+    } else if (command.type === "input.pointer" && command.action === "down") {
+      this.#clearTypingStop(target);
+      target.lastInputKind = "other";
+    } else if (isTypingCommand(command)) {
+      target.lastInputKind = "typing";
+      if (command.type === "input.key" && command.code) {
+        if (command.action === "down") target.heldKeys.add(command.code);
+        else if (command.action === "up") target.heldKeys.delete(command.code);
+      }
+    } else if (command.type.startsWith("input.")) {
+      target.lastInputKind = "other";
+    }
+    const sequence = target.connection ? ++target.connection.sequence : ++target.sequence;
+    if (isTypingCommand(command)) this.#rememberTypingSequence(target, sequence);
     target.socket.send(
       JSON.stringify(
         TargetedBrowserClientMessageSchema.parse({
           ...command,
-          inputSequence: ++target.sequence,
+          inputSequence: sequence,
           inputGeneration: target.generation,
         }),
       ),
     );
     if (command.type === "input.cancel") target.generation++;
+  }
+  #rememberTypingSequence(target: Watch, sequence: number): void {
+    target.typingSequences.add(sequence);
+    if (target.typingSequences.size > maxTrackedTypingSequences) {
+      const oldest = target.typingSequences.values().next().value;
+      if (oldest !== undefined) target.typingSequences.delete(oldest);
+    }
+  }
+  #clearTypingStop(target: Watch): void {
+    if (target.typingQuietTimer) clearTimeout(target.typingQuietTimer);
+    target.typingQuietTimer = null;
+    target.typingStopped = false;
+  }
+  #holdTypingStop(target: Watch): void {
+    target.typingStopped = true;
+    if (target.typingQuietTimer) clearTimeout(target.typingQuietTimer);
+    target.typingQuietTimer = setTimeout(() => {
+      target.typingQuietTimer = null;
+      target.typingStopped = false;
+    }, browserTypingBurstQuietMs);
+  }
+  #clearTypingState(target: Watch): void {
+    this.#clearTypingStop(target);
+    target.heldKeys.clear();
+    target.typingSequences.clear();
+    target.lastInputKind = null;
+  }
+  #endRefusalLater(target: Watch): void {
+    if (target.refusalTimer) clearTimeout(target.refusalTimer);
+    target.refusalTimer = setTimeout(() => {
+      target.refusalTimer = null;
+      if (
+        this.#targets.get(this.#key(target.sessionId, target.surfaceId)) === target &&
+        target.state.inputError
+      )
+        this.#set(target, { ...target.state, inputError: null });
+    }, browserInputRefusalShownMs);
   }
   #key(sessionId: string, surfaceId: string): string {
     return JSON.stringify([sessionId, surfaceId]);
@@ -213,10 +348,19 @@ export class BrowserWatchStore {
       readonly frameWindow?: boolean;
       /** This holder's presenter states its raster density through `rasterDemand`. */
       readonly rasterDemand?: boolean;
+      /** Marks the tab as interactively selected by the person on Control admission. */
+      readonly selected?: boolean;
+      /**
+       * False: keep this target and its last picture, and no socket for it. A view nobody can
+       * see holds its page this way, so it is no viewer to the Home and still has its picture.
+       */
+      readonly connect?: boolean;
     } = {},
   ): () => void {
-    const picture = options.picture !== false;
-    const asleep = !picture && options.asleep === true;
+    const socketless = options.connect === false;
+    const picture = !socketless && options.picture !== false;
+    const asleep = !picture && !socketless && options.asleep === true;
+    const selected = !socketless && options.selected === true;
     const key = this.#key(sessionId, surfaceId);
     let target = this.#targets.get(key);
     if (!target) {
@@ -228,12 +372,15 @@ export class BrowserWatchStore {
         holds: 0,
         pictureHolds: 0,
         asleepHolds: 0,
+        socketlessHolds: 0,
         captureRegionHolds: 0,
         frameWindowHolds: 0,
         rasterDemandHolds: 0,
+        selectedHolds: 0,
         demanded: null,
         synchronized: false,
         socket: null,
+        connection: null,
         state: empty,
         awaiting: new Map(),
         timer: null,
@@ -243,31 +390,41 @@ export class BrowserWatchStore {
         terminal: false,
         sequence: 0,
         generation: 0,
+        refusalTimer: null,
+        heldKeys: new Set(),
+        typingSequences: new Set(),
+        lastInputKind: null,
+        typingStopped: false,
+        typingQuietTimer: null,
       };
       this.#targets.set(key, target);
     }
     const hadPictures = target.pictureHolds > 0;
+    const hadSelected = target.selectedHolds > 0;
     const previouslyOptedIn = target.captureRegionHolds === target.pictureHolds;
     const previouslyWindowed = target.frameWindowHolds === target.pictureHolds;
     const captureRegion = picture && options.captureRegion === true;
     const frameWindow = picture && options.frameWindow === true;
     const rasterDemand = picture && options.rasterDemand === true;
     target.holds++;
+    if (socketless) target.socketlessHolds++;
     if (picture) target.pictureHolds++;
     if (asleep) target.asleepHolds++;
     if (captureRegion) target.captureRegionHolds++;
     if (frameWindow) target.frameWindowHolds++;
     if (rasterDemand) target.rasterDemandHolds++;
+    if (selected) target.selectedHolds++;
     if (
       target.synchronized &&
       (hadPictures !== target.pictureHolds > 0 ||
+        (!hadSelected && target.selectedHolds > 0) ||
         previouslyOptedIn !== (target.captureRegionHolds === target.pictureHolds) ||
         previouslyWindowed !== (target.frameWindowHolds === target.pictureHolds))
     )
       this.#subscribeTarget(target);
     this.#diagnose({ stage: "retain", holds: target.holds });
     if (picture) this.#scheduleDemand(key);
-    if (!this.#paused(target) && this.#isAllowed(target) && !target.socket && !target.timer)
+    if (this.#mayOpen(target) && this.#isAllowed(target) && !target.socket && !target.timer)
       this.#open(target);
     const current = target;
     let released = false;
@@ -277,12 +434,22 @@ export class BrowserWatchStore {
       this.#diagnose({ stage: "release", holds: current.holds - 1 });
       const previouslyOptedIn = current.captureRegionHolds === current.pictureHolds;
       const previouslyWindowed = current.frameWindowHolds === current.pictureHolds;
+      if (socketless) current.socketlessHolds--;
       if (picture) current.pictureHolds--;
       if (asleep) current.asleepHolds--;
       if (captureRegion) current.captureRegionHolds--;
       if (frameWindow) current.frameWindowHolds--;
       if (rasterDemand) current.rasterDemandHolds--;
+      if (selected) current.selectedHolds--;
       if (--current.holds > 0) {
+        // Only socketless holds are left: the socket goes, the target and its picture stay.
+        if (!this.#needsSocket(current)) {
+          if (current.socket || current.timer) {
+            this.#close(current);
+            this.#set(current, this.#kept(current));
+          }
+          return;
+        }
         if (asleep && current.asleepHolds === 0 && !this.#isAllowed(current)) {
           this.#close(current);
           this.#set(current, this.#kept(current));
@@ -291,13 +458,24 @@ export class BrowserWatchStore {
         if (picture) this.#scheduleDemand(key);
         if (
           (picture && current.pictureHolds === 0) ||
+          (selected && current.selectedHolds === 0 && this.controlRetarget()) ||
           previouslyOptedIn !== (current.captureRegionHolds === current.pictureHolds) ||
           previouslyWindowed !== (current.frameWindowHolds === current.pictureHolds)
         )
           this.#subscribeTarget(current);
         return;
       }
-      this.#close(current);
+      if (
+        this.mode === "control" &&
+        current.connection &&
+        !current.connection.closed &&
+        current.synchronized &&
+        current.socket?.readyState === 1 &&
+        !this.#suspended &&
+        !this.#keeping
+      )
+        this.#parkHandoff(current);
+      else this.#close(current);
       this.#targets.delete(key);
       this.#statuses.delete(key);
       for (const listener of this.#statusListeners.get(key) ?? []) listener();
@@ -349,7 +527,10 @@ export class BrowserWatchStore {
       !this.rasterDemands() ||
       !target.synchronized ||
       target.socket?.readyState !== 1 ||
-      target.pictureHolds === 0
+      target.pictureHolds === 0 ||
+      (target.connection &&
+        (target.connection.confirmedSurfaceId !== target.surfaceId ||
+          target.connection.confirmedRevision !== target.connection.subscriptionRevision))
     )
       return;
     const leases = this.#demands.get(this.#key(target.sessionId, target.surfaceId));
@@ -387,16 +568,27 @@ export class BrowserWatchStore {
         ),
       );
   }
-  suspend(suspended: boolean, keepControlOnly = false): void {
-    this.#suspended = suspended;
-    this.#keepControlOnly = keepControlOnly;
+  /** No socket while suspended: the client is offline, or nobody can see it. */
+  suspend(suspended: boolean): void {
+    this.presence(suspended ? "closed" : "open");
+  }
+  /**
+   * Whether this client is a viewer. `open`: sockets open as holds need them. `keep`: nobody
+   * can see the client, inside its grace: sockets already open stay, and nothing opens, not even
+   * a reconnect or a new hold. `closed`: no socket at all. Targets and their last pictures stay
+   * in every mode.
+   */
+  presence(mode: "open" | "keep" | "closed"): void {
+    this.#suspended = mode === "closed";
+    this.#keeping = mode === "keep";
+    if (this.#suspended || this.#keeping) this.#closeHandoffs();
     this.reconcile(this.#allowed, this.#authorized);
   }
-  #paused(target: Watch): boolean {
-    return (
-      this.#suspended &&
-      !(this.#keepControlOnly && this.mode === "control" && target.pictureHolds === 0)
-    );
+  #needsSocket(target: Watch): boolean {
+    return target.holds > target.socketlessHolds;
+  }
+  #mayOpen(target: Watch): boolean {
+    return !this.#suspended && !this.#keeping && this.#needsSocket(target);
   }
   reconcile(
     allowed: (sessionId: string, surfaceId: string, asleep: boolean) => boolean = this.#allowed,
@@ -425,11 +617,12 @@ export class BrowserWatchStore {
       if (!this.#isAllowed(target)) {
         this.#close(target);
         this.#set(target, this.#kept(target));
-      } else if (this.#paused(target)) {
+      } else if (this.#suspended || !this.#needsSocket(target)) {
         if (!target.socket && !target.timer) continue;
         this.#close(target);
         this.#set(target, this.#kept(target));
-      } else if (!target.socket && !target.timer && !target.terminal) this.#open(target);
+      } else if (this.#keeping) continue;
+      else if (!target.socket && !target.timer && !target.terminal) this.#open(target);
     }
   }
   /**
@@ -437,6 +630,7 @@ export class BrowserWatchStore {
    * and its picture stays until the new socket draws one.
    */
   reconnect(): void {
+    this.#closeHandoffs();
     for (const target of this.#targets.values()) {
       if (target.terminal) continue;
       this.#close(target);
@@ -449,13 +643,14 @@ export class BrowserWatchStore {
       if (
         target.synchronized &&
         target.socket?.readyState === 1 &&
-        !this.#paused(target) &&
+        !this.#suspended &&
         this.#isAllowed(target)
       )
         this.#subscribeTarget(target);
     }
   }
   clear(): void {
+    this.#closeHandoffs();
     this.#clearVersion++;
     this.#revoked.clear();
     this.#authorityDenied.clear();
@@ -467,6 +662,8 @@ export class BrowserWatchStore {
       if (!this.#targets.has(key)) for (const listener of listeners) listener();
   }
   dispose(): void {
+    for (const target of this.#targets.values())
+      if (target.refusalTimer) clearTimeout(target.refusalTimer);
     this.clear();
     this.#targets.clear();
     this.#listeners.clear();
@@ -474,51 +671,159 @@ export class BrowserWatchStore {
     this.#statusListeners.clear();
     this.#demands.clear();
   }
-  #open(target: Watch): void {
+  #takeHandoff(sessionId: string): ControlConnection | null {
+    const parked = this.#handoff.get(sessionId);
+    while (parked?.length) {
+      const connection = parked.pop()!;
+      if (!parked.length) this.#handoff.delete(sessionId);
+      if (!connection.closed && connection.socket.readyState === 1) return connection;
+    }
+    return null;
+  }
+  #parkHandoff(target: Watch): void {
+    const connection = target.connection;
+    if (!connection) return;
+    this.#disconnect(target);
+    this.#clearTypingState(target);
+    if (target.timer) clearTimeout(target.timer);
+    target.timer = null;
+    for (const token of target.awaiting.keys())
+      this.accept(target.sessionId, target.surfaceId, token);
+    target.awaiting.clear();
+    connection.generation = Math.max(connection.generation, target.generation);
+    connection.retiredSurfaces.add(target.surfaceId);
+    connection.target = null;
+    connection.confirmedSurfaceId = null;
+    target.socket = null;
+    target.connection = null;
+    target.synchronized = false;
+    const parked = this.#handoff.get(target.sessionId) ?? [];
+    parked.push(connection);
+    this.#handoff.set(target.sessionId, parked);
+    queueMicrotask(() => {
+      const list = this.#handoff.get(connection.sessionId);
+      const index = list?.indexOf(connection) ?? -1;
+      if (index === -1 || connection.target !== null || connection.closed) return;
+      list!.splice(index, 1);
+      if (!list!.length) this.#handoff.delete(connection.sessionId);
+      connection.closed = true;
+      this.#diagnose({ stage: "local-close", code: 1000, reason: "target-released" });
+      connection.socket.close(1000, "Target released");
+    });
+  }
+  #closeHandoffs(): void {
+    for (const list of this.#handoff.values()) {
+      for (const connection of list) {
+        if (connection.closed) continue;
+        connection.closed = true;
+        this.#diagnose({ stage: "local-close", code: 1000, reason: "target-released" });
+        connection.socket.close(1000, "Target released");
+      }
+    }
+    this.#handoff.clear();
+  }
+  #open(initialTarget: Watch): void {
     if (
-      this.#paused(target) ||
-      !this.#isAllowed(target) ||
-      !this.#authorized(target.sessionId, target.surfaceId)
+      !this.#mayOpen(initialTarget) ||
+      !this.#isAllowed(initialTarget) ||
+      !this.#authorized(initialTarget.sessionId, initialTarget.surfaceId)
     )
       return;
-    const wait = target.unreadableFrames > 0 ? target.unreadableRetryAt - Date.now() : 0;
+    const wait =
+      initialTarget.unreadableFrames > 0 ? initialTarget.unreadableRetryAt - Date.now() : 0;
     if (wait > 0) {
-      target.timer ??= setTimeout(() => {
-        target.timer = null;
-        this.#open(target);
+      initialTarget.timer ??= setTimeout(() => {
+        initialTarget.timer = null;
+        this.#open(initialTarget);
       }, wait);
       return;
     }
+    if (this.mode === "control" && this.controlRetarget()) {
+      const reused = this.#takeHandoff(initialTarget.sessionId);
+      if (reused) {
+        const admissionId = crypto.randomUUID();
+        reused.target = initialTarget;
+        reused.confirmedSurfaceId = null;
+        reused.admissionId = admissionId;
+        initialTarget.socket = reused.socket;
+        initialTarget.connection = reused;
+        initialTarget.synchronized = true;
+        initialTarget.attempt = 0;
+        initialTarget.generation = Math.max(initialTarget.generation, reused.generation + 1);
+        this.onMessage?.(initialTarget.sessionId, reused.snapshot, initialTarget.surfaceId);
+        this.#subscribeTarget(initialTarget);
+        // A re-targeted Control socket waits for the Host's confirmed browser.surface
+        // at this subscriptionRevision before publishing B as admitted.
+        this.#set(initialTarget, {
+          ...this.#kept(initialTarget),
+          input: reused.input,
+          status: "connecting",
+        });
+        return;
+      }
+    }
     let socket: WebSocketClient;
     try {
-      socket = this.connect(target.sessionId, target.surfaceId, target.asleepHolds > 0);
+      socket = this.connect(
+        initialTarget.sessionId,
+        initialTarget.surfaceId,
+        initialTarget.asleepHolds > 0,
+      );
     } catch {
-      this.#set(target, { ...empty, error: openFailed });
+      this.#set(initialTarget, { ...empty, error: openFailed });
       return;
     }
-    target.socket = socket;
-    if (target.unreadableFrames > 0)
-      target.unreadableRetryAt =
-        Date.now() + this.retryDelay(target.attempt, target.unreadableFrames);
-    const admissionId = crypto.randomUUID();
+    initialTarget.socket = socket;
+    if (initialTarget.unreadableFrames > 0)
+      initialTarget.unreadableRetryAt =
+        Date.now() + this.retryDelay(initialTarget.attempt, initialTarget.unreadableFrames);
+    const initialAdmissionId = crypto.randomUUID();
     socket.binaryType = "arraybuffer";
-    this.#set(target, { ...this.#kept(target), status: "connecting" });
+    this.#set(initialTarget, { ...this.#kept(initialTarget), status: "connecting" });
     let synchronized = false;
+    let connection: ControlConnection | null = null;
     const icons = new Map<string, string>();
     const openedAt = Date.now();
-    const forgetFailures = () => {
+    // Until the Host answers the subscription for this surface, it treats the
+    // socket as a viewer of the previous/active surface; such events are not ours.
+    let localSubscribed = false;
+    const activeTarget = (): Watch | null => (connection ? connection.target : initialTarget);
+    const isSubscribed = (): boolean =>
+      connection
+        ? connection.confirmedRevision === connection.subscriptionRevision &&
+          connection.subscriptionRevision > 0
+        : localSubscribed;
+    const isStaleRevision = (revision: number | undefined): boolean => {
+      if (!connection || revision === undefined) return false;
+      if (revision < connection.subscriptionRevision) return true;
+      if (revision > connection.subscriptionRevision)
+        throw new Error("The browser subscription revision is ahead of this viewer.");
+      return false;
+    };
+    const isRetiredSurface = (surfaceId: string, revision: number | undefined): boolean => {
+      if (revision !== undefined) return isStaleRevision(revision);
+      return (
+        connection !== null &&
+        connection.retiredSurfaces.has(surfaceId) &&
+        connection.confirmedRevision < connection.subscriptionRevision
+      );
+    };
+    const currentAdmissionId = (): string =>
+      connection ? connection.admissionId : initialAdmissionId;
+    const forgetFailures = (target: Watch) => {
       if (Date.now() - openedAt >= healthySocketMs) target.unreadableFrames = 0;
     };
-    // Until the Host answers the subscription for this surface, it treats the
-    // socket as a viewer of the active surface; such events are not ours.
-    let subscribed = false;
     const fail = (
       error: unknown,
       unreadable = error instanceof z.ZodError || error instanceof SyntaxError,
     ) => {
-      if (target.socket !== socket) return;
+      const target = activeTarget();
+      if (!target || target.socket !== socket) return;
+      if (connection) connection.closed = true;
       this.#disconnect(target);
+      this.#clearTypingState(target);
       target.socket = null;
+      target.connection = null;
       target.synchronized = false;
       target.awaiting.clear();
       // A new socket's snapshot and subscription replace everything a frame
@@ -540,13 +845,38 @@ export class BrowserWatchStore {
       });
     };
     socket.addEventListener("message", ({ data }) => {
+      if (connection?.closed) return;
+      const target = activeTarget();
+      if (!target) {
+        // Parked for same-turn handoff: keep icon cache coherent, drop or close on status.
+        if (typeof data === "string" && data.length <= 1024 * 1024) {
+          try {
+            const parsed = BrowserServerMessageSchema.parse(JSON.parse(data));
+            if (parsed.type === "browser.tab.icon") icons.set(parsed.key, parsed.favicon);
+            else if (parsed.type === "browser.status" && connection) {
+              connection.closed = true;
+              const list = this.#handoff.get(connection.sessionId);
+              const index = list?.indexOf(connection) ?? -1;
+              if (index !== -1) list!.splice(index, 1);
+              if (list && !list.length) this.#handoff.delete(connection.sessionId);
+              socket.close(1000, "Target released");
+            }
+          } catch {
+            // A malformed frame on a parked socket will close on eviction if unclaimed.
+          }
+        }
+        return;
+      }
       if (target.socket !== socket) return;
       try {
         if (typeof data === "string") {
           if (data.length > 1024 * 1024)
             return fail(new Error("Browser message exceeds its byte limit."), true);
           let message = BrowserServerMessageSchema.parse(JSON.parse(data));
-          forgetFailures();
+          forgetFailures(target);
+          const messageRevision =
+            "subscriptionRevision" in message ? message.subscriptionRevision : undefined;
+          if (message.type !== "browser.snapshot" && isStaleRevision(messageRevision)) return;
           if (message.type === "browser.snapshot") {
             if (
               synchronized ||
@@ -559,14 +889,44 @@ export class BrowserWatchStore {
             synchronized = true;
             target.synchronized = true;
             target.attempt = 0;
-            this.#subscribeTarget(target);
-            this.#set(target, {
-              ...this.#kept(target),
-              admitted: true,
-              admissionId,
-              input: browserInputMode(message.editingVersion, message.basicInput),
-              status: target.pictureHolds ? "connecting" : "live",
-            });
+            const input = browserInputMode(message.editingVersion, message.basicInput);
+            if (this.mode === "control" && this.controlRetarget()) {
+              connection = {
+                sessionId: target.sessionId,
+                socket,
+                icons,
+                openedAt,
+                input,
+                snapshot: message,
+                target,
+                subscriptionRevision: 0,
+                confirmedRevision: 0,
+                confirmedSurfaceId: null,
+                retiredSurfaces: new Set(),
+                admissionId: initialAdmissionId,
+                sequence: target.sequence,
+                generation: target.generation,
+                closed: false,
+              };
+              target.connection = connection;
+              this.#subscribeTarget(target);
+              // Wait for Host-confirmed browser.surface at revision 1 before publishing
+              // admission or sending stream.demand, matching Desktop's input attribution boundary.
+              this.#set(target, {
+                ...this.#kept(target),
+                input,
+                status: "connecting",
+              });
+            } else {
+              this.#subscribeTarget(target);
+              this.#set(target, {
+                ...this.#kept(target),
+                admitted: true,
+                admissionId: currentAdmissionId(),
+                input,
+                status: target.pictureHolds ? "connecting" : "live",
+              });
+            }
           } else if (!synchronized) throw new Error("Browser event arrived before its snapshot.");
           else if (message.type === "browser.tab.icon") {
             icons.set(message.key, message.favicon);
@@ -575,8 +935,15 @@ export class BrowserWatchStore {
             if (
               message.surfaceId !== target.surfaceId ||
               (message.surface && message.surface.id !== target.surfaceId)
-            )
+            ) {
+              if (
+                isRetiredSurface(message.surfaceId, messageRevision) &&
+                (!message.surface || message.surface.id === message.surfaceId)
+              )
+                return;
               throw new Error("The surface metadata does not match the subscribed target.");
+            }
+            if (connection && messageRevision !== connection.subscriptionRevision) return;
             if (message.surface && message.icon !== undefined) {
               const favicon = message.icon === null ? null : icons.get(message.icon);
               if (favicon === undefined) throw new Error("The viewer icon has not been delivered.");
@@ -588,29 +955,80 @@ export class BrowserWatchStore {
             else surfaces.delete(target.surfaceId);
             if (surfaces.size) this.#surfaces.set(target.sessionId, surfaces);
             else this.#surfaces.delete(target.sessionId);
-            subscribed = true;
+            if (connection) {
+              if (message.surface) {
+                const wasUnadmitted =
+                  connection.confirmedSurfaceId !== target.surfaceId ||
+                  connection.confirmedRevision !== connection.subscriptionRevision;
+                connection.confirmedRevision = connection.subscriptionRevision;
+                connection.confirmedSurfaceId = target.surfaceId;
+                connection.retiredSurfaces.clear();
+                const capacityRefused =
+                  target.state.status === "unavailable" &&
+                  target.state.error?.reason === "browser-capture-limit";
+                if (wasUnadmitted || !target.state.admitted) {
+                  this.#set(target, {
+                    ...this.#kept(target),
+                    admitted: true,
+                    admissionId: connection.admissionId,
+                    input: connection.input,
+                    ...(capacityRefused
+                      ? { status: "unavailable" as const, error: target.state.error }
+                      : {
+                          status:
+                            target.pictureHolds && !target.state.frame ? "connecting" : "live",
+                        }),
+                  });
+                }
+                this.#scheduleDemand(this.#key(target.sessionId, target.surfaceId));
+              } else {
+                connection.confirmedSurfaceId = null;
+                if (target.state.admitted) {
+                  this.#set(target, {
+                    ...this.#kept(target),
+                    input: connection.input,
+                    status: "connecting",
+                  });
+                }
+              }
+            } else {
+              localSubscribed = true;
+            }
           } else if (message.type === "browser.status") {
             this.#close(target);
             this.#revoke(target);
             this.#set(target, empty);
           } else if (message.type === "browser.stream.state") {
-            if (message.surfaceId !== target.surfaceId)
+            if (message.surfaceId !== target.surfaceId) {
+              if (isRetiredSurface(message.surfaceId, messageRevision)) return;
               throw new Error("The capture outcome does not match the subscribed target.");
+            }
+            if (connection && messageRevision !== connection.subscriptionRevision) return;
             if (message.state === "capacity") {
               for (const token of target.awaiting.keys())
                 this.accept(target.sessionId, target.surfaceId, token);
+              const admitted =
+                !connection ||
+                (connection.confirmedSurfaceId === target.surfaceId &&
+                  connection.confirmedRevision === connection.subscriptionRevision);
               this.#set(target, {
                 ...this.#kept(target),
+                ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
                 status: "unavailable",
                 error: { code: "rejected", reason: "browser-capture-limit", done: "shown" },
               });
-            } else if (target.pictureHolds && target.state.status !== "live")
-              this.#set(target, {
-                ...this.#kept(target),
-                admitted: true,
-                admissionId,
-                status: "connecting",
-              });
+            } else if (target.pictureHolds && target.state.status !== "live") {
+              const admitted =
+                !connection ||
+                (connection.confirmedSurfaceId === target.surfaceId &&
+                  connection.confirmedRevision === connection.subscriptionRevision);
+              if (admitted || target.state.error?.reason === "browser-capture-limit")
+                this.#set(target, {
+                  ...this.#kept(target),
+                  ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
+                  status: "connecting",
+                });
+            }
           } else if (message.type === "browser.error") {
             if (
               message.error.reason === "unsupported-operation" ||
@@ -626,21 +1044,53 @@ export class BrowserWatchStore {
               message.inputGeneration !== undefined
             )
               target.generation = Math.max(target.generation, message.inputGeneration + 1);
-            if (this.mode === "control")
-              this.#set(target, {
-                ...target.state,
-                inputError: {
-                  code: "rejected",
-                  action: "send that to the page",
-                  done: "sent",
-                  ...(message.error.reason ? { reason: message.error.reason } : {}),
-                },
-              });
+            if (this.mode === "control") {
+              const isTypingOverload =
+                message.error.reason === "browser-input-overload" &&
+                (message.inputSequence !== undefined
+                  ? target.typingSequences.has(message.inputSequence)
+                  : target.typingStopped ||
+                    target.heldKeys.size > 0 ||
+                    target.lastInputKind === "typing");
+              if (isTypingOverload) {
+                const alreadyStopped =
+                  target.typingStopped &&
+                  target.state.inputError?.reason === "browser-typing-overload";
+                this.#holdTypingStop(target);
+                if (!alreadyStopped) {
+                  this.#set(target, {
+                    ...target.state,
+                    inputError: {
+                      code: "rejected",
+                      action: "send that to the page",
+                      done: "sent",
+                      reason: "browser-typing-overload",
+                    },
+                  });
+                }
+                this.#endRefusalLater(target);
+              } else {
+                this.#set(target, {
+                  ...target.state,
+                  inputError: {
+                    code: "rejected",
+                    action: "send that to the page",
+                    done: "sent",
+                    ...(message.error.reason ? { reason: message.error.reason } : {}),
+                  },
+                });
+                this.#endRefusalLater(target);
+              }
+            }
             this.onMessage?.(target.sessionId, message, target.surfaceId);
             return;
           }
-          if (message.type === "browser.dialog.changed" && message.surfaceId === target.surfaceId)
-            subscribed = true;
+          if (
+            !connection &&
+            message.type === "browser.dialog.changed" &&
+            message.surfaceId === target.surfaceId
+          )
+            localSubscribed = true;
           const surface =
             message.type === "browser.dialog.changed"
               ? (message.dialog?.surfaceId ?? message.surfaceId)
@@ -655,7 +1105,11 @@ export class BrowserWatchStore {
                 ? message.surfaceId
                 : target.surfaceId;
           if (surface !== target.surfaceId) {
-            if (!subscribed) return;
+            if (
+              !isSubscribed() ||
+              (typeof surface === "string" && isRetiredSurface(surface, messageRevision))
+            )
+              return;
             throw new Error(
               message.type === "browser.dialog.changed"
                 ? "The dialog event does not match the controlled surface."
@@ -677,7 +1131,13 @@ export class BrowserWatchStore {
           fail(error, true);
           return;
         }
-        forgetFailures();
+        forgetFailures(target);
+        if (isStaleRevision(frame.header.subscriptionRevision)) return;
+        if (
+          frame.header.surfaceId !== target.surfaceId &&
+          isRetiredSurface(frame.header.surfaceId, frame.header.subscriptionRevision)
+        )
+          return;
         if (
           frame.header.surfaceId !== target.surfaceId ||
           frame.header.geometryRevision === undefined ||
@@ -695,13 +1155,18 @@ export class BrowserWatchStore {
           frameId: frame.header.frameId,
           bytes: frame.data.byteLength,
         });
+        // A cached frame can arrive ahead of browser.surface (e.g. while Host sends a favicon).
+        // Buffer the frame without admitting until Host confirms browser.surface at this revision.
+        const admitted =
+          !connection ||
+          (connection.confirmedSurfaceId === target.surfaceId &&
+            connection.confirmedRevision === connection.subscriptionRevision);
         this.#set(target, {
-          admitted: true,
-          admissionId,
+          ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
           ...(target.state.input ? { input: target.state.input } : {}),
-          error: target.state.error,
+          error: target.state.error?.reason === "browser-capture-limit" ? null : target.state.error,
           inputError: target.state.inputError ?? null,
-          status: "live",
+          status: admitted ? "live" : "connecting",
           frame: {
             header: frame.header,
             data: new Uint8Array(data, 4 + new DataView(data).getUint32(0)),
@@ -712,7 +1177,20 @@ export class BrowserWatchStore {
       }
     });
     socket.addEventListener("close", (event) => {
+      if (connection?.closed) return;
+      const target = activeTarget();
+      if (!target) {
+        if (connection) {
+          connection.closed = true;
+          const list = this.#handoff.get(connection.sessionId);
+          const index = list?.indexOf(connection) ?? -1;
+          if (index !== -1) list!.splice(index, 1);
+          if (list && !list.length) this.#handoff.delete(connection.sessionId);
+        }
+        return;
+      }
       if (target.socket !== socket) return;
+      if (connection) connection.closed = true;
       this.#diagnose({
         stage: "peer-close",
         code: event.code,
@@ -720,7 +1198,9 @@ export class BrowserWatchStore {
           event.code === 4003 ? "access-ended" : event.code === 4002 ? "protocol" : "transport",
       });
       this.#disconnect(target);
+      this.#clearTypingState(target);
       target.socket = null;
+      target.connection = null;
       target.synchronized = false;
       target.awaiting.clear();
       target.terminal = event.code === 4002 || event.code === 4003 || event.code === 1008;
@@ -729,11 +1209,12 @@ export class BrowserWatchStore {
         ...(target.terminal ? empty : this.#kept(target)),
         error: target.terminal ? { code: "access-lost" } : null,
       });
+      if (target.terminal) this.onTerminal?.(target.sessionId, target.surfaceId, event.code);
       if (target.state.error === null) this.#retry(target);
     });
   }
   #retry(target: Watch): void {
-    if (this.#paused(target) || !target.holds) return;
+    if (!this.#mayOpen(target) || !target.holds) return;
     const delay = this.retryDelay(target.attempt++, target.unreadableFrames);
     if (target.unreadableFrames > 0) target.unreadableRetryAt = Date.now() + delay;
     target.timer = setTimeout(() => {
@@ -744,6 +1225,19 @@ export class BrowserWatchStore {
   #subscribeTarget(target: Watch): void {
     for (const token of target.awaiting.keys())
       this.accept(target.sessionId, target.surfaceId, token);
+    const subscriptionRevision = target.connection
+      ? ++target.connection.subscriptionRevision
+      : undefined;
+    if (target.connection) {
+      target.connection.confirmedSurfaceId = null;
+      if (target.state.admitted || target.state.error?.reason === "browser-capture-limit") {
+        this.#set(target, {
+          ...this.#kept(target),
+          input: target.connection.input,
+          status: "connecting",
+        });
+      }
+    }
     target.socket?.send(
       JSON.stringify(
         TargetedBrowserClientMessageSchema.parse({
@@ -758,6 +1252,10 @@ export class BrowserWatchStore {
           this.frameWindows()
             ? { frameWindow: 1 }
             : {}),
+          ...(subscriptionRevision !== undefined ? { subscriptionRevision } : {}),
+          ...(this.mode === "control" && target.selectedHolds > 0 && this.controlRetarget()
+            ? { selected: true }
+            : {}),
           surfaceId: target.surfaceId,
           ...(target.pictureHolds ? {} : { frames: false }),
         }),
@@ -769,9 +1267,15 @@ export class BrowserWatchStore {
   }
   #close(target: Watch): void {
     this.#disconnect(target);
+    this.#clearTypingState(target);
     if (target.timer) clearTimeout(target.timer);
     target.timer = null;
     const socket = target.socket;
+    if (target.connection) {
+      target.connection.closed = true;
+      target.connection.target = null;
+      target.connection = null;
+    }
     for (const token of target.awaiting.keys())
       this.accept(target.sessionId, target.surfaceId, token);
     target.socket = null;

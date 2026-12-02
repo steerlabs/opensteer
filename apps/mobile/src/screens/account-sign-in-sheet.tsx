@@ -4,9 +4,18 @@ import {
   type AccountSignInState,
   type AddAccountChoice,
 } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
 import type { HarnessSetupMethod, HarnessSourceDescriptor } from "@opensteer/protocol";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { ActivityIndicator, BackHandler, Linking, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
 import {
@@ -18,7 +27,10 @@ import {
   SecondaryButton,
 } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
+import { SheetBar } from "../ui/sheet-bar.js";
+import { SheetScroll } from "../ui/sheet-scroll.js";
 import { AddAccountFields, useAddAccountForm } from "./add-account-form.js";
+import { sentence } from "../ui/sentence-parts.js";
 
 const noSources: readonly HarnessSourceDescriptor[] = [];
 const noSubscribe = () => () => undefined;
@@ -28,12 +40,7 @@ function alternativeLabel(method: HarnessSetupMethod): string {
   return method.kind === "secret-input" ? "Use an API key instead" : `Use ${method.label} instead`;
 }
 
-/**
- * Every way into an AI account, drawn from one flow: a code to enter, a page
- * that hands one back, or a key to paste. It only draws what the flow reports,
- * so web and mobile cannot disagree about what happens next.
- */
-export function AccountSignInSheet(props: {
+export interface AccountSignInProps {
   /** Asked first, in this same sheet, when adding needs a choice or a field. */
   readonly choosing: {
     readonly onContinue: (choice: AddAccountChoice) => void;
@@ -44,9 +51,75 @@ export function AccountSignInSheet(props: {
   readonly onDone: (state: Extract<AccountSignInState, { readonly kind: "done" }>) => void;
   /** Leaves this sign-in for the other sources the engine offers. */
   readonly onOtherSources?: (() => void) | null;
+  /** Shows a tab of the Home's browser, where a sign-in that returns there is finished. */
+  readonly onShowTab?: ((tabId: TabId) => void) | null;
   readonly title: string;
   readonly whereLabel: string;
-}): ReactNode {
+}
+
+/**
+ * Every way into an AI account, drawn from one flow: a code to enter, a page
+ * that hands one back, or a key to paste. It only draws what the flow reports,
+ * so web and mobile cannot disagree about what happens next. Here it is a sheet
+ * of its own, over the page it was started from.
+ */
+export function AccountSignInSheet(props: AccountSignInProps): ReactNode {
+  const { body, footer } = useAccountSignInView(props);
+  return (
+    <Sheet footer={footer} onClose={props.onClose} open title={props.title}>
+      <View style={styles.body}>{body}</View>
+    </Sheet>
+  );
+}
+
+/**
+ * The same sign-in as a step of the route sheet it was started from, since nothing is presented
+ * over a sheet. Back (the bar's, and Android's) leaves the sign-in, as the sheet's Close does,
+ * and returns to the sheet's own content; the bar's Close closes the route sheet, which ends the
+ * sign-in with it. The list is the sheet's direct child, as iOS sizes it to each detent; what the
+ * step commits stands under what it asks, and the list keeps a field and that action above the
+ * keyboard. A step never offers the Home's browser: that tab is a page, and a page is never
+ * pushed over a sheet.
+ */
+export function AccountSignInStep(
+  props: Omit<AccountSignInProps, "onShowTab"> & {
+    /** Closes the route sheet this step is in. */
+    readonly onCloseSheet: () => void;
+  },
+): ReactNode {
+  const { onClose } = props;
+  const { body, footer } = useAccountSignInView(props);
+  // Bound to focus, as the sheet's own steps are, so a hidden sheet never takes the press.
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        onClose();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [onClose]),
+  );
+  return (
+    <SheetScroll
+      bar={
+        <SheetBar
+          back={{ hint: "Stops signing in and returns to the list", onPress: onClose }}
+          onClose={props.onCloseSheet}
+          title={props.title}
+        />
+      }
+    >
+      {body}
+      {footer}
+    </SheetScroll>
+  );
+}
+
+/** What the flow asks for now, and the one action under it, for whichever frame holds them. */
+function useAccountSignInView(props: AccountSignInProps): {
+  readonly body: ReactNode;
+  readonly footer: ReactNode;
+} {
   const { choosing, flow, onClose, onDone, whereLabel } = props;
   const state = useSyncExternalStore(flow?.subscribe ?? noSubscribe, flow?.getState ?? noState);
   const form = useAddAccountForm(choosing?.sources ?? noSources);
@@ -57,6 +130,7 @@ export function AccountSignInSheet(props: {
   const code = pending && pending.inputPrompt === undefined ? pending.userCode : null;
 
   const [opened, setOpened] = useState(false);
+  const [here, setHere] = useState(false);
   const [unopenedUrl, setUnopenedUrl] = useState<string | null>(null);
   const [value, setValue] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -66,6 +140,7 @@ export function AccountSignInSheet(props: {
   const methodId = signingIn?.methodId ?? null;
   useEffect(() => {
     setOpened(false);
+    setHere(false);
     setUnopenedUrl(null);
     setValue("");
   }, [methodId]);
@@ -129,7 +204,10 @@ export function AccountSignInSheet(props: {
     failure === null ? null : <Notice detail={failure} title="Sign-in didn’t finish" />;
   const couldNotOpen =
     unopenedUrl === null ? null : (
-      <Notice detail={`Open ${unopenedUrl} in your browser.`} title="Your browser didn’t open" />
+      <Notice
+        detail={sentence`Open ${unopenedUrl} in your browser.`}
+        title="Your browser didn’t open"
+      />
     );
 
   let body: ReactNode;
@@ -262,6 +340,39 @@ export function AccountSignInSheet(props: {
           onPress={() => void copyCode(code).then(() => open(url))}
         />
       );
+  } else if (pending && signingIn?.homeBrowser && props.onShowTab && flow && !here) {
+    const homeBrowser = signingIn.homeBrowser;
+    const showTab = props.onShowTab;
+    body = (
+      <>
+        <AppText>
+          {`This sign-in finishes on ${whereLabel}. It opens there as a browser tab you use from here, and the tab closes when you’re done.`}
+        </AppText>
+        {failed}
+        {/* One way in from the phone: that computer's browser. The phone is offered only
+            once that browser could not open the page, to paste back where it lands. */}
+        {homeBrowser.error === null ? null : (
+          <>
+            <Notice detail={homeBrowser.error} title="That browser didn’t open" />
+            <SecondaryButton label="Open on this device" onPress={() => setHere(true)} />
+          </>
+        )}
+        {alternatives}
+      </>
+    );
+    footer = (
+      <PrimaryButton
+        busy={homeBrowser.opening}
+        label={`Open in ${whereLabel}’s browser`}
+        onPress={() => {
+          if (homeBrowser.tabId !== null) showTab(homeBrowser.tabId);
+          else
+            void flow.openHomeBrowser().then((tabId) => {
+              if (tabId !== null) showTab(tabId);
+            });
+        }}
+      />
+    );
   } else if (pending) {
     const url = pending.verificationUrl;
     const asking = opened || url === undefined;
@@ -315,10 +426,51 @@ export function AccountSignInSheet(props: {
     );
   }
 
+  return { body, footer };
+}
+
+/**
+ * Stands in for the sign-in sheet while the person finishes in a tab of the
+ * Home's browser, on the screen they will come back to. It keeps the sign-in
+ * going, finishes it when it succeeds, and hands back to the sheet for anything
+ * the person must read or decide.
+ */
+export function AccountSignInAside(props: {
+  readonly flow: AccountSignInFlow;
+  readonly onCancel: () => void;
+  readonly onDone: (state: Extract<AccountSignInState, { readonly kind: "done" }>) => void;
+  readonly onReturn: () => void;
+  readonly title: string;
+}): ReactNode {
+  const { flow, onDone, onReturn } = props;
+  const state = useSyncExternalStore(flow.subscribe, flow.getState);
+  const settled = useRef(false);
+  useEffect(() => {
+    if (settled.current) return;
+    if (state.kind === "done") {
+      settled.current = true;
+      onDone(state);
+    } else if (
+      state.kind === "failed" ||
+      state.kind === "duplicate" ||
+      (state.kind === "signing-in" && (state.error !== null || state.homeBrowser === null))
+    ) {
+      settled.current = true;
+      onReturn();
+    }
+  }, [onDone, onReturn, state]);
   return (
-    <Sheet footer={footer} onClose={onClose} open title={props.title}>
-      <View style={styles.body}>{body}</View>
-    </Sheet>
+    <View accessibilityLiveRegion="polite" style={styles.aside}>
+      <AppText role="secondary" tone="soft">
+        {state.kind === "finishing"
+          ? "Signed in. Finishing up…"
+          : `${props.title}: finish signing in in the browser tab.`}
+      </AppText>
+      <View style={styles.asideActions}>
+        <SecondaryButton compact label="Cancel" onPress={props.onCancel} />
+        <PrimaryButton compact label="Back to sign-in" onPress={onReturn} />
+      </View>
+    </View>
   );
 }
 
@@ -342,6 +494,17 @@ function Status(props: { readonly children: string }): ReactNode {
 }
 
 const styles = StyleSheet.create({
+  aside: {
+    backgroundColor: color.surfaceCode,
+    borderColor: color.lineStrong,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: space[8],
+    marginHorizontal: space[20],
+    marginVertical: space[12],
+    padding: space[12],
+  },
+  asideActions: { flexDirection: "row", gap: space[8], justifyContent: "flex-end" },
   body: { gap: space[16], paddingHorizontal: space[20], paddingTop: space[12] },
   code: {
     alignItems: "center",

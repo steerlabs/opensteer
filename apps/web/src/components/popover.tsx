@@ -1,9 +1,16 @@
-import { NativeBrowserOverlay, useNativeBrowserLayer } from "./native-browser-overlays.js";
+import type { DesktopBrowserOverlayMode } from "@opensteer/protocol/desktop";
+import {
+  intersectsNativeBrowser,
+  isOverNativeBrowserStage,
+  useNativeBrowserLayer,
+  useNativeBrowserOverlay,
+} from "./native-browser-overlays.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -71,12 +78,10 @@ interface PopoverProps {
  * checked item and returns to the anchor on close, unless the chosen item
  * sent it elsewhere; arrow keys rove through the items.
  */
+const overlayShadowMarginPx = 12;
+
 export function Popover(props: PopoverProps) {
-  return (
-    <NativeBrowserOverlay>
-      <PopoverContent {...props} />
-    </NativeBrowserOverlay>
-  );
+  return <PopoverContent {...props} />;
 }
 
 function PopoverContent({
@@ -94,7 +99,8 @@ function PopoverContent({
   below = false,
   align = "start",
 }: PopoverProps) {
-  const native = useNativeBrowserLayer().live;
+  const nativeLayer = useNativeBrowserLayer();
+  const native = nativeLayer.live;
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -102,11 +108,21 @@ function PopoverContent({
   onEscapeRef.current = onEscape;
   const returnFocusRef = useRef(returnFocusTo);
   returnFocusRef.current = returnFocusTo;
+  const [overlayMode, setOverlayMode] = useState<DesktopBrowserOverlayMode | null>(null);
+  const ready = useNativeBrowserOverlay(true, {
+    mode: overlayMode,
+    onOutsidePointer: () => onCloseRef.current(),
+  });
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+  const positionedRef = useRef(false);
+  const focusedRef = useRef(false);
 
   const atX = at?.x;
   const atY = at?.y;
-  // Positions imperatively (not via state) so the panel is measured, placed,
-  // and visible within the first commit — before the focus effect runs.
+  // Positions imperatively (not via state) so the panel is measured, classified
+  // against the native browser pane, and visible within the first commit —
+  // before the focus effect runs.
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
@@ -119,42 +135,66 @@ function PopoverContent({
       const panelRect = panel.getBoundingClientRect();
       const margin = 10;
       const gap = 8;
+      let left: number;
+      let top: number;
       if (parent) {
         // Beside the row it came from, its first item level with that row;
         // to the left only when the right has no room.
         const right = parent.getBoundingClientRect().right + 2;
-        const left =
+        left =
           right + panelRect.width <= window.innerWidth - margin
             ? right
             : Math.max(margin, parent.getBoundingClientRect().left - panelRect.width - 2);
-        panel.style.left = `${left}px`;
-        panel.style.top = `${Math.max(margin, Math.min(anchorRect.top - 7, window.innerHeight - panelRect.height - margin))}px`;
-        panel.style.visibility = "visible";
-        return;
+        top = Math.max(
+          margin,
+          Math.min(anchorRect.top - 7, window.innerHeight - panelRect.height - margin),
+        );
+      } else if (atX !== undefined && atY !== undefined) {
+        const underAt = atY + 2;
+        left = Math.min(
+          Math.max(atX, margin),
+          Math.max(margin, window.innerWidth - panelRect.width - margin),
+        );
+        top = Math.max(
+          margin,
+          underAt + panelRect.height <= window.innerHeight - margin
+            ? underAt
+            : atY - panelRect.height - 2,
+        );
+      } else {
+        left = Math.min(
+          Math.max(align === "end" ? anchorRect.right - panelRect.width : anchorRect.left, margin),
+          Math.max(margin, window.innerWidth - panelRect.width - margin),
+        );
+        const above = anchorRect.top - panelRect.height - gap;
+        const under = anchorRect.bottom + gap;
+        top = Math.max(
+          below
+            ? under + panelRect.height <= window.innerHeight - margin || above < margin
+              ? Math.min(under, window.innerHeight - panelRect.height - margin)
+              : above
+            : above >= margin
+              ? above
+              : Math.min(under, window.innerHeight - panelRect.height - margin),
+          margin,
+        );
       }
-      if (atX !== undefined && atY !== undefined) {
-        const below = atY + 2;
-        panel.style.left = `${Math.min(Math.max(atX, margin), Math.max(margin, window.innerWidth - panelRect.width - margin))}px`;
-        panel.style.top = `${Math.max(margin, below + panelRect.height <= window.innerHeight - margin ? below : atY - panelRect.height - 2)}px`;
-        panel.style.visibility = "visible";
-        return;
-      }
-      const left = Math.min(
-        Math.max(align === "end" ? anchorRect.right - panelRect.width : anchorRect.left, margin),
-        Math.max(margin, window.innerWidth - panelRect.width - margin),
-      );
-      const above = anchorRect.top - panelRect.height - gap;
-      const under = anchorRect.bottom + gap;
-      const top = below
-        ? under + panelRect.height <= window.innerHeight - margin || above < margin
-          ? Math.min(under, window.innerHeight - panelRect.height - margin)
-          : above
-        : above >= margin
-          ? above
-          : Math.min(under, window.innerHeight - panelRect.height - margin);
       panel.style.left = `${left}px`;
-      panel.style.top = `${Math.max(top, margin)}px`;
-      panel.style.visibility = "visible";
+      panel.style.top = `${top}px`;
+      positionedRef.current = true;
+      const nextMode: DesktopBrowserOverlayMode = intersectsNativeBrowser(
+        {
+          left,
+          top,
+          right: left + panelRect.width,
+          bottom: top + panelRect.height,
+        },
+        overlayShadowMarginPx,
+      )
+        ? "cover"
+        : "ambient";
+      setOverlayMode((current) => (current === nextMode ? current : nextMode));
+      panel.style.visibility = readyRef.current ? "visible" : "hidden";
     };
     position();
     const stopResize = observeResize([panel, anchor], position);
@@ -165,7 +205,13 @@ function PopoverContent({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [align, anchor, atX, atY, below, parent]);
+  }, [align, anchor, atX, atY, below, nativeLayer.live, nativeLayer.placement, parent]);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel || !positionedRef.current) return;
+    panel.style.visibility = ready ? "visible" : "hidden";
+  }, [ready]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -177,18 +223,24 @@ function PopoverContent({
   }, [parent]);
 
   useEffect(() => {
+    if (!ready || focusedRef.current) return;
+    focusedRef.current = true;
     const panel = panelRef.current;
     const initial =
       panel?.querySelector<HTMLElement>("[data-autofocus]") ??
       panel?.querySelector<HTMLElement>('[aria-checked="true"]') ??
       panel?.querySelector<HTMLElement>(focusableSelector);
     (initial ?? panel)?.focus();
+  }, [ready]);
+
+  useEffect(() => {
+    const panel = panelRef.current;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       const pressed = returnFocusRef.current ?? anchor;
       if ((panel && withinPanel(panel, target)) || pressed.contains(target)) return;
-      if (native) {
+      if (native && isOverNativeBrowserStage(target)) {
         event.preventDefault();
         event.stopPropagation();
       }

@@ -10,9 +10,16 @@ import {
   type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
+import type { HarnessSetupMethod, HostApiCommandInput } from "@opensteer/protocol";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo } from "react-native";
-import { AccountSignInSheet } from "./account-sign-in-sheet.js";
+import {
+  AccountSignInAside,
+  AccountSignInSheet,
+  AccountSignInStep,
+  type AccountSignInProps,
+} from "./account-sign-in-sheet.js";
 import { failureWords } from "../ui/client-feedback.js";
 
 export type AccountSignInOutcome =
@@ -21,7 +28,7 @@ export type AccountSignInOutcome =
 
 interface OpenSheet {
   readonly added: boolean;
-  readonly choosing: React.ComponentProps<typeof AccountSignInSheet>["choosing"];
+  readonly choosing: AccountSignInProps["choosing"];
   readonly flow: AccountSignInFlow | null;
   readonly key: number;
   readonly otherSources: (() => void) | null;
@@ -30,14 +37,95 @@ interface OpenSheet {
 }
 
 /**
- * The one way a screen opens the sign-in sheet. Render `sheet` beside the
- * screen's content; what happens once it has closed comes back through `report`.
+ * The one way a page opens the sign-in sheet. Render `sheet` beside the page's
+ * content; what happens once it has closed comes back through `report`.
  */
 export function useAccountSignIn(
   client: HostClient,
   report: (outcome: AccountSignInOutcome) => void,
+  options: {
+    /** Shows a tab of the Home's browser, pushed over this screen. */
+    readonly showTab?: (tabId: TabId) => void;
+  } = {},
 ) {
+  const session = useSignInSession(client, report);
+  const { aside, close, done, open, setAside } = session;
+  const showTab = options.showTab;
+  const sheet: ReactNode =
+    open === null ? null : aside && open.flow ? (
+      <AccountSignInAside
+        flow={open.flow}
+        key={open.key}
+        onCancel={close}
+        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onReturn={() => setAside(false)}
+        title={open.title}
+      />
+    ) : (
+      <AccountSignInSheet
+        choosing={open.choosing}
+        flow={open.flow}
+        key={open.key}
+        onClose={close}
+        onOtherSources={open.otherSources}
+        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onShowTab={
+          showTab
+            ? (tabId) => {
+                setAside(true);
+                showTab(tabId);
+              }
+            : null
+        }
+        title={open.title}
+        whereLabel={open.whereLabel}
+      />
+    );
+  return {
+    addAccount: session.addAccount,
+    createAccount: session.createAccount,
+    sheet,
+    signIn: session.signIn,
+  };
+}
+
+/**
+ * The one way a route sheet signs in: as a step of that sheet, since nothing is
+ * presented over a sheet. While `step` is not null, render it in place of the
+ * sheet's content; Back leaves it and the sheet's content returns. What happens
+ * once it has ended comes back through `report`.
+ */
+export function useAccountSignInStep(
+  client: HostClient,
+  report: (outcome: AccountSignInOutcome) => void,
+  options: {
+    /** Closes the route sheet the step is in. */
+    readonly onCloseSheet: () => void;
+  },
+) {
+  const { close, done, open, signIn } = useSignInSession(client, report);
+  const step: ReactNode =
+    open === null ? null : (
+      <AccountSignInStep
+        choosing={open.choosing}
+        flow={open.flow}
+        key={open.key}
+        onClose={close}
+        onCloseSheet={options.onCloseSheet}
+        onOtherSources={open.otherSources}
+        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        title={open.title}
+        whereLabel={open.whereLabel}
+      />
+    );
+  return { signIn, step };
+}
+
+/** The sign-in under way, wherever it is drawn: its flow, what it is called, and how it ends. */
+function useSignInSession(client: HostClient, report: (outcome: AccountSignInOutcome) => void) {
   const [open, setOpen] = useState<OpenSheet | null>(null);
+  /** The person is finishing this sign-in in a tab of the Home's browser. */
+  const [aside, setAside] = useState(false);
   const flowRef = useRef<AccountSignInFlow | null>(null);
   const nextKey = useRef(0);
   useEffect(
@@ -53,14 +141,17 @@ export function useAccountSignIn(
     title: string,
     whereLabel: string,
     otherSources: (() => void) | null = null,
+    selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined,
   ): void => {
     const flow = startAccountSignIn({
       client,
       errorMessage: (cause) =>
         failureWords(cause, { label: "sign in" }, "That did not finish. Try again.") ?? "",
+      ...(selectMethod ? { selectMethod } : {}),
       target,
     });
     flowRef.current = flow;
+    setAside(false);
     setOpen({
       added: target.kind === "create",
       choosing: null,
@@ -118,9 +209,25 @@ export function useAccountSignIn(
         : null,
     );
   };
+  const createAccount = (input: {
+    readonly request: Extract<HostApiCommandInput, { readonly type: "harness.create" }>;
+    readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
+    readonly title: string;
+    readonly whereLabel: string;
+  }): void => {
+    begin(
+      (nextKey.current += 1),
+      { kind: "create", request: input.request },
+      input.title,
+      input.whereLabel,
+      null,
+      input.selectMethod,
+    );
+  };
   const signIn = (input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
+    readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     readonly title: string;
     readonly whereLabel: string;
   }): void => {
@@ -133,48 +240,40 @@ export function useAccountSignIn(
       },
       input.title,
       input.whereLabel,
+      null,
+      input.selectMethod,
     );
   };
   const close = (): void => {
     const flow = flowRef.current;
     flowRef.current = null;
+    setAside(false);
     setOpen(null);
-    // The sheet is gone by now, so a cleanup that failed can only be said on the screen under it.
+    // The sign-in is gone by now, so a cleanup that failed can only be said where it was started.
     void flow?.cancel().then(() => {
       const state = flow.getState();
       if (state.kind === "failed") report({ kind: "failed", message: state.message });
     });
   };
 
-  const sheet: ReactNode =
-    open === null ? null : (
-      <AccountSignInSheet
-        choosing={open.choosing}
-        flow={open.flow}
-        key={open.key}
-        onClose={close}
-        onOtherSources={open.otherSources}
-        onDone={({ accountLabel }) => {
-          flowRef.current = null;
-          setOpen(null);
-          const message = open.added
-            ? accountLabel
-              ? `Added ${accountLabel}`
-              : "Account added"
-            : accountLabel
-              ? `Signed in as ${accountLabel}`
-              : "Signed in";
-          void AccessibilityInfo.announceForAccessibility(message);
-          report({ kind: "done", message });
-        }}
-        title={open.title}
-        whereLabel={open.whereLabel}
-      />
-    );
-  return { addAccount, sheet, signIn };
+  const done = (added: boolean, accountLabel: string | null): void => {
+    flowRef.current = null;
+    setAside(false);
+    setOpen(null);
+    const message = added
+      ? accountLabel
+        ? `Added ${accountLabel}`
+        : "Account added"
+      : accountLabel
+        ? `Signed in as ${accountLabel}`
+        : "Signed in";
+    void AccessibilityInfo.announceForAccessibility(message);
+    report({ kind: "done", message });
+  };
+  return { addAccount, aside, close, createAccount, done, open, setAside, signIn };
 }
 
-/** What the sheet is called when an existing account is signed in from where it is used. */
+/** What the sign-in is called when an existing account is signed in from where it is used. */
 export function placementSignIn(placement: ThreadPlacementOption) {
   return {
     environmentId: placement.environmentId,

@@ -20,9 +20,6 @@ import { SurfaceMenuRow } from "../surface-menu.js";
 
 export const chromeWebStoreUrl = "https://chromewebstore.google.com/";
 
-/** Toolbar buttons beside the Extensions menu; the rest are a click away in it. */
-export const maxInlineActions = 4;
-
 type ActivationEvent = "click" | "contextmenu";
 
 function sameAction(
@@ -112,8 +109,9 @@ function ExtensionIcon({
 }
 
 /**
- * Toolbar buttons and the Extensions menu for a native desktop browser page.
- * Renders nothing where the page's profile keeps no extensions (Guest).
+ * The Extensions menu trigger for a native desktop browser page. All extensions
+ * live inside the menu (matching Chrome's unpinned default and preserving
+ * toolbar space); Guest profiles keep no extensions and render nothing.
  */
 export function BrowserExtensions({
   appZoomFactor,
@@ -186,9 +184,6 @@ export function BrowserExtensions({
 
   const activateExtension = bridge.activateExtension?.bind(bridge);
   const removeExtension = bridge.removeExtension?.bind(bridge);
-  const inline = data.extensions
-    .filter((extension) => extension.action !== null)
-    .slice(0, maxInlineActions);
 
   const activate = (extensionId: string, eventType: ActivationEvent, anchor: HTMLElement) => {
     if (!activateExtension) return;
@@ -215,39 +210,6 @@ export function BrowserExtensions({
 
   return (
     <div className="browser-extensions">
-      {activateExtension
-        ? inline.map((extension) => {
-            const action = extension.action!;
-            const label = action.title || extension.name;
-            return (
-              <button
-                aria-label={label}
-                className="icon-btn surface-menu browser-extension-btn"
-                key={extension.id}
-                onClick={(event: MouseEvent<HTMLButtonElement>) =>
-                  activate(extension.id, "click", event.currentTarget)
-                }
-                onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
-                  event.preventDefault();
-                  activate(extension.id, "contextmenu", event.currentTarget);
-                }}
-                title={label}
-                type="button"
-              >
-                <ExtensionIcon className="browser-extension-btn__icon" extension={extension} />
-                {action.badgeText ? (
-                  <span
-                    aria-hidden="true"
-                    className={`browser-extension-btn__badge${action.badgeColor ? " has-color" : ""}`}
-                    style={action.badgeColor ? { backgroundColor: action.badgeColor } : undefined}
-                  >
-                    {action.badgeText}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })
-        : null}
       <button
         aria-controls={open ? menuId : undefined}
         aria-expanded={open}
@@ -293,10 +255,10 @@ export function BrowserExtensions({
                   key={extension.id}
                   onActivate={
                     activateExtension && extension.action
-                      ? () => {
+                      ? (eventType) => {
                           const anchor = triggerRef.current;
                           closeMenu();
-                          if (anchor) activate(extension.id, "click", anchor);
+                          if (anchor) activate(extension.id, eventType, anchor);
                         }
                       : undefined
                   }
@@ -338,7 +300,7 @@ function ExtensionMenuRow({
   submenuOpen,
 }: {
   readonly extension: DesktopBrowserExtension;
-  readonly onActivate: (() => void) | undefined;
+  readonly onActivate: ((eventType: ActivationEvent) => void) | undefined;
   readonly onOpenOptions: (url: string) => void;
   readonly onRemove: (() => void) | undefined;
   readonly onSubmenuChange: (open: boolean) => void;
@@ -347,9 +309,10 @@ function ExtensionMenuRow({
   const mainRef = useRef<HTMLElement | null>(null);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const submenuId = useId();
-  const { optionsUrl } = extension;
+  const { action, optionsUrl } = extension;
   const hasActions = optionsUrl !== null || onRemove !== undefined;
   const parent = moreRef.current?.closest<HTMLElement>(".popover") ?? null;
+  const tooltip = action?.title || extension.name;
 
   const openSubmenu = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "ArrowRight" || !hasActions) return;
@@ -371,6 +334,15 @@ function ExtensionMenuRow({
           </span>
         ) : null}
       </span>
+      {action?.badgeText ? (
+        <span
+          aria-hidden="true"
+          className={`browser-extension-row__badge${action.badgeColor ? " has-color" : ""}`}
+          style={action.badgeColor ? { backgroundColor: action.badgeColor } : undefined}
+        >
+          {action.badgeText}
+        </span>
+      ) : null}
     </>
   );
 
@@ -379,12 +351,17 @@ function ExtensionMenuRow({
       {onActivate ? (
         <button
           className="picker__row browser-extension-row__main"
-          onClick={onActivate}
+          onClick={() => onActivate("click")}
+          onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
+            event.preventDefault();
+            onActivate("contextmenu");
+          }}
           onKeyDown={openSubmenu}
           ref={(element) => {
             mainRef.current = element;
           }}
           role="menuitem"
+          title={tooltip}
           type="button"
         >
           {content}

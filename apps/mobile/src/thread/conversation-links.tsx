@@ -29,7 +29,7 @@ export function openOutside(url: string): void {
 /** A link that names something in Opensteer: it opens here, never in a browser or the system. */
 export function isInternalHref(href: string): boolean {
   const kind = classifyHref(href).kind;
-  return kind === "reference" || kind === "team-page" || kind === "file";
+  return kind === "reference" || kind === "file";
 }
 
 /** This phone, as its menu names it beside the computers. */
@@ -120,7 +120,7 @@ export function ConversationLinksProvider(props: {
       act: ({ href: url, label }, id) => {
         if (isInternalHref(url)) {
           if (id === "open") void references?.open(url);
-          // The person's own clipboard keeps the link as written, as T3 does.
+          // The person's own clipboard keeps the link as written.
           else if (id === "copy")
             void Clipboard.setStringAsync(markdownLink(label, url)).then(
               () => Haptics.selectionAsync(),

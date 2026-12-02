@@ -63,7 +63,7 @@ export function configureDesktopSession(
   policy: DesktopAppOriginPolicy,
   usbDevices: Pick<DesktopUsbDeviceAccess, "permitsRequest"> | null,
   downloads: Pick<DesktopDownloads, "accept">,
-  attachedHost?: () => Promise<string | null>,
+  attachedHost?: () => Promise<import("./navigation-policy.js").AttachedHost | null>,
 ): void {
   configureDesktopPermissions(session, policy, usbDevices, () =>
     process.platform === "darwin"
@@ -131,10 +131,13 @@ export function configureDesktopWindowNavigation(
   policy: DesktopAppOriginPolicy,
 ): void {
   const pendingFrames = new WeakMap<WebFrameMain, string>();
+  // Where each frame's navigation started. Only remembered here: whether that is an app of the
+  // attached Host is decided when a redirect arrives, never now. The policy learns the attached
+  // Host from the navigation's own first request, which comes after this event, so a decision
+  // taken here on a first open would cancel a networked Home's entry redirect.
   webContents.on("did-start-navigation", (event) => {
     if (!event.frame || event.isMainFrame) return;
-    if (policy.isPublishedApp(event.url)) pendingFrames.set(event.frame, event.url);
-    else pendingFrames.delete(event.frame);
+    pendingFrames.set(event.frame, event.url);
   });
   const guardNavigation = (event: Event, url: string) => {
     if (!policy.allowsNavigation(url)) event.preventDefault();
@@ -263,12 +266,9 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       window.webContents.off("dom-ready", domReady);
       reportLoad(phase);
     };
-    // Closing hides: the page keeps receiving the person's notifications.
-    // Quitting destroys the window, which emits no `close`.
-    window.on("close", (event) => {
-      event.preventDefault();
-      window.hide();
-    });
+    // Closing destroys the renderer window so its Chromium process and GPU
+    // surfaces are reclaimed when backgrounded. Main-process notification
+    // streams keep alerts arriving until the person reopens the window.
     window.once("closed", onClosed);
     if (options.show) window.show();
     const loaded = window.webContents.loadURL(desktopAppEntryUrl).then(

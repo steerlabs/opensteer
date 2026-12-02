@@ -15,16 +15,17 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  *   markers stop and alerts about what is on screen interrupt;
  * - an unmeasured fold is straddled because the column showed before the
  *   regions arrived;
- * - choosing a task or a tab from the sidebar piles screens up behind Back,
- *   or rebuilds Home instead of returning to the mounted one;
+ * - choosing a task, Tabs or the Home's page from the sidebar piles screens
+ *   up behind Back, or rebuilds Home instead of returning to the mounted one;
+ * - the row for what is top-level is not marked, or a drill-in is marked;
  * - the edge swipe opens the drawer over a drill-in, taking its swipe back,
  *   or stays locked on a task chosen from the sidebar;
  * - a page in front keeps the docked sidebar, so the page and its agent's
  *   Thread make three panes;
  * - a page is handed different folds depending on how it was reached, so one
  *   from Tabs cannot use tabletop that the same page from its Thread can;
- * - a tab chosen from the sidebar, or Tabs opened over a task, carries the
- *   conversation that happened to be in front, so the page is shown under it;
+ * - Tabs or the Home's page opened over a task carries the conversation that
+ *   happened to be in front;
  * - docking dismisses the keyboard or moves focus;
  * - the docked sidebar steals screen-reader focus on every fold.
  */
@@ -42,19 +43,17 @@ const harness = vi.hoisted(() => ({
     readTaskStart: vi.fn(() => null),
   },
   panels: [] as {
+    destination: string | null;
     docked: boolean;
     selectedThreadId: string | null;
-    selectedTabId: string | null;
     openThreadId: string | null;
     sides: { side: string; recent: string | null };
     onSide: (side: string) => void;
     visible: boolean;
     actions: {
-      onOpenTab: (tabId: string) => void;
-      onApps: () => void;
+      onDeployment: () => void;
       onOpenTask: (deploymentId: string, threadId: string) => void;
       onTabs: () => void;
-      onSchedules: () => void;
       onHome: () => void;
     };
     scroll: { offset: number };
@@ -183,10 +182,8 @@ vi.mock("./sidebar-panel.js", () => ({
     return (
       <nav data-docked={props.docked} data-visible={props.visible}>
         <button onClick={() => props.actions.onOpenTask("deployment-a", "thread-b")}>Task B</button>
-        <button onClick={() => props.actions.onOpenTab(tabB)}>Tab B</button>
         <button onClick={props.actions.onTabs}>Tabs</button>
-        <button onClick={props.actions.onApps}>Apps</button>
-        <button onClick={props.actions.onSchedules}>Schedules</button>
+        <button onClick={props.actions.onDeployment}>Home page</button>
         <button onClick={props.actions.onHome}>Home</button>
       </nav>
     );
@@ -310,43 +307,6 @@ function stackStyle(container: HTMLElement): Record<string, unknown> {
   return JSON.parse(column.dataset["style"] ?? "{}") as Record<string, unknown>;
 }
 
-describe("the sidebar's side", () => {
-  it("switches sides over Home and leaves the selected side's drill-ins in place on reselect", async () => {
-    const task = threadA;
-    const page = {
-      key: "page",
-      name: "WorkspaceBrowser",
-      params: {
-        deploymentId: "deployment-a",
-        threadId: "thread-a",
-        sessionId: "browser",
-        tabId: "tab",
-      },
-    };
-    const acme = {
-      key: "acme-general",
-      name: "TeamChannel",
-      params: { teamId: "dep_acme", channelId: "general" },
-    };
-    const { render } = await mount([home, task, page]);
-    expect(lastPanel().sides.side).toBe("tasks");
-    act(() => lastPanel().onSide("dep_acme"));
-    expect(harness.dispatch).not.toHaveBeenCalled();
-    expect(lastPanel().sides.side).toBe("dep_acme");
-    await render([home, acme]);
-    const count = harness.dispatch.mock.calls.length;
-    act(() => lastPanel().onSide("dep_acme"));
-    expect(harness.dispatch).toHaveBeenCalledTimes(count);
-    act(() => lastPanel().onSide("tasks"));
-    expect(harness.dispatch).toHaveBeenLastCalledWith({
-      type: "RESET",
-      payload: { index: 2, routes: [home, task, page] },
-    });
-    await render([home, task, page]);
-    expect(lastPanel().sides.side).toBe("tasks");
-  });
-});
-
 describe("the sidebar as the window changes shape", () => {
   it("lets the edge swipe open the drawer on a top-level screen and leaves a drill-in's to its Back", async () => {
     const { render } = await mount([home, threadA]);
@@ -358,7 +318,7 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.drawer.lock).toBe("locked-closed");
     expect(lastPanel().selectedThreadId).toBe("thread-a");
     // A sheet over the task leaves it in charge.
-    await render([home, threadA, { key: "sheet", name: "ThreadAround" }]);
+    await render([home, threadA, { key: "sheet", name: "RunningNow" }]);
     expect(harness.drawer.lock).toBe("unlocked");
     // Phone setup over Home is a step to finish, not somewhere to be.
     await render([home, { key: "setup", name: "SetUpPhone" }]);
@@ -400,15 +360,28 @@ describe("the sidebar as the window changes shape", () => {
   });
 
   it("makes a row top-level over the same mounted Home, from wherever the reader is", async () => {
-    const schedules = {
-      key: "schedules",
-      name: "Schedules",
-      params: { deploymentId: "deployment-a" },
-    };
-    const { container } = await mount([home, schedules]);
-    press(container, "Schedules");
-    expect(harness.dispatch).not.toHaveBeenCalled();
+    const tabs = { key: "tabs", name: "Tabs", params: { deploymentId: "deployment-a" } };
+    const { container } = await mount([home, tabs]);
     press(container, "Tabs");
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    press(container, "Home page");
+    expect(harness.dispatch).toHaveBeenLastCalledWith({
+      type: "RESET",
+      payload: {
+        index: 1,
+        routes: [home, { name: "Deployment", params: { deploymentId: "deployment-a" } }],
+      },
+    });
+    press(container, "Home");
+    expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
+    // Automations, deep under the Home's page, is left for Tabs: nothing is kept behind it.
+    const deep = await mount([
+      home,
+      { key: "page", name: "Deployment", params: { deploymentId: "deployment-a" } },
+      { key: "automations", name: "Schedules", params: { deploymentId: "deployment-a" } },
+      { key: "detail", name: "Schedule" },
+    ]);
+    press(deep.container, "Tabs");
     expect(harness.dispatch).toHaveBeenLastCalledWith({
       type: "RESET",
       payload: {
@@ -416,17 +389,34 @@ describe("the sidebar as the window changes shape", () => {
         routes: [home, { name: "Tabs", params: { deploymentId: "deployment-a" } }],
       },
     });
-    press(container, "Home");
-    expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
-    const deep = await mount([home, threadA, { key: "detail", name: "Schedule" }]);
-    press(deep.container, "Schedules");
-    expect(harness.dispatch).toHaveBeenLastCalledWith({
-      type: "RESET",
-      payload: {
-        index: 1,
-        routes: [home, { name: "Schedules", params: { deploymentId: "deployment-a" } }],
-      },
-    });
+  });
+
+  it("marks Tabs while Tabs or a tab alone is top-level, and the Home's row while its page is", async () => {
+    const { render } = await mount([home, threadA]);
+    expect(lastPanel().destination).toBeNull();
+    await render([home, { key: "tabs", name: "Tabs", params: { deploymentId: "deployment-a" } }]);
+    expect(lastPanel().destination).toBe("Tabs");
+    await render([home, { key: "tab-key", name: "WorkspaceBrowser", params: tabBRoute }]);
+    expect(lastPanel()).toMatchObject({ destination: "Tabs", selectedThreadId: null });
+    // A page opened from its task is a drill-in: the task stays the one marked.
+    await render([
+      home,
+      threadA,
+      { key: "owned", name: "WorkspaceBrowser", params: { ...tabBRoute, threadId: "thread-a" } },
+    ]);
+    expect(lastPanel()).toMatchObject({ destination: null, selectedThreadId: "thread-a" });
+    const page = { key: "page", name: "Deployment", params: { deploymentId: "deployment-a" } };
+    await render([home, page]);
+    expect(lastPanel().destination).toBe("Deployment");
+    // Apps pushed from the Home's page leaves the Home's row marked.
+    await render([
+      home,
+      page,
+      { key: "apps", name: "Apps", params: { deploymentId: "deployment-a" } },
+    ]);
+    expect(lastPanel().destination).toBe("Deployment");
+    await render([home]);
+    expect(lastPanel().destination).toBeNull();
   });
 
   it("keeps the stack mounted with its draft, and navigates nowhere, through unfold and fold", async () => {
@@ -558,7 +548,7 @@ describe("the sidebar as the window changes shape", () => {
       threadA,
       fromThread,
       { key: "sheet", name: "BrowserTabs" },
-      { key: "modal", name: "Settings" },
+      { key: "modal", name: "AgentAuthorization" },
     ]);
     expect(lastPanel().docked).toBe(false);
     expect(stackStyle(container)).toMatchObject(whole);
@@ -582,41 +572,19 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
-  it("puts a tab chosen from the docked sidebar over the mounted Home in place of a task, naming no conversation", async () => {
+  it("opens the Home's own page over a task in its place, carrying no conversation", async () => {
     harness.bounds = { height: 1133, width: 744 };
     const { container } = await mount([home, threadA]);
-    press(container, "Tab B");
+    press(container, "Home page");
     expect(harness.dispatch).toHaveBeenCalledTimes(1);
     const action = harness.dispatch.mock.calls[0]![0] as {
       payload: { index: number; routes: { name: string; params?: object }[] };
       type: string;
     };
-    expect(action.type).toBe("RESET");
-    expect(action.payload.index).toBe(1);
+    expect(action).toMatchObject({ payload: { index: 1 }, type: "RESET" });
     expect(action.payload.routes[0]).toBe(home);
     expect(action.payload.routes[1]).toEqual({
-      name: "WorkspaceBrowser",
-      params: tabBRoute,
-    });
-  });
-
-  it("marks the tab in front as the sidebar's selection, by its tabId", async () => {
-    harness.bounds = { height: 1133, width: 744 };
-    const { render } = await mount([home, threadA]);
-    expect(lastPanel().selectedTabId).toBeNull();
-    await render([home, { key: "tab-key", name: "WorkspaceBrowser", params: tabBRoute }]);
-    expect(lastPanel().selectedTabId).toBe(tabB);
-  });
-
-  it("opens Apps over a task as the Deployment's own list, carrying no conversation", async () => {
-    harness.bounds = { height: 1133, width: 744 };
-    const { container } = await mount([home, threadA]);
-    press(container, "Apps");
-    const action = harness.dispatch.mock.calls[0]![0] as {
-      payload: { routes: { name: string; params?: object }[] };
-    };
-    expect(action.payload.routes[1]).toEqual({
-      name: "Apps",
+      name: "Deployment",
       params: { deploymentId: "deployment-a" },
     });
   });

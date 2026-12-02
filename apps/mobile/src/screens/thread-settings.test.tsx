@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
+  accessModeOptions,
+  connectionModeDescriptions,
   threadPlacementOptions,
   executionAccounts,
   type ExecutionSelection,
@@ -180,7 +182,7 @@ describe("Expo engine/account/model journeys", () => {
     await act(async () => target!.click());
   }
   async function browseSecond() {
-    const engine = document.querySelector<HTMLButtonElement>('[aria-label="Engine: Codex"]');
+    const engine = document.querySelector<HTMLButtonElement>('[aria-label="Agent: Codex"]');
     expect(engine).not.toBeNull();
     await act(async () => engine!.click());
     await act(async () =>
@@ -237,6 +239,30 @@ describe("Expo engine/account/model journeys", () => {
     }
   });
 
+  it("draws the sheets' one bar: Back only on a step inside it, and one Close that only closes", async () => {
+    await mount();
+    const closes = () => [...document.querySelectorAll<HTMLElement>('[aria-label="Close"]')];
+    const back = () => document.querySelector<HTMLElement>('[aria-label="Back"]');
+    // Search is the list's own field, never a second control in the bar.
+    expect(
+      document.querySelector('input[aria-label="Search all AIs"], [aria-label="Search all AIs"]'),
+    ).not.toBeNull();
+    expect(closes()).toHaveLength(1);
+    expect(back()).toBeNull();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    expect(back()).not.toBeNull();
+    expect(closes()).toHaveLength(1);
+    await act(async () => back()!.click());
+    expect(back()).toBeNull();
+    expect(navigation.goBack).not.toHaveBeenCalled();
+    await act(async () => closes()[0]!.click());
+    expect(navigation.goBack).toHaveBeenCalledOnce();
+    expect(access).not.toHaveBeenCalled();
+    expect(execution).not.toHaveBeenCalled();
+  });
+
   it("browses engines and accounts without committing and reviews incompatible accounts", async () => {
     await mount();
     await browseSecond();
@@ -260,12 +286,12 @@ describe("Expo engine/account/model journeys", () => {
     expect(access).not.toHaveBeenCalled();
   });
 
-  it("opens sign-in on a signed-out account that offers one", async () => {
+  it("signs in to a signed-out account as a step of this sheet, and Back returns to it", async () => {
     await mount();
-    const begin = vi.fn(async (_command: { readonly type: string }) => ({
+    const begin = vi.fn(async (command: { readonly type: string }) => ({
       authentication: { status: "not-started" },
       environmentStatus: "connected",
-      type: "harness.authentication.begin",
+      type: command.type,
     }));
     Object.assign(mobile.hostClient!, {
       dispatch: begin,
@@ -304,7 +330,15 @@ describe("Expo engine/account/model journeys", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
     );
     await press("Codex 2");
-    expect(document.querySelector('[aria-label="Sign in to Codex"]')).not.toBeNull();
+    // Nothing is presented over the sheet: the sign-in takes its place, under one bar named for
+    // it, with Back to the picker and the sheet's one Close.
+    expect(document.querySelector("section")).toBeNull();
+    expect(
+      Array.from(document.querySelectorAll('[role="header"]')).map((title) => title.textContent),
+    ).toEqual(["Sign in to Codex"]);
+    expect(document.querySelectorAll('[aria-label="Back"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
+    expect(button("Codex 2")).toBeUndefined();
     await vi.waitFor(
       () =>
         expect(begin, "the sheet never began signing that account in").toHaveBeenCalledWith(
@@ -315,6 +349,67 @@ describe("Expo engine/account/model journeys", () => {
         ),
       { timeout: 2_000 },
     );
+
+    // Back leaves the sign-in and returns to this conversation's accounts, closing nothing.
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="Back"][aria-description^="Stops"]')!
+        .click(),
+    );
+    expect(button("Codex 2")).toBeDefined();
+    expect(
+      Array.from(document.querySelectorAll('[role="header"]')).map((title) => title.textContent),
+    ).toEqual(["This conversation"]);
+    expect(navigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it("closes the whole sheet from the sign-in step's Close", async () => {
+    await mount();
+    Object.assign(mobile.hostClient!, {
+      dispatch: async (command: { readonly type: string }) => ({
+        authentication: { status: "not-started" },
+        environmentStatus: "connected",
+        type: command.type,
+      }),
+      refresh: async () => undefined,
+      rpc: {
+        "harness.authentication.get": async () => ({
+          authentication: { status: "not-started" },
+          environmentStatus: "connected",
+        }),
+      },
+    });
+    await act(async () =>
+      move({
+        ...snapshot,
+        environments: snapshot.environments.map((environment) => ({
+          ...environment,
+          harnessCatalogs: environment.harnessCatalogs.map((catalog) =>
+            catalog.harnessInstanceId === second.harnessInstanceId
+              ? {
+                  connections: [],
+                  detail: "Sign in required",
+                  driverKind: catalog.driverKind,
+                  harnessInstanceId: catalog.harnessInstanceId,
+                  models: [],
+                  setupMethods: [
+                    { kind: "device-code", label: "Sign in", methodId: "device-code" },
+                  ],
+                  status: "authentication-required",
+                }
+              : catalog,
+          ),
+        })),
+      } as HostSnapshot),
+    );
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    await press("Codex 2");
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(),
+    );
+    expect(navigation.goBack).toHaveBeenCalledOnce();
   });
 
   it("lets the Voice Thread change Codex account, with no engine to switch to", async () => {
@@ -467,7 +562,7 @@ describe("Expo engine/account/model journeys", () => {
           sending={false}
           staged={staged}
           text="Start this task"
-          underHeader={false}
+          avoidKeyboard={false}
         >
           {null}
         </FirstMessageComposer>
@@ -519,7 +614,12 @@ describe("Expo engine/account/model journeys", () => {
     await press("Supervised");
     expect(remember).toHaveBeenCalledExactlyOnceWith({ accessMode: "approval-required" });
     expect(onSend).not.toHaveBeenCalled();
-    await press("Done");
+    // A choice is kept as it is made: the bar's Close is the one way out, never a Done beside it.
+    expect(button("Done")).toBeUndefined();
+    expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(),
+    );
     expect(accepted).not.toHaveBeenCalled();
     await act(async () => complete!());
     expect(accepted).toHaveBeenCalledExactlyOnceWith(
@@ -762,6 +862,36 @@ describe("Expo engine/account/model journeys", () => {
       original.id,
       expect.objectContaining({ harnessInstanceId: codex.harnessInstanceId }),
       { expectedProviderSessionId: "session-1" },
+    );
+  });
+
+  it("offers the person's own task all four modes, Auto-accept edits among them", async () => {
+    await mount();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    for (const option of accessModeOptions) {
+      expect(document.body.textContent).toContain(option.label);
+      expect(document.body.textContent).toContain(option.description);
+    }
+  });
+
+  it("uses connectionModeDescriptions when the task was started by a connected agent or a chat", async () => {
+    await mount();
+    await act(async () => {
+      move({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === original.id ? { ...thread, startedByOther: true } : thread,
+        ),
+      });
+    });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    expect(document.body.textContent).toContain(connectionModeDescriptions["approval-required"]);
+    expect(document.body.textContent).not.toContain(
+      "unless a rule you set in the engine already allows it",
     );
   });
 });

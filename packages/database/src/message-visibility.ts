@@ -55,7 +55,7 @@ export async function syncTranscriptMessage(
       .executeTakeFirstOrThrow();
     const input = await tx
       .selectFrom("threadInputs")
-      .select(["policy", "state", "runId", "cancelReason", "teamSource"])
+      .select(["policy", "state", "runId", "cancelReason"])
       .where("messageId", "=", messageId)
       .executeTakeFirst();
     const seed =
@@ -93,7 +93,6 @@ export async function syncTranscriptMessage(
         ? { policy: input.policy, state: input.state, cancelReason: input.cancelReason }
         : {}),
       ...(edit ? { edit } : {}),
-      ...(input?.teamSource ? { teamSource: input.teamSource } : {}),
       edited: message.revision > 0,
       admittedSeed: Boolean(
         seed && nonTerminalRunStatuses.some((status) => status === seed.status),
@@ -153,13 +152,49 @@ export async function syncTranscriptMessage(
         })
         .where("id", "=", message.threadId)
         .where(
-          sql<boolean>`last_reply_message_id is null or last_reply_message_id = ${messageId}
-          or not exists (select 1 from messages where id = last_reply_message_id and sequence > ${message.sequence}::bigint)`,
+          sql<boolean>`(last_reply_message_id is null or last_reply_message_id = ${messageId}
+          or not exists (select 1 from messages where id = last_reply_message_id and sequence > ${message.sequence}::bigint))`,
         )
         .executeTakeFirst();
       if (updated.numUpdatedRows) await publishThreadSummary(tx, message.threadId);
     }
   });
+}
+
+/**
+ * Moves a message to the current tail of both canonical message sequence and
+ * transcript position when newer items from the same attempt landed after it
+ * was claimed. Callers hold the Thread lock.
+ */
+export async function moveTranscriptMessageToTail(
+  tx: PersonalMutationTransaction,
+  threadId: ThreadId,
+  messageId: MessageId,
+  runId: RunId,
+): Promise<void> {
+  const { nextMessageSequence } = await tx
+    .selectFrom("threads")
+    .select("nextMessageSequence")
+    .where("id", "=", threadId)
+    .executeTakeFirstOrThrow();
+  const current = await tx
+    .selectFrom("messages")
+    .select("sequence")
+    .where("id", "=", messageId)
+    .executeTakeFirstOrThrow();
+  if (BigInt(current.sequence) !== BigInt(nextMessageSequence) - 1n) {
+    await tx
+      .updateTable("messages")
+      .set({ sequence: nextMessageSequence })
+      .where("id", "=", messageId)
+      .execute();
+    await tx
+      .updateTable("threads")
+      .set({ nextMessageSequence: sql`next_message_sequence + 1` })
+      .where("id", "=", threadId)
+      .execute();
+  }
+  await syncTranscriptMessage(tx, messageId, { runId, move: true });
 }
 
 export async function publishThreadCard(

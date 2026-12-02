@@ -14,12 +14,15 @@ import {
   type ClientScope,
 } from "@opensteer/client/connections";
 import type { PrivateFilesystem } from "@opensteer/client/connections";
+import { withPlace } from "@opensteer/client/composer-shelf";
 import {
   CompactionSendChoiceSchema,
   ContentPartSchema,
   ModelSelectionSchema,
+  PlaceContentPartSchema,
   ThreadAccessModeSchema,
   type BrowserPageContentPart,
+  type PlaceContentPart,
 } from "@opensteer/core";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
@@ -39,6 +42,8 @@ import { z } from "zod";
 const maxTaskStartRecords = 48;
 const maxDraftCharacters = 16_000;
 const maxDraftAttachments = 10;
+/** The places one draft carries: every tab, app and phone a person would name in one message. */
+const maxDraftPlaces = 16;
 // A hard file cap covers escaped text, keys and metadata, and is the only bound
 // on how many drafts a phone keeps. Drafts and messages share it: a write past
 // it is refused and the composer says so, rather than dropping an older draft.
@@ -74,15 +79,34 @@ const DraftQuoteSchema = z.strictObject({
   messageId: z.string().min(1).max(200),
 });
 /**
- * A page a message includes: the message's own content part, under the limits
- * the Host holds it to. On a draft it is the page Ask put there; on a message
- * in flight it is frozen with the message, so a retry includes the same page
- * even after the browser has moved on.
+ * The one page a draft or a message in flight kept before either could carry
+ * several places. A file written then is still read, into `places`.
  */
-const BrowserPageSchema = ContentPartSchema.refine(
+const LegacyBrowserPageSchema = ContentPartSchema.refine(
   (part): part is BrowserPageContentPart => part.type === "browser-page",
   "A message keeps only a browser page here.",
 );
+/**
+ * The places a message includes — browser pages, Mac apps and phones — as the
+ * message's own content parts, under the limits the Host holds them to. On a
+ * draft they are what Ask, `+`, `@` or the places sheet put there; on a
+ * message in flight they are frozen with it, so a retry includes the same
+ * places even after the browser has moved on.
+ */
+const DraftPlacesSchema = z.array(PlaceContentPartSchema).max(maxDraftPlaces);
+
+/** A legacy `page` and today's `places`, read as `places` alone; none is no field at all. */
+function carriedPlaces<Value extends object>(
+  value: Value & {
+    readonly legacy: BrowserPageContentPart | undefined;
+    readonly places: readonly PlaceContentPart[] | undefined;
+  },
+): Omit<Value, "legacy" | "places"> & { places?: PlaceContentPart[] } {
+  const { legacy, places, ...rest } = value;
+  const carried = places ?? (legacy === undefined ? [] : [legacy]);
+  return carried.length > 0 ? { ...rest, places: [...carried] } : rest;
+}
+
 // Fields a draft gained later are optional under the same schema version: a
 // file written before them still parses, and an older release, which refuses
 // fields it does not know, loses the file only once a draft uses one.
@@ -90,10 +114,11 @@ const DraftSchema = LegacyDraftSchema.extend({
   revision: z.string().optional(),
   replyScope: z.string().min(1).max(2048).optional(),
   recoveredSendKeys: z.array(z.string().max(255)).max(40).optional(),
-  page: BrowserPageSchema.optional(),
+  page: LegacyBrowserPageSchema.optional(),
+  places: DraftPlacesSchema.optional(),
   quote: DraftQuoteSchema.optional(),
   userId: z.string().min(1).max(200),
-});
+}).transform(({ page, places, ...draft }) => carriedPlaces({ ...draft, legacy: page, places }));
 
 /**
  * One message in flight. Every field is part of what was sent: replaying it
@@ -133,7 +158,8 @@ const TaskStartParametersSchema = z.strictObject({
 });
 const TaskStartRecordSchema = LegacyTaskStartRecordSchema.extend({
   compaction: CompactionSendChoiceSchema.optional(),
-  browserPage: BrowserPageSchema.optional(),
+  browserPage: LegacyBrowserPageSchema.optional(),
+  places: DraftPlacesSchema.optional(),
   // Every message is sent to be queued. A `steer` record is one an earlier
   // release saved, and it is replayed exactly as it was first sent.
   delivery: z.enum(["queue", "steer"]).default("queue"),
@@ -147,12 +173,21 @@ const TaskStartRecordSchema = LegacyTaskStartRecordSchema.extend({
   replayed: z.literal(true).optional(),
   userId: z.string().min(1).max(200),
 })
-  .refine((command) => command.text.trim().length > 0 || (command.attachments?.length ?? 0) > 0)
+  .refine(
+    (command) =>
+      command.text.trim().length > 0 ||
+      (command.attachments?.length ?? 0) > 0 ||
+      (command.places?.length ?? 0) > 0 ||
+      command.browserPage !== undefined,
+  )
   .refine(
     (command) =>
       command.localUris === undefined ||
       command.localUris.length === (command.attachments?.length ?? 0),
     "Saved file copies must match the attachments in their original order.",
+  )
+  .transform(({ browserPage, places, ...command }) =>
+    carriedPlaces({ ...command, legacy: browserPage, places }),
   );
 
 const DraftFileSchema = z.strictObject({
@@ -190,7 +225,7 @@ const SteeringDraftFileSchema = z.strictObject({
   schemaVersion: z.literal(3),
 });
 
-export type ThreadDraft = z.infer<typeof DraftSchema>;
+export type ThreadDraft = z.output<typeof DraftSchema>;
 export type ThreadDraftQuote = z.infer<typeof DraftQuoteSchema>;
 export const DraftEditTargetSchema = z.strictObject({
   deploymentId: z.string(),
@@ -199,7 +234,7 @@ export const DraftEditTargetSchema = z.strictObject({
   editId: z.uuid(),
 });
 type DraftEditTarget = z.infer<typeof DraftEditTargetSchema>;
-type DeferredDraftChange = Partial<Pick<ThreadDraft, "attachments" | "page" | "quote" | "text">>;
+type DeferredDraftChange = Partial<Pick<ThreadDraft, "attachments" | "places" | "quote" | "text">>;
 export type CompleteDraftEdit = (
   change: (draft: ThreadDraft | null) => DeferredDraftChange | null,
 ) => Promise<boolean>;
@@ -207,7 +242,7 @@ export function threadDraftRevision(draft: ThreadDraft | null): string | null {
   return draft ? (draft.revision ?? messageStorageFingerprint(JSON.stringify(draft))) : null;
 }
 export type DraftAttachment = NonNullable<ThreadDraft["attachments"]>[number];
-export type TaskStartRecord = z.infer<typeof TaskStartRecordSchema>;
+export type TaskStartRecord = z.output<typeof TaskStartRecordSchema>;
 export type TaskStartParameters = z.infer<typeof TaskStartParametersSchema>;
 
 const newTaskKeyPrefix = "new-task:";
@@ -360,7 +395,7 @@ export interface ThreadDraftStore {
   ): Promise<boolean>;
   readDraftSummary(deploymentId: string, userId: string): DraftSummary;
   readTaskStart(deploymentId: string, userId: string, threadId: string): TaskStartRecord | null;
-  /** True while words, a quote or a page shown in this draft could not be written to disk. */
+  /** True while words, a quote or places shown in this draft could not be written to disk. */
   readDraftUnsaved(deploymentId: string, userId: string, threadId: string): boolean;
   writeDraft(deploymentId: string, userId: string, threadId: string, text: string): Promise<void>;
   /** Attaches or removes the update this draft answers. Null clears it. */
@@ -370,12 +405,15 @@ export interface ThreadDraftStore {
     threadId: string,
     quote: ThreadDraftQuote | null,
   ): Promise<void>;
-  /** Puts the page Ask handed over on this draft, replacing any other. Null takes it off. */
-  writeDraftPage(
+  /**
+   * The places this draft carries, in order, replacing what it held: none takes
+   * every one off. Shown at once and kept across a relaunch, like its words.
+   */
+  writeDraftPlaces(
     deploymentId: string,
     userId: string,
     threadId: string,
-    page: BrowserPageContentPart | null,
+    places: readonly PlaceContentPart[],
   ): Promise<void>;
   writeDraftAttachments(
     deploymentId: string,
@@ -407,12 +445,12 @@ export function createThreadDraftStore(options: {
     version += 1;
     for (const listener of listeners) listener();
   };
-  // Text, quote and page edits stay visible while their writes are queued.
+  // Text, quote and place edits stay visible while their writes are queued.
   // Keep overlays per field so a newly saved attachment remains visible too.
   const textEdits = new Map<string, { readonly text: string }>();
   const quoteEdits = new Map<string, { readonly quote: ThreadDraftQuote | null }>();
-  const pageEdits = new Map<string, { readonly page: BrowserPageContentPart | null }>();
-  const overlays = { page: pageEdits, quote: quoteEdits, text: textEdits } as const;
+  const placesEdits = new Map<string, { readonly places: PlaceContentPart[] | null }>();
+  const overlays = { places: placesEdits, quote: quoteEdits, text: textEdits } as const;
   // Fields whose latest edit was refused by disk. Shown until an edit of that
   // field saves or the overlay goes, so a still-failing disk doesn't flicker.
   const unsaved = new Map<string, Set<keyof typeof overlays>>();
@@ -458,11 +496,11 @@ export function createThreadDraftStore(options: {
     if (entry !== null && entry.userId !== userId) return null;
     const textEdit = textEdits.get(entryKey);
     const quoteEdit = quoteEdits.get(entryKey);
-    const pageEdit = pageEdits.get(entryKey);
-    if (textEdit === undefined && quoteEdit === undefined && pageEdit === undefined) return entry;
+    const placesEdit = placesEdits.get(entryKey);
+    if (textEdit === undefined && quoteEdit === undefined && placesEdit === undefined) return entry;
     const fields = {
       attachments: entry?.attachments,
-      page: pageEdit === undefined ? entry?.page : (pageEdit.page ?? undefined),
+      places: placesEdit === undefined ? entry?.places : (placesEdit.places ?? undefined),
       quote: quoteEdit === undefined ? entry?.quote : (quoteEdit.quote ?? undefined),
       text: textEdit?.text ?? entry?.text ?? "",
     };
@@ -472,7 +510,7 @@ export function createThreadDraftStore(options: {
       JSON.stringify(fields) ===
         JSON.stringify({
           attachments: entry.attachments,
-          page: entry.page,
+          places: entry.places,
           quote: entry.quote,
           text: entry.text,
         })
@@ -489,7 +527,7 @@ export function createThreadDraftStore(options: {
     JSON.stringify([
       fields.text,
       fields.quote?.messageId,
-      fields.page,
+      fields.places ?? [],
       (fields.attachments ?? []).map((item) => item.localUri ?? item.attachmentId),
       fields.recoveredSendKeys ?? [],
     ]);
@@ -678,7 +716,7 @@ export function createThreadDraftStore(options: {
             delivery: entry.delivery,
             content: [
               ...(entry.text ? [{ type: "text", text: entry.text }] : []),
-              ...(entry.browserPage ? [entry.browserPage] : []),
+              ...(entry.places ?? []),
               ...(entry.attachments ?? []),
             ],
             ...(entry.quotedMessageId ? { quotedMessageId: entry.quotedMessageId } : {}),
@@ -723,7 +761,8 @@ export function createThreadDraftStore(options: {
           return;
         }
         // The message goes above the words already there, with its files after
-        // theirs; the draft's own quote and page stand, else the message's.
+        // theirs and its places beside theirs; the draft's own quote stands,
+        // else the message's.
         const parts = messageDraftParts(entry.command.content);
         const current = held && draftHasContent(held) ? held : undefined;
         const text = current?.text.trim() ? `${parts.body}\n\n${current.text}` : parts.body;
@@ -741,19 +780,26 @@ export function createThreadDraftStore(options: {
             }))
             .filter((part) => !kept.some((item) => item.attachmentId === part.attachmentId)),
         ];
-        if (text.length > maxDraftCharacters || attachments.length > maxDraftAttachments) return;
-        const page = parts.places.find((part) => part.type === "browser-page");
+        const places = parts.places.reduce<readonly PlaceContentPart[]>(
+          withPlace,
+          current?.places ?? [],
+        );
         if (
-          (current?.page && page && JSON.stringify(current.page) !== JSON.stringify(page)) ||
-          (current?.quote &&
-            entry.command.quotedMessageId &&
-            current.quote.messageId !== entry.command.quotedMessageId)
+          text.length > maxDraftCharacters ||
+          attachments.length > maxDraftAttachments ||
+          places.length > maxDraftPlaces
+        )
+          return;
+        if (
+          current?.quote &&
+          entry.command.quotedMessageId &&
+          current.quote.messageId !== entry.command.quotedMessageId
         )
           return;
         putDraft(nextDrafts, entryKey, scope.viewerId, {
           text,
           attachments,
-          page: current?.page ?? page,
+          places: places.length > 0 ? [...places] : undefined,
           quote:
             current?.quote ??
             (entry.command.quotedMessageId
@@ -774,12 +820,12 @@ export function createThreadDraftStore(options: {
       const entryKey = key(deploymentId, userId, threadId);
       const claimedTextEdit = textEdits.get(entryKey);
       const claimedQuoteEdit = quoteEdits.get(entryKey);
-      const claimedPageEdit = pageEdits.get(entryKey);
+      const claimedPlacesEdit = placesEdits.get(entryKey);
       let claimed = false;
       const entry = TaskStartRecordSchema.parse({
         compaction: command.compaction,
         attachments: command.attachments,
-        browserPage: command.browserPage,
+        places: command.places,
         createdAt: options.now().toISOString(),
         delivery: "queue",
         idempotencyKey: command.idempotencyKey,
@@ -800,8 +846,7 @@ export function createThreadDraftStore(options: {
               JSON.stringify(previous.attachments ?? []) !==
                 JSON.stringify(entry.attachments ?? []) ||
               JSON.stringify(previous.localUris ?? []) !== JSON.stringify(entry.localUris ?? []) ||
-              JSON.stringify(previous.browserPage ?? null) !==
-                JSON.stringify(entry.browserPage ?? null) ||
+              JSON.stringify(previous.places ?? []) !== JSON.stringify(entry.places ?? []) ||
               previous.ownerScope !== entry.ownerScope ||
               previous.quotedMessageId !== entry.quotedMessageId ||
               previous.compaction !== entry.compaction ||
@@ -853,11 +898,11 @@ export function createThreadDraftStore(options: {
         publish();
       }
       if (
-        claimedPageEdit !== undefined &&
-        pageEdits.get(entryKey) === claimedPageEdit &&
-        JSON.stringify(claimedPageEdit.page ?? null) === JSON.stringify(entry.browserPage ?? null)
+        claimedPlacesEdit !== undefined &&
+        placesEdits.get(entryKey) === claimedPlacesEdit &&
+        JSON.stringify(claimedPlacesEdit.places ?? []) === JSON.stringify(entry.places ?? [])
       ) {
-        pageEdits.delete(entryKey);
+        placesEdits.delete(entryKey);
         publish();
       }
     },
@@ -924,7 +969,7 @@ export function createThreadDraftStore(options: {
           return;
         putDraft(nextDrafts, entryKey, scope.viewerId, {
           text: held.text,
-          page: held.browserPage,
+          places: held.places,
           quote: held.quotedMessageId
             ? { attribution: "Quoted message", excerpt: "", messageId: held.quotedMessageId }
             : undefined,
@@ -963,7 +1008,7 @@ export function createThreadDraftStore(options: {
       const discarded = [
         textEdits.get(entryKey),
         quoteEdits.get(entryKey),
-        pageEdits.get(entryKey),
+        placesEdits.get(entryKey),
       ];
       await mutate(
         (nextDrafts) => {
@@ -973,7 +1018,7 @@ export function createThreadDraftStore(options: {
           editOwners.delete(entryKey);
           if (textEdits.get(entryKey) === discarded[0]) textEdits.delete(entryKey);
           if (quoteEdits.get(entryKey) === discarded[1]) quoteEdits.delete(entryKey);
-          if (pageEdits.get(entryKey) === discarded[2]) pageEdits.delete(entryKey);
+          if (placesEdits.get(entryKey) === discarded[2]) placesEdits.delete(entryKey);
         },
       );
     },
@@ -1114,7 +1159,11 @@ export function createThreadDraftStore(options: {
 
     async consumeReply(deploymentId, userId, threadId, revision) {
       const entryKey = key(deploymentId, userId, threadId);
-      const claimed = [textEdits.get(entryKey), quoteEdits.get(entryKey), pageEdits.get(entryKey)];
+      const claimed = [
+        textEdits.get(entryKey),
+        quoteEdits.get(entryKey),
+        placesEdits.get(entryKey),
+      ];
       let consumed = false;
       await mutate(
         (nextDrafts) => {
@@ -1128,7 +1177,7 @@ export function createThreadDraftStore(options: {
           editOwners.delete(entryKey);
           if (textEdits.get(entryKey) === claimed[0]) textEdits.delete(entryKey);
           if (quoteEdits.get(entryKey) === claimed[1]) quoteEdits.delete(entryKey);
-          if (pageEdits.get(entryKey) === claimed[2]) pageEdits.delete(entryKey);
+          if (placesEdits.get(entryKey) === claimed[2]) placesEdits.delete(entryKey);
         },
       );
       return consumed;
@@ -1141,9 +1190,10 @@ export function createThreadDraftStore(options: {
         if (!entryKey.startsWith(scope) || draft.userId !== userId || !draftHasContent(draft))
           continue;
         const draftKey = entryKey.slice(scope.length);
-        if (draftKey.startsWith(dictatedKeyPrefix))
-          threadIds.add(draftKey.slice(dictatedKeyPrefix.length).split(":")[0]!);
-        else if (!draftKey.startsWith(newTaskKeyPrefix)) threadIds.add(draftKey);
+        if (draftKey.startsWith(dictatedKeyPrefix)) {
+          const rest = draftKey.slice(dictatedKeyPrefix.length);
+          if (!rest.startsWith(newTaskKeyPrefix)) threadIds.add(rest.split(":")[0]!);
+        } else if (!draftKey.startsWith(newTaskKeyPrefix)) threadIds.add(draftKey);
       }
       return { threadIds };
     },
@@ -1228,14 +1278,14 @@ export function createThreadDraftStore(options: {
       });
     },
 
-    async writeDraftPage(deploymentId, userId, threadId, page): Promise<void> {
+    async writeDraftPlaces(deploymentId, userId, threadId, places): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const edit = { page: page === null ? null : BrowserPageSchema.parse(page) };
-      await saveEdit("page", pageEdits, entryKey, edit, (nextDrafts) => {
+      const edit = { places: places.length === 0 ? null : DraftPlacesSchema.parse(places) };
+      await saveEdit("places", placesEdits, entryKey, edit, (nextDrafts) => {
         const current = nextDrafts.get(entryKey);
         putDraft(nextDrafts, entryKey, userId, {
           ...draftFields(current),
-          page: edit.page ?? undefined,
+          places: edit.places ?? undefined,
         });
       });
     },
@@ -1247,7 +1297,7 @@ export function createThreadDraftStore(options: {
 interface DraftFields {
   readonly recoveredSendKeys?: readonly string[];
   readonly attachments: ThreadDraft["attachments"] | undefined;
-  readonly page?: ThreadDraft["page"] | undefined;
+  readonly places?: ThreadDraft["places"] | undefined;
   readonly quote?: ThreadDraft["quote"] | undefined;
   readonly text: string;
 }
@@ -1256,7 +1306,7 @@ function draftFields(draft: ThreadDraft | undefined): DraftFields {
   return {
     ...(draft?.recoveredSendKeys ? { recoveredSendKeys: draft.recoveredSendKeys } : {}),
     attachments: draft?.attachments,
-    page: draft?.page,
+    places: draft?.places,
     quote: draft?.quote,
     text: draft?.text ?? "",
   };
@@ -1267,7 +1317,7 @@ function draftEmpty(fields: DraftFields): boolean {
     fields.text === "" &&
     (fields.attachments?.length ?? 0) === 0 &&
     fields.quote === undefined &&
-    fields.page === undefined
+    (fields.places?.length ?? 0) === 0
   );
 }
 

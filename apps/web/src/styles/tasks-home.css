@@ -1,37 +1,5 @@
 /* Personal task and request surfaces. */
 
-/* ---- A task's team source: "A #support" ---- */
-
-.task-source {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.36;
-  white-space: nowrap;
-}
-
-.task-source__channel {
-  color: var(--text-soft);
-  font-weight: var(--weight-medium);
-}
-
-.task-source__note {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.task-source--gone .team-tile {
-  filter: grayscale(1);
-  opacity: 0.6;
-}
-
-.task-source--gone .task-source__channel {
-  color: var(--muted);
-}
-
 /* ---- Home: new task over your tasks ---- */
 
 .tasks-home {
@@ -70,6 +38,44 @@
 
 .tasks-home .hero__suggestions {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* A starter is a title and its detail, as the phone draws it: the title names the errand. */
+.tasks-home .hero__suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.tasks-home .hero__suggestion--featured {
+  border-color: color-mix(in srgb, var(--ember) 42%, var(--line));
+  background: color-mix(in srgb, var(--ember) 9%, var(--fill-plate));
+}
+
+.tasks-home .hero__suggestion--featured:hover {
+  border-color: color-mix(in srgb, var(--ember) 62%, var(--line));
+  background: color-mix(in srgb, var(--ember) 14%, var(--fill-plate));
+}
+
+.tasks-home .hero__suggestion--featured .hero__suggestion-title {
+  color: var(--text);
+}
+
+.hero__suggestion-title {
+  color: var(--text-soft);
+  font-weight: var(--weight-strong);
+}
+
+.hero__suggestion-title,
+.hero__suggestion-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero__suggestion-detail {
+  font-size: var(--text-md);
 }
 
 @media (max-width: 680px) {

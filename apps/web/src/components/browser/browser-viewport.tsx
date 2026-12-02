@@ -11,6 +11,7 @@ import { StreamedContextMenu, type StreamedMenuAction } from "./streamed-context
 import { autofillOptionId, useAutofillResultNotice } from "./autofill-chooser.js";
 import { StreamedAutofill, type AutofillFieldBox } from "./streamed-autofill.js";
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
+import { useNativeBrowserBacking } from "../native-browser-overlays.js";
 import { attachBrowserCanvas } from "./browser-presenter.js";
 import { BrowserCropCue } from "./browser-crop-cue.js";
 import {
@@ -335,11 +336,21 @@ export function BrowserViewport({
     textInputRef.current?.focus();
   }, [editingTarget]);
   function menuAction(action: StreamedMenuAction) {
-    if (action === "copy" || action === "cut") textInputRef.current?.perform({ kind: action });
-    else if (action === "paste") textInputRef.current?.pasteFromMenu();
-    else if (action === "select-all")
-      textInputRef.current?.perform({ kind: "command", command: "selectAll" });
-    else if (action === "copy-link" && menu?.linkUrl) textInputRef.current?.copyText(menu.linkUrl);
+    if (action === "copy" || action === "cut") {
+      // PH5: made for the field the menu was opened in, and refused in any other.
+      const contextId = editingTarget?.get().menuContext;
+      if (contextId) textInputRef.current?.perform({ kind: action, contextId });
+    } else if (action === "paste") {
+      // PH3: made for the field the menu was opened in, and refused in any other.
+      const contextId = editingTarget?.get().menuContext;
+      if (contextId) textInputRef.current?.pasteFromMenu(contextId);
+    } else if (action === "select-all") {
+      // CZ3: made for the field the menu was opened in, and refused in any other.
+      const contextId = editingTarget?.get().menuContext;
+      if (contextId)
+        textInputRef.current?.perform({ kind: "command", command: "selectAll", contextId });
+    } else if (action === "copy-link" && menu?.linkUrl)
+      textInputRef.current?.copyText(menu.linkUrl);
     else if (action === "open-link" && menu?.linkUrl) onOpenLink(menu.linkUrl);
     dismissMenu();
   }
@@ -1279,7 +1290,8 @@ function keyboardModifiers(event: {
   return modifiers;
 }
 
-/** The native body takes no input: its transparent hole reveals the real page view. */
+/** The native body takes no input: its transparent hole reveals the real page view,
+ * and paints a crisp compositor backing frame underneath whenever a covering app overlay conceals PageStage. */
 export function NativeBrowserViewport({
   bounds,
   stage,
@@ -1291,6 +1303,23 @@ export function NativeBrowserViewport({
   readonly sized: boolean;
   readonly previewing: boolean;
 }) {
+  const backing = useNativeBrowserBacking();
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    if (!backing) {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    if (canvas.width !== backing.width || canvas.height !== backing.height) {
+      canvas.width = backing.width;
+      canvas.height = backing.height;
+    }
+    context.drawImage(backing.bitmap, 0, 0);
+  }, [backing]);
   return (
     <div className={`browser-native-well${bounds ? " is-placed" : ""}`}>
       {bounds && stage ? (
@@ -1302,7 +1331,13 @@ export function NativeBrowserViewport({
             width: bounds.width,
             height: bounds.height,
           }}
-        />
+        >
+          <canvas
+            aria-hidden
+            className={`browser-page-backing${backing ? " is-visible" : ""}`}
+            ref={canvasRef}
+          />
+        </div>
       ) : null}
       {sized ? (
         <div aria-hidden className={`browser-well__brackets${previewing ? " is-previewing" : ""}`}>

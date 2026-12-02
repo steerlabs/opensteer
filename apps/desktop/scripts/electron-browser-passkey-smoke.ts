@@ -25,6 +25,9 @@ import {
   ElectronBrowserLauncher,
   electronBrowserPartition,
 } from "../src/browser/electron-browser-launcher.js";
+import { installSmokeGuard } from "./test-support/smoke-guard.js";
+
+installSmokeGuard("passkeys", 300000);
 
 const smokeDownloads = smokeDesktopDownloads();
 
@@ -63,7 +66,11 @@ async function run(): Promise<void> {
     downloads: smokeDownloads,
     pagePolicyPreloadPath: path.join(import.meta.dirname, "browser-page-preload.cjs"),
   });
-  const report = await runPasskeyPolicyScenario({ engine: "electron", launcher });
+  const report = await runPasskeyPolicyScenario({
+    engine: "electron",
+    launcher,
+    mode: "native-permissions-policy",
+  });
   const authenticator = new PasskeyProviderTestAuthenticator();
   const engine = new ElectronBrowserLauncher({
     authenticator,

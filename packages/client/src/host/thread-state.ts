@@ -3,53 +3,111 @@ import type { ThreadSummary } from "./client.js";
 
 const unloadedThreadLimit = 128;
 
+const contextFields = [
+  "returnHint",
+  "endedOrigin",
+  "retry",
+  "agentSessionId",
+  "externalWork",
+  "revision",
+  "originConnectionId",
+  "runQueued",
+  "runStartHoldReason",
+  "failureCode",
+] as const satisfies readonly (keyof ThreadSummary)[];
+
+type ThreadContext = Pick<ThreadSummary, (typeof contextFields)[number]>;
+
 export type ThreadView = Pick<ThreadSummary, "title" | "icon"> &
+  ThreadContext &
   Partial<
     Pick<
       ThreadSummary,
+      | "color"
       | "doneAt"
       | "doneReason"
       | "latestRunCompletedAt"
       | "lastVisitedAt"
       | "status"
       | "inputQueuePaused"
-      | "returnHint"
-      | "retry"
     >
   >;
 
-type ThreadState = {
-  returnHint?: ThreadSummary["returnHint"];
-  retry?: ThreadSummary["retry"];
-} & Pick<ThreadSummary, "status" | "pendingRequests" | "updatedAt"> & {
+export interface CompactThreadFields {
+  readonly inputQueuePaused?: boolean | undefined;
+  readonly icon?: ThreadSummary["icon"] | undefined;
+  readonly color?: ThreadSummary["color"] | undefined;
+  readonly retry?: ThreadSummary["retry"];
+}
+
+type OptionalThreadContext = {
+  readonly [Field in keyof ThreadContext]?: ThreadContext[Field] | undefined;
+};
+
+type ThreadState = OptionalThreadContext &
+  Pick<ThreadSummary, "status" | "pendingRequests" | "updatedAt"> & {
     readonly inputQueuePaused?: boolean | undefined;
     readonly compact?: boolean | undefined;
     readonly doneAt?: ThreadSummary["doneAt"] | undefined;
     readonly doneReason?: ThreadSummary["doneReason"] | undefined;
     readonly title?: string | undefined;
     readonly icon?: ThreadSummary["icon"] | undefined;
+    readonly color?: ThreadSummary["color"] | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly stateSequence: Sequence;
   };
 
+const stateFields = [
+  "doneAt",
+  "doneReason",
+  "title",
+  "icon",
+  "color",
+  "latestRunCompletedAt",
+  ...contextFields,
+  "status",
+  "inputQueuePaused",
+  "compact",
+  "pendingRequests",
+] as const satisfies readonly (keyof ThreadState)[];
+
+function threadContext(
+  primary: OptionalThreadContext,
+  fallback?: OptionalThreadContext,
+): ThreadContext {
+  return Object.fromEntries(
+    contextFields.flatMap((key) => {
+      const value = primary[key] === undefined ? fallback?.[key] : primary[key];
+      return value === undefined ? [] : [[key, value]];
+    }),
+  );
+}
+
+type AcceptedThreadState = ThreadState & {
+  readonly supplied: ReadonlySet<(typeof stateFields)[number]>;
+};
+
 export class ThreadStateProjection {
-  readonly #loaded = new Map<string, ThreadState>();
-  readonly #unloaded = new Map<string, ThreadState>();
+  readonly #loaded = new Map<string, AcceptedThreadState>();
+  readonly #unloaded = new Map<string, AcceptedThreadState>();
 
   reconcile(
     summary: ThreadSummary,
     asOfSequence: Sequence,
     current?: ThreadSummary,
-    compact?: { readonly inputQueuePaused?: boolean | undefined },
+    compact?: CompactThreadFields,
   ): ThreadSummary {
     const accepted = this.#accept(
       summary.id,
       {
         ...summary,
         ...(compact && {
-          icon: undefined,
+          icon: compact.icon,
+          color: compact.color,
           inputQueuePaused: compact.inputQueuePaused,
           returnHint: undefined,
+          endedOrigin: undefined,
+          retry: compact.retry,
         }),
         compact: !!compact,
         stateSequence: asOfSequence,
@@ -62,6 +120,7 @@ export class ThreadStateProjection {
       doneReason: accepted.doneAt === undefined ? summary.doneReason : accepted.doneReason,
       title: accepted.title ?? summary.title,
       icon: accepted.icon === undefined ? summary.icon : accepted.icon,
+      color: accepted.color === undefined ? summary.color : accepted.color,
     };
     const updatedAt = [state.updatedAt, current?.updatedAt ?? ""].reduce(
       (latest, timestamp) => (timestamp > latest ? timestamp : latest),
@@ -71,18 +130,18 @@ export class ThreadStateProjection {
     this.#loaded.set(summary.id, { ...state, updatedAt });
     return {
       ...summary,
-      returnHint: state.returnHint === undefined ? summary.returnHint : state.returnHint,
+      ...threadContext(state),
       doneAt: state.doneAt,
       doneReason: state.doneReason ?? null,
       title: state.title,
       icon: state.icon,
+      color: state.color,
       latestRunCompletedAt:
         state.latestRunCompletedAt === undefined
           ? summary.latestRunCompletedAt
           : state.latestRunCompletedAt,
       status: state.status,
       inputQueuePaused: state.inputQueuePaused ?? summary.inputQueuePaused,
-      ...(state.retry !== undefined ? { retry: state.retry } : {}),
       pendingRequests: state.pendingRequests,
       updatedAt,
     };
@@ -100,12 +159,12 @@ export class ThreadStateProjection {
           : state.latestRunCompletedAt,
       title: state?.title ?? thread.title,
       icon: state?.icon === undefined ? thread.icon : state.icon,
+      color: state?.color === undefined ? thread.color : state.color,
       // A page counts only the Requests its reader may see, so the count stays the page's.
       ...(state && {
         status: state.status,
         inputQueuePaused: state.inputQueuePaused ?? thread.inputQueuePaused,
-        returnHint: state.returnHint === undefined ? thread.returnHint : state.returnHint,
-        ...(state.retry !== undefined ? { retry: state.retry } : {}),
+        ...threadContext(state, thread),
       }),
     };
   }
@@ -128,11 +187,22 @@ export class ThreadStateProjection {
     }
   }
 
-  #accept(id: string, incoming: ThreadState, loaded = false): ThreadState {
+  #accept(id: string, incoming: ThreadState, loaded = false): AcceptedThreadState {
     const previous = this.#loaded.get(id) ?? this.#unloaded.get(id);
-    if (previous) {
-      const order = compareSequence(incoming.stateSequence, previous.stateSequence);
-      if (order < 0 || (order === 0 && !(previous.compact && !incoming.compact))) return previous;
+    const order = previous ? compareSequence(incoming.stateSequence, previous.stateSequence) : 1;
+    if (previous && order < 0) return previous;
+    let supplied = new Set(stateFields.filter((key) => incoming[key] !== undefined));
+    if (previous && order === 0) {
+      // A command and the socket can describe the same revision. A value carried over from
+      // an older revision leaves room for either of them to supply its current value.
+      if (!(previous.compact && !incoming.compact)) {
+        if ([...supplied].every((key) => previous.supplied.has(key))) return previous;
+        incoming = Object.assign(
+          { ...incoming },
+          Object.fromEntries([...previous.supplied].map((key) => [key, previous[key]])),
+        );
+      }
+      supplied = new Set([...previous.supplied, ...supplied]);
     }
     const state = {
       doneAt: incoming.doneAt === undefined ? previous?.doneAt : incoming.doneAt,
@@ -141,17 +211,18 @@ export class ThreadStateProjection {
         incoming.doneAt === undefined ? previous?.doneReason : (incoming.doneReason ?? null),
       title: incoming.title ?? previous?.title,
       icon: incoming.icon === undefined ? previous?.icon : incoming.icon,
+      color: incoming.color === undefined ? previous?.color : incoming.color,
       latestRunCompletedAt:
         incoming.latestRunCompletedAt === undefined
           ? previous?.latestRunCompletedAt
           : incoming.latestRunCompletedAt,
-      returnHint: incoming.returnHint === undefined ? previous?.returnHint : incoming.returnHint,
-      retry: incoming.retry === undefined ? previous?.retry : incoming.retry,
+      ...threadContext(incoming, previous),
       status: incoming.status,
       inputQueuePaused: incoming.inputQueuePaused ?? previous?.inputQueuePaused,
       compact: incoming.compact,
       pendingRequests: incoming.pendingRequests,
       stateSequence: incoming.stateSequence,
+      supplied,
       updatedAt:
         previous && previous.updatedAt > incoming.updatedAt
           ? previous.updatedAt
@@ -162,7 +233,7 @@ export class ThreadStateProjection {
     return state;
   }
 
-  #remember(id: string, state: ThreadState): void {
+  #remember(id: string, state: AcceptedThreadState): void {
     this.#unloaded.delete(id);
     this.#unloaded.set(id, state);
     if (this.#unloaded.size > unloadedThreadLimit) {

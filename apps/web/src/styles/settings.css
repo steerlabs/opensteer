@@ -200,6 +200,15 @@
   overflow: hidden;
 }
 
+/* A settings page shown by itself, outside the app shell (a connected agent's
+   approval page): nothing around it has the window's height, so it takes it
+   itself, as `.app-shell` does. Without this the page grows as tall as its
+   content, `.settings-content` has nothing to scroll, and its
+   `overscroll-behavior` keeps the wheel from the document behind it. */
+.settings--alone {
+  height: 100dvh;
+}
+
 .settings-content {
   flex: 1;
   min-width: 0;
@@ -446,7 +455,7 @@
 
 /* Devices → Computers: the same flat groups as every other page. */
 
-/* ---- Use from anywhere ---- */
+/* ---- Remote access ---- */
 
 .settings-remote {
   align-items: flex-start;
@@ -576,72 +585,6 @@
 
 .settings-advanced > .card {
   margin-top: var(--space-4);
-}
-
-/* ---- A team's own pages ---- */
-
-/* One row that scrolls sideways rather than wrapping; the page keeps the current tab in view. */
-.team-settings-nav {
-  display: flex;
-  gap: var(--space-2);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.partner-settings-form {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-12);
-  min-width: 0;
-  padding: var(--space-16);
-}
-
-.partner-settings-form input {
-  width: 100%;
-  min-width: 0;
-}
-
-.partner-settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-8);
-}
-
-.partner-settings-entry + .partner-settings-entry {
-  border-top: 1px solid var(--line);
-}
-
-.team-settings-nav::-webkit-scrollbar {
-  display: none;
-}
-
-@media (max-width: 600px) {
-  .team-settings-nav {
-    margin-inline: calc(-1 * var(--space-16));
-    padding-inline: var(--space-16);
-    scroll-padding-inline: var(--space-16);
-  }
-}
-
-.team-settings-nav__link {
-  flex: none;
-  white-space: nowrap;
-  padding: var(--space-4) var(--space-10);
-  border-radius: var(--radius-xs);
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-.team-settings-nav__link:hover {
-  color: var(--text);
-  text-decoration: none;
-  background: var(--fill-quiet);
-}
-
-.team-settings-nav__link[aria-current="page"] {
-  background: var(--fill-plate-hover);
-  color: var(--text);
 }
 
 /* ---- Native window chrome ---- */
@@ -1094,15 +1037,18 @@ button.card__row > .card__row-body {
 .settings-messaging-row .card__row-title {
   flex-wrap: wrap;
 }
+/* An account's name is drawn whole, never cut: an address name wraps at its joints. */
 .settings-messaging-row .card__row-title > a {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
+/* Its sentences are read whole: a paused note or what the account reports is never cut. */
 .settings-messaging-row .card__row-detail {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  /* break-word, not anywhere: a row never shrinks to its narrowest part and splits an address. */
+  overflow-wrap: break-word;
+  text-overflow: clip;
+  white-space: normal;
 }
 .settings-messaging-row .card__row-actions {
   gap: var(--space-4);
@@ -1208,13 +1154,15 @@ button.card__row > .card__row-body {
 }
 
 /* Agent consent: where access goes, then the four access modes as one card of choices. */
-.agent-consent fieldset {
+.agent-consent fieldset,
+.settings-content__inner fieldset.settings-group {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
-.agent-consent legend {
+.agent-consent legend,
+.settings-content__inner fieldset.settings-group > legend {
   padding: 0;
   margin-bottom: var(--space-8);
 }
@@ -1225,6 +1173,14 @@ button.card__row > .card__row-body {
   margin: 0;
   color: var(--text-soft);
   font-size: var(--text-lg);
+}
+.agent-consent__claim {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .agent-consent__where svg {
   flex: none;
@@ -1242,9 +1198,445 @@ button.card__row > .card__row-body {
   accent-color: var(--ember);
 }
 
+/* A connected agent's mark: its provider's logo when its origin is proven, its initial otherwise. */
+.settings-layout .card__row-glyph.agent-mark {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-sm);
+  background: var(--sheen) var(--surface-raised);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+  font-weight: var(--weight-bold);
+}
+.agent-mark .provider-logo {
+  width: 18px;
+  height: 18px;
+}
+.settings-layout .card__row-glyph.agent-mark--large {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  font-size: var(--display-sm);
+}
+.agent-mark--large .provider-logo {
+  width: 24px;
+  height: 24px;
+}
+.agent-consent__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+}
+.agent-consent__identity .settings-section__header {
+  margin: 0;
+}
+.agent-consent__where .agent-consent__verified {
+  color: var(--green);
+}
+.agent-consent__handoff {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  margin-top: var(--space-12);
+}
+.agent-consent__qr {
+  flex: none;
+  width: 120px;
+  height: 120px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+
+/* A sign-in's code: shown large where it started, typed on any other device. */
+.agent-consent__code {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-6);
+  padding: var(--space-16) var(--space-18);
+}
+.agent-consent__code .settings-footnote {
+  margin: 0;
+}
+.agent-consent__code-value {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--display-2xl);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+}
+.agent-consent__code-input.text-input {
+  width: 14ch;
+  font-family: var(--font-mono);
+  font-size: var(--display-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+}
+.agent-consent__code-input::placeholder {
+  font-family: var(--font-sans);
+  font-size: var(--control-font);
+  letter-spacing: normal;
+}
+.agent-consent__code-field .notice {
+  margin: 0;
+}
+.agent-consent__status,
+.agent-consent__expected {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+.agent-consent__expected {
+  align-items: flex-start;
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-consent__expected svg,
+.agent-consent__status svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--green);
+}
+
+/* What an agent can use, device first: each device opens in place under its
+   row, its things in small titled cards inside it. Rows, switches, captions
+   and status words are the ones Settings › Devices and Plugins use. */
+/* The editor's parts keep the page's own rhythm between sections inside an
+   agent's page, whose read gate would otherwise draw them flush. */
+.read-gate fieldset.agent-grant__part.settings-group,
+.read-gate .agent-grant__part {
+  margin-top: var(--space-24);
+}
+.agent-grant {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-28);
+}
+.agent-grant > .settings-group {
+  margin-top: 0;
+}
+.agent-grant__summary {
+  margin: var(--space-2) var(--space-2) 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+.agent-grant__group .settings-group__caption {
+  margin-top: calc(var(--space-6) * -1);
+}
+.agent-grant__group > .settings-footnote,
+.agent-grant__sub > .settings-footnote {
+  margin-top: 0;
+}
+.agent-grant__row {
+  min-width: 0;
+}
+label.agent-grant__row {
+  cursor: pointer;
+}
+.agent-grant__row .card__row-detail {
+  overflow: visible;
+  line-height: 1.45;
+}
+.agent-grant__row .card__row-title .chip {
+  font-weight: var(--weight-strong);
+}
+.agent-grant__level {
+  max-width: 140px;
+  padding: var(--space-4) var(--space-6);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+.agent-grant__level:hover,
+.agent-grant__level:focus-visible {
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+}
+.agent-grant__level:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: 1px;
+}
+
+/* A device: the Devices row, opening its things below it. */
+.agent-grant__device + .agent-grant__device,
+.agent-grant__device + .agent-grant__removed {
+  border-top: 1px solid var(--line);
+}
+.agent-grant__device-head {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-grant__device-head:hover {
+  background: var(--fill-quiet);
+}
+.agent-grant__device-head:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+.agent-grant__device-line {
+  flex: 0 1 auto;
+  max-width: 42%;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-align: right;
+}
+.agent-grant__chevron {
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.agent-grant__device[data-open] .agent-grant__chevron {
+  transform: rotate(180deg);
+}
+.agent-grant__device[data-open] .agent-grant__device-head {
+  background: var(--fill-quiet);
+}
+.agent-grant__device-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-18);
+  padding: var(--space-16) var(--space-16) var(--space-20) 46px;
+  border-top: 1px solid var(--line);
+}
+.agent-grant__master {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+}
+.agent-grant__master .card__row-title {
+  font-size: var(--text-2xl);
+}
+.agent-grant__sub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.agent-grant__sub-title {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+.agent-grant__sub .settings-group__caption {
+  margin-top: calc(var(--space-6) * -1);
+}
+.agent-grant__search {
+  max-width: 320px;
+}
+
+/* What a covering choice stands in for: one quiet line, never a list of locked rows. */
+.agent-grant__covered {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+.agent-grant__covered > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--green);
+}
+.agent-grant__covered-detail {
+  color: var(--muted);
+}
+.agent-grant__quiet {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.agent-grant__more {
+  width: 100%;
+  justify-content: center;
+  gap: var(--space-6);
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  cursor: pointer;
+}
+.agent-grant__more:hover {
+  background: var(--fill-quiet);
+}
+.agent-grant__more > svg {
+  width: 14px;
+  height: 14px;
+}
+.agent-grant__removed .devices-row__glyph {
+  color: var(--amber-text);
+}
+.agent-grant__empty .card__row-body {
+  flex: 1;
+}
+.agent-grant__warning {
+  color: var(--red-text);
+}
+.agent-grant__caution {
+  color: var(--amber-text);
+}
+
+.agent-grant__device-line--under {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .agent-grant__device-line {
+    display: none;
+  }
+  .agent-grant__device-line--under {
+    display: block;
+    color: var(--text-soft);
+  }
+  .agent-grant__device-body {
+    padding: var(--space-14) var(--space-12) var(--space-16);
+  }
+  .agent-grant__search {
+    max-width: none;
+  }
+}
+
+/* Connected agents: one row per agent, opening its page. */
+.connected-agents__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.connected-agents__list > li + li {
+  border-top: 1px solid var(--line);
+}
+.connected-agents__row {
+  color: inherit;
+  text-decoration: none;
+}
+a.connected-agents__row:hover {
+  background: var(--fill-quiet);
+  text-decoration: none;
+}
+a.connected-agents__row:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+.connected-agents__row .connected-agents__line--attention {
+  color: var(--amber-text);
+}
+.connected-agents__chevron {
+  color: var(--muted);
+}
+.connected-agent__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  align-self: flex-start;
+}
+/* On touch the link keeps its drawn size; only its hit area grows to a finger. */
+@media (any-pointer: coarse) {
+  .connected-agent__back {
+    position: relative;
+  }
+  .connected-agent__back::after {
+    position: absolute;
+    inset: -9px -6px;
+    content: "";
+  }
+}
+.connected-agent__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+}
+.connected-agent__header .settings-section__title {
+  flex: 1;
+  min-width: 0;
+}
+.connected-agent__status {
+  align-items: flex-start;
+}
+.connected-agent__status > .status-dot {
+  margin-top: var(--space-6);
+}
+.connected-agent__status-label {
+  display: block;
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+.connected-agent__status-detail {
+  display: block;
+}
+.connected-agent__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin: var(--space-10) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.connected-agent__steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--muted);
+}
+.connected-agent__steps li > span {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--rim-control);
+  border-radius: var(--radius-full);
+}
+.connected-agent__steps li[data-state="done"] {
+  color: var(--text-soft);
+}
+.connected-agent__steps li[data-state="done"] svg {
+  width: 14px;
+  height: 14px;
+  color: var(--green);
+}
+.connected-agent__steps li[data-state="current"] {
+  color: var(--text);
+}
+.connected-agent__steps li[data-state="current"] > span {
+  border-color: var(--ember);
+}
+.connected-agent__uncertain {
+  border-color: var(--amber-line);
+  background-color: var(--amber-wash);
+  color: var(--amber-text);
+}
+.connected-agent__uncertain strong {
+  color: var(--amber);
+}
+.connected-agent__end {
+  margin-top: var(--space-10);
+}
+
 /* External agent setup: the address under its step, and the one live line under the steps. */
-.external-agent-setup__address {
+.external-agent-setup__address,
+.external-agent-setup__action {
   margin-top: var(--space-8);
+}
+.external-agent-setup__action .btn {
+  gap: var(--space-6);
+}
+.external-agent-setup__hint {
+  margin: var(--space-6) 0 0;
 }
 .external-agent-setup__status {
   display: flex;
@@ -1259,4 +1651,229 @@ button.card__row > .card__row-body {
   width: 16px;
   height: 16px;
   color: var(--green);
+}
+
+/* ---- Who a connected agent is: verified, or the name it gave itself ---- */
+
+.agent-who {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  margin: 0;
+}
+
+.agent-who__icon {
+  flex: none;
+  margin-top: var(--space-2);
+  color: var(--muted);
+}
+
+.agent-who--verified .agent-who__icon {
+  color: var(--green);
+}
+
+.agent-who__text {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.agent-who__name {
+  color: var(--text);
+}
+
+.agent-who__claim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-who__detail {
+  /* Its origin wraps at its own joints (`Address`), never anywhere inside a host. */
+  overflow-wrap: break-word;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.agent-who__withdrawn {
+  color: var(--amber-text);
+  font-size: var(--text-sm);
+}
+
+.agent-who__notice {
+  display: grid;
+  gap: var(--space-6);
+  justify-items: start;
+}
+
+.agent-who__notice p {
+  margin: 0;
+}
+
+.agent-who__notice-title {
+  font-weight: 600;
+}
+
+.agent-consent__warning {
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.devices__add {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-4);
+}
+
+/* The Messaging overview's one switch for its controls: no frame of its own. */
+.messaging-overview {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+/*
+ * Who "me" is and the code that links it: the sentence keeps a readable measure, and on a narrow
+ * screen Copy and Link go under it instead of squeezing it to a few words a line.
+ */
+.card__row.messaging-me {
+  flex-wrap: wrap;
+}
+.messaging-me > .card__row-body {
+  flex: 1 1 18rem;
+}
+
+/* A page's body while its last read failed (`ReadGate`): a plain group, disabled. */
+.read-gate {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.connected-agents__work {
+  flex: none;
+  white-space: nowrap;
+}
+
+[aria-labelledby="connected-agent-now"],
+[aria-labelledby="connected-agent-earlier"] {
+  margin-block: var(--space-12);
+}
+
+.connected-agent__session {
+  padding: var(--space-12) var(--space-16);
+}
+
+.connected-agent__session + .connected-agent__session {
+  border-top: 1px solid var(--line);
+}
+
+.connected-agent__session-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-8);
+  margin-block-end: var(--space-8);
+}
+
+.connected-agent__session-summary {
+  flex: 1;
+  min-width: min(9rem, 100%);
+  overflow-wrap: anywhere;
+}
+
+.connected-agent__session-title {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.connected-agent__session-place {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.connected-agent__session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.connected-agent__session .session-activity {
+  margin-block: var(--space-8) 0;
+}
+
+.connected-agent__session .session-op__body {
+  overflow-wrap: anywhere;
+}
+
+.connected-agent__session .request-stack {
+  margin-block-start: var(--space-8);
+}
+
+.connected-agent__history-day + .connected-agent__history-day {
+  border-top: 1px solid var(--line);
+}
+
+.connected-agent__history-day h3 {
+  margin: 0;
+  padding: var(--space-8) var(--space-16) var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.connected-agent__history-row {
+  text-align: start;
+  width: 100%;
+}
+
+.connected-agent__history-row:hover {
+  background-color: var(--fill-quiet);
+}
+
+.connected-agent__history-row .card__row-detail {
+  overflow-wrap: anywhere;
+}
+
+.connected-agent__history-row > time,
+.connected-agent__history-row > .icon {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.connected-agent__show-earlier {
+  margin: var(--space-8) var(--space-16);
+}
+
+/* The problem report: what this Home sends, field by field, then exactly as sent. */
+.problem-report {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+}
+.problem-report > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.problem-report dt {
+  color: var(--text-soft);
+}
+.problem-report dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.problem-report__exact {
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

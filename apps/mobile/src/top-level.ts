@@ -1,28 +1,26 @@
 import type { NavigationAction } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { isTeamSideRoot, sideMemory } from "./side-memory.js";
+import { sideMemory } from "./side-memory.js";
 import { presentedFrom } from "./navigation-presentations.js";
 
 /**
  * Home stays mounted beneath one active side's route chain. Its first screen
- * owns the sidebar edge swipe; drill-ins keep native Back and its swipe.
- * Every non-presented screen can open Menu while the sidebar is a drawer.
+ * owns the sidebar edge swipe and leads its bar with the Menu; drill-ins keep
+ * the native Back and its swipe, and nothing else leads their bar.
  */
 
-/** Screens that may be top-level. Anything else on Home, such as phone setup, is a drill-in. */
+/**
+ * Screens that may be top-level: what the sidebar opens. Anything else on
+ * Home, such as phone setup, or Apps and Automations pushed from the Home's
+ * own page, is a drill-in.
+ */
 const topLevelRoutes: ReadonlySet<string> = new Set([
-  "Apps",
+  "Deployment",
   "DoneTasks",
   "Home",
   "NeedsYou",
-  "Schedules",
   "Tabs",
   "TaskSearch",
-  "TeamChannel",
-  "TeamChannels",
-  "TeamKnowledge",
-  "TeamSearch",
-  "Teams",
   "Thread",
   "WorkspaceBrowser",
 ]);
@@ -52,9 +50,7 @@ export interface TopLevelTarget {
 export function topLevelIndex(state: StackView): 0 | 1 | null {
   if (state.routes[0]?.name !== "Home") return null;
   const above = state.routes[1];
-  return above !== undefined &&
-    presentedFrom(state) !== 1 &&
-    (topLevelRoutes.has(above.name) || isTeamSideRoot(state, above.key))
+  return above !== undefined && presentedFrom(state) !== 1 && topLevelRoutes.has(above.name)
     ? 1
     : 0;
 }
@@ -89,7 +85,7 @@ export const topLevelScreenOptions: NativeStackNavigationOptions = {
   headerBackVisible: false,
 };
 
-/** An explicit sidebar/link destination, preserving the other sides' addresses. */
+/** An explicit sidebar/link destination. */
 export function openTopLevel(state: StackView, target: TopLevelTarget): NavigationAction | null {
   return sideMemory.enter(state, target);
 }

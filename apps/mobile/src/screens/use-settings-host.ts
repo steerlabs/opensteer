@@ -22,7 +22,7 @@ interface SettingsHost {
 
 /**
  * The open Deployment's Host as Settings needs it, or null while none is open.
- * Settings stands over any screen, including a reply streaming underneath, so
+ * A Settings page stands on a stack whose Home keeps streaming beneath it, so
  * it reads without loading and re-renders only when something it shows moves.
  */
 export function useSettingsHost(hostClient: HostClient | null): SettingsHost | null {

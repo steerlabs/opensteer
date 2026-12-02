@@ -22,6 +22,10 @@ interface HarnessCatalogSource {
 
 /** A read of some profiles. Nothing it does can retire one. */
 export interface HarnessCatalogInspector extends HarnessCatalogSource {
+  cachedHarnessCatalog?(
+    environmentId: EnvironmentId,
+    harness: HarnessInspectionDefinitions[number],
+  ): HarnessInstanceCatalog | undefined;
   inspectHarnesses(
     environmentId: EnvironmentId,
     harnesses: HarnessInspectionDefinitions,
@@ -458,6 +462,7 @@ export async function inspectHarnessCatalogsAfterUsageLimit(options: {
   await inspectAndRecordHarnessCatalogs({
     catalogs: options.catalogs,
     environmentId,
+    fresh: true,
     harnesses: harnesses.map(harnessInspectionDefinition),
     runners: options.runners,
     signal: options.signal,

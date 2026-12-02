@@ -106,7 +106,8 @@ function stateGlyph({ moving, tone }: { readonly moving: boolean; readonly tone:
     case "stopped":
       return <Symbol name="stop.circle" size={12} tint={color.muted} weight="semibold" />;
     case "working":
-      return <StatusDot live={moving} tone="green" />;
+      // The agent at work, in the colour a working task wears in every list.
+      return <StatusDot live={moving} tone="ember" />;
     case "waiting":
       return <StatusDot tone="amber" />;
     case "paused":

@@ -36,6 +36,7 @@ import { useMobileState } from "../ui/mobile-client-context.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { UnavailableState } from "../ui/unavailable-state.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -64,7 +65,7 @@ export function ConversationActivityScreen(props: ConversationActivityScreenProp
   const { anchorMessageId, deploymentId, runId, threadId, turnKey } = props.route.params;
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Unavailable detail="This deployment is no longer open." />;
+    return <Unavailable detail="This Home is no longer open." />;
   }
   return (
     <ReplyActivity
@@ -159,13 +160,15 @@ function ReplyActivity(props: {
   const environment = snapshot.environments.find(({ id }) => id === thread?.environmentId);
   const engine = threadEngine(snapshot, threadId);
   const live = useShowsLive(hostClient.connection) && environment?.status === "connected";
+  // A step, a page and a helper each open over the conversation, never over this sheet: the
+  // sheet closes first, so closing what opened returns to the conversation.
   const openStep = useCallback(
-    (entryId: string) => navigation.navigate("ThreadStep", { deploymentId, entryId, threadId }),
+    (entryId: string) => {
+      navigation.goBack();
+      navigation.dispatch(StackActions.push("ThreadStep", { deploymentId, entryId, threadId }));
+    },
     [deploymentId, navigation, threadId],
   );
-  // A page opens over the conversation, not inside this sheet: the sheet
-  // closes first, so Back from the page returns to the conversation.
-  // A helper opens over the conversation too: its card in this sheet closes the sheet first.
   const focused = useIsFocused();
   const scope = useMemo<TaskScope>(
     () => ({
@@ -217,7 +220,8 @@ function ReplyActivity(props: {
       </Frame>
     ) : (
       <View style={styles.sheet}>
-        <UnavailableState onBack={() => navigation.goBack()} />
+        <SheetBar onClose={() => navigation.goBack()} title={activitySheetTitle} />
+        <UnavailableState />
       </View>
     );
   }
@@ -275,30 +279,36 @@ function ReplyActivity(props: {
   );
 }
 
+/** The sheet's name in its bar; when the reply was is the line under it. */
+const activitySheetTitle = "Run details";
+
+/**
+ * The reply's steps under the sheet's bar. The bar is the list's held first child, so the steps
+ * scroll beneath it and the list stays the sheet's own child, which iOS sizes to each detent.
+ */
 function Frame(props: { readonly children: ReactNode; readonly status: string | null }): ReactNode {
+  const navigation = useNavigation();
   const insets = useContentInsets();
   const gutter = useGutter();
   return (
-    <ScrollView
-      contentContainerStyle={[
-        styles.content,
-        {
-          paddingBottom: insets.bottom + space[24],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
-        },
-      ]}
-      style={styles.sheet}
-    >
-      <View style={styles.head}>
-        <AppText role="title">Run details</AppText>
-        {props.status === null ? null : (
-          <AppText role="caption" tone="muted">
-            {props.status}
-          </AppText>
-        )}
+    <ScrollView stickyHeaderIndices={[0]} style={styles.sheet}>
+      <SheetBar
+        detail={props.status}
+        onClose={() => navigation.goBack()}
+        title={activitySheetTitle}
+      />
+      <View
+        style={[
+          styles.content,
+          {
+            paddingBottom: insets.bottom + space[24],
+            paddingLeft: gutter + insets.left,
+            paddingRight: gutter + insets.right,
+          },
+        ]}
+      >
+        {props.children}
       </View>
-      {props.children}
     </ScrollView>
   );
 }
@@ -306,20 +316,17 @@ function Frame(props: { readonly children: ReactNode; readonly status: string | 
 function Unavailable(props: { readonly detail: string }): ReactNode {
   const navigation = useNavigation();
   return (
-    <View style={[styles.sheet, styles.unavailable]}>
-      <Notice
-        action={{ label: "Close", onPress: () => navigation.goBack() }}
-        detail={props.detail}
-        title="These run details can't be shown"
-        tone="neutral"
-      />
+    <View style={styles.sheet}>
+      <SheetBar onClose={() => navigation.goBack()} title={activitySheetTitle} />
+      <View style={styles.unavailable}>
+        <Notice detail={props.detail} title="These run details can't be shown" tone="neutral" />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { gap: space[16], paddingTop: space[24] },
-  head: { gap: space[4] },
+  content: { gap: space[16], paddingTop: space[8] },
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
-  unavailable: { justifyContent: "center", padding: space[24] },
+  unavailable: { flex: 1, justifyContent: "center", padding: space[24] },
 });

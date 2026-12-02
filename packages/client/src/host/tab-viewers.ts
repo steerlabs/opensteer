@@ -12,11 +12,23 @@ export class TabViewers {
   readonly #drivers = new Map<string, string | null>();
 
   set(tabId: string, viewer: TabViewer, machines?: readonly MachineSummary[]): void {
+    const existing = this.#bound.get(tabId);
+    if (
+      viewer.kind === "page" &&
+      existing?.kind === "page" &&
+      existing.sessionId === viewer.sessionId &&
+      existing.surfaceId === viewer.surfaceId
+    )
+      return;
     if (viewer.kind === "phone") {
       const machine = machines?.find((machine) => machine.id === viewer.view.machineId);
       this.#drivers.set(tabId, machine ? deviceDriverKey(machine) : null);
     }
     this.#bound.set(tabId, viewer);
+  }
+  delete(tabId: string): boolean {
+    this.#drivers.delete(tabId);
+    return this.#bound.delete(tabId);
   }
   /** Keeps only the tabs still listed. */
   retain(listed: { has(tabId: string): boolean }): void {

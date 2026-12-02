@@ -575,54 +575,6 @@
   font-size: inherit;
 }
 
-/* ---- A teammate's ask, awaiting its answer ----
-
-   One line under the card: where the answer goes and who reads it, then
-   Decline and Answer. A narrow column puts the line above the buttons. */
-.waiting-ask {
-  flex-wrap: wrap;
-  gap: 0 var(--space-2);
-}
-
-.waiting-ask__line {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  padding-right: var(--space-6);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-.waiting-ask__dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--amber);
-}
-
-.waiting-ask__line[data-approving] .waiting-ask__dot {
-  animation: waiting-pulse 1.1s var(--ease-out) infinite alternate;
-}
-
-@keyframes waiting-pulse {
-  to {
-    opacity: 0.35;
-  }
-}
-
-.waiting-ask__actions {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.waiting-ask__answer {
-  margin-left: var(--space-2);
-}
-
 /* ---- A message's versions ---- */
 .revisions {
   width: min(340px, calc(100vw - 20px));
@@ -990,7 +942,141 @@ a.input-card__sender:focus-visible {
 .turn__content {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-2);
+}
+
+/* ---- Collapsible multi-step work group ---- */
+
+.work-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  animation: trace-step-in var(--duration-med) var(--ease-out) backwards;
+}
+
+.work-group__thought-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  min-height: 22px;
+  padding: 1px var(--space-6) 1px 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.work-group__thought-preview:hover,
+.work-group__thought-preview:focus-visible {
+  color: var(--muted);
+}
+
+.work-group__thought-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-group__head .site-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.work-group__head .site-mark svg {
+  width: 9px;
+  height: 9px;
+}
+
+.work-group__label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.work-group__label--live {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
+    100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: work-shimmer 2.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-group__label--live {
+    background: none;
+    color: var(--text-soft);
+    animation: none;
+  }
+}
+
+.work-group__head:hover .work-group__label:not(.work-group__label--live) {
+  color: var(--text);
+}
+
+.work-group__head .trace-step__chevron {
+  opacity: 0.55;
+}
+
+.work-group--open > .trace-step__row .trace-step__chevron {
+  opacity: 1;
+  transform: rotate(90deg);
+}
+
+.work-group__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 256px;
+  margin: var(--space-2) 0 var(--space-6) 7px;
+  padding: 2px 0 2px var(--space-12);
+  border-left: 1px solid var(--line-strong);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.work-group__list[data-fade-top],
+.trace-step__thought[data-fade-top] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
+  mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
+}
+
+.work-group__list[data-fade-bottom],
+.trace-step__thought[data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
+}
+
+.work-group__list[data-fade-top][data-fade-bottom],
+.trace-step__thought[data-fade-top][data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--mask-ink) 18px,
+    var(--mask-ink) calc(100% - 22px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--mask-ink) 18px,
+    var(--mask-ink) calc(100% - 22px),
+    transparent
+  );
 }
 
 .trace-step {
@@ -1010,14 +1096,20 @@ a.input-card__sender:focus-visible {
 .trace-step__head {
   display: flex;
   align-items: center;
-  gap: var(--space-10);
+  gap: var(--space-8);
   flex: 1;
   min-width: 0;
-  min-height: 27px;
-  padding: var(--space-2) var(--space-6) var(--space-2) 0;
+  min-height: 24px;
+  padding: 2px var(--space-6) 2px 0;
+  border-radius: var(--radius-xs);
   color: var(--muted);
   font-size: var(--text-md);
   text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+button.trace-step__head:hover {
+  background-color: var(--fill-quiet);
 }
 
 .trace-step__surface {
@@ -1093,9 +1185,9 @@ a.input-card__sender:focus-visible {
 }
 
 .trace-step__detail--prose {
-  font-family: var(--font-display);
-  font-size: var(--text-lg);
-  font-style: italic;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-style: normal;
 }
 
 .trace-step__spacer {
@@ -1115,12 +1207,12 @@ a.input-card__sender:focus-visible {
 .trace-place {
   display: flex;
   align-items: center;
-  gap: var(--space-10);
+  gap: var(--space-8);
   width: fit-content;
   max-width: 100%;
-  min-height: 27px;
-  padding: var(--space-2) var(--space-8) var(--space-2) 0;
-  border-radius: var(--radius-sm);
+  min-height: 24px;
+  padding: 2px var(--space-8) 2px 0;
+  border-radius: var(--radius-xs);
   color: var(--muted-dim);
   font-size: var(--text-sm);
   text-decoration: none;
@@ -1251,7 +1343,8 @@ button.trace-step__head:focus-visible .trace-step__chevron {
 }
 
 /* Only the step that is open turns its chevron; the steps listed under it keep theirs. */
-.trace-step--open > .trace-step__row .trace-step__chevron {
+.trace-step--open > .trace-step__row .trace-step__chevron,
+.trace-thought--open > .trace-step__row .trace-step__chevron {
   opacity: 1;
   transform: rotate(90deg);
 }
@@ -1264,7 +1357,8 @@ button.trace-step__head:focus-visible .trace-step__chevron {
 }
 
 /* An open step drops its detail, so its label can say all of itself. */
-.trace-step--open > .trace-step__row .trace-step__label {
+.trace-step--open > .trace-step__row .trace-step__label,
+.trace-thought--open > .trace-step__row .trace-step__label {
   white-space: normal;
 }
 
@@ -1286,8 +1380,12 @@ div.trace-step__head .trace-step__detail {
 }
 
 .trace-step__thought {
-  margin: 0 0 var(--space-10);
-  padding-left: var(--space-24);
+  max-height: 320px;
+  margin: var(--space-2) 0 var(--space-8) 7px;
+  padding: 2px 0 4px var(--space-14);
+  border-left: 1px solid var(--line-strong);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--muted);
   font-size: var(--text-md);
   animation: fade-in var(--duration-fast) var(--ease-out);

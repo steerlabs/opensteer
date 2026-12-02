@@ -158,9 +158,32 @@ export async function requestOriginEnvironment(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   request: Pick<
     Request,
-    "originatingOccurrenceId" | "originatingRunId" | "originatingWatchActivationId"
+    | "originatingOccurrenceId"
+    | "originatingRunId"
+    | "originatingWatchActivationId"
+    | "originatingAgentSessionId"
+    | "originatingHomeKey"
+    | "originatingThreadId"
   >,
 ): Promise<EnvironmentId> {
+  if (request.originatingHomeKey) {
+    return (
+      await database
+        .selectFrom("threads")
+        .select("environmentId")
+        .where("id", "=", request.originatingThreadId)
+        .executeTakeFirstOrThrow()
+    ).environmentId;
+  }
+  if (request.originatingAgentSessionId)
+    return (
+      await database
+        .selectFrom("agentSessions")
+        .innerJoin("threads", "threads.id", "agentSessions.threadId")
+        .select("threads.environmentId")
+        .where("agentSessions.id", "=", request.originatingAgentSessionId)
+        .executeTakeFirstOrThrow()
+    ).environmentId;
   if (request.originatingRunId !== null) {
     const run = await database
       .selectFrom("runs")
@@ -202,6 +225,13 @@ export function requestFromRow(row: RequestRow): Request {
       : {}),
     originatingOccurrenceId: row.originatingOccurrenceId,
     originatingWatchActivationId: row.originatingWatchActivationId,
+    ...(row.originatingAgentSessionId
+      ? { originatingAgentSessionId: row.originatingAgentSessionId }
+      : {}),
+    ...(row.originatingHomeKey ? { originatingHomeKey: row.originatingHomeKey } : {}),
+    ...(row.settlement ? { settlement: row.settlement as never } : {}),
+    ...(row.agentOperation ? { agentOperation: row.agentOperation as never } : {}),
+    ...(row.command ? { command: row.command as never } : {}),
     originatingRunId: row.originatingRunId,
     originatingThreadId: row.originatingThreadId,
     payload: row.payload,
@@ -226,6 +256,9 @@ export function requestInsert(request: Request) {
     originatingNodeId: request.originatingNodeId ?? null,
     originatingOccurrenceId: request.originatingOccurrenceId,
     originatingWatchActivationId: request.originatingWatchActivationId ?? null,
+    originatingAgentSessionId: request.originatingAgentSessionId ?? null,
+    originatingHomeKey: request.originatingHomeKey ?? null,
+    settlement: request.settlement ? jsonValue(request.settlement) : null,
     originatingRunId: request.originatingRunId,
     originatingThreadId: request.originatingThreadId,
     payload: jsonValue(request.payload),

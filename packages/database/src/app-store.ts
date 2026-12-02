@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import { publishThreadCard } from "./message-visibility.js";
 import { itemView } from "./personal-sync-store.js";
 import { transcriptPreview } from "./transcript-store.js";
@@ -8,6 +9,7 @@ import {
   AppIdSchema,
   AppNameSchema,
   OpensteerError,
+  appAccessLimit,
   appMaxBytes,
   nonTerminalRunStatuses,
   type AppId,
@@ -23,6 +25,9 @@ import {
 import { sql, type Kysely, type Transaction } from "kysely";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
+import { administrationCommand, type CommandIdentity } from "./administration-command.js";
+import { withDatabaseTransaction } from "./connection.js";
+import { jsonValue } from "./store-primitives.js";
 
 export const appPortFirst = 49_152;
 export const appPortCount = 16_384;
@@ -54,6 +59,8 @@ export interface AppRecord {
   readonly version: AppVersionRecord | null;
   /** Kept after conversion to HTML, where it only reserves the app's port. */
   readonly server: AppServerRecord | null;
+  /** Read only by a list: whether a live entry of its access list lets someone else open it. */
+  readonly shared?: boolean;
 }
 /** A published, live app; reservations and apps being deleted never leave the store as this. */
 export type PublishedApp = AppRecord & { readonly version: AppVersionRecord };
@@ -66,10 +73,31 @@ export interface AppReservation {
 }
 export type AppAuthorization = (database: Kysely<DatabaseSchema>) => Promise<void>;
 
+/** One live entry of an app's access list, as its owner reads it. */
+export interface AppAccessRecord {
+  readonly id: string;
+  readonly appId: AppId;
+  readonly kind: "link";
+  /** The command ledger's record of who granted it (`authority_source`). */
+  readonly grantedBy: Readonly<Record<string, unknown>>;
+  readonly createdAt: Date;
+  readonly expiresAt: Date | null;
+  readonly lastUsedAt: Date | null;
+}
+/** What a grant wrote, as the command ledger keeps it: never the link, which is derived. */
+export interface AppAccessGrant {
+  readonly accessId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+}
+
 export interface AppRunScope {
   readonly threadId: ThreadId;
-  readonly runId: RunId;
+  readonly runId: RunId | null;
   readonly userId: UserId;
+  /** Present when publishing from an automation script (runId === null). */
+  readonly accessMode?: import("@opensteer/core").ThreadAccessMode;
+  readonly callerKey?: string;
 }
 
 const missing = () => new OpensteerError({ code: "not_found", message: "App not found" });
@@ -115,23 +143,27 @@ export class AppStore {
       await authorize?.(tx);
       await requireOwner(tx, ownerId);
       const pattern = query ? `%${query.replace(/[\\%_]/gu, (c) => `\\${c}`)}%` : undefined;
-      const apps = await this.#records(tx, (select) => {
-        let filtered = select
-          .where("apps.ownerId", "=", ownerId)
-          .where("apps.deleting", "=", false)
-          .where("apps.latestVersion", ">", 0);
-        if (pattern)
-          filtered = filtered.where((eb) =>
-            eb.or([
-              eb("apps.name", "ilike", pattern),
-              eb(sql<string>`app_versions.server->'folder'->>'path'`, "ilike", pattern),
-            ]),
-          );
-        return filtered
-          .orderBy("apps.updatedAt", "desc")
-          .orderBy("apps.id")
-          .limit(appListLimit + 1);
-      });
+      const apps = await this.#records(
+        tx,
+        (select) => {
+          let filtered = select
+            .where("apps.ownerId", "=", ownerId)
+            .where("apps.deleting", "=", false)
+            .where("apps.latestVersion", ">", 0);
+          if (pattern)
+            filtered = filtered.where((eb) =>
+              eb.or([
+                eb("apps.name", "ilike", pattern),
+                eb(sql<string>`app_versions.server->'folder'->>'path'`, "ilike", pattern),
+              ]),
+            );
+          return filtered
+            .orderBy("apps.updatedAt", "desc")
+            .orderBy("apps.id")
+            .limit(appListLimit + 1);
+        },
+        new Date(),
+      );
       if (apps.length > appListLimit)
         throw new OpensteerError({
           code: "resource_exhausted",
@@ -139,6 +171,140 @@ export class AppStore {
         });
       return apps.flatMap((app) => (app.version ? [{ ...app, version: app.version }] : []));
     });
+  }
+
+  /**
+   * The live entries of these apps of the owner's access lists (not revoked, not expired), oldest
+   * first. An app with none is private.
+   */
+  async access(
+    ownerId: UserId,
+    appIds: readonly AppId[],
+    at: Date = new Date(),
+  ): Promise<AppAccessRecord[]> {
+    if (!appIds.length) return [];
+    const rows = await this.database
+      .selectFrom("appAccess")
+      .innerJoin("apps", "apps.id", "appAccess.appId")
+      .select([
+        "appAccess.id",
+        "appAccess.appId",
+        "appAccess.kind",
+        "appAccess.grantedBy",
+        "appAccess.createdAt",
+        "appAccess.expiresAt",
+        "appAccess.lastUsedAt",
+      ])
+      .where("apps.ownerId", "=", ownerId)
+      .where("appAccess.appId", "in", appIds)
+      .where("appAccess.revokedAt", "is", null)
+      .where((eb) =>
+        eb.or([eb("appAccess.expiresAt", "is", null), eb("appAccess.expiresAt", ">", at)]),
+      )
+      .orderBy("appAccess.createdAt")
+      .orderBy("appAccess.id")
+      .execute();
+    return rows;
+  }
+
+  /**
+   * Adds one entry to a page app's access list, recorded in the command ledger with who granted
+   * it (`identity`): a repeat of the same key answers what the first did.
+   */
+  async grantAccess(input: {
+    readonly ownerId: UserId;
+    readonly appId: string;
+    readonly kind: "link";
+    readonly expiresAt: Date | null;
+    readonly identity: CommandIdentity;
+  }): Promise<AppAccessGrant> {
+    return withDatabaseTransaction(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
+        const current = await tx
+          .selectFrom("appVersions")
+          .select("server")
+          .where("appId", "=", app.id)
+          .where("version", "=", app.latestVersion)
+          .executeTakeFirstOrThrow();
+        if (current.server)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "app-share-server",
+            message:
+              "Only page apps can be shared for now: this app runs a server on your computer.",
+          });
+        const now = new Date();
+        if (input.expiresAt && input.expiresAt <= now)
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Choose an end for this link that is still to come.",
+          });
+        const { count } = await tx
+          .selectFrom("appAccess")
+          .select((eb) => eb.fn.countAll<string>().as("count"))
+          .where("appId", "=", app.id)
+          .where("revokedAt", "is", null)
+          .where((eb) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]))
+          .executeTakeFirstOrThrow();
+        if (Number(count) >= appAccessLimit)
+          throw new OpensteerError({
+            code: "resource_exhausted",
+            message: `An app can have at most ${appAccessLimit} share links. Turn some off first.`,
+          });
+        const accessId = randomUUID();
+        await tx
+          .insertInto("appAccess")
+          .values({
+            id: accessId,
+            appId: app.id,
+            kind: input.kind,
+            grantedBy: jsonValue(input.identity.authoritySource),
+            createdAt: now,
+            expiresAt: input.expiresAt,
+          })
+          .execute();
+        return {
+          accessId,
+          createdAt: now.toISOString(),
+          expiresAt: input.expiresAt?.toISOString() ?? null,
+        };
+      }),
+    );
+  }
+
+  /**
+   * Ends one entry of an app's access list, or every entry ("make private"), and answers which
+   * ended. Revoked rows stay, and never admit again.
+   */
+  async revokeAccess(input: {
+    readonly ownerId: UserId;
+    readonly appId: string;
+    readonly accessId?: string;
+    readonly identity: CommandIdentity;
+  }): Promise<{ readonly revoked: readonly string[] }> {
+    return withDatabaseTransaction(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
+        let live = tx
+          .selectFrom("appAccess")
+          .select("id")
+          .where("appId", "=", app.id)
+          .where("revokedAt", "is", null);
+        if (input.accessId !== undefined) {
+          if (!uuidPattern.test(input.accessId)) return { revoked: [] };
+          live = live.where("id", "=", input.accessId);
+        }
+        const ids = (await live.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
+        if (!ids.length) return { revoked: [] };
+        await tx
+          .updateTable("appAccess")
+          .set({ revokedAt: new Date() })
+          .where("id", "in", ids)
+          .execute();
+        return { revoked: ids };
+      }),
+    );
   }
 
   /** Server specs to reconcile on one computer, including stopped ones so the Runner fences them. */
@@ -168,25 +334,33 @@ export class AppStore {
     });
   }
 
-  /** Unpublished reservations whose admitting Run has ended or was deleted. */
+  /** Unpublished reservations whose admitting Run has ended or was deleted (or expired program reservation). */
   async abandonedReservations(): Promise<AppRecord[]> {
+    const programCutoff = new Date(Date.now() - 10 * 60 * 1000);
     return this.#records(this.database, (query) =>
       query
         .where("apps.latestVersion", "=", 0)
         .leftJoin("runs", "runs.id", "apps.runId")
         .where((eb) =>
-          eb.or([eb("runs.id", "is", null), eb("runs.status", "not in", nonTerminalRunStatuses)]),
+          eb.or([
+            eb.and([eb("apps.runId", "is not", null), eb("runs.id", "is", null)]),
+            eb("runs.status", "not in", nonTerminalRunStatuses),
+            eb.and([eb("apps.runId", "is", null), eb("apps.createdAt", "<", programCutoff)]),
+          ]),
         ),
     );
   }
 
-  publication(runId: RunId, publishKey: string) {
-    return this.database
+  publication(runId: RunId | null, publishKey: string) {
+    let query = this.database
       .selectFrom("appVersions")
       .select(["appId", "version"])
-      .where("createdByRun", "=", runId)
-      .where("publishKey", "=", publishKey)
-      .executeTakeFirst();
+      .where("publishKey", "=", publishKey);
+    query =
+      runId === null
+        ? query.where("createdByRun", "is", null)
+        : query.where("createdByRun", "=", runId);
+    return query.executeTakeFirst();
   }
 
   /** The publishing Run must still be active and belong to the personal owner. */
@@ -321,6 +495,8 @@ export class AppStore {
     readonly version: number;
 
     readonly retiredServer: { readonly generation: number } | null;
+    /** A server version closes the app to visitors: the entries it ended. */
+    readonly revokedAccess: readonly string[];
   }> {
     const name = AppNameSchema.parse(input.name);
     if (
@@ -344,7 +520,7 @@ export class AppStore {
         (await createApp(tx, {
           scope: input.scope,
           name,
-          creationKey: `${input.scope.runId}:${input.publishKey}`,
+          creationKey: `${input.scope.runId ?? input.scope.callerKey ?? "program"}:${input.publishKey}`,
           computerId: agentHome.computerId,
         }));
       await tx
@@ -354,19 +530,22 @@ export class AppStore {
         .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
       const app = await lockApp(tx, input.scope.userId, appId, true);
-      const replay = await tx
+      let replayQuery = tx
         .selectFrom("appVersions")
         .select(["appId", "version"])
-        .where("createdByRun", "=", input.scope.runId)
-        .where("publishKey", "=", input.publishKey)
-        .executeTakeFirst();
+        .where("publishKey", "=", input.publishKey);
+      replayQuery =
+        input.scope.runId === null
+          ? replayQuery.where("createdByRun", "is", null)
+          : replayQuery.where("createdByRun", "=", input.scope.runId);
+      const replay = await replayQuery.executeTakeFirst();
       if (replay) {
         if (replay.appId !== app.id)
           throw new OpensteerError({
             code: "conflict",
             message: "Publication key already used for another app",
           });
-        return { ...replay, retiredServer: null };
+        return { ...replay, retiredServer: null, revokedAccess: [] };
       }
 
       if (input.server) {
@@ -400,9 +579,10 @@ export class AppStore {
           message: "App version changed during publication",
         });
       const now = new Date();
+      const cleanName = outsideName(name, 160) || "App";
       await tx
         .updateTable("apps")
-        .set({ name, latestVersion: version, updatedAt: now })
+        .set({ name: cleanName, latestVersion: version, updatedAt: now })
         .where("id", "=", app.id)
         .execute();
       await tx
@@ -438,6 +618,10 @@ export class AppStore {
           .executeTakeFirst();
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
+      // A server is a program on the person's computer answering whoever reaches it: publishing
+      // one makes the app private, as the person's "make private" does, so nothing is shared
+      // again unseen if it becomes a page later. (After its server row: the lock order.)
+      const revokedAccess = input.server ? await revokeAllAccess(tx, app.id) : [];
       const existingCard = await tx
         .selectFrom("transcriptItems")
         .select("id")
@@ -458,22 +642,23 @@ export class AppStore {
           kind: "app",
           appId: app.id,
           createdAt: mutation.state.now,
-          view: transcriptPreview({ title: name, version }),
+          view: transcriptPreview({ title: cleanName, version }),
         },
         true,
       );
       mutation.bumpResource("tab");
-      return { appId: app.id, version, retiredServer };
+      return { appId: app.id, version, retiredServer, revokedAccess };
     });
   }
 
   async rename(ownerId: UserId, appId: AppId, name: string): Promise<void> {
     const parsed = AppNameSchema.parse(name);
+    const cleanName = outsideName(parsed, 160) || "App";
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, appId);
       await tx
         .updateTable("apps")
-        .set({ name: parsed, updatedAt: mutation.state.now })
+        .set({ name: cleanName, updatedAt: mutation.state.now })
         .where("id", "=", app.id)
         .execute();
       await tx
@@ -486,7 +671,7 @@ export class AppStore {
         .execute();
       const cards = await tx
         .updateTable("transcriptItems")
-        .set({ view: transcriptPreview({ title: parsed }), revision: mutation.sequence })
+        .set({ view: transcriptPreview({ title: cleanName }), revision: mutation.sequence })
         .where("appId", "=", app.id)
         .where("visible", "=", true)
         .returningAll()
@@ -640,8 +825,10 @@ export class AppStore {
   async #records(
     database: Kysely<DatabaseSchema>,
     filter: (query: AppQuery) => AppQuery,
+    /** Also whether each is shared, as of this moment, in the same statement. */
+    sharedAt?: Date,
   ): Promise<AppRecord[]> {
-    const rows = await filter(appQuery(database)).execute();
+    const rows = await filter(appQuery(database, sharedAt)).execute();
     return rows.map((row) => ({
       id: row.id,
       ownerId: row.ownerId,
@@ -652,6 +839,7 @@ export class AppStore {
       deleting: row.deleting,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
+      ...(row.shared === undefined ? {} : { shared: row.shared }),
       version:
         row.latestVersion > 0
           ? {
@@ -675,7 +863,7 @@ export class AppStore {
 }
 
 type AppQuery = ReturnType<typeof appQuery>;
-function appQuery(database: Kysely<DatabaseSchema>) {
+function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date) {
   return database
     .selectFrom("apps")
     .leftJoin("appVersions", (join) =>
@@ -702,7 +890,14 @@ function appQuery(database: Kysely<DatabaseSchema>) {
       "appServers.desiredState",
       "appServers.generation",
       "appServers.lastError",
-    ]);
+    ])
+    .$if(sharedAt !== undefined, (query) =>
+      query.select(
+        sql<boolean>`exists (select 1 from app_access where app_access.app_id = apps.id
+          and app_access.revoked_at is null
+          and (app_access.expires_at is null or app_access.expires_at > ${sharedAt}))`.as("shared"),
+      ),
+    );
 }
 
 async function createApp(
@@ -734,7 +929,8 @@ async function createApp(
       computerId: input.computerId,
       threadId: input.scope.threadId,
       runId: input.scope.runId,
-      name: input.name,
+      // An agent names its app: the name enters clean, as every name from outside.
+      name: outsideName(input.name, 160) || "App",
       creationKey: input.creationKey,
       latestVersion: 0,
       createdAt: now,
@@ -742,6 +938,38 @@ async function createApp(
     })
     .execute();
   return appId;
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/**
+ * Ends every live entry of an app's access list, in the caller's transaction under the app's
+ * row, and answers which ended.
+ */
+async function revokeAllAccess(tx: Transaction<DatabaseSchema>, appId: AppId): Promise<string[]> {
+  const ids = (
+    await tx
+      .selectFrom("appAccess")
+      .select("id")
+      .where("appId", "=", appId)
+      .where("revokedAt", "is", null)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute()
+  ).map((row) => row.id);
+  if (ids.length)
+    await tx
+      .updateTable("appAccess")
+      .set({ revokedAt: new Date() })
+      .where("id", "in", ids)
+      .execute();
+  return ids;
+}
+
+function parseAppId(appId: string): AppId {
+  const parsed = AppIdSchema.safeParse(appId);
+  if (!parsed.success) throw missing();
+  return parsed.data;
 }
 
 async function requireOwner(database: Kysely<DatabaseSchema>, ownerId: UserId): Promise<void> {
@@ -761,6 +989,28 @@ async function authorizeRun(
   fullAccess: boolean,
 ): Promise<{ readonly agentHome: ComputerFolder }> {
   await requireOwner(database, scope.userId);
+  if (scope.runId === null) {
+    const thread = await database
+      .selectFrom("threads")
+      .innerJoin("personalSettings", "personalSettings.ownerId", "threads.createdBy")
+      .select([
+        "personalSettings.agentHomeComputerId",
+        "personalSettings.agentHomePath",
+        "threads.accessMode",
+      ])
+      .where("threads.id", "=", scope.threadId)
+      .where("threads.createdBy", "=", scope.userId)
+      .where("threads.removedAt", "is", null)
+      .executeTakeFirst();
+    if (!thread) throw missing();
+    if (fullAccess && (scope.accessMode ?? thread.accessMode) !== "full-access")
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "App servers require a full-access Run",
+        next: "Publish HTML instead, or ask the person to run this task with full access.",
+      });
+    return { agentHome: { computerId: thread.agentHomeComputerId, path: thread.agentHomePath } };
+  }
   let query = database
     .selectFrom("threads")
     .innerJoin("runs", "runs.threadId", "threads.id")

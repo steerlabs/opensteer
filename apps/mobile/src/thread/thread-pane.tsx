@@ -35,6 +35,7 @@ import {
   threadRequester,
   threadStartsRunForMessage,
   threadStopTarget,
+  taskOriginEndedMessage,
   transcriptVoice,
   turnFolds,
   turnWords,
@@ -51,12 +52,10 @@ import {
   type TranscriptGroup,
   type TranscriptVoice,
   type ThreadSummary,
-  type WaitingAsk,
   type WaitingInput,
 } from "@opensteer/client/host";
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
-import { useTeamsSnapshot } from "../team/team-context.js";
 import { useHostSnapshot, useWaitingInputs } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
@@ -66,15 +65,7 @@ import {
   useIsFocused,
   useNavigation,
 } from "@react-navigation/native";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -86,7 +77,6 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewProps,
 } from "react-native";
-import Animated from "react-native-reanimated";
 import { canRespondToRequests } from "@opensteer/client/host";
 import type { ThreadDraftQuote } from "../client/thread-drafts.js";
 import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
@@ -95,8 +85,7 @@ import { color, material, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { enter, exit } from "../ui/motion.js";
-import { AppText } from "../ui/primitives.js";
+import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { useContentInsets, usePaneInView } from "../ui/pane.js";
 import { useGutter, useReadingColumn } from "../ui/screen.js";
@@ -119,6 +108,8 @@ import {
   type TranscriptSurfaces,
 } from "./surface-chips.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
+import { AgentSessionPane } from "./agent-session.js";
+import { useSessionTask } from "./agent-session-hooks.js";
 import { Composer } from "./composer.js";
 import { ConversationLinksProvider } from "./conversation-links.js";
 import { PersonalReferenceProvider } from "../markdown/reference-navigation.js";
@@ -126,10 +117,13 @@ import { ComposerDockLayout, DockScrollView, OverDock } from "./composer-dock.js
 import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
+import { DockStatusRow, FloatingJumpControl } from "./floating-working-control.js";
 import { RunPageSlot } from "./run-page.js";
+import { SurfaceStrip } from "./surface-strip.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { useWaitingEdit } from "./waiting-edit.js";
-import { useAskDecisions, WaitingAskDock, WaitingEditBar } from "./waiting-dock.js";
+import { WaitingEditBar } from "./waiting-dock.js";
 import { AnswerPill } from "./answer-pill.js";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { pillRowClearance } from "../ui/pill-metrics.js";
@@ -188,9 +182,12 @@ type TranscriptItem =
  */
 export interface ThreadHeaderState {
   readonly connectionLabel: string | null;
+  /**
+   * The label ends in a host (a connected agent's): one line that gives up its start, keeping the
+   * end that says whose it is, as a browser's address bar does. A host is never wrapped.
+   */
+  readonly connectionKeepsEnd?: boolean;
   readonly title: string;
-  /** The team channel that asked, "#support"; null for the person's own task. */
-  readonly placeName: string | null;
   readonly icon: ThreadSummary["icon"];
   readonly color: ThreadSummary["color"];
   readonly isVoice: boolean;
@@ -205,8 +202,8 @@ export function sameThreadHeader(
   return (
     left !== null &&
     left.connectionLabel === right.connectionLabel &&
+    left.connectionKeepsEnd === right.connectionKeepsEnd &&
     left.title === right.title &&
-    left.placeName === right.placeName &&
     left.icon === right.icon &&
     left.color === right.color &&
     left.isVoice === right.isVoice &&
@@ -328,6 +325,21 @@ export function ThreadPane(props: ThreadPaneProps): ReactNode {
   );
   const state = useHostSnapshot(props.hostClient, isEqual);
   const selection = useMemo(() => select(state.snapshot), [select, state.snapshot]);
+  // A connected agent's own task: its activity and the agent's state, with no composer.
+  const session = useSessionTask(props.hostClient, threadId);
+  if (session !== null)
+    return (
+      <AgentSessionPane
+        deploymentId={props.deploymentId}
+        // As a conversation takes it: beside a page there is no bar over the pane.
+        headerClearance={props.headerClearance ?? (props.withPage ? 0 : undefined)}
+        hostClient={props.hostClient}
+        onHeader={props.onHeader}
+        threadId={threadId}
+        title={selection.thread?.title.trim() || session.agent.name}
+        view={session}
+      />
+    );
   return (
     <ThreadPaneForUser
       {...props}
@@ -403,8 +415,10 @@ function ThreadPaneForUser(
     tail.current = { ...tail.current, follows };
     setAtTail(follows);
   }, []);
-  // How far below the bar the transcript starts, under the Run's page.
+  // How far below the bar the transcript starts: under the Run's page, then
+  // under the strip of the conversation's other places.
   const [pageInset, setPageInset] = useState(0);
+  const [stripInset, setStripInset] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
@@ -481,7 +495,6 @@ function ThreadPaneForUser(
     waiting,
     navigationFocused && inView && appForeground,
   );
-  const askDecisions = useAskDecisions(hostClient);
   const [focusDraft, setFocusDraft] = useState(0);
   const [replyEditMessage, setReplyEditMessage] = useState<string | null>(null);
   const waitingEdit = editing.edit;
@@ -825,9 +838,6 @@ function ThreadPaneForUser(
   // and it is fed primitives rather than the Thread: a title that has not
   // changed must not rebuild a header while the transcript streams under it.
   const headerTitle = thread?.title ?? null;
-  const teamOrigin = thread?.teamOrigin ?? null;
-  const channelName = useChannelName(teamOrigin?.teamId ?? null, teamOrigin?.channelId ?? null);
-  const placeName = teamOrigin === null ? null : `#${channelName ?? "channel"}`;
   const icon = thread?.icon ?? null;
   const markColor = thread?.color ?? null;
   // The split heading's own width, which the title's menu is sized to.
@@ -854,12 +864,11 @@ function ThreadPaneForUser(
       connectionLabel,
       task,
       title: headerTitle ?? "Thread",
-      placeName,
       icon,
       color: markColor,
       isVoice: voiceThread,
     });
-  }, [connectionLabel, headerTitle, onHeader, task, placeName, icon, markColor, voiceThread]);
+  }, [connectionLabel, headerTitle, onHeader, task, icon, markColor, voiceThread]);
 
   // The reader's choices survive rows leaving the list's mounted window.
   const [openRows, setOpenRows] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -1052,7 +1061,6 @@ function ThreadPaneForUser(
           {/* Rows open the files messages carry through this Thread's own client. */}
           <TranscriptHostClientContext value={hostClient}>
             <TranscriptGroupRow
-              deliveryChannelName={channelName ?? "channel"}
               activityKey={item.activityKey}
               continued={item.continued}
               conversation={conversational}
@@ -1209,7 +1217,7 @@ function ThreadPaneForUser(
             local={local.afterQueue}
             onOpenThread={props.onOpenThread}
             paused={inputQueue?.paused ?? false}
-            resumable={thread.status !== "archived"}
+            resumable={thread.status !== "archived" && !thread.endedOrigin}
             threadId={threadId}
             transcript={withOutbox}
             viewerUserId={viewerUserId}
@@ -1232,17 +1240,6 @@ function ThreadPaneForUser(
       viewerUserId,
     ],
   );
-  // The first ask still waiting for its answer, decided from the dock. What
-  // the reader may do with it is the Host's to say, archived or not.
-  const dockedAsk =
-    conversational || !canRespond
-      ? null
-      : (waiting?.find((item): item is WaitingAsk => item.kind === "ask" && !item.approving) ??
-        null);
-  const editedItem =
-    editing.edit === null
-      ? null
-      : (waiting?.find((item) => item.messageId === editing.edit?.messageId) ?? null);
   const passwordsOffer = useMemo(() => passwordsSetupOffer(groups), [groups]);
   const loadMoreActivity = (kind: "tools" | "nodes") => {
     void hostClient.loadMoreOverlays(threadId, kind).catch(() =>
@@ -1385,8 +1382,9 @@ function ThreadPaneForUser(
 
   if (thread === null) {
     // Gone is a fact about the task; anything else not loaded yet is the
-    // connection's to explain, and the gate does, or the read is under way.
-    if (snapshot.lookup === "missing") return <UnavailableState onBack={onGone} />;
+    // connection's to explain, and the gate does, or the read is under way. Its way
+    // out is the page's own Back or the companion's Close, and it leaves on its own.
+    if (snapshot.lookup === "missing") return <UnavailableState />;
     if (!connectionReady)
       return (
         <ConnectionRouteGate
@@ -1401,7 +1399,6 @@ function ThreadPaneForUser(
             label: "Try again",
             onPress: () => hostClient.activateThread(threadId),
           })}
-          numberOfLines={2}
         />
       </View>
     ) : null;
@@ -1455,93 +1452,100 @@ function ThreadPaneForUser(
   const transcript = (clearance: number): ReactNode => (
     <View style={styles.body}>
       <MessageDeliveryContext value={deliveryControls}>
-        <FlatList
-          automaticallyAdjustsScrollIndicatorInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          contentContainerStyle={[
-            column,
-            {
-              ...sides,
-              paddingBottom: clearance + space[16],
-              paddingTop:
-                headerClearance +
-                pageInset +
-                space[8] +
-                (companion === null ? pillRowClearance : 0),
-            },
-          ]}
-          data={items}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          keyExtractor={(item) => item.key}
-          ListFooterComponent={listFooter}
-          // Beside a page, before anything has been said, the page is the subject;
-          // a task holding only waiting words is not empty.
-          ListEmptyComponent={
-            companion === null && (snapshot.lookup === "loading" || !waiting?.length) ? (
-              <EmptyThread loading={snapshot.lookup === "loading"} voice={voiceThread} />
-            ) : undefined
-          }
-          ListHeaderComponent={
-            <ThreadHeader
-              earlier={canLoadEarlier}
-              loadingEarlier={loadingEarlier}
-              onLoadEarlier={loadEarlier}
-              onOpenRequester={openSource}
-              requester={requester}
-            />
-          }
-          // Paging upward inserts entries above what is being read; this is
-          // what keeps the reader's place instead of jumping them to the top.
-          maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-          onContentSizeChange={(_width, height) => {
-            extent.current.content = height;
-            keepPinned();
-          }}
-          onLayout={(event) => {
-            extent.current.viewport = event.nativeEvent.layout.height;
-            keepPinned();
-          }}
-          onMomentumScrollBegin={() => {
-            flinging.current = true;
-          }}
-          onMomentumScrollEnd={() => {
-            flinging.current = false;
-          }}
-          onScroll={handleScroll}
-          onViewableItemsChanged={onVisibleItems}
-          onScrollBeginDrag={() => {
-            dragging.current = true;
-            gesture.current = null;
-          }}
-          onScrollEndDrag={() => {
-            dragging.current = false;
-          }}
-          // `scrollToIndex` needs somewhere to go before the row it names has
-          // been measured. FlatList hands back its own estimate for exactly
-          // this, and one more layout pass then lands on the row.
-          onScrollToIndexFailed={({ averageItemLength, index }) => {
-            listRef.current?.scrollToOffset({
-              animated: false,
-              offset: averageItemLength * index,
-            });
-            if (scrollAttempts.current < 3) {
-              scrollAttempts.current += 1;
-              if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
-              scrollRetry.current = setTimeout(
-                () => listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 }),
-                150,
-              );
+        <ScrollEdgeSurface enabled={companion === null}>
+          <FlatList
+            automaticallyAdjustsScrollIndicatorInsets={false}
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={[
+              column,
+              {
+                ...sides,
+                paddingBottom: clearance + space[16],
+                paddingTop:
+                  headerClearance +
+                  pageInset +
+                  stripInset +
+                  space[12] +
+                  (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0),
+              },
+            ]}
+            data={items}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            keyExtractor={(item) => item.key}
+            ListFooterComponent={listFooter}
+            // Beside a page, before anything has been said, the page is the subject;
+            // a task holding only waiting words is not empty.
+            ListEmptyComponent={
+              companion === null && (snapshot.lookup === "loading" || !waiting?.length) ? (
+                <EmptyThread loading={snapshot.lookup === "loading"} voice={voiceThread} />
+              ) : undefined
             }
-          }}
-          ref={listRef}
-          renderItem={renderItem}
-          renderScrollComponent={renderScroll}
-          // The pill and the load-earlier trigger both read scroll position, so
-          // the list reports it every frame rather than every fourth one.
-          scrollEventThrottle={16}
-          scrollIndicatorInsets={{ bottom: clearance, top: headerClearance + pageInset }}
-        />
+            ListHeaderComponent={
+              <ThreadHeader
+                earlier={canLoadEarlier}
+                loadingEarlier={loadingEarlier}
+                onLoadEarlier={loadEarlier}
+                onOpenRequester={openSource}
+                requester={requester}
+              />
+            }
+            // Paging upward inserts entries above what is being read; this is
+            // what keeps the reader's place instead of jumping them to the top.
+            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+            onContentSizeChange={(_width, height) => {
+              extent.current.content = height;
+              keepPinned();
+            }}
+            onLayout={(event) => {
+              extent.current.viewport = event.nativeEvent.layout.height;
+              keepPinned();
+            }}
+            onMomentumScrollBegin={() => {
+              flinging.current = true;
+            }}
+            onMomentumScrollEnd={() => {
+              flinging.current = false;
+            }}
+            onScroll={handleScroll}
+            onViewableItemsChanged={onVisibleItems}
+            onScrollBeginDrag={() => {
+              dragging.current = true;
+              gesture.current = null;
+            }}
+            onScrollEndDrag={() => {
+              dragging.current = false;
+            }}
+            // `scrollToIndex` needs somewhere to go before the row it names has
+            // been measured. FlatList hands back its own estimate for exactly
+            // this, and one more layout pass then lands on the row.
+            onScrollToIndexFailed={({ averageItemLength, index }) => {
+              listRef.current?.scrollToOffset({
+                animated: false,
+                offset: averageItemLength * index,
+              });
+              if (scrollAttempts.current < 3) {
+                scrollAttempts.current += 1;
+                if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
+                scrollRetry.current = setTimeout(
+                  () =>
+                    listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 }),
+                  150,
+                );
+              }
+            }}
+            ref={listRef}
+            renderItem={renderItem}
+            renderScrollComponent={renderScroll}
+            // The pill and the load-earlier trigger both read scroll position, so
+            // the list reports it every frame rather than every fourth one.
+            scrollEventThrottle={16}
+            scrollIndicatorInsets={{
+              bottom: clearance,
+              top: headerClearance + pageInset + stripInset,
+            }}
+          />
+        </ScrollEdgeSurface>
       </MessageDeliveryContext>
       {snapshot.user === null ? null : (
         <RunPageSlot
@@ -1558,44 +1562,32 @@ function ThreadPaneForUser(
           yielding={editing.edit !== null}
         />
       )}
+      {snapshot.user === null ? null : (
+        <SurfaceStrip
+          beside={companion !== null}
+          hostClient={hostClient}
+          onInset={setStripInset}
+          onOpen={openSurface}
+          runId={stopTarget?.id ?? null}
+          threadId={threadId}
+          top={companion === null ? headerClearance : headerClearance + pageInset}
+        />
+      )}
       <OverDock>
-        {atTail ? null : (
-          <Animated.View
-            entering={enter}
-            exiting={exit}
-            style={[styles.jumpHome, { bottom: clearance + space[12] }]}
-          >
-            {/* An opaque capsule, not glass: it floats over whatever the
-              reader scrolled to, their own ember messages included, and its
-              words have to read over all of it. */}
-            <Pressable
-              accessibilityHint={jumpToMac === null ? undefined : "Jumps to the newest activity"}
-              accessibilityLabel={
-                jumpToMac ?? (pendingMessages > 0 ? "Jump to new messages" : "Jump to latest")
-              }
-              accessibilityRole="button"
-              onPress={() => {
-                releasePlace();
-                anchored.current = null;
-                anchorShown.current = null;
-                props.onAnchorReleased?.();
-                follow(true);
-                scrollToLatest(true);
-              }}
-              style={({ pressed }) => [styles.jump, pressed && styles.jumpPressed]}
-            >
-              <AppText numberOfLines={1} role="secondaryMedium" tone="ember">
-                {jumpToMac ??
-                  (pendingMessages > 0
-                    ? pendingMessages === 1
-                      ? "New message"
-                      : `${pendingMessages} new messages`
-                    : "Jump to latest")}
-              </AppText>
-              <Symbol name="chevron.down" size={14} tint={color.ember} />
-            </Pressable>
-          </Animated.View>
-        )}
+        <FloatingJumpControl
+          atTail={atTail}
+          clearance={clearance}
+          jumpToMac={jumpToMac}
+          onJumpToLatest={() => {
+            releasePlace();
+            anchored.current = null;
+            anchorShown.current = null;
+            props.onAnchorReleased?.();
+            follow(true);
+            scrollToLatest(true);
+          }}
+          pendingMessages={pendingMessages}
+        />
       </OverDock>
     </View>
   );
@@ -1603,14 +1595,34 @@ function ThreadPaneForUser(
   // with the keyboard up on a small phone, anything else docked here leaves
   // no room for the words being edited. It all returns on Save or Cancel.
   const editingInPlace = editing.edit !== null;
+  // One request card above the composer at a time, docked like one pending
+  // approval: this Thread's own, which its composer docks, comes first, and a task's
+  // question waits behind it. The running capsule still says that one needs the reader,
+  // and the card's waiting menu reaches it.
+  const composerAsks =
+    !voiceThread &&
+    !thread.endedOrigin &&
+    !editingReply &&
+    dockableRequests.some(({ status }) => status === "pending");
   const dock = (
     <>
-      {snapshot.user === null || voiceThread || editingInPlace ? null : (
-        <RunningNowCapsule
+      {snapshot.user === null || editingInPlace ? null : (
+        <DockStatusRow
+          companion={companion !== null}
           hostClient={hostClient}
-          observed={showing}
-          onOpen={openRunningNow}
-          reachable={live}
+          onOpenPlace={openSurface}
+          runningCapsule={
+            voiceThread ? null : (
+              <RunningNowCapsule
+                hostClient={hostClient}
+                observed={showing}
+                onOpen={openRunningNow}
+                reachable={live}
+                threadId={threadId}
+              />
+            )
+          }
+          showFoldedPage={!voiceThread}
           threadId={threadId}
         />
       )}
@@ -1635,7 +1647,7 @@ function ThreadPaneForUser(
           {(voiceThread && onCall) || editingInPlace ? null : (
             <ThreadServerApprovals hostClient={hostClient} threadId={thread.id} />
           )}
-          {(voiceThread && onCall) || editingInPlace ? null : (
+          {(voiceThread && onCall) || editingInPlace || composerAsks ? null : (
             <WaitingQuestions
               canRespond={canRespond}
               deploymentId={props.deploymentId}
@@ -1667,6 +1679,12 @@ function ThreadPaneForUser(
               )}
               <UsageNotice notice={usageNotice} onOpen={openSettings} />
             </>
+          ) : thread.endedOrigin ? (
+            <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
+              <AppText role="secondary" tone="muted">
+                {taskOriginEndedMessage(thread.endedOrigin)}
+              </AppText>
+            </View>
           ) : (
             <>
               {waitingEdit?.replyFull ? (
@@ -1683,22 +1701,11 @@ function ThreadPaneForUser(
                 editingReply ? null : (
                   <WaitingEditBar
                     canRespond={canRespond}
-                    decisions={askDecisions}
                     editing={editing}
-                    item={editedItem}
                     onSendAsNew={sendAsNew}
                   />
                 )
-              ) : dockedAsk === null ? null : (
-                <Animated.View entering={enter} exiting={exit} key={dockedAsk.messageId}>
-                  <WaitingAskDock
-                    ask={dockedAsk}
-                    canRespond={canRespond}
-                    decisions={askDecisions}
-                    hostClient={hostClient}
-                  />
-                </Animated.View>
-              )}
+              ) : null}
               {/* Kept mounted while a waiting message is edited: it owns a send in flight. */}
               <View style={editingInPlace && !editingReply ? styles.hidden : undefined}>
                 <Composer
@@ -1745,11 +1752,7 @@ function ThreadPaneForUser(
                   conversationActions={actionsBesidePage}
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
-                  placeholder={
-                    teamOrigin !== null
-                      ? "Message your agent privately"
-                      : threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)
-                  }
+                  placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}
                   requests={editingReply ? [] : dockableRequests}
                   {...(threadDetail.moreRequests
                     ? {
@@ -2003,9 +2006,9 @@ function EmptyThread(props: { readonly loading: boolean; readonly voice: boolean
     );
   return (
     <View style={styles.empty}>
-      <AppText role="displaySmall">
+      <DisplayTitle size="small">
         {props.voice ? "Say what you need done" : "What would you like to do?"}
-      </AppText>
+      </DisplayTitle>
       <AppText role="secondary" tone="muted">
         {props.voice
           ? "Talk to Opensteer and it starts the work, keeps you posted and asks when it needs you."
@@ -2044,39 +2047,6 @@ const styles = StyleSheet.create({
   },
   requesterPressed: { ...material.quiet },
   requesterTitle: { flexShrink: 1 },
-  jump: {
-    ...material.float,
-    alignItems: "center",
-    borderRadius: radius.full,
-    flexDirection: "row",
-    gap: space[8],
-    justifyContent: "center",
-    minHeight: touchTarget,
-    paddingHorizontal: space[16] - (1 - StyleSheet.hairlineWidth),
-    // Lifted off the transcript it floats over.
-    zIndex: 6,
-  },
-  // Clear of the composer beneath it: the pill is an offer, and an offer that
-  // touches the thing it sits on reads as part of it.
-  jumpHome: { alignItems: "center", left: 0, position: "absolute", right: 0 },
-  jumpPressed: { ...material.floatPressed },
   passwords: { marginTop: space[10] },
   hidden: { display: "none" },
 });
-
-/** A team channel's name, as the team this phone holds says it; null until it has. */
-function useChannelName(teamId: string | null, channelId: string | null): string | null {
-  const team = useTeamsSnapshot().teams.find((candidate) => candidate.teamId === teamId) ?? null;
-  const session = team?.session ?? null;
-  const read = useCallback(
-    () =>
-      session?.getSnapshot().sidebar?.channels.find((row) => row.channel.id === channelId)?.channel
-        .name ?? null,
-    [channelId, session],
-  );
-  const subscribe = useCallback(
-    (listener: () => void) => session?.subscribe(listener) ?? (() => undefined),
-    [session],
-  );
-  return useSyncExternalStore(subscribe, read, read);
-}

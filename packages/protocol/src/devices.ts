@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DeviceFactsSchema,
   DeviceIdSchema,
   DeviceKindSchema,
   DeviceDriverRoleSchema,
@@ -38,6 +39,8 @@ export type RunnerLeaveResponse = z.infer<typeof RunnerLeaveResponseSchema>;
 export const DeviceRefusalContextSchema = z.object({
   machineId: DeviceIdSchema,
   capability: z.enum(["browser", "apps", "files"]),
+  /** The Device's display name, for a caller allowed to know the Device. */
+  machineName: z.string().min(1).max(200).optional(),
 });
 export type DeviceRefusalContext = z.infer<typeof DeviceRefusalContextSchema>;
 
@@ -55,6 +58,8 @@ export const DeviceCapabilityReasonSchema = z.strictObject({
     "unsupported",
     "not-connected",
     "driver-offline",
+    "driver-asleep",
+    "driver-stopped",
     "connecting",
     "unreported",
     "driver-update-required",
@@ -196,6 +201,7 @@ export const DeviceViewSchema = z.object({
       "A Device has one driver slot per role",
     ),
   capabilities: DeviceCapabilitiesSchema,
+  facts: DeviceFactsSchema.nullable().optional(),
   phoneDisplay: PhoneDisplayViewSchema.nullable(),
 });
 export type DeviceView = z.infer<typeof DeviceViewSchema>;

@@ -23,6 +23,7 @@ import {
   MockPersonalHost,
   mockComputerUseToolRefs,
   mockComputerUseTurn,
+  withToolStep,
 } from "@opensteer/client/mock";
 import {
   BrowserSessionIdSchema,
@@ -80,9 +81,9 @@ afterEach(() => {
 
 let sequence = 0;
 
-function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
+function tool(overrides: Partial<Omit<ToolEntry, "step">> = {}): ToolEntry {
   sequence += 1;
-  return {
+  return withToolStep({
     arguments: { command: "/bin/zsh -lc 'pnpm test'" },
     callId: `call-${sequence}`,
     completedAt: "2026-08-16T10:00:04.000Z",
@@ -97,7 +98,7 @@ function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
     ...overrides,
-  };
+  });
 }
 
 function reasoning(overrides: Partial<ReasoningEntry> = {}): ReasoningEntry {
@@ -256,12 +257,19 @@ describe("AgentTranscript work", () => {
 
     expect(status(container).textContent).toBe("Running a command");
     expect(container.querySelector(".trace-thought")).not.toBeNull();
-    click(status(container));
-    click(status(container));
+    // Active thoughts start collapsed with their 1-line preview so raw CoT does not flood the view.
+    expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".trace-step__thought")).toBeNull();
+    click(button(container, "Thinking"));
     expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("true");
+    // Opening drops the preview detail so the first sentence is never duplicated above the body.
+    expect(container.querySelector(".trace-thought .trace-step__detail")).toBeNull();
     expect(container.querySelector(".trace-step__thought")?.textContent).toContain(
       "live rendering path",
     );
+    click(status(container));
+    click(status(container));
+    expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector(".trace-thought")?.parentElement?.className).toBe(
       "turn__content",
     );
@@ -284,25 +292,70 @@ describe("AgentTranscript work", () => {
     expect(container.querySelector(".trace-step__thought")).toBeNull();
   });
 
-  it("reveals completed reasoning in an active snapshot and keeps manual choices local", () => {
+  it("starts active reasoning collapsed and keeps manual expansion local per thought", () => {
     const container = mount([
       { ...run, status: "running" },
       reasoning({ state: "done", text: "Snapshot thought" }),
     ]);
     const root = roots.at(-1)!;
-    expect(container.querySelector(".trace-step__thought")?.textContent).toBe("Snapshot thought");
+    expect(container.querySelector(".trace-step__thought")).toBeNull();
+    expect(button(container, "Thought")?.getAttribute("aria-expanded")).toBe("false");
     click(button(container, "Thought"));
+    expect(container.querySelector(".trace-step__thought")?.textContent).toBe("Snapshot thought");
     render(root, [
       { ...run, status: "running" },
       reasoning({ state: "done", text: "Snapshot thought" }),
       tool(),
       reasoning({ id: "new-thought", text: "New visible thought" }),
     ]);
+    // The manually opened thought stays open; newly arriving thoughts start collapsed.
     expect(container.querySelectorAll(".trace-step__thought")).toHaveLength(1);
-    expect(container.querySelector(".trace-step__thought")?.textContent).toBe(
-      "New visible thought",
+    expect(container.querySelector(".trace-step__thought")?.textContent).toBe("Snapshot thought");
+    const thoughtHeads = [...container.querySelectorAll(".trace-thought .trace-step__head")];
+    expect(thoughtHeads).toHaveLength(2);
+    expect(thoughtHeads[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(thoughtHeads[1]?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("folds multi-step work stretches interleaved with prose into collapsible work groups", () => {
+    const firstNote = { ...note, id: "note-intro", body: "Checking the calendar first." };
+    const finalNote = { ...note, id: "note-final", body: "Found the meeting." };
+    const antigravityRead = tool({
+      callId: "call-read",
+      id: "tool:run-a:call-read",
+      tool: { namespace: "antigravity", name: "read_file" },
+      arguments: { path: "notes/calendar.md" },
+    });
+    const antigravityPlugin = tool({
+      callId: "call-plugin",
+      id: "tool:run-a:call-plugin",
+      tool: { namespace: "antigravity", name: "mcp_opensteer_plugin_call" },
+      arguments: { calls: { path: "gmail.messages_list" } },
+    });
+    const container = mount([
+      { ...run, status: "running" },
+      firstNote,
+      antigravityRead,
+      antigravityPlugin,
+      reasoning({ id: "r-mid", state: "streaming", text: "Cross-referencing invite details." }),
+      finalNote,
+    ]);
+
+    expect(container.textContent).toContain("Checking the calendar first.");
+    const groupHead = container.querySelector<HTMLButtonElement>(".work-group__head");
+    expect(groupHead).not.toBeNull();
+    expect(groupHead?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".work-group__thought-text")?.textContent).toBe(
+      "Cross-referencing invite details.",
     );
-    expect(button(container, "Thought")?.getAttribute("aria-expanded")).toBe("false");
+
+    click(groupHead);
+    expect(groupHead?.getAttribute("aria-expanded")).toBe("true");
+    const listText = container.querySelector(".work-group__list")?.textContent ?? "";
+    expect(listText).toContain("Read a file");
+    expect(listText).toContain("notes/calendar.md");
+    expect(listText).not.toContain("Mcp opensteer plugin call");
+    expect(listText).toContain("Called gmail.messages_list");
   });
 
   it("starts historical thoughts compact with their own disclosure", () => {
@@ -1058,6 +1111,7 @@ it("loads output only on expansion, retries a failure, and reuses it when reopen
     id: "tool:check",
     kind: "tool",
     toolCallId: "check",
+    step: { kind: "command", effect: "write" } as const,
     tool: { name: "shell", namespace: "codex" },
     view: { status: "done", truncated: true },
     runId: createId("run"),
@@ -1189,22 +1243,6 @@ it("keeps an edited message's history a click away after a Run took it", async (
     messageKind: "input",
     runId: "run-a",
   } as MessageEntry;
-  const asked: MessageEntry = {
-    author: {
-      actor: "human",
-      displayName: "Maya Chen",
-      kind: "team-member",
-      teamId: "dep_00000000-0000-4000-8000-000000000001",
-      teamUserId: "usr_maya",
-    },
-    body: "Is CI green on main?",
-    createdAt: "2026-08-16T10:00:00.000Z",
-    edit: { ...edit, ownerEdited: true },
-    id: "message-asked",
-    kind: "message",
-    messageKind: "input",
-    runId: "run-a",
-  } as MessageEntry;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -1214,7 +1252,7 @@ it("keeps an edited message's history a click away after a Run took it", async (
       <MemoryRouter>
         <AgentTranscript
           attachmentReader={client}
-          entries={[own, asked]}
+          entries={[own]}
           threadId="thread-1"
           viewerUserId="me"
         />
@@ -1222,12 +1260,10 @@ it("keeps an edited message's history a click away after a Run took it", async (
     ),
   );
   const marks = [...container.querySelectorAll<HTMLButtonElement>(".waiting__edited")];
-  expect(marks.map((mark) => mark.textContent)).toEqual(["Edited", "edited by you"]);
+  expect(marks.map((mark) => mark.textContent)).toEqual(["Edited"]);
   await act(async () => click(marks[0]));
   expect(listMessageRevisions).toHaveBeenCalledWith("thread-1", "message-own", undefined);
   expect(document.body.textContent).toContain("Check the shard");
-  await act(async () => click(marks[1]));
-  expect(listMessageRevisions).toHaveBeenLastCalledWith("thread-1", "message-asked", undefined);
 });
 
 describe("a message's pages", () => {

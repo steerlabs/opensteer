@@ -21,8 +21,9 @@ import { MacAppIcon } from "./app-mark.js";
 import { LocalMcpSecretFields } from "./local-mcp-secret-fields.js";
 
 /**
- * `content` is the review itself; `dialog` puts it in its own sheet. iOS shows
- * one modal at a time, so a surface already in a sheet renders `content` there.
+ * `content` is the review itself, named `title`; `dialog` puts it in its own sheet, over a page.
+ * Nothing is presented over a sheet, so a route sheet shows `title` and `content` as a step of
+ * its own, whose Back is `close`, which ends the review unanswered.
  */
 export function useComputerAppApproval(hostClient: HostClient) {
   const { ask, review, view, error, busy, close, answer } = useOwnerComputerAppApproval(hostClient);
@@ -45,7 +46,7 @@ export function useComputerAppApproval(hostClient: HostClient) {
         <View style={styles.dialog}>{content}</View>
       </Sheet>
     );
-  return { ask, close, content, dialog };
+  return { ask, close, content, dialog, title: view?.title ?? null };
 }
 
 function ApprovalReview(props: {

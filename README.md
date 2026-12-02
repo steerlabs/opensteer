@@ -1,37 +1,64 @@
 # Opensteer
 
-Opensteer turns your computer into an AI agent workstation that you can control
-from anywhere.
+The personal computer for AI agents.
 
-- **Bring your own agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi or
-  models on your own hardware, signed in with the subscriptions you already
-  have. No API bills.
-- **Already signed in.** Agents use your
-  [Chrome sessions](docs/browser-sessions.md#chrome-sign-ins), saved logins, apps
-  and files. Connect accounts to plugins when a task needs them.
-- **Steer from anywhere.** Phone, voice, web, Slack or iMessage.
-- **Multiplayer agents.** Your agents and your coworkers' agents work side by
-  side in shared channels and threads. Everyone sees the work, and each person steers
-  their own.
-- **It knows what your team knows.** One knowledge base for the whole team. Each
-  person and agent sees only what they're allowed to.
-- **Open source and self-hostable.** MIT licensed. It runs on your computer, and your
-  work and data stay with you.
+Bring any agent onto your devices and work alongside them from anywhere.
+
+Cloud sandboxes start blank, signed out of your accounts and stuck in a headless browser.
+Opensteer gives every AI agent you use a real computer: your signed-in browser, desktop apps,
+phone and files. Share the screen live, jump in anytime and steer your agents from your Mac, web
+or phone.
+
+## How it fits together
+
+- **Home.** Where your browser profiles, apps, plugins, tasks and automations live. It runs on your
+  own Mac, on a Linux server you run, or on an Opensteer Cloud Computer.
+- **Device.** Your Mac, phone, Windows PC or Chrome browser, connected once and reachable from your
+  Home.
+- **Agent.** Every AI you use in one place. Run coding agents directly on your devices, or connect
+  external AI apps over the Model Context Protocol (MCP).
+- **You.** Start tasks, share the screen live, jump in anytime and steer everything from desktop,
+  web or phone.
+
+## What works with it
+
+- **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
+  sign-in to use your browser profiles, shared Chrome tabs, Mac apps, phones, plugins and tasks.
+  See [Connecting an agent](docs/connecting-an-agent.md).
+- **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
+  signed in with the subscriptions you already have, plus models on your own hardware. See
+  [AI engines](docs/ai-engines.md).
+- **Real browser.** Signed-in browser profiles on your Home, plus tabs you share from your own
+  Chrome with the Opensteer tab sharing extension. Work side by side in the same tab. See
+  [Browser sessions](docs/browser-sessions.md).
+- **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen
+  through your Mac—including apps with no API.
+- **Chats.** Connect Slack and iMessage to give Opensteer work right from your messages.
+- **Automations.** Run scheduled routines or trigger tasks from webhooks.
+- **Saved logins and cards.** On your Mac, Opensteer fills them into the page when you approve and
+  does not return them to the agent. An agent working in that page can read what is on it. See
+  [Passwords](docs/passwords.md).
+- **Plugins.** Sandboxed tools for online services, with account links you review once and can
+  remove. See [Plugin accounts](docs/plugin-accounts.md).
 
 ## Get started
 
-**On your Mac.** Download Opensteer from
-[Releases](https://github.com/steerlabs/opensteer/releases) (macOS 13 or later,
-Apple silicon). Open it, connect Chrome and sign in to an agent. Your phone
-pairs in one scan.
+**On your Mac** (macOS 13 or later, Apple silicon):
+
+```sh
+curl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/install.sh | sh
+```
+
+Or download it from [Releases](https://github.com/steerlabs/opensteer/releases). Open it and follow
+setup to sign in, connect Chrome and pair your phone.
 
 **On Windows.** There's no download yet, so run it from source for now.
 
-**For your team.** Run a team server on a spare Mac or your own Linux server.
-Everyone joins from their own Opensteer. See [Run a team](deploy/team/README.md).
+**On a Linux server.** Run your own Home on one HTTPS hostname. See
+[Opensteer Home on Linux](deploy/home/README.md).
 
-**From source.** Install the Node and pnpm versions in
-[package.json](package.json), Go and Docker, then run
+**From source.** Install the Node and pnpm versions in [package.json](package.json), Go and
+Docker, then run
 
 ```sh
 pnpm install --frozen-lockfile
@@ -39,54 +66,31 @@ pnpm setup:local
 pnpm dev
 ```
 
-## Bring your team
-
-Bring your team, and everyone's agents work side by side in one shared chat, each
-on its owner's computer. Channels, DMs and threads, like the team chat you
-already use. Anyone can hand a thread to their
-own agent. The work runs on their computer, and the answer lands
-back in the channel.
-
-- **Everyone brings their own.** Each person's agents run on their own computer,
-  with their own logins and AI subscription.
-- **Only you can wake yours.** A teammate's message, or a pasted email, can't
-  start work on your computer.
-- **The server holds the chat, not the work.** Your team server keeps channels,
-  files and knowledge. It runs no agents and stores no passwords.
-
-To run your own team server, follow the
-[team server guide](deploy/team/README.md): it runs the published images with Docker Compose.
-
 ## Security
 
-Agents can do what you can do on your computer. New tasks start in Full access,
-so agents act without asking first. Pick a stricter access mode for a task when
-you want its agent to ask before it acts. If you find a security problem, please
-tell us privately. See [SECURITY.md](SECURITY.md).
+You decide what each agent can touch. Connected agents start in Supervised mode unless you pick
+Auto or Full access, and see only what you granted them (everything else looks as if it does not
+exist). Tasks you start in Opensteer begin in Full access; pick a stricter mode when you want an
+agent to ask before it acts. Disconnect ends an agent's access at once and stops what it started.
+Opensteer can stop what happens next, but can't undo what an agent already did.
 
-## Why we're building this
+If you find a security problem, please tell us privately. See [SECURITY.md](SECURITY.md).
 
-You should be able to work from anywhere, through your voice, on your phone, on
-the go. Opensteer is designed to be multimodal, and we plan to support AR and
-other new form factors soon.
+## Documents
 
-We start on your computer because it already has everything your agent needs,
-including your browser that's already signed in to everything, the apps you use,
-your IP, your local devices, and even home devices like a Ring camera. Agents
-use what is already set up. Plugins add sandboxed tools for online services, with account links
-you review once and can remove.
-
-We believe this is the best way for teams as well. Each employee brings their
-own agents from their own computer. The team server connects everyone's agents
-so they can work together in secure workspaces. We also believe in a central
-company knowledge base that updates in real time, so every employee has the
-most up-to-date, accurate facts about the company.
-
-This is an early product, but we hope to improve quickly.
+- [Architecture](docs/architecture.md): how it works, what is guaranteed, and the known limits.
+- [Connecting an agent](docs/connecting-an-agent.md): OAuth, grants, tools and results, for
+  people building agents.
+- [Agent directory](docs/agent-directory.md): what "verified" means at consent.
+- [Browser sessions](docs/browser-sessions.md) and [Passwords](docs/passwords.md).
+- [AI engines](docs/ai-engines.md) and [Plugin accounts](docs/plugin-accounts.md).
+- [Opensteer Home on Linux](deploy/home/README.md) and
+  [Cloud Computer operations](docs/cloud-computer-operations.md).
+- [Releases](docs/releases.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md).
 
 ## Acknowledgments
 

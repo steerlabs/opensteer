@@ -3,10 +3,14 @@ import {
   isPhoneDisplayDefinitionId,
   PhoneDisplayDefinitionIdSchema,
 } from "./devices.js";
+import { DeviceNeedSchema } from "./device-facts.js";
 import { z } from "zod";
+import { AgentOperationTargetViewSchema } from "./agent-sessions.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
 import { ComputerAppIdentitySchema } from "./computer-app.js";
 import {
+  AgentOperationIdSchema,
+  AgentSessionIdSchema,
   AssignmentIdSchema,
   BrowserProfileIdSchema,
   BrowserSurfaceIdSchema,
@@ -96,6 +100,22 @@ export const RequestOptionHintSchema = z.enum([
 export const requestTitleMaxLength = 240;
 /** The longest a Request's detail or a form field's prompt may be, in UTF-16 units. */
 export const requestTextMaxLength = 20_000;
+export const requestOperationContextMaxLength = 1_024;
+export const requestOperationCallsHeading = "\n\nWhat it will run:\n";
+export const requestOperationCallsMaxLength =
+  requestTextMaxLength - requestOperationContextMaxLength - requestOperationCallsHeading.length;
+
+export function formatRequestOperationDetail(input: {
+  readonly summary: string;
+  readonly titleLine: string;
+  readonly calls: string;
+  readonly reason: string;
+}): string {
+  const summary = input.summary.slice(0, requestOperationContextMaxLength - input.titleLine.length);
+  const detail = `${summary}${input.titleLine}${requestOperationCallsHeading}${input.calls}`;
+  return detail + input.reason.slice(0, Math.max(0, requestTextMaxLength - detail.length));
+}
+
 /** The longest an option's or a form field's label may be, in UTF-16 units. */
 export const requestLabelMaxLength = 160;
 /** The longest an option's description, or a form choice's text, may be, in UTF-16 units. */
@@ -259,6 +279,7 @@ const requestPresentationVariants = [
     agentProposed: RequestAgentProposedSchema,
     plugin: pluginContext.optional(),
     detail: z.string().max(requestTextMaxLength).optional(),
+    detailFormat: z.enum(["plain"]).optional(),
     fields: z.array(RequestFormFieldSchema).min(1).max(16),
     kind: z.literal("form"),
     title: z.string().trim().min(1).max(requestTitleMaxLength),
@@ -560,6 +581,63 @@ const RequestPayloadViewSchema = z.preprocess(
 );
 export type RequestPayload = z.infer<typeof RequestPayloadSchema>;
 
+export const RequestSettlementModeSchema = z.enum([
+  "owner-tap",
+  "owner-on-device",
+  "device-report",
+  "account-link",
+  "vault",
+  "engine-live",
+]);
+export type RequestSettlementMode = z.infer<typeof RequestSettlementModeSchema>;
+
+export const RequestExternalActionSchema = z.object({
+  kind: z.enum([
+    "open-url",
+    "open-system-settings",
+    "restart-app",
+    "sign-in-engine",
+    "connect-plugin",
+    "add-device",
+  ]),
+  label: z.string().min(1).max(160),
+  url: z.string().max(2_048).optional(),
+  pane: z.string().max(120).optional(),
+  targetId: z.string().max(255).optional(),
+});
+export type RequestExternalAction = z.infer<typeof RequestExternalActionSchema>;
+
+/**
+ * Unified settlement descriptor governing how a Request settles and where it can be completed.
+ * Clients branch on `(presentation, settlement)` rather than switching on per-kind UI screens.
+ */
+export const RequestSettlementSchema = z.object({
+  mode: RequestSettlementModeSchema,
+  subjectKind: z.enum(["device-needs", "home-auth", "sign-in"]).optional(),
+  deviceId: DeviceIdSchema.nullable().optional(),
+  deviceName: z.string().min(1).max(120).nullable().optional(),
+  needs: z.array(DeviceNeedSchema).max(16).optional(),
+  needsKey: z.string().min(1).max(512).optional(),
+  harnessId: z.string().min(1).max(120).nullable().optional(),
+  harnessInstanceId: z.string().min(1).max(120).nullable().optional(),
+  authReason: z.enum(["signed-out", "usage-limit"]).optional(),
+  sourceRunId: RunIdSchema.nullable().optional(),
+  fallbackHarnesses: z
+    .array(
+      z.object({
+        harnessId: z.string().min(1).max(120),
+        harnessInstanceId: z.string().min(1).max(120),
+        label: z.string().min(1).max(160),
+      }),
+    )
+    .max(12)
+    .optional(),
+  stepUp: z.boolean().optional(),
+  expiresAt: IsoDateTimeSchema.nullable().optional(),
+  externalAction: RequestExternalActionSchema.optional(),
+});
+export type RequestSettlement = z.infer<typeof RequestSettlementSchema>;
+
 export const RequestSettlementProvenanceSchema = z.strictObject({
   sessionId: z.string().min(1).max(256),
   deviceLabel: z.string().min(1).max(200),
@@ -577,6 +655,174 @@ export const RequestAnswererViewSchema = z.union([
   z.object({ deviceLabel: RequestSettlementProvenanceSchema.shape.deviceLabel }),
   z.object(RequestAgentAnswererSchema.shape),
 ]);
+
+/**
+ * A Home command an agent proposed, in its parts: what changes in the Home's own words, what it
+ * gives to whom when it widens something, the command as proposed (never a value only the person
+ * types), who proposed it, and the agent's own reason, kept apart. A client that knows it shows
+ * the change and the screen that performs it; one that does not shows the Request's form.
+ */
+/**
+ * The person's answers to a command Request on its form field (`decision`), besides Approve:
+ * a no, or, for a command only the person can do (one that carries a value only they type),
+ * that they did it themselves on its own screen. Either settles the Request as declined: the
+ * proposal itself never runs.
+ */
+export const commandRequestAnswers = {
+  field: "decision",
+  decline: "decline",
+  /** The person's statement that they did it: nothing claims it happened. */
+  doneMyself: "done-myself",
+  /** Written by the Home alone, when the person's own command did what was asked. */
+  doneByPerson: "done-by-person",
+} as const;
+
+export const commandRequestOutcomeSchema = z.discriminatedUnion("status", [
+  /** The person approved it and it is running. */
+  z.object({ status: z.literal("running") }),
+  z.object({ status: z.literal("done"), result: z.json().optional() }),
+  /** The Home has evidence the requested change did not happen. */
+  z.object({
+    status: z.literal("failed"),
+    code: z.string().max(100),
+    message: z.string().max(2_000),
+    result: z.json().optional(),
+  }),
+  /** It may have happened; the Home does not know and never runs it again. */
+  z.object({
+    status: z.literal("unknown"),
+    /** Evidence of incomplete work. The outer status keeps older clients from treating it as done. */
+    progress: z
+      .object({
+        kind: z.enum(["partial", "pending", "unconfirmed"]),
+        message: z.string().max(2_000),
+      })
+      .optional(),
+  }),
+]);
+export const CommandRequestPartSchema = z.object({
+  type: z.string().min(1).max(100),
+  family: z.string().min(1).max(40),
+  /** The class of the face the person is asked about (`widen-other`, `approve`, …). */
+  face: z.string().min(1).max(40),
+  /** The card's title: the Home's sentence first, whole; then who asked, cut to fit. */
+  summary: z.string().min(1).max(requestTitleMaxLength),
+  /** The change in the Home's own words alone, as every rewrite of the card begins. */
+  sentence: z.string().min(1).max(requestTitleMaxLength).optional(),
+  /** What it gives to whom, when it widens something; null when it does not. */
+  gives: z.string().max(1_000).nullable(),
+  /** The command as proposed, without its key and without anything only the person types. */
+  command: RequestJsonObjectSchema,
+  /**
+   * Arguments the Home added to `command` so the card shows, and the approval acts on, exactly
+   * what it will (a tab group's members): never read back to the agent as what it sent.
+   */
+  homeAdded: z.array(z.string().min(1).max(64)).max(8).optional(),
+  /** Input paths the person types on the card before approving. */
+  secretPaths: z.array(z.string().min(1).max(200)).max(8),
+  governs: z.object({
+    kind: z.string().min(1).max(40),
+    id: z.string().max(512).nullable(),
+    ids: z.array(z.string().max(512)).max(100).optional(),
+    task: z.string().max(512).optional(),
+    mode: z.string().max(40).optional(),
+  }),
+  /** One open ask per proposer and thing: the proposer and what is governed, as a digest. */
+  askKey: z.string().regex(/^[0-9a-f]{64}$/u),
+  /** The arguments as proposed, as a digest: the same ask with other arguments is a conflict. */
+  argumentsDigest: z.string().regex(/^[0-9a-f]{64}$/u),
+  proposer: z.object({
+    kind: z.enum(["run", "program", "connection"]),
+    /** The agent as the person knows it: an engine, an automation, a connected agent's label. */
+    name: z.string().min(1).max(200),
+    taskTitle: z.string().max(240).nullable(),
+    /** The root of its lineage: the top task of a task tree, an automation, a connection. */
+    key: z.string().min(1).max(300),
+    /** The connection whose lineage it works in, re-admitted when the person approves. */
+    connectionId: z.string().min(1).max(300).optional(),
+    /** That connection as the person named it, for a Run or automation working under it. */
+    connectionName: z.string().min(1).max(200).optional(),
+    /** That connection's grant revision when it asked: a narrowing below it closes the ask. */
+    grantRevision: z.number().int().nonnegative().optional(),
+  }),
+  /** The agent's own words, not checked. */
+  agentReason: z.string().max(500).nullable(),
+  /**
+   * What the Home knows beside a proposed value (`command-review` in the protocol), by the value's
+   * path: what an id names and what the value is now. Never a value itself: every value the
+   * person approves is read from `command`, whole.
+   */
+  notes: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(400),
+        name: z.string().min(1).max(240).optional(),
+        current: z.string().min(1).max(16_000).optional(),
+      }),
+    )
+    .max(200)
+    .optional(),
+  /** The screen that performs it, filled in; null where only this card can. */
+  editor: z.object({ screen: z.string().min(1).max(60) }).nullable(),
+  outcome: commandRequestOutcomeSchema.optional(),
+  /** What the Home ran when the person approved: the stored proposal, exactly. */
+  approved: z.object({ command: RequestJsonObjectSchema }).optional(),
+  /** The approving call's own key: the same approval again answers with its outcome. */
+  approvalKey: z.string().min(1).max(200).optional(),
+});
+export type CommandRequestPart = z.infer<typeof CommandRequestPartSchema>;
+
+/**
+ * What became of a command Request, as an agent may read it: a status and nothing the Home
+ * looked up. `person-says-done` is the person's statement; `done-by-person` is the Home's own
+ * record that the person's command did what was asked.
+ */
+/** Where a command Request stands, value-free: the one status every agent surface reads. */
+export const CommandAgentStatusSchema = z.enum([
+  "pending",
+  "approved-running",
+  "approved-done",
+  "approved-failed",
+  "approved-unknown",
+  "declined",
+  "person-says-done",
+  "done-by-person",
+  "closed",
+]);
+export type CommandAgentStatus = z.infer<typeof CommandAgentStatusSchema>;
+
+export function commandAgentStatus(request: {
+  readonly status: string;
+  readonly response?: RequestResponse | null | undefined;
+  readonly command?: { readonly outcome?: CommandRequestOutcome | undefined } | null | undefined;
+}): CommandAgentStatus {
+  const answers =
+    request.response?.kind === "form" ? Object.values(request.response.answers).flat() : [];
+  if (request.status === "pending") return "pending";
+  if (answers.includes(commandRequestAnswers.doneByPerson)) return "done-by-person";
+  if (request.status === "declined")
+    return answers.includes(commandRequestAnswers.doneMyself) ? "person-says-done" : "declined";
+  if (request.status !== "fulfilled") return "closed";
+  switch (request.command?.outcome?.status) {
+    case "done":
+      return "approved-done";
+    case "failed":
+      return "approved-failed";
+    case "unknown":
+      return "approved-unknown";
+    default:
+      return "approved-running";
+  }
+}
+export type CommandRequestOutcome = z.infer<typeof commandRequestOutcomeSchema>;
+
+/** The words for a failure the command itself confirmed, as shown on the approved Request. */
+export function commandRequestReportedFailure(
+  outcome: CommandRequestOutcome | undefined,
+): string | undefined {
+  if (outcome?.status !== "failed" || outcome.result === undefined) return undefined;
+  return `You approved this, but ${outcome.message[0]?.toLowerCase() ?? ""}${outcome.message.slice(1)}`;
+}
 
 const requestBaseShape = {
   settlementProvenance: z
@@ -600,6 +846,32 @@ const requestBaseShape = {
    */
   originatingOccurrenceId: TriggerOccurrenceIdSchema.nullable(),
   originatingWatchActivationId: TriggerWatchActivationIdSchema.nullable().optional(),
+  /** An external agent's session, for a Request about its direct work. */
+  originatingAgentSessionId: AgentSessionIdSchema.nullable().optional(),
+  /** Home-originated Request key (e.g. signed-out AI, usage limit, Home Mac permission). */
+  originatingHomeKey: z.string().min(1).max(255).nullable().optional(),
+  /** Unified settlement descriptor governing how this Request settles. */
+  settlement: RequestSettlementSchema.optional(),
+  /**
+   * A connected agent's direct operation this Request decides, in its parts: the Home's
+   * summary, the exact calls and the agent's own reason, kept apart.
+   */
+  agentOperation: z
+    .object({
+      operationId: AgentOperationIdSchema,
+      connectionId: z.string().min(1).max(255),
+      summary: z.string().max(requestTextMaxLength),
+      calls: z.string().max(requestTextMaxLength),
+      agentReason: z.string().max(2_000).nullable(),
+      target: AgentOperationTargetViewSchema,
+      /** The form field the person answers it on: `allow` or `deny`. */
+      decisionFieldId: RequestIdentifierSchema,
+      /** It reached the end of its lifetime unanswered, rather than being no longer needed. */
+      expired: z.boolean().optional(),
+    })
+    .optional(),
+  /** A Home command an agent proposed, which the person approves on its screen or declines. */
+  command: CommandRequestPartSchema.optional(),
   /** The subagent of the originating Run that asked; absent for the Run's own agent. */
   originatingNodeId: ExecutionNodeIdSchema.optional(),
   originatingRunId: RunIdSchema.nullable(),
@@ -622,6 +894,8 @@ function validateRequestInvariants(
     readonly mode: RequestMode;
     readonly originatingOccurrenceId: string | null;
     readonly originatingWatchActivationId?: string | null | undefined;
+    readonly originatingAgentSessionId?: string | null | undefined;
+    readonly originatingHomeKey?: string | null | undefined;
     readonly originatingRunId: string | null;
     readonly payload: RequestPayload;
     readonly resolvedBy?: UserId | null;
@@ -651,12 +925,14 @@ function validateRequestInvariants(
       request.originatingRunId,
       request.originatingOccurrenceId,
       request.originatingWatchActivationId,
+      request.originatingAgentSessionId,
+      request.originatingHomeKey,
     ].filter((id) => id != null).length !== 1
   ) {
     context.addIssue({
       code: "custom",
       message:
-        "A Request originates from exactly one of a Run, a Trigger Occurrence or a Watch activation",
+        "A Request originates from exactly one of a Run, a Trigger Occurrence, a Watch activation, an agent session, or the Home",
       path: ["originatingRunId"],
     });
   }
@@ -962,6 +1238,25 @@ export function requestOutcomeText(request: Request): string {
     return `Cancelled · ${request.cancellationReason}`;
   }
   if (request.status === "withdrawn") return "Withdrawn";
+  if (request.command) {
+    switch (commandAgentStatus(request)) {
+      case "declined":
+        return "You declined this. Opensteer did not run it.";
+      case "approved-running":
+        return "You approved this. Opensteer is still running it.";
+      case "approved-failed":
+        return (
+          commandRequestReportedFailure(request.command.outcome) ??
+          "You approved this, but the change did not happen."
+        );
+      case "approved-unknown": {
+        const outcome = request.command.outcome;
+        return outcome?.status === "unknown" && outcome.progress
+          ? outcome.progress.message
+          : "You approved this. Opensteer could not confirm what happened.";
+      }
+    }
+  }
   const settlement = requestSettlementLabel(request);
   if (settlement) return settlement;
   const prefix = request.status === "declined" ? "Declined" : "Fulfilled";
@@ -992,4 +1287,103 @@ export function requestOutcomeText(request: Request): string {
 function externalDecisionLabel(decision: unknown): string | null {
   if (decision === "fulfilled") return "Allowed";
   return decision === "declined" ? "Declined" : null;
+}
+
+/**
+ * Authoritative settlement descriptor for any Request (explicit `request.settlement` if
+ * recorded, otherwise cleanly derived from legacy kinds so Web and Mobile use one renderer).
+ */
+export function deriveRequestSettlement(
+  request: Pick<Request, "kind" | "mode" | "payload" | "presentation" | "settlement">,
+): RequestSettlement {
+  if (request.settlement) return request.settlement;
+  if (request.mode === "live") return { mode: "engine-live" };
+  switch (request.payload.kind) {
+    case "machine.full-disk-access": {
+      const deviceId = request.payload.machineId;
+      const deviceName = request.payload.machineName;
+      return {
+        mode: "device-report",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "os-permission",
+            deviceId,
+            deviceName,
+            permission: "full-disk-access",
+            state: "denied",
+            settledOn: "device",
+          },
+        ],
+        externalAction: {
+          kind: "open-system-settings",
+          label: "Open System Settings",
+          pane: "full-disk-access",
+        },
+      };
+    }
+    case "device.access": {
+      const deviceId = request.payload.machineId;
+      const deviceName = request.payload.machineName;
+      return {
+        mode: "owner-tap",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "switch",
+            deviceId,
+            deviceName,
+            capability: request.payload.access,
+            settledOn: "any-client",
+          },
+        ],
+      };
+    }
+    case "computer.app.access": {
+      const deviceId = request.payload.deviceId;
+      const isPhone = isPhoneDisplayDefinitionId(request.payload.definitionId);
+      const deviceName = isPhone ? "Phone" : "Mac";
+      return {
+        mode: isPhone ? "owner-tap" : "owner-on-device",
+        subjectKind: "device-needs",
+        deviceId,
+        deviceName,
+        needs: [
+          {
+            kind: "app-approval",
+            deviceId,
+            deviceName,
+            appName: request.payload.app?.displayName ?? request.payload.definitionId,
+            bundleId: request.payload.app?.bundleId ?? null,
+            definitionId: request.payload.definitionId,
+            offerAlwaysAllow: !isPhone,
+            settledOn: "device",
+          },
+        ],
+      };
+    }
+    case "browser.password-sign-in":
+      return {
+        mode: "vault",
+        stepUp: true,
+        expiresAt: request.payload.expiresAt,
+      };
+    case "plugin.account": {
+      const pluginName = request.presentation.plugin?.plugin.name ?? request.payload.plugin;
+      return {
+        mode: "account-link",
+        externalAction: {
+          kind: "connect-plugin",
+          label: `Connect ${pluginName}`,
+          targetId: request.payload.plugin,
+        },
+      };
+    }
+    default:
+      return { mode: "owner-tap" };
+  }
 }

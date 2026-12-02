@@ -7,6 +7,7 @@ import {
   DesktopBrowserPresentationUpdateInputSchema,
   DesktopBrowserPresentationUpdateResultSchema,
   DesktopBrowserPresentationTargetSchema,
+  DesktopBrowserOverlayBackingSchema,
   DesktopBrowserOverlayInputSchema,
   DesktopBrowserFindInputSchema,
   DesktopBrowserGlassInputSchema,
@@ -82,6 +83,12 @@ export function browserPresentationHandlers(
     [
       desktopBridgeChannels.browserWindowFocused,
       handler(z.undefined(), (manager, sender) => manager.windowFocused(sender)),
+    ],
+    [
+      desktopBridgeChannels.browserCaptureOverlayBacking,
+      handler(z.undefined(), async (manager, sender) =>
+        DesktopBrowserOverlayBackingSchema.parse(await manager.captureOverlayBacking(sender)),
+      ),
     ],
     [
       desktopBridgeChannels.browserAcquireOverlay,

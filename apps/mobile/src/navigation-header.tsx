@@ -4,8 +4,13 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type HostInstance } from "react-native";
 import { presentedFrom } from "./navigation-presentations.js";
-import { isTopLevel } from "./top-level.js";
-import { useSidebarControl, useSidebarDocked } from "./sidebar/sidebar-context.js";
+import { isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
+import {
+  sidebarDockedRef,
+  sidebarRef,
+  useSidebarControl,
+  useSidebarDocked,
+} from "./sidebar/sidebar-context.js";
 import { color, headerFontScaleLimit, radius, space, touchTarget } from "./theme.js";
 import { useHostValue, useSelectedHostClient } from "./ui/mobile-client-context.js";
 import { AppText } from "./ui/primitives.js";
@@ -82,14 +87,69 @@ export function useIsPresented(): boolean {
   });
 }
 
-/** Menu stays beside Back on drill-ins; presented flows keep their own controls. */
+/**
+ * The leading Menu options for a top-level screen. Used both from static
+ * `rootScreenOptions` (so the Menu is present on the route's very first frame,
+ * before any effect runs) and from `InstallMenu` (which updates the attention
+ * badge and docked state live).
+ */
+export function menuHeaderOptions(options: {
+  readonly attention: number;
+  readonly docked: boolean;
+  readonly onOpen: (trigger?: HostInstance | null) => void;
+}): NativeStackNavigationOptions {
+  if (options.docked) {
+    return { headerLeft: () => null, unstable_headerLeftItems: () => [] };
+  }
+  const menu: HeaderActionSpec = {
+    accessibilityHint: menuHint,
+    accessibilityLabel: menuLabel(options.attention),
+    ...(options.attention === 0 ? {} : { badge: attentionBadge(options.attention) }),
+    icon: "line.3.horizontal",
+    label: "Menu",
+    onPress: () => options.onOpen(),
+  };
+  return {
+    headerLeft: () => <MenuHeaderButton {...menu} onOpen={options.onOpen} />,
+    unstable_headerLeftItems: () => [nativeHeaderItem(menu)],
+  };
+}
+
+/**
+ * Recomputed as the stack changes, so a top-level screen's transition and Menu
+ * are in force on its first frame rather than waiting on a post-mount effect.
+ * A bar has one leading control: the Menu on a top-level screen, which has
+ * nothing to go back to, and the native Back alone on every page opened from
+ * inside another, the sidebar one Back away. A presented flow and screens
+ * outside a Home (such as Your Opensteers) keep their own leading action.
+ */
+export function rootScreenOptions({
+  navigation,
+  route,
+}: {
+  readonly navigation: { readonly getState: () => StackView };
+  readonly route: { readonly key: string };
+}): NativeStackNavigationOptions {
+  return isTopLevel(navigation.getState(), route.key)
+    ? {
+        ...stackScreenOptions,
+        ...topLevelScreenOptions,
+        ...menuHeaderOptions({
+          attention: 0,
+          docked: sidebarDockedRef.current,
+          onOpen: (trigger) => sidebarRef.current?.open(trigger),
+        }),
+      }
+    : stackScreenOptions;
+}
+
+/** Keeps a top-level screen's Menu and its count current; every other screen keeps its own leading control. */
 export function TopLevelMenu(): ReactNode {
-  return useIsPresented() ? null : <InstallMenu />;
+  return useIsTopLevel() ? <InstallMenu /> : null;
 }
 
 function InstallMenu(): null {
   const navigation = useNavigation();
-  const topLevel = useIsTopLevel();
   const sidebar = useSidebarControl();
   const docked = useSidebarDocked();
   const attention = useMenuAttention();
@@ -97,32 +157,12 @@ function InstallMenu(): null {
     if (sidebar === null) return;
     // Docked, the sidebar is in view with its marks on its rows: there is
     // nothing to open, and a top-level screen has no Back.
-    if (docked) {
-      navigation.setOptions({
-        headerBackVisible: !topLevel,
-        headerLeft: () => null,
-        unstable_headerLeftItems: () => [],
-      });
-      return;
-    }
-    const menu: HeaderActionSpec = {
-      accessibilityHint: menuHint,
-      accessibilityLabel: menuLabel(attention),
-      ...(attention === 0 ? {} : { badge: attentionBadge(attention) }),
-      icon: "line.3.horizontal",
-      label: "Menu",
-      onPress: () => sidebar.open(),
-    };
-    navigation.setOptions({
-      headerBackVisible: !topLevel,
-      headerLeft: () => <MenuHeaderButton {...menu} onOpen={sidebar.open} />,
-      unstable_headerLeftItems: () => [nativeHeaderItem(menu)],
-    });
-  }, [attention, docked, navigation, sidebar, topLevel]);
+    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open }));
+  }, [attention, docked, navigation, sidebar]);
   return null;
 }
 
-export const menuHint = "Shows your tasks, teams, Tabs, Automations and Settings";
+export const menuHint = "Shows your tasks, Tabs, connected agents and this Home";
 
 /**
  * The questions waiting on the reader, which the Menu carries in the amber the

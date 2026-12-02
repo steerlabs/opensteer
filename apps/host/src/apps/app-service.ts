@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import {
   AppIdSchema,
@@ -9,6 +9,8 @@ import {
   appFolderSegments,
   appMaxBytes,
   type App,
+  type AppAccessGrantor,
+  type AppAccessView,
   type AppId,
   type AppListItem,
   type AppPublishInput,
@@ -18,23 +20,35 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  admitAppVisitor,
+  admitCommand,
   OpensteerStore,
   TriggerStore,
-  threadAllowsPersonalContext,
   resolveResourceAccess,
-  runAllowsPersonalContext,
+  lineageAllowsPersonalContext,
+  type AppAccessRecord,
   type AppAuthorization,
   type AppRecord,
   type AppStore,
+  type AppVisitorAdmission,
+  type CommandIdentity,
   type PublishedApp,
 } from "@opensteer/database";
-import type { AppRuntimeSpec, RunnerAppState, RunnerConnectionId } from "@opensteer/protocol";
+import {
+  appShareNext,
+  type AppAccessGranted,
+  type AppRuntimeSpec,
+  type RunnerAppState,
+  type RunnerConnectionId,
+} from "@opensteer/protocol";
+import type { Command } from "@opensteer/protocol/command-table";
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { appFrameHeaders, prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
+import type { CommandAuthority } from "../commands/dispatch.js";
 import type { ConnectionCaller, ProgramCaller } from "../mcp/agent-caller.js";
 import type { AppTabPort } from "../tabs/ports.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
@@ -46,16 +60,30 @@ import {
   type AppOriginMode,
 } from "./app-proxy.js";
 import { AppTunnelError, type AppRunnerConnection, type AppTunnelHub } from "./app-tunnel-hub.js";
+import type { AppVisitorRequest } from "./app-gateway.js";
+import type { AppShareLinks } from "./app-share.js";
 
-/** Who asks: the person from a client, or an agent from its Run. */
+/** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
   | { readonly kind: "person"; readonly ownerId: UserId }
-  | { readonly kind: "run"; readonly claims: RunToolScope };
+  | { readonly kind: "run"; readonly claims: RunToolScope }
+  | { readonly kind: "program"; readonly caller: ProgramCaller };
 
-type AppReader =
-  | AppActor
-  | { kind: "connection"; caller: ConnectionCaller }
-  | { kind: "program"; caller: ProgramCaller };
+type AppReader = AppActor | { kind: "connection"; caller: ConnectionCaller };
+/**
+ * Who changes an app's access list: the person on their session, or an agent the door admitted,
+ * whose authority the store admits again where it writes.
+ */
+export type AppAccessActor =
+  | { readonly kind: "person"; readonly ownerId: UserId }
+  | { readonly kind: "agent"; readonly authority: CommandAuthority };
+type AccessCommand<K extends "app.access.grant" | "app.access.revoke"> = Extract<
+  Command,
+  { readonly type: K }
+>;
+type AppPublishActor =
+  | { readonly kind: "run"; readonly claims: RunToolScope }
+  | { readonly kind: "program"; readonly caller: ProgramCaller };
 
 export interface AppCallLifetime {
   readonly signal?: AbortSignal;
@@ -76,6 +104,8 @@ interface AppServiceOptions {
   readonly tabs: Pick<AppTabPort, "removeTabs">;
   /** The owner's Apps page and app tabs reread these apps. */
   readonly changed: (ownerId: UserId, appIds: AppId[]) => void;
+  /** Only where other people can reach this Home's apps (an app host suffix): their links. */
+  readonly shareLinks?: AppShareLinks;
 }
 
 interface Actual {
@@ -94,13 +124,19 @@ const unavailable = () =>
 const missing = () => new OpensteerError({ code: "not_found", message: "App not found" });
 const startTimeoutMs = 30_000;
 
+function joinComputerPath(root: string, segments: readonly string[]): string {
+  if (segments.length === 0) return root;
+  const isWindows = /^[A-Za-z]:[\\/]/u.test(root) || root.startsWith("\\\\");
+  return isWindows ? win32.join(root, ...segments) : posix.join(root, ...segments);
+}
+
 export class AppService {
   readonly #views = new Map<string, { appId: AppId; userId: UserId }>();
   readonly #tokensByPair = new Map<string, string>();
   readonly #locks = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<AppId, Actual>();
-  readonly #revocations = new Set<(appId: AppId) => void>();
+  readonly #revocations = new Set<(appId: AppId, accessIds?: readonly string[]) => void>();
   readonly #directory: string;
   readonly #options: AppServiceOptions;
   constructor(options: AppServiceOptions) {
@@ -110,41 +146,51 @@ export class AppService {
 
   /** Publishes HTML, or starts and verifies a server on its fixed port before committing. */
   async publish(
-    scope: RunToolScope,
+    scopeOrActor: RunToolScope | { readonly kind: "program"; readonly caller: ProgramCaller },
     operationKey: string,
     input: AppPublishInput,
     lifetime: AppCallLifetime = {},
   ): Promise<{ appId: AppId; version: number }> {
     input = AppPublishInputSchema.parse(input);
-    return this.#locks.run(input.appId ?? `${scope.runId}:${operationKey}`, async () => {
-      await this.#admit({ kind: "run", claims: scope }, lifetime, input.start !== undefined);
-      const replay = await this.#options.apps.publication(scope.runId, operationKey);
+    const actor: AppPublishActor =
+      "kind" in scopeOrActor ? scopeOrActor : { kind: "run", claims: scopeOrActor };
+    const scope = actor.kind === "run" ? runScope(actor.claims) : programScope(actor.caller);
+    const publishKey = actor.kind === "run" ? operationKey : `${actor.caller.key}:${operationKey}`;
+    const lockKey =
+      input.appId ??
+      `${actor.kind === "run" ? actor.claims.runId : actor.caller.key}:${operationKey}`;
+    return this.#locks.run(lockKey, async () => {
+      await this.#admit(actor, lifetime, input.start !== undefined);
+      const replay = await this.#options.apps.publication(scope.runId, publishKey);
       if (replay) return { appId: AppIdSchema.parse(replay.appId), version: replay.version };
-      const run = runScope(scope);
-      const { agentHome } = await this.#options.apps.authorizeRun(run, input.start !== undefined);
+      const { agentHome } = await this.#options.apps.authorizeRun(scope, input.start !== undefined);
       const previous = input.appId
-        ? await this.#options.apps.get(scope.requestedBy, input.appId)
+        ? await this.#options.apps.get(scope.userId, input.appId)
         : undefined;
       const result =
         input.start === undefined
-          ? await this.#publishHtml(scope, operationKey, input, previous, lifetime)
+          ? await this.#publishHtml(actor, scope, publishKey, input, previous, lifetime)
           : await this.#publishServer(
+              actor,
               scope,
-              operationKey,
+              publishKey,
               input,
               input.start,
               agentHome,
               previous,
               lifetime,
             );
-      this.#options.changed(scope.requestedBy, [result.appId]);
+      // A server version made the app private: its visitors' open responses end now.
+      if (result.revokedAccess.length) this.#endVisits(result.appId, result.revokedAccess);
+      this.#options.changed(scope.userId, [result.appId]);
       return { appId: result.appId, version: result.version };
     });
   }
 
   async #publishServer(
-    scope: RunToolScope,
-    operationKey: string,
+    actor: AppPublishActor,
+    run: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    publishKey: string,
     input: AppPublishInput,
     start: string,
     agentHome: ComputerFolder,
@@ -161,12 +207,14 @@ export class AppService {
       });
     }
     const server: AppServerSpec = {
-      folder: { computerId: agentHome.computerId, path: join(agentHome.path, ...segments) },
+      folder: {
+        computerId: agentHome.computerId,
+        path: joinComputerPath(agentHome.path, segments),
+      },
       command: start,
     };
     await this.#ready(agentHome.computerId, lifetime.signal);
-    await this.#admit({ kind: "run", claims: scope }, lifetime, true);
-    const run = runScope(scope);
+    await this.#admit(actor, lifetime, true);
     const reservation = previous
       ? await this.#options.apps.prepareServer(
           {
@@ -174,18 +222,18 @@ export class AppService {
             appId: previous.id,
             computerId: agentHome.computerId,
           },
-          this.#authorize({ kind: "run", claims: scope }, lifetime),
+          this.#authorize(actor, lifetime),
         )
       : await this.#options.apps.reserve(
           {
             scope: run,
-            creationKey: `${scope.runId}:${operationKey}`,
+            creationKey: `${run.runId ?? run.callerKey ?? "program"}:${publishKey}`,
             name: input.name,
             computerId: agentHome.computerId,
           },
-          this.#authorize({ kind: "run", claims: scope }, lifetime),
+          this.#authorize(actor, lifetime),
         );
-    if (previous) this.#options.changed(scope.requestedBy, [previous.id]);
+    if (previous) this.#options.changed(run.userId, [previous.id]);
     const spec: AppRuntimeSpec = {
       appId: reservation.appId,
       version: (previous?.version.version ?? 0) + 1,
@@ -201,10 +249,10 @@ export class AppService {
         await this.#halt(spec.folder.computerId, spec.appId, spec.generation).catch(
           () => undefined,
         );
-        this.#options.changed(scope.requestedBy, [spec.appId]);
+        this.#options.changed(run.userId, [spec.appId]);
       } else {
         const record = await this.#options.apps.markDeleting(
-          scope.requestedBy,
+          run.userId,
           spec.appId,
           this.#options.tabs.removeTabs,
         );
@@ -212,30 +260,30 @@ export class AppService {
           await this.#halt(record.computerId, record.id, record.server!.generation);
           await this.#remove(record);
         } catch {
-          this.#options.changed(scope.requestedBy, [spec.appId]);
+          this.#options.changed(run.userId, [spec.appId]);
         }
       }
     };
     try {
-      await this.#launch(scope.requestedBy, spec, { kind: "run", claims: scope }, lifetime);
+      await this.#launch(run.userId, spec, actor, lifetime);
     } catch (error) {
       await abandon();
       lifetime.signal?.throwIfAborted();
       throw startFailure(error);
     }
     try {
-      await this.#admit({ kind: "run", claims: scope }, lifetime, true);
+      await this.#admit(actor, lifetime, true);
       return await this.#options.apps.commit(
         {
           scope: run,
           appId: spec.appId,
           name: input.name,
-          publishKey: operationKey,
+          publishKey,
           expectedVersion: spec.version,
           server,
           serverGeneration: spec.generation,
         },
-        this.#authorize({ kind: "run", claims: scope }, lifetime),
+        this.#authorize(actor, lifetime),
       );
     } catch (error) {
       await abandon();
@@ -244,8 +292,9 @@ export class AppService {
   }
 
   async #publishHtml(
-    scope: RunToolScope,
-    operationKey: string,
+    actor: AppPublishActor,
+    scope: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    publishKey: string,
     input: AppPublishInput,
     previous: PublishedApp | undefined,
     lifetime: AppCallLifetime,
@@ -272,19 +321,28 @@ export class AppService {
       ...(lifetime.signal ? [lifetime.signal] : []),
     ]);
     let key = "";
+    let revision: string | undefined;
+    let rootScope: string | undefined;
     for (const [index, name] of segments.entries()) {
       let cursor: string | undefined;
       let found = false;
       do {
         const page = await this.#options.files.list(
-          { parentKey: key, limit: 500, ...(cursor ? { cursor } : {}) },
+          {
+            parentKey: key,
+            limit: 500,
+            ...(cursor ? { cursor } : {}),
+            ...(rootScope ? { expectedRootScope: rootScope } : {}),
+          },
           signal,
         );
+        rootScope ??= page.rootScope;
         const entry = page.entries.find((candidate) => candidate.name === name);
         if (entry) {
           if (entry.kind !== (index === segments.length - 1 ? "file" : "directory"))
             throw unavailable();
           key = entry.key;
+          revision = entry.revision;
           found = true;
           break;
         }
@@ -292,7 +350,22 @@ export class AppService {
       } while (cursor);
       if (!found) throw unavailable();
     }
-    const response = await this.#options.files.download(key, signal);
+    if (!revision)
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "unsupported-runner",
+        message: "Update the hosting computer to publish apps from Agent home.",
+      });
+    const response = await this.#options.files
+      .download(key, signal, "app-html", revision)
+      .catch((error) => {
+        if (error instanceof OpensteerError && error.reason === "file-too-large")
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "App HTML exceeds the 5 MiB limit",
+          });
+        throw error;
+      });
     if (!response.ok) {
       await response.body?.cancel();
       throw unavailable();
@@ -310,23 +383,23 @@ export class AppService {
     } catch {
       throw new OpensteerError({ code: "bad_request", message: "App HTML must be UTF-8" });
     }
-    await this.#admit({ kind: "run", claims: scope }, lifetime, false);
+    await this.#admit(actor, lifetime, false);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     // A digest names complete immutable bytes; interrupted writes cannot replace another version.
     await createPrivateFileAtomically(
       join(this.#directory, sha256),
       Buffer.from(bytes).toString("utf8"),
     );
-    await this.#admit({ kind: "run", claims: scope }, lifetime, false);
+    await this.#admit(actor, lifetime, false);
     const result = await this.#options.apps.commit(
       {
-        scope: runScope(scope),
+        scope,
         ...(previous ? { appId: previous.id } : {}),
         name: input.name,
-        publishKey: operationKey,
+        publishKey,
         html: { sha256, sizeBytes: bytes.byteLength },
       },
-      this.#authorize({ kind: "run", claims: scope }, lifetime),
+      this.#authorize(actor, lifetime),
     );
     // Publishing HTML over a server stops it; its port stays reserved for the app.
     if (previous && result.retiredServer)
@@ -358,11 +431,146 @@ export class AppService {
     return this.#view(await this.#options.apps.get(ownerId, appId));
   }
 
+  /**
+   * The person's own read of one app: whether it is shared, and its access list with each
+   * entry's link. Only the person's session reads links.
+   */
+  async read(ownerId: UserId, appId: string): Promise<App & { access: AppAccessView }> {
+    const [app] = await this.#withAccess(ownerId, [await this.get(ownerId, appId)]);
+    return app!;
+  }
+
+  /**
+   * Whether each app is shared, read in the same statement as the apps; for the person, also
+   * each app's access list with its links. Nobody but the person is given a link: a link is a
+   * capability, and the person copies it from the app's Share control.
+   */
   async list(actor: AppReader, query?: string, lifetime: AppCallLifetime = {}): Promise<App[]> {
     await this.#admit(actor, lifetime, false, "read");
-    return (
+    const apps = (
       await this.#options.apps.list(ownerOf(actor), query, this.#authorize(actor, lifetime, "read"))
     ).map((app) => this.#view(app));
+    return actor.kind === "person" ? this.#withAccess(ownerOf(actor), apps) : apps;
+  }
+
+  /** The one decision for a visitor (`admitAppVisitor`), as the app gateway asks it. */
+  admitVisitor(appId: string, accessId: string, use = false): Promise<AppVisitorAdmission | null> {
+    return admitAppVisitor(this.#options.apps.database, { appId, accessId, use });
+  }
+
+  /**
+   * A visitor's request, answered from exactly the page version the decision admitted and
+   * nothing read after it: its document, or a throw, which the gateway answers with the one
+   * refusal. A visitor never reaches a server, nor learns what state one is in.
+   */
+  async visitorResponse(input: AppVisitorRequest): Promise<AppHttpResponse> {
+    if (input.path.split("?")[0] !== "/" || !["GET", "HEAD"].includes(input.method))
+      throw unavailable();
+    const html = await this.#content(input.admission.version, "light", true);
+    return {
+      status: 200,
+      headers: {
+        ...appOriginHeaders(input.originMode),
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "private, no-store",
+        "content-length": String(Buffer.byteLength(html)),
+      },
+      body: Readable.from(input.method === "HEAD" ? [] : [html]),
+    };
+  }
+
+  /**
+   * Shares a page app with anyone who has the link, recorded with who granted it. Refused where
+   * this Home has no address other people can reach. Its result holds no link, for anyone: the
+   * link exists only in the person's own reads of the app and on their screen.
+   */
+  async grantAccess(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.access.grant">,
+  ): Promise<AppAccessGranted> {
+    if (!this.#options.shareLinks)
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "app-share-unavailable",
+        message: "This Home has no address other people can reach, so its apps can't be shared.",
+      });
+    const { ownerId, identity } = accessIdentity(actor, command);
+    const grant = await this.#options.apps.grantAccess({
+      ownerId,
+      appId: command.appId,
+      kind: command.kind,
+      expiresAt: command.expiresAt ? new Date(command.expiresAt) : null,
+      identity,
+    });
+    const appId = parseAppId(command.appId);
+    this.#options.changed(ownerId, [appId]);
+    return {
+      type: command.type,
+      appId,
+      shared: true,
+      accessId: grant.accessId,
+      createdAt: grant.createdAt,
+      expiresAt: grant.expiresAt,
+      next: appShareNext,
+    };
+  }
+
+  /** Ends one entry of an app's access list, or every one: the app is private again. */
+  async revokeAccess(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.access.revoke">,
+  ): Promise<{ type: "app.access.revoke"; appId: AppId; revoked: number }> {
+    const { ownerId, identity } = accessIdentity(actor, command);
+    const { revoked } = await this.#options.apps.revokeAccess({
+      ownerId,
+      appId: command.appId,
+      ...(command.accessId ? { accessId: command.accessId } : {}),
+      identity,
+    });
+    const appId = parseAppId(command.appId);
+    if (revoked.length) this.#endVisits(appId, revoked);
+    this.#options.changed(ownerId, [appId]);
+    return { type: command.type, appId, revoked: revoked.length };
+  }
+
+  async #withAccess(
+    ownerId: UserId,
+    apps: readonly App[],
+  ): Promise<Array<App & { access: AppAccessView }>> {
+    const records = await this.#options.apps.access(
+      ownerId,
+      apps.map((app) => app.appId),
+    );
+    const links = this.#options.shareLinks;
+    const byApp = new Map<AppId, AppAccessRecord[]>();
+    for (const record of records)
+      byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
+    return apps.map((app) => {
+      const entries = byApp.get(app.appId) ?? [];
+      return {
+        ...app,
+        shared: entries.length > 0,
+        access: {
+          available: links !== undefined,
+          entries: links
+            ? entries.map((entry) => ({
+                accessId: entry.id,
+                kind: entry.kind,
+                link: links.link(entry.appId, entry.id),
+                createdAt: entry.createdAt.toISOString(),
+                grantedBy: grantor(entry.grantedBy),
+                lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
+                expiresAt: entry.expiresAt?.toISOString() ?? null,
+              }))
+            : [],
+        },
+      };
+    });
+  }
+
+  /** Ended entries: their visitors' open responses end now. */
+  #endVisits(appId: AppId, accessIds: readonly string[]): void {
+    for (const listener of this.#revocations) listener(appId, accessIds);
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
@@ -379,17 +587,18 @@ export class AppService {
   async start(actor: AppActor, appId: string, lifetime: AppCallLifetime = {}): Promise<App> {
     const id = parseAppId(appId);
     const ownerId = ownerOf(actor);
+    const command = { type: "app.start", appId: id, idempotencyKey: "app.start" } as Command;
     return this.#locks.run(id, async () => {
-      await this.#admit(actor, lifetime, true);
+      await this.#admit(actor, lifetime, true, "read-write", command);
       const app = await this.#options.apps.get(ownerId, id);
       if (this.#computers.has(app.computerId)) await this.#ready(app.computerId, lifetime.signal);
-      else if (actor.kind === "run") throw startFailure(new ComputerOfflineError());
-      await this.#admit(actor, lifetime, true);
+      else if (actor.kind !== "person") throw startFailure(new ComputerOfflineError());
+      await this.#admit(actor, lifetime, true, "read-write", command);
       const record = await this.#options.apps.setDesiredState(
         ownerId,
         id,
         "running",
-        this.#authorize(actor, lifetime, "read-write", true),
+        this.#authorize(actor, lifetime, "read-write", true, command),
       );
       this.#options.changed(ownerId, [id]);
       if (actor.kind === "person" && !this.#computers.has(record.computerId))
@@ -411,7 +620,7 @@ export class AppService {
         const current = await this.#options.apps.get(ownerId, id);
         // A Stop or Delete that overtook this start owns the outcome.
         if (
-          actor.kind === "run" &&
+          actor.kind !== "person" &&
           current.server?.generation === record.server.generation &&
           !(error instanceof ComputerOfflineError)
         )
@@ -471,8 +680,8 @@ export class AppService {
     await this.#locks.run(id, () => this.#remove(record));
   }
 
-  /** Lets a viewer channel close its connections the moment an app's viewing ends. */
-  onRevoked(listener: (appId: AppId) => void): () => void {
+  /** Ending viewing: of the whole app (deletion), or of the visitors of these entries. */
+  onRevoked(listener: (appId: AppId, accessIds?: readonly string[]) => void): () => void {
     this.#revocations.add(listener);
     return () => this.#revocations.delete(listener);
   }
@@ -519,8 +728,9 @@ export class AppService {
     if (record) this.#options.changed(record.ownerId, [appId]);
   }
 
+  /** The person's view of an app: its frame's path, and the app as the person reads it. */
   async view(ownerId: UserId, appId: string, theme: AppTheme) {
-    const app = await this.get(ownerId, appId);
+    const app = await this.read(ownerId, appId);
     const pair = `${app.appId}:${ownerId}`;
     const token = this.#tokensByPair.get(pair) ?? randomBytes(32).toString("base64url");
     this.#tokensByPair.set(pair, token);
@@ -672,6 +882,7 @@ export class AppService {
             lastError: server.lastError,
           }
         : null,
+      ...(app.shared === undefined ? {} : { shared: app.shared }),
       createdAt: app.createdAt.toISOString(),
       updatedAt: app.updatedAt.toISOString(),
     };
@@ -711,40 +922,65 @@ export class AppService {
     lifetime: AppCallLifetime,
     required: "read" | "read-write" = "read-write",
     fullAccess = false,
+    /** The door's command this is, where the door's own answer decides it (B8). */
+    command?: Command,
   ): AppAuthorization {
     return async (database) => {
       lifetime.signal?.throwIfAborted();
       await lifetime.checkLive?.();
-      if (actor.kind === "run") {
-        await new OpensteerStore(database).assertActiveGrant(actor.claims);
-        if (!(await runAllowsPersonalContext(database, actor.claims.runId))) throw missing();
-        await this.#options.apps.authorizeRun(runScope(actor.claims), fullAccess, database);
-      }
+      if (actor.kind === "run") await new OpensteerStore(database).assertActiveGrant(actor.claims);
       if (actor.kind === "program") {
         const triggers = new TriggerStore(database);
         if (actor.caller.program.kind === "trigger")
           await triggers.assertActiveExecutionBinding(actor.caller.program);
         else await triggers.assertActiveWatchBinding(actor.caller.program);
-        if (
-          !(await threadAllowsPersonalContext(
-            database,
-            actor.caller.anchor.id,
-            actor.caller.userId,
-          ))
-        )
-          throw missing();
       }
-      const { access } = await resolveResourceAccess(database, {
+      const { access, execution } = await resolveResourceAccess(database, {
         ownerUserId: ownerOf(actor),
         explicitAccess: "read-write",
+        // Mini-apps have no selected resource kind; only unlimited lineage reaches them.
+        grantTarget: { kind: "device" },
         ...(actor.kind === "run"
           ? { agentBindingId: `run:${actor.claims.runId}` }
           : actor.kind === "connection"
-            ? { connectionId: actor.caller.connectionId }
+            ? { agentConnectionId: actor.caller.connectionId }
             : actor.kind === "program"
               ? { agentBindingId: actor.caller.key }
-              : {}),
+              : { kind: "person" }),
       });
+      // Work from a bridge anyone may speak to has no apps of the person's: as if none existed.
+      // Read from the connection row the admission just read; the person's own Run reads nothing.
+      if (
+        (actor.kind === "run" || actor.kind === "program") &&
+        !lineageAllowsPersonalContext(execution.agentConnection)
+      )
+        throw missing();
+      // A server started under a connection outlives that connection's Disconnect: the door's
+      // own rule asks the person (app.start's lineage face), and so does this tool (B8).
+      if (
+        command &&
+        execution.agentConnection &&
+        (actor.kind === "run" || actor.kind === "program")
+      ) {
+        const admission = await admitCommand(database, {
+          ownerUserId: ownerOf(actor),
+          subject: {
+            kind: "binding",
+            bindingId: actor.kind === "run" ? `run:${actor.claims.runId}` : actor.caller.key,
+          },
+          command,
+        });
+        if (admission.answer !== "now")
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "asks-person",
+            message: "This needs the person in Opensteer. Ask them with opensteer_command.",
+          });
+      }
+      if (actor.kind === "run")
+        await this.#options.apps.authorizeRun(runScope(actor.claims), fullAccess, database);
+      if (actor.kind === "program")
+        await this.#options.apps.authorizeRun(programScope(actor.caller), fullAccess, database);
       if (!access || (required === "read-write" && access !== "read-write"))
         throw new OpensteerError({
           code: "forbidden",
@@ -759,13 +995,20 @@ export class AppService {
     lifetime: AppCallLifetime,
     fullAccess: boolean,
     required: "read" | "read-write" = "read-write",
+    command?: Command,
   ): Promise<void> {
     lifetime.signal?.throwIfAborted();
     await lifetime.checkLive?.();
     if (actor.kind === "run") {
       await this.#options.tokens.reauthorize(actor.claims);
     }
-    await this.#authorize(actor, lifetime, required, fullAccess)(this.#options.apps.database);
+    await this.#authorize(
+      actor,
+      lifetime,
+      required,
+      fullAccess,
+      command,
+    )(this.#options.apps.database);
     lifetime.signal?.throwIfAborted();
   }
 
@@ -955,10 +1198,42 @@ export class AppService {
   }
 }
 
-/** The agent-sized list entry: no server detail beyond what calling it needs. */
-export function appListItem(app: App): AppListItem {
-  const { server: _server, createdAt: _createdAt, ...item } = app;
+/** The agent-sized list entry: no server detail beyond what calling it needs, and never a link. */
+export function appListItem(app: App & { readonly access?: unknown }): AppListItem {
+  const { server: _server, createdAt: _createdAt, access: _access, ...item } = app;
   return item;
+}
+
+/**
+ * Who changes an access list, as the command ledger records it: the person's session, or the
+ * agent's identity the door made (rechecked where the store writes).
+ */
+function accessIdentity(
+  actor: AppAccessActor,
+  command: AccessCommand<"app.access.grant" | "app.access.revoke">,
+): { ownerId: UserId; identity: CommandIdentity } {
+  if (actor.kind === "agent")
+    return { ownerId: actor.authority.caller.userId, identity: actor.authority.identity };
+  const { type, idempotencyKey, ...request } = command;
+  return {
+    ownerId: actor.ownerId,
+    identity: {
+      requestedBy: actor.ownerId,
+      idempotencyKey,
+      type,
+      request,
+      authoritySource: { kind: "user-session", userId: actor.ownerId },
+    },
+  };
+}
+
+/**
+ * Who granted an entry, in the person's words, from the ledger's record of its sender. A
+ * connected agent's grant is always the person's approval of its ask, so it reads as the person.
+ */
+function grantor(source: Readonly<Record<string, unknown>>): AppAccessGrantor {
+  if (source.kind !== "mcp") return { kind: "person" };
+  return source.callerKind === "program" ? { kind: "automation" } : { kind: "your-own-agent" };
 }
 
 const stateMessage = {
@@ -1034,5 +1309,15 @@ function runScope(scope: RunToolScope) {
     runId: scope.runId,
     userId: scope.requestedBy,
     environmentId: scope.environmentId,
+  };
+}
+function programScope(caller: ProgramCaller) {
+  return {
+    threadId: caller.anchor.id,
+    runId: null,
+    userId: caller.userId,
+    environmentId: caller.anchor.environmentId,
+    accessMode: caller.accessMode,
+    callerKey: caller.key,
   };
 }

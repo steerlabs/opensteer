@@ -557,6 +557,7 @@ test("replays a full saved history window with updated and removed active overla
     kind: "tool",
     id: "tool-a",
     toolCallId: "call-a",
+    step: { kind: "other", effect: "write" } as const,
     view: { status: "running" },
   } satisfies TranscriptItem;
   const { messageId: _unused, ...active } = tool;

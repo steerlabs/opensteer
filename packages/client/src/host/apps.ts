@@ -1,3 +1,4 @@
+import { homeFailureText } from "./failure-text.js";
 import type { App, AppId } from "@opensteer/core";
 import type { TabsClient } from "./tabs-contract.js";
 
@@ -65,7 +66,7 @@ export function appNoticeTitle(notice: AppActionNotice): string {
 }
 
 function message(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : "Something went wrong.";
+  return homeFailureText(error, "Something went wrong.");
 }
 
 /**
@@ -191,7 +192,19 @@ export class AppsList {
       if (this.#release && this.#source.revision() !== this.#loadedRevision) void this.#read();
       return;
     }
-    const apps = this.#state.apps?.map((held) => (held.appId === app.appId ? app : held)) ?? null;
+    // A command's answer says nothing of who may open the app: what the last read said stays.
+    const apps =
+      this.#state.apps?.map((held) =>
+        held.appId === app.appId
+          ? {
+              ...app,
+              ...(app.shared === undefined && held.shared !== undefined
+                ? { shared: held.shared }
+                : {}),
+              ...(app.access === undefined && held.access ? { access: held.access } : {}),
+            }
+          : held,
+      ) ?? null;
     this.#set({ apps });
   }
   #read(): Promise<void> {

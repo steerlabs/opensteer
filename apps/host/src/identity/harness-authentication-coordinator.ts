@@ -86,6 +86,12 @@ export interface HarnessAuthenticationRunnerRegistry {
  */
 export class HarnessAuthenticationCoordinator {
   readonly #attempts = new Map<string, HarnessAuthenticationAttempt>();
+  readonly #ended = new Set<
+    (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void
+  >();
+  readonly #authenticated = new Set<
+    (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void
+  >();
   readonly #harnesses: HarnessAuthenticationHarnessSource;
   readonly #maximumLifetimeMs: number;
   readonly #now: () => number;
@@ -192,6 +198,7 @@ export class HarnessAuthenticationCoordinator {
     if (!this.#runners.isAvailable(target.environment.id)) {
       return this.#envelope(target, false, { status: "not-started" });
     }
+    const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
     const authentication = await this.#manage(
       target.environment.id,
       {
@@ -202,9 +209,13 @@ export class HarnessAuthenticationCoordinator {
       },
       signal,
     );
-    return authentication
-      ? this.#envelope(target, true, authentication)
-      : this.#envelope(target, false, { status: "not-started" });
+    if (!authentication) return this.#envelope(target, false, { status: "not-started" });
+    if (attempt) {
+      this.#deleteIfTerminal(attempt, authentication);
+    } else if (authentication.status === "ready") {
+      this.#notifyAuthenticated(target.environment.id, target.harness.id);
+    }
+    return this.#envelope(target, true, authentication);
   }
 
   async logout(
@@ -271,9 +282,51 @@ export class HarnessAuthenticationCoordinator {
     return this.#liveAttempts(environmentId).some((attempt) => attempt.driverKind === driverKind);
   }
 
+  /** Whether someone is still signing this AI engine in. */
+  isLive(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): boolean {
+    return this.#liveAttempt(environmentId, harnessInstanceId) !== undefined;
+  }
+
+  /** The time left on this exact attempt, or zero after it ends or is replaced. */
+  trackAttempt(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): () => number {
+    const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
+    return () =>
+      attempt && this.#liveAttempt(environmentId, harnessInstanceId) === attempt
+        ? Math.max(0, attempt.hardExpiresAt - this.#now())
+        : 0;
+  }
+
+  /**
+   * Hears every attempt end: settled, cancelled, replaced by another way in, or
+   * past its deadline. What an attempt opened for the person closes with it.
+   */
+  onAttemptEnded(
+    listener: (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void,
+  ): () => void {
+    this.#ended.add(listener);
+    return () => this.#ended.delete(listener);
+  }
+
+  /**
+   * Fires only when an interactive sign-in attempt completes as `ready` (never on
+   * a passive `read()` with no live attempt).
+   */
+  onAuthenticated(
+    listener: (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void,
+  ): () => void {
+    this.#authenticated.add(listener);
+    return () => this.#authenticated.delete(listener);
+  }
+
+  #notifyAuthenticated(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): void {
+    for (const listener of this.#authenticated) listener(environmentId, harnessInstanceId);
+  }
+
   #deleteAttempt(attempt: HarnessAuthenticationAttempt): void {
     const key = this.#key(attempt.environmentId, attempt.harnessInstanceId);
-    if (this.#attempts.get(key) === attempt) this.#attempts.delete(key);
+    if (this.#attempts.get(key) !== attempt) return;
+    this.#attempts.delete(key);
+    for (const listener of this.#ended) listener(attempt.environmentId, attempt.harnessInstanceId);
   }
 
   #deleteIfTerminal(
@@ -281,7 +334,12 @@ export class HarnessAuthenticationCoordinator {
     authentication: HarnessAuthenticationState,
   ): void {
     if (authentication.status === "ready" || authentication.status === "failed") {
+      const key = this.#key(attempt.environmentId, attempt.harnessInstanceId);
+      const stillCurrent = this.#attempts.get(key) === attempt;
       this.#deleteAttempt(attempt);
+      if (stillCurrent && authentication.status === "ready") {
+        this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
+      }
     }
   }
 
@@ -334,7 +392,7 @@ export class HarnessAuthenticationCoordinator {
     const key = this.#key(environmentId, harnessInstanceId);
     const attempt = this.#attempts.get(key);
     if (attempt && attempt.hardExpiresAt <= this.#now()) {
-      this.#attempts.delete(key);
+      this.#deleteAttempt(attempt);
       return undefined;
     }
     return attempt;
@@ -365,9 +423,9 @@ export class HarnessAuthenticationCoordinator {
   #liveAttempts(environmentId: EnvironmentId): HarnessAuthenticationAttempt[] {
     const now = this.#now();
     const live: HarnessAuthenticationAttempt[] = [];
-    for (const [key, attempt] of this.#attempts) {
+    for (const attempt of this.#attempts.values()) {
       if (attempt.hardExpiresAt <= now) {
-        this.#attempts.delete(key);
+        this.#deleteAttempt(attempt);
       } else if (attempt.environmentId === environmentId) {
         live.push(attempt);
       }

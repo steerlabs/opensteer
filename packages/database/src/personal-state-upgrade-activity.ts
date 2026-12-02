@@ -11,6 +11,8 @@ import {
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
+import { classifyToolCall, settleToolStep } from "@opensteer/protocol";
+import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { CompiledQuery, sql, type Insertable, type Selectable, type Transaction } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
@@ -22,6 +24,7 @@ import type {
 import {
   retainedToolImages,
   toolCallId,
+  toolCardView,
   transcriptIdentity,
   transcriptPreview,
 } from "./transcript-store.js";
@@ -239,7 +242,12 @@ type DisplayEvent = {
   [Kind in DisplayKind]: Pick<Extract<AgentEvent, { type: Kind }>, "type" | "data">;
 }[DisplayKind];
 type ToolEvent = Extract<DisplayEvent, { type: "tool.started" | "tool.completed" }>;
-type ToolSource = { row: LegacyActivity; event: ToolEvent; call: Selectable<ToolCallTable> };
+type ToolSource = {
+  row: LegacyActivity;
+  event: ToolEvent;
+  /** The call before its events: what the batch reads its step from comes with them. */
+  call: Omit<Selectable<ToolCallTable>, "step">;
+};
 
 function eventDataId(data: unknown, key: string): string | null {
   if (typeof data !== "object" || data === null) return null;
@@ -394,7 +402,16 @@ async function importToolBatch(
     (
       await tx
         .selectFrom("toolCalls")
-        .select(["id", "origin", "status", "tool", "startedAt", "integration", "completedAt"])
+        .select([
+          "id",
+          "origin",
+          "status",
+          "tool",
+          "step",
+          "startedAt",
+          "integration",
+          "completedAt",
+        ])
         .where("id", "in", ids)
         .orderBy("id")
         .forNoKeyUpdate()
@@ -429,18 +446,35 @@ async function importToolBatch(
     const status = event.type === "tool.started" ? "open" : "completed";
     const completedAt = event.type === "tool.completed" ? row.createdAt : null;
     const previousWrite = writes.get(call.id);
+    // The step as the Home records it live: classified from the redacted arguments when the
+    // call starts, settled from its output when it returns.
+    const step =
+      event.type === "tool.started"
+        ? classifyToolCall({
+            tool: event.data.tool,
+            arguments: redactToolArgumentsForStorage(event.data.arguments ?? null, event.data.tool),
+            integration,
+          })
+        : settleToolStep(
+            previousWrite?.step ??
+              prior?.step ??
+              classifyToolCall({ tool: null, arguments: null, integration: null }),
+            { tool, output: event.data.output, isError: event.data.isError },
+          );
+    const isError = event.type === "tool.completed" ? event.data.isError : null;
     writes.set(call.id, {
       ...call,
       status,
       tool,
       integration,
+      step,
       startedAt,
       arguments:
         event.type === "tool.started"
           ? JSON.stringify(event.data.arguments ?? null)
           : (previousWrite?.arguments ?? null),
       output: event.type === "tool.completed" ? event.data.output : null,
-      isError: event.type === "tool.completed" ? event.data.isError : null,
+      isError,
       completedAt,
       completionOrder: event.type === "tool.completed" ? position : null,
     });
@@ -457,12 +491,7 @@ async function importToolBatch(
       createdAt: startedAt ?? row.createdAt,
       position: cards.get(key)?.position ?? position,
       toolCallId: call.id,
-      view: transcriptPreview({
-        title: tool?.name,
-        status: event.type === "tool.started" ? "running" : event.data.isError ? "failed" : "done",
-        tool,
-        ...(completedAt ? { completedAt: completedAt.toISOString() } : {}),
-      }),
+      view: toolCardView({ tool, integration, step, status, isError, completedAt }),
     });
     if (event.type === "tool.completed")
       images.push(...retainedToolImages(call, event.data.output.images ?? [], position));
@@ -472,6 +501,7 @@ async function importToolBatch(
       origin: call.origin,
       status,
       tool,
+      step,
       startedAt,
       integration,
       completedAt,
@@ -484,6 +514,7 @@ async function importToolBatch(
       ${row.bindingGeneration}::integer,${row.nodeId}::text,${row.callId}::text,${row.origin}::text,
       ${row.tool === null ? null : JSON.stringify(row.tool)}::jsonb,
       ${row.integration === null ? null : JSON.stringify(row.integration)}::jsonb,
+      ${JSON.stringify(row.step)}::jsonb,
       ${row.arguments}::jsonb,${row.status}::text,
       ${row.output === null ? null : JSON.stringify(row.output)}::jsonb,
       ${row.isError}::boolean,${row.startedAt}::timestamptz,${row.completedAt}::timestamptz,
@@ -491,15 +522,16 @@ async function importToolBatch(
     )`,
     );
     await sql`insert into tool_calls(id,thread_id,run_id,attempt_id,binding_generation,node_id,call_id,origin,
-      tool,integration,arguments,status,output,is_error,started_at,completed_at,completion_order)
+      tool,integration,step,arguments,status,output,is_error,started_at,completed_at,completion_order)
     select value.id,value.thread_id,value.run_id,value.attempt_id,value.binding_generation,value.node_id,
-      value.call_id,value.origin,value.tool,value.integration,coalesce(value.arguments,old.arguments),
+      value.call_id,value.origin,value.tool,value.integration,value.step,coalesce(value.arguments,old.arguments),
       value.status,value.output,value.is_error,value.started_at,value.completed_at,value.completion_order
     from (values ${sql.join(values)}) as value(id,thread_id,run_id,attempt_id,binding_generation,node_id,call_id,
-      origin,tool,integration,arguments,status,output,is_error,started_at,completed_at,completion_order)
+      origin,tool,integration,step,arguments,status,output,is_error,started_at,completed_at,completion_order)
     left join tool_calls old on old.id=value.id
-    on conflict(id) do update set arguments=excluded.arguments,status=excluded.status,output=excluded.output,
-      is_error=excluded.is_error,completed_at=excluded.completed_at,completion_order=excluded.completion_order
+    on conflict(id) do update set step=excluded.step,arguments=excluded.arguments,status=excluded.status,
+      output=excluded.output,is_error=excluded.is_error,completed_at=excluded.completed_at,
+      completion_order=excluded.completion_order
     `.execute(tx);
   }
   const itemIds = [...placementIds, ...cards.keys()];

@@ -1,11 +1,16 @@
 import {
+  authorizedSyncState,
   readPersonalScopeCut,
   readTranscriptItem,
   readTranscriptPage,
+  withPersonalSyncRead,
 } from "./personal-sync-store.js";
+import { buildPersonalShellSnapshot } from "./personal-snapshot-store.js";
+import { applyGeneratedThreadName, setThreadIcon } from "./thread-store.js";
 import { writeExecutionItem } from "./execution-changes.js";
 import {
   applyAnsweredQuestionRecords,
+  applyShellTaskMarks,
   applyTaskApprovalReceipts,
 } from "./personal-state-schema.js";
 import { readTranscriptOverlays } from "./personal-overlay-store.js";
@@ -1096,12 +1101,88 @@ test("starts every scope over after a change to what its cards draw", async () =
           snapshot: async () => "snapshot",
         });
     };
-    for (const migrate of [applyTaskApprovalReceipts, applyAnsweredQuestionRecords]) {
+    for (const migrate of [
+      applyTaskApprovalReceipts,
+      applyAnsweredQuestionRecords,
+      applyShellTaskMarks,
+    ]) {
       const fromBefore = await resume();
       expect(await fromBefore()).toMatchObject({ kind: "replay" });
       await migrate(database);
       expect(await fromBefore()).toMatchObject({ kind: "snapshot", snapshot: "snapshot" });
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test("personal shell snapshots and live task change feeds carry icon and color across naming and icon edits", async () => {
+  const f = await createPersonalStateFixture("shell-task-marks");
+  const { database, run } = f;
+  try {
+    const initial = await withPersonalSyncRead(database, async (tx) => {
+      const state = await authorizedSyncState(tx, run.userId);
+      return buildPersonalShellSnapshot(tx, state, run.userId);
+    });
+    const initialTask = initial.tasks.find(({ id }) => id === run.threadId);
+    expect(initialTask).toBeDefined();
+    expect(initialTask?.icon).toBeNull();
+    expect(initialTask?.color).toBeTruthy();
+    const color = initialTask!.color;
+
+    const beforeNaming = (
+      await database.selectFrom("clientSyncState").select("sequence").executeTakeFirstOrThrow()
+    ).sequence;
+    await applyGeneratedThreadName(database, {
+      threadId: run.threadId,
+      title: "Book Kyoto flights",
+      icon: "plane",
+    });
+    const namingChange = await database
+      .selectFrom("clientChanges")
+      .select(["payload", "sequence"])
+      .where("scopeKey", "=", "shell")
+      .where("entityKind", "=", "task")
+      .where("entityId", "=", run.threadId)
+      .where("sequence", ">", beforeNaming)
+      .orderBy("sequence", "desc")
+      .executeTakeFirstOrThrow();
+    expect(namingChange.payload).toMatchObject({
+      id: run.threadId,
+      icon: "plane",
+      color,
+    });
+
+    await setThreadIcon(database, {
+      idempotencyKey: "shell-mark-set-icon",
+      requestedBy: run.userId,
+      threadId: run.threadId,
+      icon: "rocket",
+    });
+    const editedChange = await database
+      .selectFrom("clientChanges")
+      .select(["payload", "sequence"])
+      .where("scopeKey", "=", "shell")
+      .where("entityKind", "=", "task")
+      .where("entityId", "=", run.threadId)
+      .where("sequence", ">", namingChange.sequence)
+      .orderBy("sequence", "desc")
+      .executeTakeFirstOrThrow();
+    expect(editedChange.payload).toMatchObject({
+      id: run.threadId,
+      icon: "rocket",
+      color,
+    });
+
+    const afterEdit = await withPersonalSyncRead(database, async (tx) => {
+      const state = await authorizedSyncState(tx, run.userId);
+      return buildPersonalShellSnapshot(tx, state, run.userId);
+    });
+    expect(afterEdit.tasks.find(({ id }) => id === run.threadId)).toMatchObject({
+      id: run.threadId,
+      icon: "rocket",
+      color,
+    });
   } finally {
     await f.close();
   }

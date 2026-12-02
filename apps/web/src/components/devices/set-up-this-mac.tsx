@@ -2,6 +2,8 @@ import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { Icon } from "../icon.js";
+import { AddChrome } from "../chrome/add-chrome.js";
+import { Dialog } from "../dialog.js";
 import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { SetupList, SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
@@ -88,7 +90,9 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
     device.choice?.access ?? { browser: true, apps: true, files: true },
   );
   const [notifications, setNotifications] = useState(device.choice?.notifications ?? true);
+  const [connectingChrome, setConnectingChrome] = useState(false);
   const nameId = useId();
+  const chromeTitleId = useId();
   const working = device.stage !== null;
   const trimmed = name.trim();
   const failure =
@@ -98,7 +102,7 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
   const submit = (choice: DeviceSetupChoice) => void device.setUp(choice);
   return (
     <SetupFrame
-      description={`Your agent keeps running on ${device.homeName} and can use this Mac for what you turn on.`}
+      description={`Tasks keep running on ${device.homeName}, and agents can use this Mac for what you turn on.`}
       footer={
         <SetupFooter
           action={
@@ -130,7 +134,7 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
         />
       </label>
       {device.devicesAvailable ? (
-        <SetupGroup title="Your agent can use">
+        <SetupGroup title="Agents can use">
           {(["browser", "apps", "files"] as const).map((capability) => (
             <SwitchRow
               checked={access[capability]}
@@ -156,7 +160,35 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
           label="Notifications"
           onChange={setNotifications}
         />
+        <SetupRow
+          detail="Install the Chrome extension to share tabs and sign-ins from Chrome."
+          title="Connect your Chrome"
+          trailing={
+            <button
+              className="btn btn--small"
+              disabled={working}
+              onClick={() => setConnectingChrome(true)}
+              type="button"
+            >
+              Install
+            </button>
+          }
+        />
       </SetupGroup>
+      {connectingChrome ? (
+        <Dialog
+          footer={
+            <button className="btn" onClick={() => setConnectingChrome(false)} type="button">
+              Done
+            </button>
+          }
+          labelledBy={chromeTitleId}
+          onClose={() => setConnectingChrome(false)}
+          title={<span id={chromeTitleId}>Connect your Chrome</span>}
+        >
+          <AddChrome />
+        </Dialog>
+      ) : null}
       <ErrorNotice message={failure} />
       <p className="setup-frame__note">Change any of these later in Devices.</p>
     </SetupFrame>
@@ -246,8 +278,8 @@ function ReadyStep({
         access === null
           ? "Checking what your agent can use here."
           : anything
-            ? `It’s one of your devices now. Tabs you open here run here, and your agent can reach it from ${device.homeName}.`
-            : "Your agent can’t use it until you turn something on."
+            ? `It’s one of your devices now. Tabs you open here run here, and agents can reach it from ${device.homeName}.`
+            : "Agents can’t use it until you turn something on."
       }
       footer={
         <SetupFooter

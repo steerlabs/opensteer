@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { Alert, TextInput, View } from "react-native";
+import { StyleSheet, TextInput, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
-import { deviceRemovalConfirmation } from "@opensteer/client/computers";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import {
   MachineAccessPolicySchema,
@@ -12,8 +11,13 @@ import { readInstalledPlugins } from "@opensteer/client/plugins";
 import { usePluginRead } from "./use-plugin-read.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
+import { space, touchTarget } from "../theme.js";
 import { AppText, SecondaryButton, SwitchRow } from "../ui/primitives.js";
 
+/**
+ * What agents may use on a device besides its switches: its own apps, each opening its page,
+ * Terminal and shared folders. Who may use Terminal and folders is the device page's chips.
+ */
 export function SettingsDeviceCapabilities({
   host,
   machine,
@@ -60,35 +64,21 @@ export function SettingsDeviceCapabilities({
         : notDone("changed");
     },
   });
-  const removal = useScreenAction(host, `machine-revoke:${machine.id}`, {
-    label: "remove this device",
-    done: "removed",
-    happened: "this device was removed",
-    execute: async (_: undefined) => {
-      await host.dispatch({
-        type: "machine.revoke",
-        machineId: machine.id,
-        idempotencyKey: mutationIdempotencyKey("device-remove"),
-      });
-    },
-    reconcile: async () =>
-      machineNow() === undefined ? { kind: "confirmed", value: undefined } : notDone("removed"),
-  });
-  const pending = access.running || removal.running;
-  const line = access.line ?? removal.line;
+  const pending = access.running;
+  const line = access.line;
   function change(policy: MachineAccessPolicy) {
     if (!machine.access) return;
     const parsed = MachineAccessPolicySchema.safeParse(policy);
     if (!parsed.success) {
-      setInvalid(parsed.error.issues[0]?.message ?? "Check the folder path.");
+      // A validator's issue is never drawn as it is: the screen says what to check.
+      setInvalid("Check the folder path.");
       return;
     }
     setInvalid(null);
-    removal.dismiss();
     void access.run({ revision: machine.access.revision, policy: parsed.data });
   }
   return (
-    <View style={{ gap: 12 }}>
+    <View style={styles.block}>
       {apps.map((tool) => (
         <SecondaryButton
           key={tool.id}
@@ -98,36 +88,7 @@ export function SettingsDeviceCapabilities({
       ))}
       {machine.access ? (
         <>
-          <AppText>{`Access from other computers: ${machine.access.policy.reach}`}</AppText>
-          {(
-            [
-              "nobody",
-              ...(machine.access.ownerReachAvailable ? ["owner" as const] : []),
-              "deployment",
-            ] as const
-          ).map((reach) => (
-            <SecondaryButton
-              key={reach}
-              label={
-                reach === "nobody"
-                  ? "Allow no other computers"
-                  : reach === "owner"
-                    ? "Allow my agents"
-                    : "Allow agents in this Opensteer"
-              }
-              disabled={pending || machine.access!.policy.reach === reach}
-              onPress={() =>
-                Alert.alert(
-                  "Change device access?",
-                  "This changes which agents may use Terminal and shared folders on this computer.",
-                  [
-                    { text: "Cancel", style: "cancel" },
-                    { text: "Apply", onPress: () => change({ ...machine.access!.policy, reach }) },
-                  ],
-                )
-              }
-            />
-          ))}
+          {/* Who can use it is chosen on the Device page, as chips. */}
           {machine.allowedModules.includes("shell") ? (
             <SwitchRow
               label="Terminal"
@@ -178,7 +139,7 @@ export function SettingsDeviceCapabilities({
             onChangeText={setFolder}
             autoCapitalize="none"
             autoCorrect={false}
-            style={{ minHeight: 48 }}
+            style={styles.field}
           />
           <SwitchRow
             label="Allow changes in new folder"
@@ -206,35 +167,13 @@ export function SettingsDeviceCapabilities({
           {invalid}
         </AppText>
       ) : line ? (
-        <ActionLine
-          line={line}
-          numberOfLines={2}
-          onDismiss={() => {
-            access.dismiss();
-            removal.dismiss();
-          }}
-        />
-      ) : null}
-      {machine.revocable ? (
-        <SecondaryButton
-          label="Remove device"
-          disabled={pending}
-          onPress={() => {
-            const ask = deviceRemovalConfirmation(machine, host.getSnapshot().browserProfiles);
-            Alert.alert(ask.title, ask.message, [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: ask.confirm,
-                style: "destructive",
-                onPress: () => {
-                  access.dismiss();
-                  void removal.run(undefined);
-                },
-              },
-            ]);
-          }}
-        />
+        <ActionLine line={line} onDismiss={access.dismiss} />
       ) : null}
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  block: { gap: space[12] },
+  field: { minHeight: touchTarget },
+});

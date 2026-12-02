@@ -1,3 +1,4 @@
+import { AsleepStepLine, isAsleepStep } from "./asleep-moment.js";
 import { RetainedToolImage } from "./asset-image.js";
 import { useVirtualTranscript } from "./virtual-transcript.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
@@ -25,7 +26,6 @@ import {
   providerRetryDetail,
   providerRetryLabel,
 } from "@opensteer/client/host";
-import { TeamInputSource } from "../team/task-source-chip.js";
 import {
   useTabRead,
   useToolOutput,
@@ -75,8 +75,13 @@ import {
   formatClockTime,
   groupTranscriptEntries,
   hasRunOutcome,
+  isRunEngineRetired,
+  isRunTerminationUnproven,
+  runInterruptedMessage,
+  runInterruptedTitle,
+  runOutcomeMessage,
+  runOutcomeTitle,
   silentRunLabel,
-  teamDeliveryLabel,
   isTerminalRunEntryStatus,
   incomingMessagePreview,
   justSent,
@@ -87,7 +92,9 @@ import {
   toolBody,
   turnComputer,
   turnState,
+  turnTraceItems,
   workRows,
+  type WorkTraceGroup,
   traceWindow,
   workSummary,
   folderMonogram,
@@ -246,7 +253,6 @@ const TranscriptBrowsers = createContext<TranscriptTabSource>(noTabs);
 /** Whose transcript this is and the reader's Workspaces, which say who speaks in it. */
 const Speakers = createContext<{
   readonly threadId: string | null;
-  readonly teamChannelName?: string;
 }>({ threadId: null });
 
 /**
@@ -408,7 +414,6 @@ export const AgentTranscript = memo(function AgentTranscript({
   revealMessage = null,
   startHold = null,
   threadId = null,
-  teamChannelName = null,
   inputQueuePaused = false,
   queued = null,
   afterQueue = noLocalMessages,
@@ -460,7 +465,6 @@ export const AgentTranscript = memo(function AgentTranscript({
   revealMessage?: { readonly id: string } | null;
   /** Why the Thread's queued work has not started, from `threadStartHold`. */
   startHold?: string | null;
-  teamChannelName?: string | null;
   /** The Thread this transcript is, whose mark its own replies wear. */
   threadId?: string | null;
   inputQueuePaused?: boolean;
@@ -587,15 +591,7 @@ export const AgentTranscript = memo(function AgentTranscript({
     live && !(requestShown && activity === "waiting_for_you")
       ? threadActivityIndicator(activity, { conversation, groups, startHold })
       : null;
-  const teamInput = entries.find((entry) => entry.kind === "message" && entry.teamSource);
-  const deliveryChannelName =
-    teamInput?.kind === "message"
-      ? (teamInput.teamSource?.audience.channelName ?? teamChannelName ?? "channel")
-      : (teamChannelName ?? "channel");
-  const speakers = useMemo(
-    () => ({ threadId, teamChannelName: deliveryChannelName }),
-    [threadId, deliveryChannelName],
-  );
+  const speakers = useMemo(() => ({ threadId }), [threadId]);
   const agents = useAgentSource(subagentReader, entries, threadId, live);
   const passwordsOffer = useMemo(
     () => (renderPasswordsSuggestion ? passwordsSetupOffer(groups) : null),
@@ -994,7 +990,6 @@ function TurnView({
         reveal={reveal?.id ?? null}
         live={live}
       />
-      {!turn.continued && turn.run?.delivery ? <TeamDelivery run={turn.run} /> : null}
       {placesShown && !placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
       {renderTask?.(turn.assignments)}
       {turn.run && outcome ? <RunOutcome run={turn.run} /> : null}
@@ -1332,7 +1327,6 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     !startHold &&
     !view.reply &&
     !outcome &&
-    !(!turn.continued && turn.run?.delivery) &&
     tasks.length === 0 &&
     !helpers?.length
   )
@@ -1366,7 +1360,6 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       ) : startHold !== null ? (
         <WorkingIndicator label={startHold} />
       ) : null}
-      {!turn.continued && turn.run?.delivery ? <TeamDelivery run={turn.run} /> : null}
       {view.reply && settled && !placesUnderOutcome ? (
         <ReplySurfaces turn={turn} turnKey={turnKey} />
       ) : null}
@@ -1963,6 +1956,15 @@ function TurnContent({
   );
   const agents = useTurnAgents(turn, folded);
   const trace = traceWindow(rows, { showAll: folded || showAll, keep: reveal });
+  const groupedItems = useMemo(
+    () =>
+      turnTraceItems(trace.rows, {
+        active,
+        folded,
+        hasTurnStatus: summary !== null,
+      }),
+    [active, folded, summary, trace.rows],
+  );
   const lastWord = active ? null : trace.rows.findLast(({ kind }) => kind === "note");
   const drawn = new Set<string>();
   return (
@@ -1989,7 +1991,20 @@ function TurnContent({
           Show {trace.hidden} earlier {trace.hidden === 1 ? "step" : "steps"}
         </button>
       ) : null}
-      {trace.rows.map((row) => {
+      {groupedItems.map((item) => {
+        if (item.kind === "work-group") {
+          return (
+            <WorkGroupSection
+              active={active}
+              group={item.group}
+              key={item.key}
+              live={live}
+              reveal={reveal}
+              turn={turn}
+            />
+          );
+        }
+        const { row } = item;
         if (row.kind === "subagent") {
           // A helper stands where it started, with the helpers that started beside it.
           const place = agents?.placed.get(`node:${row.entry.nodeId}`);
@@ -2012,6 +2027,119 @@ function TurnContent({
           />
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * Collapsible work stretch folding interleaved reasoning, tools, and page visits
+ * into one compact 24px header row with a bounded 256px scrollable detail list.
+ */
+function WorkGroupSection({
+  active,
+  group,
+  live,
+  reveal,
+  turn,
+}: {
+  readonly active: boolean;
+  readonly group: WorkTraceGroup;
+  readonly live: boolean;
+  readonly reveal: string | null;
+  readonly turn: Turn;
+}) {
+  const revealsInner =
+    reveal !== null &&
+    group.rows.some((row) =>
+      row.kind === "steps"
+        ? row.entries.some((entry) => entry.id === reveal)
+        : row.entry.id === reveal,
+    );
+  const [open, setOpen] = usePersistentDisclosure(`work-group:${group.key}`, revealsInner);
+  useEffect(() => {
+    if (revealsInner) setOpen(true);
+  }, [revealsInner, setOpen]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [fades, setFades] = useState({ bottom: false, top: false });
+
+  const updateFades = useCallback(() => {
+    const element = listRef.current;
+    if (!element) return;
+    const top = element.scrollTop > 1;
+    const bottom = element.scrollHeight - element.clientHeight - element.scrollTop > 1;
+    setFades((current) =>
+      current.top === top && current.bottom === bottom ? current : { bottom, top },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateFades();
+  }, [group.rows.length, open, updateFades]);
+
+  const moving = live && group.live;
+  const label = moving ? group.liveLabel : group.settledLabel;
+  const tone = !live && group.tone === "running" ? "neutral" : group.tone;
+
+  return (
+    <div className={open ? "work-group work-group--open" : "work-group"}>
+      {moving && group.liveThought && !open ? (
+        <button className="work-group__thought-preview" onClick={() => setOpen(true)} type="button">
+          <span aria-hidden className="trace-step__icon">
+            <Icon name="asterisk" />
+          </span>
+          <span className="work-group__thought-text">{group.liveThought}</span>
+        </button>
+      ) : null}
+      <div className="trace-step__row">
+        <button
+          aria-expanded={open}
+          className="trace-step__head work-group__head"
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          <span
+            className={`trace-step__icon trace-step__icon--${tone}`}
+            style={
+              group.places.length > 0
+                ? { display: "inline-flex", width: "auto", gap: 2 }
+                : undefined
+            }
+          >
+            {group.places.length > 0 ? (
+              group.places.map((place) => (
+                <TracePlace entry={place} key={place.id} markOnly turn={turn} />
+              ))
+            ) : (
+              <Icon name={group.icon} />
+            )}
+          </span>
+          <span
+            className={moving ? "work-group__label work-group__label--live" : "work-group__label"}
+          >
+            {label}
+          </span>
+          <span className="trace-step__spacer" />
+          {group.errors > 0 ? <ErrorCount count={group.errors} /> : null}
+          {group.duration ? <span className="trace-step__duration">{group.duration}</span> : null}
+          <span aria-hidden className="trace-step__chevron">
+            <Icon name="chevron-right" />
+          </span>
+        </button>
+      </div>
+      {open ? (
+        <div
+          className="work-group__list"
+          data-fade-bottom={fades.bottom || undefined}
+          data-fade-top={fades.top || undefined}
+          onScroll={updateFades}
+          ref={listRef}
+        >
+          {group.rows.map((row) => (
+            <WorkRowView active={active} key={row.key} live={live} row={row} turn={turn} />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2262,6 +2390,10 @@ function StepsRow({ row, turn }: { row: Extract<WorkRow, { kind: "steps" }>; tur
     row.group === "computer" && only?.kind === "tool"
       ? only.integration?.computerApp?.computer
       : null;
+  // A step the Home refused because its Device sleeps says so whether or not the row is open.
+  const asleep = row.entries.find(
+    (entry): entry is ToolEntry => entry.kind === "tool" && isAsleepStep(entry),
+  );
   return (
     <div className={open ? "trace-step trace-step--open" : "trace-step"}>
       <StepHead
@@ -2278,6 +2410,7 @@ function StepsRow({ row, turn }: { row: Extract<WorkRow, { kind: "steps" }>; tur
         ))}
         {...(single?.kind === "request" ? {} : { onToggle: () => setOpen(!open), open })}
       />
+      {asleep ? <AsleepStepLine tool={asleep} /> : null}
       {open && computer && !single ? <p className="trace-step__place">on {computer}</p> : null}
       {open && single?.kind === "tool" ? (
         <ToolDetail tool={single} />
@@ -2443,10 +2576,9 @@ function Reasoning({
   active: boolean;
   scope?: TranscriptTextScope | undefined;
 }) {
-  const [open, setOpen] = usePersistentDisclosure(
-    `reasoning:${entry.id}`,
-    active || entry.state === "streaming",
-  );
+  // Always start collapsed so long raw CoT (Claude, Pi 250KB, OpenCode) never floods the viewport;
+  // when opened, StepHead drops its preview so the first sentence is never duplicated.
+  const [open, setOpen] = usePersistentDisclosure(`reasoning:${entry.id}`, false);
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
   const content = useTranscriptText({
@@ -2459,11 +2591,47 @@ function Reasoning({
     preview: entry.text,
   });
   const text = content.text;
+  const streaming = active && entry.state === "streaming";
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followingRef = useRef(true);
+  const [fades, setFades] = useState({ bottom: false, top: false });
+
+  const updateFades = useCallback(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    const distanceFromBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
+    followingRef.current = distanceFromBottom <= 8;
+    const top = element.scrollTop > 1;
+    const bottom = distanceFromBottom > 1;
+    setFades((current) =>
+      current.top === top && current.bottom === bottom ? current : { bottom, top },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = bodyRef.current;
+    if (!open || !element) return;
+    if (streaming && followingRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+    updateFades();
+  }, [open, streaming, text, updateFades]);
+
   return (
-    <div className="trace-thought">
-      <StepHead head={activityStepHead(entry)} onToggle={() => setOpen(!open)} open={open} />
+    <div className={open ? "trace-thought trace-thought--open" : "trace-thought"}>
+      <StepHead
+        head={activityStepHead(entry, { active })}
+        onToggle={() => setOpen(!open)}
+        open={open}
+      />
       {open ? (
-        <div className="trace-step__thought">
+        <div
+          className="trace-step__thought"
+          data-fade-bottom={fades.bottom || undefined}
+          data-fade-top={fades.top || undefined}
+          onScroll={updateFades}
+          ref={bodyRef}
+        >
           <Suspense fallback={<p className="md-prose md-prose--plain">{readableMarkdown(text)}</p>}>
             <Markdown streaming={content.streaming} text={text} />
           </Suspense>
@@ -3033,7 +3201,6 @@ function OwnMessage({
             </div>
           </div>
         ) : null}
-        {message.teamSource ? <TeamInputSource source={message.teamSource} /> : null}
         {note ? (
           <ActionLine line={{ key: sendKey, tone: "danger", text: note }} />
         ) : takeBack.line ? (
@@ -3227,7 +3394,6 @@ function updateSource(author: UpdateAuthor): {
     case "watch":
       return { glyph: "bolt", href: automationPath(author.triggerId), name };
     case "connection":
-    case "team-member":
     case "platform":
       return { glyph: "message", href: null, name };
   }
@@ -3302,23 +3468,7 @@ function InputMessage({
           ) : (
             <span className="input-card__sender">{sender}</span>
           )}
-          {action ? (
-            <span className="input-card__action">{action}</span>
-          ) : message.edit?.ownerEdited ? (
-            // An ask its owner reworded before approving is no longer only its sender's words.
-            <span className="input-card__action">
-              ·{" "}
-              {queued ? (
-                "edited by you"
-              ) : (
-                <TranscriptEditMark
-                  label="edited by you"
-                  message={{ ...message, edit: message.edit }}
-                  viewerUserId={viewerUserId}
-                />
-              )}
-            </span>
-          ) : null}
+          {action ? <span className="input-card__action">{action}</span> : null}
           {message.body && !queued ? (
             <CopyMark className="input-card__copy" label="Copy message" text={message.body} />
           ) : null}
@@ -3355,7 +3505,6 @@ function InputMessage({
           </button>
         ) : null}
       </article>
-      {message.teamSource ? <TeamInputSource source={message.teamSource} /> : null}
       {message.delivery ? (
         <p className="form-actions__error" role="alert">
           {message.delivery.reason}
@@ -3399,7 +3548,6 @@ function inputSource(message: MessageEntry): {
         name,
       };
     case "connection":
-    case "team-member":
       return { glyph: null, href: null, markdown: "assistant", name };
     case "human":
       return {
@@ -3495,19 +3643,56 @@ function RunOutcome({
   conversation?: boolean;
   run: RunEntry;
 }) {
+  const client = useContext(TranscriptHostClientContext);
+  const { threadId } = useContext(Speakers);
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckNote, setRecheckNote] = useState<string | null>(null);
   const restart = restarted(run) ? (
     <RunRestart>Restarted to include your message</RunRestart>
   ) : null;
   if (run.status === "failed") {
+    const message = runOutcomeMessage(run);
+    const unproven = isRunTerminationUnproven(run);
     return (
       <>
         <div className="run-failure" role="alert">
           <span className="run-failure__title">
             <Icon name="alert-circle" />
-            {conversation ? "Opensteer couldn’t finish" : "Run failed"}
+            {runOutcomeTitle(run, { conversation })}
           </span>
-          {run.error ? <p className="run-failure__message">{run.error.message}</p> : null}
-          {run.error?.retryable ? (
+          {message ? <p className="run-failure__message">{message}</p> : null}
+          {unproven && client && threadId ? (
+            <div className="run-failure__actions">
+              <button
+                className="btn btn--small btn--ghost"
+                disabled={rechecking}
+                type="button"
+                onClick={() => {
+                  setRechecking(true);
+                  setRecheckNote(null);
+                  void client
+                    .recheckThreadStop(threadId)
+                    .then(({ proven }) => {
+                      setRecheckNote(
+                        proven
+                          ? "Confirmed stopped."
+                          : "Still couldn’t confirm this stopped. Something may still be running on that device.",
+                      );
+                    })
+                    .catch((error: unknown) => {
+                      setRecheckNote(
+                        failureWords(error) ?? "Couldn’t check right now. Try again in a moment.",
+                      );
+                    })
+                    .finally(() => setRechecking(false));
+                }}
+              >
+                {rechecking ? "Checking…" : "Check again"}
+              </button>
+              {recheckNote ? <p className="action-note">{recheckNote}</p> : null}
+            </div>
+          ) : null}
+          {run.error?.retryable && !unproven ? (
             <p className="action-note">This looks temporary — sending again may work.</p>
           ) : null}
         </div>
@@ -3516,10 +3701,33 @@ function RunOutcome({
     );
   }
   if (run.status === "interrupted") {
+    const retired = isRunEngineRetired(run);
+    const message = runInterruptedMessage(run);
+    if (retired && message) {
+      return (
+        <>
+          <div className="run-failure" role="status">
+            <span className="run-failure__title">
+              <Icon name="alert-circle" />
+              {runInterruptedTitle(run, { conversation })}
+            </span>
+            <p className="run-failure__message">{message}</p>
+          </div>
+          {restart}
+        </>
+      );
+    }
+    const confirmedLabel = run.stopConfirmedAt
+      ? ` Confirmed stopped at ${new Date(run.stopConfirmedAt).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+        })}.`
+      : "";
     return (
       <>
         <p className="run-note">
-          <Icon name="stop" /> {conversation ? "Stopped." : "Run stopped."}
+          <Icon name="stop" /> {runInterruptedTitle(run, { conversation })}
+          {confirmedLabel}
         </p>
         {restart}
       </>
@@ -3537,13 +3745,6 @@ function WorkingIndicator({ label }: { label: string }) {
       <span className="working__label">{label}</span>
     </div>
   );
-}
-
-function TeamDelivery({ run }: { readonly run: RunEntry }) {
-  const channelName = useContext(Speakers).teamChannelName ?? "channel";
-  const delivery = run.delivery;
-  if (!delivery) return null;
-  return <small className="team-run-delivery">{teamDeliveryLabel(delivery, channelName)}</small>;
 }
 
 function CompactionDivider({ run }: { run: RunEntry }) {

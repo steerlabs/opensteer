@@ -7,6 +7,7 @@ import type { IpcMain, IpcMainInvokeEvent, NativeImage, WebContents, WebFrameMai
 import type { DesktopUpdates } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
 import type {
+  DesktopOpenInChromeResult,
   DesktopComputerAppSetupStatus,
   DesktopComputerAppSetupTarget,
   DesktopOpenComputerAppSetupInput,
@@ -59,6 +60,17 @@ export interface DesktopBridgeOptions {
     /** Restarts into the downloaded version, refusing an unavailable or reserved action. */
     restart(): void | Promise<void>;
   };
+  readonly deviceAsks?: {
+    readonly activeAsks: () => readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[];
+    readonly subscribe: (
+      listener: (asks: readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[]) => void,
+    ) => () => void;
+    readonly openSystemSettings: (
+      permission: import("@opensteer/core").DevicePermissionKey,
+    ) => Promise<boolean>;
+    readonly dismiss: (requestId?: import("@opensteer/core").RequestId) => void;
+  };
+  readonly relaunchApp?: () => void;
   readonly log?: (
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,
@@ -161,11 +173,8 @@ export interface DesktopBridgeOptions {
     readonly closePanel: () => Promise<void>;
     readonly request: () => Promise<void>;
   };
-  readonly teamLinks?: import("../app/team-links.js").DesktopTeamLinks;
-  /** Account's hosted-team calls; absent without an Account service. */
-  readonly accountTeams?: import("@opensteer/client/team").AccountTeamsClient | null;
-  /** Entering teams with the Account's identity; absent without an Account service. */
-  readonly teamSessions?: import("../app/team-sessions.js").DesktopTeamSessions | null;
+  /** The person's Cloud Computers through main's Account client; absent without an Account service. */
+  readonly cloudComputers?: import("@opensteer/client/connections").CloudComputerAccount | null;
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;
     startFresh(): Promise<void>;
@@ -192,13 +201,30 @@ export interface DesktopBridgeOptions {
   readonly notifications: {
     /** This app's page in the system's notification settings, where the system has one. */
     readonly openSettings: () => Promise<void>;
+    /** The window's live Needs you count for the Home it shows, as it badges the app. */
+    /** The Home the count came from, when the window says. */
+    readonly badgeCount?: (count: number, deploymentId?: string) => void;
+    /** Shared process-wide notification presenter for dedupe and thread replacement. */
+    readonly presenter?: import("../app/desktop-notifications.js").DesktopNotificationPresenter;
+    /** Opens/recreates the window and delivers a clicked notification target. */
+    readonly activate?: (
+      target: import("@opensteer/protocol/desktop").DesktopNotificationTarget,
+    ) => void | Promise<void>;
+    /** Persists a per-Home notification enable/disable toggle for background alerts. */
+    readonly setPreference?: (deploymentId: DeploymentId, enabled: boolean) => void | Promise<void>;
   };
   readonly tailscale: {
     readonly share: () => Promise<DesktopTailscaleShareResult>;
     readonly status: () => Promise<DesktopTailscaleStatus>;
   };
   readonly portal: {
-    readonly openExternal: (url: string) => Promise<void>;
+    readonly openExternal: (
+      url: string,
+      browser?: import("@opensteer/protocol/desktop").DesktopExternalBrowserId,
+    ) => Promise<void>;
+    /** Opens a page in Google Chrome itself; absent where there is no Chrome to ask for. */
+    readonly openInChrome?: (url: string) => Promise<DesktopOpenInChromeResult>;
+    readonly listInstalledBrowsers?: () => readonly import("@opensteer/protocol/desktop").DesktopInstalledBrowser[];
     /** The chosen folder, or null when the dialog was closed without one. */
     readonly pickFolder: () => Promise<string | null>;
   };

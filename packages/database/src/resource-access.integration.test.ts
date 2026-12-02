@@ -1,0 +1,632 @@
+import { createId, type AgentGrant, type AgentGrantTarget } from "@opensteer/core";
+import { sql } from "kysely";
+import { expect } from "vitest";
+import { AgentConnectionStore } from "./agent-connection-store.js";
+import { getSelfDeviceId } from "./device-inventory-store.js";
+import {
+  admitExecution,
+  authorizeTarget,
+  bindingAgentConnectionId,
+  grantedDeviceApprovals,
+  liveAgentConnection,
+  reachesTarget,
+} from "./resource-access.js";
+import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
+import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+
+const refused = { code: "forbidden", message: "Task authority is no longer available" };
+
+describeStore("an execution resolves to a known owner, an agent connection, or nothing", (it) => {
+  it("never reads an unknown, ended or inconsistent binding, or an ambiguous task, as the person's", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("known-owner");
+    const { database } = storeFixture;
+    const connections = new AgentConnectionStore(database);
+    const agent = await connections.create({
+      userId: f.userId,
+      label: "Agent",
+      clientName: "Agent",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(agent.id, { accessHash: "known-owner-hash" });
+    const admit = (bindingId: string) =>
+      admitExecution(database, {
+        ownerUserId: f.userId,
+        subject: { kind: "binding", bindingId },
+      });
+    const run = `run:${f.run.id}`;
+    const thread = `thread:${f.threadId}`;
+    const profile = { kind: "browser-profile", profileId: createId("browserProfile") } as const;
+
+    // The person's own Run, proven by its row: everything they own.
+    const native = await admit(run);
+    expect(native).toMatchObject({ actor: "native", agentConnection: null });
+    expect(authorizeTarget(native, profile)).toBe("read-write");
+    expect(await bindingAgentConnectionId(database, run)).toBeNull();
+
+    // The same Run working for an `everything` connection on the person's task.
+    await database
+      .updateTable("runs")
+      .set({ connectionId: agent.id })
+      .where("id", "=", f.run.id)
+      .execute();
+    expect(await admit(run)).toMatchObject({
+      actor: "agent",
+      agentConnection: { agentConnectionId: agent.id },
+    });
+    // The task binding cannot tell whose work it means: it is refused, not the person's.
+    await expect(admit(thread)).rejects.toMatchObject(refused);
+
+    // A Run with no lineage on a task in a lineage: neither side is assumed.
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ connectionId: null })
+      .where("id", "=", f.run.id)
+      .execute();
+    await expect(admit(run)).rejects.toMatchObject(refused);
+    await expect(bindingAgentConnectionId(database, run)).rejects.toMatchObject(refused);
+
+    // Ended work, and work that never existed, have no authority at all.
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: null })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ status: "completed", completedAt: new Date() })
+      .where("id", "=", f.run.id)
+      .execute();
+    await expect(admit(run)).rejects.toMatchObject(refused);
+    for (const unknown of [
+      `run:${createId("run")}`,
+      `trigger:${createId("triggerOccurrence")}`,
+      `watch:${createId("triggerWatchActivation")}`,
+      `session:${createId("agentSession")}`,
+    ]) {
+      await expect(admit(unknown)).rejects.toMatchObject(refused);
+      await expect(bindingAgentConnectionId(database, unknown)).rejects.toMatchObject(refused);
+    }
+    // Nothing resolved is never an owner: a record without a known actor reaches nothing.
+    expect(
+      authorizeTarget({ actor: "unknown" as never, agentConnection: null }, profile),
+    ).toBeNull();
+  });
+
+  it("lends no approval on a device someone else owns, though the approval row names the person", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("device-owner");
+    const { database } = storeFixture;
+    const deviceId = createId("device");
+    await seedDevice(database, { id: deviceId, ownerUserId: f.userId, name: "Studio Mac" });
+    const approvalId = `con_${crypto.randomUUID()}`;
+    await seedDeviceApproval(database, {
+      id: approvalId,
+      ownerUserId: f.userId,
+      deviceId,
+      name: "Notes",
+      app: { bundleId: "com.apple.notes", displayName: "Notes" },
+    });
+    const lent = async () =>
+      (await grantedDeviceApprovals(database, f.userId, { scope: "everything" })).map(
+        ({ id }) => id,
+      );
+    expect(await lent()).toContain(approvalId);
+    // The device now belongs to another person: nothing on it is the person's to lend.
+    const other = createId("user");
+    await database
+      .insertInto("users")
+      .values({
+        id: other,
+        displayName: "Other",
+        email: "other-owner@invalid.test",
+        emailVerified: true,
+      })
+      .execute();
+    await database
+      .updateTable("devices")
+      .set({ ownerUserId: other })
+      .where("id", "=", deviceId as never)
+      .execute();
+    expect(await lent()).not.toContain(approvalId);
+  });
+
+  it("refuses concrete admission and receipt reachability for an archived browser profile under both selected and everything grants", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("archived-profile-reach");
+    const { database } = storeFixture;
+    const profile = await database
+      .insertInto("browserProfiles")
+      .values({
+        archivedAt: null,
+        id: createId("browserProfile"),
+        name: "Work",
+        ownerId: f.userId,
+        homeRunnerId: f.runnerId,
+        purpose: "person",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const target = { kind: "browser-profile", profileId: profile.id } as const;
+    const connections = new AgentConnectionStore(database);
+    const connect = async (grant: AgentGrant) => {
+      const created = await connections.create({
+        userId: f.userId,
+        label: grant.scope,
+        clientName: grant.scope,
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+      });
+      await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+      return created.id;
+    };
+    const selectedId = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [target],
+    });
+    const everythingId = await connect({ scope: "everything" });
+
+    for (const agentConnectionId of [selectedId, everythingId]) {
+      const admitted = await admitExecution(database, {
+        ownerUserId: f.userId,
+        subject: { kind: "connection", agentConnectionId },
+        grantTarget: target,
+      });
+      expect(authorizeTarget(admitted, target)).toBe("read-write");
+      expect(await reachesTarget(database, admitted, target)).toBe(true);
+    }
+
+    await database
+      .updateTable("browserProfiles")
+      .set({ archivedAt: new Date() })
+      .where("id", "=", profile.id)
+      .execute();
+
+    for (const agentConnectionId of [selectedId, everythingId]) {
+      const execution = await admitExecution(database, {
+        ownerUserId: f.userId,
+        subject: { kind: "connection", agentConnectionId },
+      });
+      // `authorizeTarget` stays the pure grant-ceiling calculation.
+      expect(authorizeTarget(execution, target)).toBe("read-write");
+      // Concrete-target admission and receipt reachability both refuse the archived profile.
+      await expect(
+        admitExecution(database, {
+          ownerUserId: f.userId,
+          subject: { kind: "connection", agentConnectionId },
+          grantTarget: target,
+        }),
+      ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+      expect(await reachesTarget(database, execution, target)).toBe(false);
+    }
+  });
+});
+
+/** A local MCP server a computer runs, as the Home stores one. */
+async function seedLocalServer(
+  database: Parameters<typeof seedDevice>[0],
+  runnerId: string,
+): Promise<string> {
+  const installationId = `iin_${crypto.randomUUID()}`;
+  const serverId = `isv_${crypto.randomUUID()}`;
+  await database
+    .insertInto("integrationInstallations")
+    .values({
+      id: installationId,
+      name: `server-${crypto.randomUUID()}`,
+      title: "DNS",
+      description: "",
+      sourceKind: "built-in",
+      trust: "built-in",
+      manifest: sql`'{}'::jsonb`,
+      provenance: sql`'{}'::jsonb`,
+      status: "active",
+      revision: 1,
+    } as never)
+    .execute();
+  await database
+    .insertInto("integrationServers")
+    .values({
+      id: serverId,
+      installationId,
+      name: "dns",
+      transport: sql`${JSON.stringify({ type: "runner", runnerId, launch: { type: "stdio" } })}::jsonb`,
+      connectionRequirement: sql`'{}'::jsonb`,
+      status: "active",
+      toolGeneration: 1,
+    } as never)
+    .execute();
+  return serverId;
+}
+
+describeStore("a grant's covering resources", (it) => {
+  async function coveringFixture(storeFixture: StoreFixture) {
+    const f = await storeFixture.startRunFixture(`covering-${crypto.randomUUID().slice(0, 8)}`);
+    const { database } = storeFixture;
+    const mac = (await getSelfDeviceId(database, f.runnerId))!;
+    expect(mac).toBeTruthy();
+    const otherMac = createId("device");
+    const phone = createId("device");
+    await seedDevice(database, { id: otherMac, ownerUserId: f.userId, name: "Other Mac" });
+    await seedDevice(database, { id: phone, ownerUserId: f.userId, name: "iPhone", kind: "phone" });
+    const profile = async (purpose: "person" | "engine-sign-in", archived = false) =>
+      (
+        await database
+          .insertInto("browserProfiles")
+          .values({
+            archivedAt: archived ? new Date() : null,
+            id: createId("browserProfile"),
+            name: purpose,
+            ownerId: f.userId,
+            homeRunnerId: f.runnerId,
+            purpose,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow()
+      ).id;
+    const approval = async (
+      deviceId: string,
+      kind: "app" | "data" | "screen",
+      name: string = kind,
+    ): Promise<string> => {
+      const id = `con_${crypto.randomUUID()}`;
+      await seedDeviceApproval(database, {
+        id,
+        ownerUserId: f.userId,
+        deviceId,
+        name,
+        ...(kind === "app"
+          ? { app: { bundleId: `com.example.${name}`, displayName: name } }
+          : { definitionId: kind === "screen" ? "iphone-screen" : "apple-calendar" }),
+      });
+      return id;
+    };
+    const connections = new AgentConnectionStore(database);
+    const connect = async (
+      resources: readonly unknown[],
+      accessMode: "approval-required" | "full-access" = "approval-required",
+    ) => {
+      const created = await connections.create({
+        userId: f.userId,
+        label: "Covering",
+        clientName: "Covering",
+        accessMode,
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: { scope: "selected", tasks: false, resources } as AgentGrant,
+      });
+      await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+      return created.id;
+    };
+    const held = async (agentConnectionId: string) =>
+      (await liveAgentConnection(database, f.userId, agentConnectionId)).grant;
+    const admit = (agentConnectionId: string, grantTarget?: AgentGrantTarget) =>
+      admitExecution(database, {
+        ownerUserId: f.userId,
+        subject: { kind: "connection", agentConnectionId },
+        ...(grantTarget ? { grantTarget } : {}),
+      });
+    return {
+      f,
+      database,
+      mac,
+      otherMac,
+      phone,
+      profile,
+      approval,
+      connections,
+      connect,
+      held,
+      admit,
+    };
+  }
+
+  it("a whole computer holds what is homed or approved there, now or later, and nothing else", async ({
+    storeFixture,
+  }) => {
+    const { f, database, mac, otherMac, profile, approval, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    const homed = await profile("person");
+    const engine = await profile("engine-sign-in");
+    const archived = await profile("person", true);
+    const app = await approval(mac, "app", "notes");
+    const data = await approval(mac, "data");
+    const elsewhere = await approval(otherMac, "app", "mail");
+    const server = await seedLocalServer(database, f.runnerId);
+    // The fixture's computer is the one that hosts the Home.
+    expect(
+      (
+        await database
+          .selectFrom("devices")
+          .select("kind")
+          .where("id", "=", mac as never)
+          .executeTakeFirstOrThrow()
+      ).kind,
+    ).toBe("home");
+    const id = await connect([{ kind: "device", deviceId: mac }], "full-access");
+
+    const grant = await held(id);
+    if (grant.scope !== "selected") throw new Error("selected");
+    // What it covers is named as the Home holds it: what is on that Mac. On the computer that
+    // hosts the Home the device is not held as itself, so nothing reads it as a shell there.
+    expect(grant.resources).not.toContainEqual({ kind: "device", deviceId: mac });
+    expect(grant.resources).toEqual(
+      expect.arrayContaining([
+        { kind: "device-apps", deviceId: mac },
+        { kind: "guest-browser", deviceId: mac },
+        { kind: "browser-profile", profileId: homed },
+        {
+          kind: "plugin",
+          access: "read-write",
+          target: { kind: "local-server", serverId: server },
+        },
+        {
+          kind: "plugin",
+          access: "read-write",
+          target: { kind: "device-account", integrationConnectionId: data.toLowerCase() },
+        },
+      ]),
+    );
+    const named = JSON.stringify(grant);
+    // Never the AI engine's sign-in profile, an archived one, or anything on another device.
+    for (const absent of [engine, archived, elsewhere]) expect(named).not.toContain(absent);
+
+    const execution = await admit(id);
+    const mailOnMac = (approvalId: string, deviceId = mac) =>
+      ({
+        kind: "computer-app",
+        approvalId,
+        deviceId,
+        app: { kind: "mac-app", bundleId: "com.example.notes", teamId: null },
+      }) as const;
+    expect(authorizeTarget(execution, mailOnMac(app))).toBe("read-write");
+    expect(authorizeTarget(execution, mailOnMac(elsewhere, otherMac))).toBeNull();
+    expect(authorizeTarget(execution, { kind: "guest-browser", deviceId: mac })).toBe("read-write");
+    expect(authorizeTarget(execution, { kind: "guest-browser", deviceId: otherMac })).toBeNull();
+    // Even at Full access: a shell to the Home's own computer reaches its database and keys, which
+    // only everything holds.
+    expect(execution.mode).toBe("full-access");
+    expect(authorizeTarget(execution, { kind: "shell", deviceId: mac })).toBeNull();
+    expect(authorizeTarget(execution, { kind: "shell", deviceId: otherMac })).toBeNull();
+    // Files, forwarding and mini-apps are no device's: only everything holds them.
+    expect(authorizeTarget(execution, { kind: "device" })).toBeNull();
+
+    // The profile homed there is admitted; one it does not hold reads as one that does not exist.
+    await expect(admit(id, { kind: "browser-profile", profileId: homed })).resolves.toBeTruthy();
+    for (const profileId of [engine, archived, createId("browserProfile")])
+      await expect(admit(id, { kind: "browser-profile", profileId })).rejects.toMatchObject({
+        code: "not_found",
+        message: "That item is unavailable.",
+      });
+
+    const lent = async () =>
+      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id);
+    expect((await lent()).sort()).toEqual([app, data].sort());
+    expect(await reachesTarget(database, execution, mailOnMac(app))).toBe(true);
+    expect(await reachesTarget(database, execution, mailOnMac(elsewhere, otherMac))).toBe(false);
+
+    // An app approved there after the grant was given (as automatic approval makes one) is covered
+    // at once, with no change to the grant.
+    const revision = execution.agentConnection!.grantRevision;
+    const later = await approval(mac, "app", "maps");
+    expect(await lent()).toContain(later);
+    expect((await admit(id)).agentConnection!.grantRevision).toBe(revision);
+    // A blocked approval is the person's last word on that app: covered or not, it lends nothing.
+    await database
+      .updateTable("integrationConnections")
+      .set({ computerBlockedAt: new Date() })
+      .where("id", "=", later as never)
+      .execute();
+    expect(await lent()).not.toContain(later);
+    // An app never approved there is no approval row: nothing to lend, whatever the grant covers.
+    expect(
+      await reachesTarget(database, await admit(id), mailOnMac(`con_${crypto.randomUUID()}`)),
+    ).toBe(false);
+  });
+
+  it("a shell under a whole device: another computer's, never the Home's own; everything holds both", async ({
+    storeFixture,
+  }) => {
+    const { f, mac, otherMac, connections, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    // Another of the person's computers, whole, at Full access: its shell, as before.
+    const other = await connect([{ kind: "device", deviceId: otherMac }], "full-access");
+    expect(await held(other)).toMatchObject({
+      resources: expect.arrayContaining([{ kind: "device", deviceId: otherMac }]),
+    });
+    const otherExecution = await admit(other);
+    expect(otherExecution.mode).toBe("full-access");
+    expect(authorizeTarget(otherExecution, { kind: "shell", deviceId: otherMac })).toBe(
+      "read-write",
+    );
+    expect(authorizeTarget(otherExecution, { kind: "shell", deviceId: mac })).toBeNull();
+
+    // Both whole, at Full access: still no shell to the computer that hosts the Home.
+    const both = await connect(
+      [
+        { kind: "device", deviceId: mac },
+        { kind: "device", deviceId: otherMac },
+      ],
+      "full-access",
+    );
+    const bothExecution = await admit(both);
+    expect(authorizeTarget(bothExecution, { kind: "shell", deviceId: mac })).toBeNull();
+    expect(authorizeTarget(bothExecution, { kind: "shell", deviceId: otherMac })).toBe(
+      "read-write",
+    );
+
+    // Everything holds every device's shell, the Home's own included, exactly as before.
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Everything",
+      clientName: "Everything",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+    const everything = await admit(created.id);
+    expect(authorizeTarget(everything, { kind: "shell", deviceId: mac })).toBe("read-write");
+    expect(authorizeTarget(everything, { kind: "shell", deviceId: otherMac })).toBe("read-write");
+  });
+
+  it("all apps or the Guest browser of a computer hold only those; a whole phone, its screen and data", async ({
+    storeFixture,
+  }) => {
+    const { f, database, mac, phone, profile, approval, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    const homed = await profile("person");
+    const app = await approval(mac, "app", "notes");
+    const data = await approval(mac, "data");
+    const screen = await approval(phone, "screen");
+    const phoneData = await approval(phone, "data", "photos");
+    await seedLocalServer(database, f.runnerId);
+
+    const apps = await connect([{ kind: "device-apps", deviceId: mac }]);
+    expect(await held(apps)).toEqual({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device-apps", deviceId: mac }],
+    });
+    expect(
+      (await grantedDeviceApprovals(database, f.userId, await held(apps))).map(({ id }) => id),
+    ).toEqual([app]);
+    const appsExecution = await admit(apps);
+    expect(authorizeTarget(appsExecution, { kind: "guest-browser", deviceId: mac })).toBeNull();
+    expect(authorizeTarget(appsExecution, { kind: "shell", deviceId: mac })).toBeNull();
+    await expect(admit(apps, { kind: "browser-profile", profileId: homed })).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    const guest = await connect([{ kind: "guest-browser", deviceId: mac }]);
+    const guestExecution = await admit(guest);
+    expect(authorizeTarget(guestExecution, { kind: "guest-browser", deviceId: mac })).toBe(
+      "read-write",
+    );
+    expect(await grantedDeviceApprovals(database, f.userId, await held(guest))).toEqual([]);
+
+    const wholePhone = await connect([{ kind: "device", deviceId: phone }]);
+    const phoneGrant = await held(wholePhone);
+    // A phone has no apps to cover and no Guest browser: its screen and its data, by name.
+    expect(JSON.stringify(phoneGrant)).not.toMatch(/device-apps|guest-browser/u);
+    expect(
+      (await grantedDeviceApprovals(database, f.userId, phoneGrant)).map(({ id }) => id).sort(),
+    ).toEqual([screen, phoneData].sort());
+    expect(JSON.stringify(phoneGrant)).not.toContain(data);
+  });
+
+  it("a removed device grants nothing, and no other device takes its place", async ({
+    storeFixture,
+  }) => {
+    const { f, database, otherMac, approval, connections, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    const app = await approval(otherMac, "app", "mail");
+    const id = await connect([{ kind: "device", deviceId: otherMac }]);
+    expect(
+      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id),
+    ).toEqual([app]);
+
+    await database
+      .updateTable("devices")
+      .set({ removedAt: new Date() })
+      .where("id", "=", otherMac as never)
+      .execute();
+    // Its stored resource stays as the person left it; the Home holds nothing of it.
+    expect(await held(id)).toEqual({ scope: "selected", tasks: false, resources: [] });
+    expect(await grantedDeviceApprovals(database, f.userId, await held(id))).toEqual([]);
+    expect(authorizeTarget(await admit(id), { kind: "shell", deviceId: otherMac })).toBeNull();
+    const stored = (await connections.list(f.userId)).find((row) => row.id === id)!;
+    expect(stored.grant).toEqual({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId: otherMac }],
+    });
+    // A new device is a new id: nothing the old one was given reaches it.
+    const replacement = createId("device");
+    await seedDevice(database, { id: replacement, ownerUserId: f.userId, name: "Other Mac" });
+    await approval(replacement, "app", "mail");
+    expect(await grantedDeviceApprovals(database, f.userId, await held(id))).toEqual([]);
+
+    // The person may still change the rest of that grant without dropping it; it cannot be given
+    // again.
+    const update = (resources: readonly unknown[]) =>
+      connections.update(f.userId, {
+        connectionId: id,
+        expectedRevision: stored.grantRevision!,
+        grant: { scope: "selected", tasks: true, resources } as AgentGrant,
+      });
+    await expect(
+      connections.create({
+        userId: f.userId,
+        label: "Again",
+        clientName: "Again",
+        accessMode: "approval-required",
+        resource: "http://localhost/mcp",
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "device", deviceId: otherMac }],
+        } as AgentGrant,
+      }),
+    ).rejects.toMatchObject({ code: "bad_request", reason: "grant-device-unavailable" });
+    await expect(update([{ kind: "device", deviceId: otherMac }])).resolves.toMatchObject({
+      narrowed: false,
+    });
+  });
+
+  it("is refused for a device that is not the person's, and apps or Guest on a phone", async ({
+    storeFixture,
+  }) => {
+    const { f, database, phone, connections } = await coveringFixture(storeFixture);
+    const create = (resources: readonly unknown[]) =>
+      connections.create({
+        userId: f.userId,
+        label: "Refused",
+        clientName: "Refused",
+        accessMode: "approval-required",
+        resource: "http://localhost/mcp",
+        grant: { scope: "selected", tasks: false, resources } as AgentGrant,
+      });
+    const other = createId("user");
+    await database
+      .insertInto("users")
+      .values({
+        id: other,
+        displayName: "Other",
+        email: `other-${other}@invalid.test`,
+        emailVerified: true,
+      })
+      .execute();
+    const theirs = createId("device");
+    await seedDevice(database, { id: theirs, ownerUserId: other, name: "Their Mac" });
+    for (const resources of [
+      [{ kind: "device", deviceId: theirs }],
+      [{ kind: "guest-browser", deviceId: createId("device") }],
+    ])
+      await expect(create(resources)).rejects.toMatchObject({
+        code: "bad_request",
+        reason: "grant-device-unavailable",
+      });
+    for (const kind of ["device-apps", "guest-browser"])
+      await expect(create([{ kind, deviceId: phone }])).rejects.toMatchObject({
+        code: "bad_request",
+        reason: "grant-device-kind",
+      });
+    await expect(create([{ kind: "device", deviceId: phone }])).resolves.toBeTruthy();
+  });
+});

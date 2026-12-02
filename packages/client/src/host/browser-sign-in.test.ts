@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   browserSiteForTab,
+  browserSourceNeedsUpdate,
   chromeConnectPageUrl,
   splitChromeConnectFragment,
 } from "./browser-sign-in.js";
@@ -43,5 +44,22 @@ describe("the desktop's local hand-off to Chrome", () => {
         loopback,
       ),
     ).toEqual({ extensionDirectory: null, invitation });
+  });
+});
+
+describe("browserSourceNeedsUpdate", () => {
+  it("compares strict dotted numeric versions and ignores malformed strings", () => {
+    expect(
+      browserSourceNeedsUpdate({ connected: true, extensionVersion: "0.1.559" }, "0.1.565"),
+    ).toBe(true);
+    expect(
+      browserSourceNeedsUpdate({ connected: true, extensionVersion: "0.1.565" }, "0.1.565"),
+    ).toBe(false);
+    expect(
+      browserSourceNeedsUpdate({ connected: false, extensionVersion: "0.1.559" }, "0.1.565"),
+    ).toBe(false);
+    expect(
+      browserSourceNeedsUpdate({ connected: true, extensionVersion: "0.1.559abc" }, "0.1.565"),
+    ).toBe(false);
   });
 });

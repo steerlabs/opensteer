@@ -6,6 +6,7 @@ import {
   RequestIdSchema,
 } from "@opensteer/core";
 import {
+  BrowserExtensionInstallTypeSchema,
   BrowserSourceExportProblemSchema,
   BrowserSourceNameSchema,
   BrowserSourceStatusSchema,
@@ -19,11 +20,13 @@ import {
 export const browserSourceProtocolVersion = 4;
 
 export {
+  BrowserExtensionInstallTypeSchema,
   browserSourceWireCurrent,
   browserSourceWireFloor,
   negotiateWire,
   parseWireQuery,
   readClientMessage,
+  type BrowserExtensionInstallType,
   type BrowserSourceClientFrame,
   type BrowserSourceHostFrame,
   type UnknownMessage,
@@ -45,12 +48,22 @@ export {
   type BrowserSourceStatus,
 } from "@opensteer/browser-source-wire/frames";
 
+/** Why a paired Chrome needs an explicit reconnect instead of coming back on its own. */
+export const BrowserSourceReconnectReasonSchema = z.enum(["route-changed", "update-required"]);
+export type BrowserSourceReconnectReason = z.infer<typeof BrowserSourceReconnectReasonSchema>;
+
 export const BrowserSourceSummarySchema = z.object({
+  capability: z.literal("live-tabs").optional(),
   connected: z.boolean(),
   createdAt: IsoDateTimeSchema,
+  extensionInstallType: BrowserExtensionInstallTypeSchema.nullable().optional(),
+  extensionVersion: z.string().min(1).max(64).nullable().optional(),
   id: BrowserSourceIdSchema,
   lastSeenAt: IsoDateTimeSchema.nullable(),
   name: BrowserSourceNameSchema,
+  /** Opaque ID of the pairing link that created this connection, when paired on a Host that tracks it. */
+  pairingId: z.string().min(1).max(128).nullable().optional(),
+  reconnectReason: BrowserSourceReconnectReasonSchema.nullable().optional(),
 });
 export type BrowserSourceSummary = z.infer<typeof BrowserSourceSummarySchema>;
 
@@ -62,11 +75,30 @@ export const BrowserSiteGrantSchema = z.object({
 });
 export type BrowserSiteGrant = z.infer<typeof BrowserSiteGrantSchema>;
 
-export const BrowserSourcesStateSchema = z.object({
+export const ChromeTabGrantCatalogSchema = z.object({
+  chromeTabs: z
+    .array(
+      z.object({
+        sourceId: BrowserSourceIdSchema,
+        computerName: z.string().min(1).max(200),
+        paired: z.boolean(),
+      }),
+    )
+    .max(64)
+    .optional(),
+  chromeTabsNeedPairing: z.boolean().optional(),
+  chromeTabsRepairNames: z.array(BrowserSourceNameSchema).max(64).optional(),
+});
+
+export const BrowserSourcesStateSchema = ChromeTabGrantCatalogSchema.extend({
+  /** Version of the bundled extension managed by the desktop app, when available. */
+  bundledExtensionVersion: z.string().min(1).max(64).nullable().optional(),
   /** The unpacked extension folder Opensteer's desktop app keeps current on the Host's computer. */
   extensionDirectory: z.string().min(1).max(4_096).nullable().default(null),
   sites: z.array(BrowserSiteGrantSchema).max(1_024),
   sources: z.array(BrowserSourceSummarySchema).max(64),
+  /** True when this Host supports targeted `replaceSourceId` re-pair links. */
+  supportsReplaceSource: z.boolean().optional(),
 });
 export type BrowserSourcesState = z.infer<typeof BrowserSourcesStateSchema>;
 
@@ -75,13 +107,17 @@ export const BrowserSourceInspectionSchema = z.object({
   candidates: z
     .array(
       z.object({
+        lastSeenAt: IsoDateTimeSchema.nullable().optional(),
         name: BrowserSourceNameSchema,
+        reconnectReason: BrowserSourceReconnectReasonSchema.nullable().optional(),
         sourceId: BrowserSourceIdSchema,
         status: z.union([BrowserSourceStatusSchema, z.literal("offline")]),
       }),
     )
     .max(64),
   site: BrowserSiteSchema,
+  /** True when this Host accepts `{ decision: "skip" }` and grant-guarded automatic retries. */
+  supportsSkip: z.boolean().optional(),
 });
 export type BrowserSourceInspection = z.infer<typeof BrowserSourceInspectionSchema>;
 
@@ -123,8 +159,10 @@ export const ChromeCookiesUnavailableReasonSchema = z.union([
   BrowserSourceExportProblemSchema.exclude(["no-state"]),
   z.enum([
     "chrome-signed-out",
+    "chrome-unreachable",
     "needs-approval",
     "session-closed",
+    "unconfirmed",
     "runtime-outdated",
     "unsupported-operation",
     "rate-limited",
@@ -176,12 +214,19 @@ export const BrowserSignInRequestResponseSchema = z.discriminatedUnion("outcome"
   z.strictObject({ outcome: z.literal("session-closed") }),
   /** Chrome connected after the Request opened, and no Chrome has a sign-in to the site. */
   z.strictObject({ outcome: z.literal("not-signed-in") }),
+  /** The sign-in crossed to the browser runtime, but the reply did not return. */
+  z.strictObject({ outcome: z.literal("unconfirmed") }),
+  /** The person chose to sign in another way while Chrome was unreachable; not a refusal. */
+  z.strictObject({ outcome: z.literal("chrome-unreachable") }),
 ]);
 export type BrowserSignInRequestResponse = z.infer<typeof BrowserSignInRequestResponseSchema>;
 
 export const BrowserSignInDecisionSchema = z.discriminatedUnion("decision", [
   z.strictObject({ decision: z.literal("allow"), sourceId: BrowserSourceIdSchema }),
+  /** Automatic retry: only delivers if an active grant already prefers `sourceId`; never upserts a removed grant. */
+  z.strictObject({ decision: z.literal("retry"), sourceId: BrowserSourceIdSchema }),
   z.strictObject({ decision: z.literal("decline") }),
+  z.strictObject({ decision: z.literal("skip") }),
 ]);
 export type BrowserSignInDecision = z.infer<typeof BrowserSignInDecisionSchema>;
 
@@ -194,6 +239,8 @@ export const BrowserSourcePairingSchema = z.object({
     .min(1)
     .max(2),
   expiresAt: IsoDateTimeSchema,
+  /** Opaque ID matching the `BrowserSourceSummary.pairingId` produced when this link is consumed. */
+  pairingId: z.string().min(1).max(128).optional(),
 });
 export type BrowserSourcePairing = z.infer<typeof BrowserSourcePairingSchema>;
 
@@ -203,3 +250,5 @@ export type BrowserSourcePairing = z.infer<typeof BrowserSourcePairingSchema>;
  * build checks that the manifest key still derives this ID.
  */
 export const opensteerChromeExtensionId = "oikoblakkddmchfnkdmhfcnljnadohkp";
+
+export const opensteerChromeLiveTabsExtensionId = "dhlhcgfhcemohdolojennbgaamlhjnao";

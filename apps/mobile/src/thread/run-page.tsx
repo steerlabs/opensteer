@@ -33,8 +33,9 @@ import { useCellular } from "../ui/cellular.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import { descend, duration, move } from "../ui/motion.js";
+import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
-import { useLayout } from "../ui/screen.js";
+import { useGutter, useLayout } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   ActingRing,
@@ -243,6 +244,8 @@ const RunPagePanel = memo(function RunPagePanel(props: {
   readonly top: number;
 }): ReactNode {
   const { acting, place, onFold, onInset, page, picture, top } = props;
+  const insets = useContentInsets();
+  const gutter = useGutter();
   const { destination, title, site } = place;
   const [painted, setPainted] = usePainted(place);
   const siteLabel = site ? pageSiteLabel(site) : null;
@@ -265,7 +268,14 @@ const RunPagePanel = memo(function RunPagePanel(props: {
       entering={descend}
       exiting={FadeOutUp.duration(duration.exit)}
       onLayout={(event) => onInset(Math.max(0, event.nativeEvent.layout.height - top))}
-      style={[styles.panel, { paddingTop: top }]}
+      style={[
+        styles.panel,
+        {
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          paddingTop: top,
+        },
+      ]}
       testID="run-page"
     >
       <Pressable
@@ -281,7 +291,9 @@ const RunPagePanel = memo(function RunPagePanel(props: {
           if (destination) props.onOpen(destination);
         }}
         style={({ pressed }) => [
-          page === null ? [styles.row, { maxWidth: props.column }] : styles.page,
+          page === null
+            ? [styles.row, { maxWidth: props.column, paddingHorizontal: gutter }]
+            : styles.page,
           pressed && (page === null ? styles.rowPressed : styles.pagePressed),
         ]}
       >

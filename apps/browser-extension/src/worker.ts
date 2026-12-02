@@ -6,14 +6,22 @@ import {
   type BrowserSourceInvitation,
 } from "@opensteer/browser-source-wire/frozen";
 import {
+  BrowserExtensionInstallTypeSchema,
   browserSourceWireFloor,
+  browserSourceTabWire,
+  browserSourceTabDetachWire,
+  browserSourceTabDetachReplayWire,
+  browserSourceTabFrameBytes,
+  browserSourceTabBufferedBytes,
   readHostMessage,
-  browserSourceWireCurrent,
   maxBrowserSourceFrameBytes,
+  type BrowserExtensionInstallType,
   type BrowserSourceClientFrame as BrowserSourceClientMessage,
   type BrowserSourceHostFrame as BrowserSourceHostMessage,
   type BrowserSourceStatus,
 } from "@opensteer/browser-source-wire/frames";
+import { extensionWire, liveTabsOnly } from "./variant.js";
+import { ChromeTabDebugger, TabShareProblem, type ChromeTabLink } from "./tab-debugger.js";
 import { readSiteCookies } from "./cookies.js";
 import {
   ConnectProblem,
@@ -28,11 +36,13 @@ import {
   type ConnectionState,
   type ConnectionView,
   type InvitationCheck,
+  uiFailure,
   type Status,
   type UiRequest,
 } from "./messages.js";
+import { reloadWhenReplaced } from "./reload-when-replaced.js";
 import {
-  storageBusy,
+  storageTurn,
   loadQuarantine,
   forgetQuarantine,
   addConnection,
@@ -55,19 +65,152 @@ interface Link {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket | null;
   state: ConnectionState;
+  tabLink?: ChromeTabLink;
 }
 
 interface Handshake {
   /** The nonce this socket's challenge sent; the Host signs it before or instead of its proof. */
   nonce: string | null;
   proofAccepted: boolean;
+  wire: number;
 }
 
 type HeldState =
   "ended" | "route-changed" | "update-required" | "host-outdated" | "different-opensteer";
 
 const links = new Map<string, Link>();
+const liveTabs =
+  liveTabsOnly && chrome.debugger
+    ? new ChromeTabDebugger(
+        chrome.debugger,
+        chrome.tabs,
+        chrome.webNavigation,
+        chrome.declarativeNetRequest,
+        chrome.cookies,
+      )
+    : undefined;
 let pairingInProgress = false;
+/** Settles when the pairing in progress has ended. */
+let pairingEnded: Promise<void> = Promise.resolve();
+let cachedInstallType: Promise<BrowserExtensionInstallType | undefined> | null = null;
+
+function extensionVersion(): string | undefined {
+  try {
+    const version = chrome.runtime.getManifest?.().version?.trim();
+    return version && version.length <= 64 ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extensionInstallType(): Promise<BrowserExtensionInstallType | undefined> {
+  if (!cachedInstallType) {
+    cachedInstallType = (async () => {
+      try {
+        const self = await chrome.management?.getSelf();
+        const parsed = BrowserExtensionInstallTypeSchema.safeParse(self?.installType);
+        return parsed.success ? parsed.data : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+  }
+  return cachedInstallType;
+}
+
+const attentionStates = new Set<ConnectionState>([
+  "ended",
+  "route-changed",
+  "update-required",
+  "host-outdated",
+  "different-opensteer",
+]);
+
+let alertQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Serializes badge and held-notification updates against current stored state
+ * so out-of-order transitions can never leave a stale badge or recreate a
+ * notification after recovery, removal, or re-pair.
+ */
+function reconcileAlerts(options?: {
+  readonly clearSourceId?: string;
+  readonly notifySourceId?: string;
+  readonly pruneOrphans?: boolean;
+}): Promise<void> {
+  const run = async () => {
+    const connections = await loadConnections();
+    const byId = new Map<string, Connection>(connections.map((item) => [item.sourceId, item]));
+    if (options?.clearSourceId && chrome.notifications) {
+      await chrome.notifications
+        .clear(`${heldNotificationPrefix}${options.clearSourceId}`)
+        .catch(() => undefined);
+    }
+    if (options?.pruneOrphans && chrome.notifications?.getAll) {
+      try {
+        const active = await chrome.notifications.getAll();
+        for (const id of Object.keys(active)) {
+          if (!id.startsWith(heldNotificationPrefix)) continue;
+          const sourceId = id.slice(heldNotificationPrefix.length);
+          const connection = byId.get(sourceId);
+          const state = connection ? persistedState(connection) : null;
+          if (!connection || !state || !heldNotificationCopy(connection.deploymentName, state)) {
+            await chrome.notifications.clear(id).catch(() => undefined);
+          }
+        }
+      } catch {
+        // Notification inspection is best-effort.
+      }
+    }
+    if (options?.notifySourceId && chrome.notifications) {
+      const connection = byId.get(options.notifySourceId);
+      const state = connection ? persistedState(connection) : null;
+      const copy =
+        connection && state ? heldNotificationCopy(connection.deploymentName, state) : null;
+      if (connection && copy) {
+        await chrome.notifications
+          .create(`${heldNotificationPrefix}${connection.sourceId}`, {
+            iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
+            message: copy.message,
+            priority: 0,
+            title: copy.title,
+            type: "basic",
+          })
+          .catch(() => undefined);
+      } else {
+        await chrome.notifications
+          .clear(`${heldNotificationPrefix}${options.notifySourceId}`)
+          .catch(() => undefined);
+      }
+    }
+    if (!chrome.action) return;
+    try {
+      let severity: "none" | "warn" | "bad" = "none";
+      for (const connection of connections) {
+        const state = persistedState(connection) ?? links.get(connection.sourceId)?.state ?? null;
+        if (state === "ended") {
+          severity = "bad";
+          break;
+        }
+        if (state && attentionStates.has(state)) severity = "warn";
+      }
+      if (severity === "none") {
+        await chrome.action.setBadgeText({ text: "" });
+        return;
+      }
+      await chrome.action.setBadgeBackgroundColor({
+        color: severity === "bad" ? "#e77e76" : "#dfb36b",
+      });
+      await chrome.action.setBadgeTextColor?.({ color: "#1b120e" });
+      await chrome.action.setBadgeText({ text: "!" });
+    } catch {
+      // Badge APIs are best-effort across Chromium forks.
+    }
+  };
+  const next = alertQueue.then(run, run);
+  alertQueue = next.catch(() => undefined);
+  return next;
+}
 
 function link(sourceId: string): Link {
   let existing = links.get(sourceId);
@@ -119,6 +262,8 @@ function scheduleReconnect(current: Link): void {
 
 /** Fences the current socket off; late frames from it are ignored by generation. */
 function dropSocket(current: Link, state: ConnectionState, reason?: string): void {
+  liveTabs?.disconnect(current.sourceId);
+  delete current.tabLink;
   current.generation += 1;
   current.ready = false;
   current.state = state;
@@ -145,7 +290,7 @@ const retryingStates = new Set<ConnectionState>([
 function persistedState(connection: Connection): HeldState | null {
   const held = connection.held;
   if (!held || !persistedStates.has(held.state)) return null;
-  if (held.state === "update-required" && held.version !== browserSourceWireCurrent) return null;
+  if (held.state === "update-required" && held.version !== extensionWire) return null;
   return held.state;
 }
 
@@ -156,6 +301,7 @@ function pause(
 ): void {
   if (generation !== current.generation) return;
   dropSocket(current, state, "Stopped by extension");
+  void reconcileAlerts();
   scheduleReconnect(current);
 }
 
@@ -168,6 +314,7 @@ async function connectLink(current: Link): Promise<void> {
   const held = persistedState(connection);
   if (held) {
     current.state = held;
+    void reconcileAlerts();
     return;
   }
   if (connection.held !== undefined) {
@@ -199,7 +346,7 @@ async function connectLink(current: Link): Promise<void> {
     return;
   }
   current.socket = socket;
-  const handshake: Handshake = { nonce: null, proofAccepted: false };
+  const handshake: Handshake = { nonce: null, proofAccepted: false, wire: 4 };
   const readyTimer = setTimeout(
     () => reject(current, generation, "Opensteer did not finish"),
     15_000,
@@ -230,6 +377,8 @@ async function connectLink(current: Link): Promise<void> {
   const onClosed = (): void => {
     clearTimeout(readyTimer);
     if (generation !== current.generation) return;
+    liveTabs?.disconnect(current.sourceId);
+    delete current.tabLink;
     current.generation += 1;
     current.socket = null;
     current.ready = false;
@@ -250,9 +399,13 @@ function send(current: Link, generation: number, frame: BrowserSourceClientMessa
     return false;
   }
   const payload = JSON.stringify(frame);
-  if (new TextEncoder().encode(payload).byteLength > maxBrowserSourceFrameBytes) {
+  const bytes = new TextEncoder().encode(payload).byteLength;
+  const tabFrame = frame.type.startsWith("tab.");
+  if (bytes > (tabFrame ? browserSourceTabFrameBytes : maxBrowserSourceFrameBytes)) {
     throw new RangeError("Frame too large");
   }
+  if (tabFrame && current.socket.bufferedAmount + bytes > browserSourceTabBufferedBytes)
+    return false;
   current.socket.send(payload);
   return true;
 }
@@ -274,20 +427,24 @@ async function hold(
   clearReconnect(current);
   dropSocket(current, state, "Stopped by Opensteer");
   const marker: Partial<Connection> = {
-    held: { state, ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}) },
+    held: { state, ...(state === "update-required" ? { version: extensionWire } : {}) },
   };
-  await updateConnection(
+  const changed = await updateConnection(
     connection.sourceId,
-    (item) => ({ connection: { ...item, ...marker }, result: true }),
+    (item) => ({
+      connection: { ...item, ...marker },
+      result: item.held?.state !== state,
+    }),
     connection.token,
   );
+  await reconcileAlerts(changed === true ? { notifySourceId: connection.sourceId } : undefined);
 }
 
 /** Which side has to update: only the older one can fix a version refusal. */
 function refusal(error: Extract<BrowserSourceHostMessage, { type: "source.error" }>): HeldState {
   if (error.code === "source-unauthorized") return "ended";
   if (error.code === "route-changed") return "route-changed";
-  return error.supportedVersion < browserSourceWireCurrent ? "host-outdated" : "update-required";
+  return error.supportedVersion < extensionWire ? "host-outdated" : "update-required";
 }
 
 async function receive(
@@ -304,7 +461,7 @@ async function receive(
     reject(current, generation, "Invalid frame");
     return;
   }
-  const message = readHostMessage(raw);
+  const message = readHostMessage(raw, handshake.wire);
   if (!message) {
     reject(current, generation, "Invalid frame");
     return;
@@ -357,19 +514,25 @@ async function receive(
     handshake.nonce = null;
     handshake.proofAccepted = true;
     const negotiated = message.wire ?? 4;
-    if (negotiated < browserSourceWireFloor) {
+    if (negotiated < (liveTabsOnly ? browserSourceTabWire : browserSourceWireFloor)) {
       pause(current, generation, "host-outdated");
       return;
     }
-    if (negotiated > browserSourceWireCurrent) {
+    if (negotiated > extensionWire) {
       await hold(connection, current, generation, "update-required");
       return;
     }
+    handshake.wire = negotiated;
+    const version = negotiated >= 5 ? extensionVersion() : undefined;
+    const installType = negotiated >= 5 ? await extensionInstallType() : undefined;
     send(current, generation, {
+      ...(version ? { extensionVersion: version } : {}),
+      ...(installType ? { installType } : {}),
       sourceId: connection.sourceId,
       token: connection.token,
       type: "source.hello",
       version: negotiated,
+      ...(liveTabsOnly ? { capability: "live-tabs" } : {}),
     });
     return;
   }
@@ -382,37 +545,91 @@ async function receive(
     return;
   }
   if (message.type === "source.ready") {
-    if (message.sourceId !== connection.sourceId) {
+    if (
+      message.sourceId !== connection.sourceId ||
+      (liveTabsOnly && message.capability !== "live-tabs")
+    ) {
       reject(current, generation, "Wrong connection");
+      return;
+    }
+    const replay = liveTabs && handshake.wire >= browserSourceTabDetachReplayWire;
+    const stored = replay && (await loadConnection(connection.sourceId));
+    if (current.generation !== generation) return;
+    if (replay && (!stored || stored.token !== connection.token)) {
+      reject(current, generation, "Chrome pairing changed");
       return;
     }
     current.ready = true;
     current.state = "connected";
     current.backoffAttempt = 0;
+    if (liveTabs && handshake.wire >= browserSourceTabWire) {
+      const record = async (shareId: string, detached: boolean) => {
+        await updateConnection(
+          connection.sourceId,
+          (entry) => {
+            const receipts = new Set(entry.chromeDetachReceipts);
+            if (detached) receipts.add(shareId);
+            else receipts.delete(shareId);
+            return { connection: { ...entry, chromeDetachReceipts: [...receipts] }, result: true };
+          },
+          connection.token,
+        );
+      };
+      current.tabLink = liveTabs.connect(
+        current.sourceId,
+        (frame) => send(current, generation, frame),
+        () => reject(current, generation, "Chrome tab transport overloaded"),
+        handshake.wire >= browserSourceTabDetachWire,
+        stored
+          ? {
+              pending: stored.chromeDetachReceipts ?? [],
+              record: (shareId) => record(shareId, true),
+              acknowledge: (shareId) => record(shareId, false),
+            }
+          : undefined,
+        // The Home this connection paired with: no shared tab an agent drives goes there.
+        connection.excludedOrigins,
+      );
+    }
+    void reconcileAlerts({ clearSourceId: connection.sourceId });
     return;
   }
   if (!current.ready) {
     reject(current, generation, "Not ready");
     return;
   }
-  if (message.type === "source.inspect") {
-    const status = await inspectSite(connection.sourceId, message.site);
-    send(current, generation, {
-      operationId: message.operationId,
-      status,
-      type: "source.inspect.result",
-    });
+  if (message.type === "tab.detached") {
+    await liveTabs?.acknowledgeDetach(current.sourceId, message.shareId);
     return;
   }
-  if (message.type !== "source.export") return;
-  try {
-    await exportSite(connection, current, generation, message.site, message.operationId);
-  } catch {
-    send(current, generation, {
-      operationId: message.operationId,
-      result: { status: "unsupported" },
-      type: "source.export.result",
-    });
+  if (message.type === "tab.command") {
+    if (new TextEncoder().encode(raw).byteLength > browserSourceTabFrameBytes) {
+      reject(current, generation, "Chrome tab frame too large");
+      return;
+    }
+    current.tabLink?.read(message);
+    return;
+  }
+  if (!OPENSTEER_LIVE_TABS) {
+    if (message.type === "source.inspect") {
+      const status = await inspectSite(connection.sourceId, message.site);
+      send(current, generation, {
+        operationId: message.operationId,
+        status,
+        type: "source.inspect.result",
+      });
+      return;
+    }
+    if (message.type !== "source.export") return;
+    try {
+      await exportSite(connection, current, generation, message.site, message.operationId);
+    } catch {
+      send(current, generation, {
+        operationId: message.operationId,
+        result: { status: "unsupported" },
+        type: "source.export.result",
+      });
+    }
   }
 }
 
@@ -563,12 +780,39 @@ async function exportSite(
 // ---- Notifications ----
 
 const shareNotificationPrefix = "share\n";
+const heldNotificationPrefix = "held\n";
+
+function heldNotificationCopy(
+  deploymentName: string,
+  state: HeldState,
+): { readonly title: string; readonly message: string } | null {
+  switch (state) {
+    case "route-changed":
+      return {
+        title: `Reconnect Chrome to ${deploymentName}`,
+        message: `${deploymentName}'s address changed. Open Opensteer and choose Reconnect.`,
+      };
+    case "update-required":
+      return {
+        title: "Update the Opensteer extension",
+        message: `${deploymentName} requires a newer Opensteer extension before Chrome can connect.`,
+      };
+    case "ended":
+      return {
+        title: `${deploymentName} disconnected this Chrome`,
+        message: "Open Settings → Chrome in Opensteer to connect again.",
+      };
+    default:
+      return null;
+  }
+}
 
 function siteHost(site: string): string {
   return browserSiteDomain(site);
 }
 
 async function notifyFirstShare(connection: Connection, site: string): Promise<void> {
+  if (!chrome.notifications) return;
   await chrome.notifications.create(`${shareNotificationPrefix}${connection.sourceId}\n${site}`, {
     buttons: [{ title: "Stop sharing" }],
     iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
@@ -585,22 +829,23 @@ function parseShareNotification(id: string): { site: string; sourceId: string } 
   return sourceId && site ? { site, sourceId } : null;
 }
 
-chrome.notifications.onButtonClicked.addListener((id, buttonIndex) => {
-  const target = parseShareNotification(id);
-  if (!target || buttonIndex !== 0) return;
-  void (async () => {
-    const connection = await setSiteStopped(target.sourceId, target.site, true);
-    await chrome.notifications.clear(id);
-    if (!connection) return;
-    await chrome.notifications.create(`stopped\n${target.sourceId}\n${target.site}`, {
-      iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
-      message: `Share it again from the Opensteer button in Chrome's toolbar.`,
-      priority: 0,
-      title: `Stopped sharing ${siteHost(target.site)} with ${connection.deploymentName}`,
-      type: "basic",
-    });
-  })().catch(() => undefined);
-});
+if (!OPENSTEER_LIVE_TABS)
+  chrome.notifications?.onButtonClicked.addListener((id, buttonIndex) => {
+    const target = parseShareNotification(id);
+    if (!target || buttonIndex !== 0) return;
+    void (async () => {
+      const connection = await setSiteStopped(target.sourceId, target.site, true);
+      await chrome.notifications?.clear(id);
+      if (!connection) return;
+      await chrome.notifications?.create(`stopped\n${target.sourceId}\n${target.site}`, {
+        iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
+        message: `Share it again from the Opensteer button in Chrome's toolbar.`,
+        priority: 0,
+        title: `Stopped sharing ${siteHost(target.site)} with ${connection.deploymentName}`,
+        type: "basic",
+      });
+    })().catch(() => undefined);
+  });
 
 // ---- UI requests ----
 
@@ -639,6 +884,8 @@ function view(connection: Connection): ConnectionView {
       }))
       .sort((left, right) => right.lastSharedAt - left.lastSharedAt),
     sourceId: connection.sourceId,
+    canShareTab: liveTabs?.canShare(connection.sourceId) ?? false,
+    sharedTabs: [...(liveTabs?.list(connection.sourceId) ?? [])],
     state: held ?? links.get(connection.sourceId)?.state ?? "connecting",
   };
 }
@@ -742,6 +989,10 @@ async function connect(
 ): Promise<ConnectResult> {
   if (pairingInProgress) throw new ConnectProblem("busy");
   pairingInProgress = true;
+  let endPairing = () => {};
+  pairingEnded = new Promise((resolve) => {
+    endPairing = resolve;
+  });
   try {
     const invitation = await readOpenedInvitation(text, tab);
     const existing = await existingFor(invitation);
@@ -778,16 +1029,19 @@ async function connect(
         connectedAt: Date.now(),
         deploymentName: invitation.deploymentName,
         name,
-        newShares: [],
+        newShares: existing ? [...existing.newShares] : [],
         origin: destination.origin,
         routeGeneration: destination.route?.document.route.generation ?? null,
-        sharedSites: {},
+        sharedSites: existing ? { ...existing.sharedSites } : {},
         sourceId: paired.sourceId,
-        stoppedSites: [],
+        stoppedSites: existing ? [...existing.stoppedSites] : [],
         token: paired.token,
       },
       existing?.sourceId ?? null,
     );
+    if (existing) {
+      await reconcileAlerts({ clearSourceId: existing.sourceId });
+    }
     const current = link(paired.sourceId);
     current.backoffAttempt = 0;
     // Pairing is an attempt someone asked for, even on a link that was offline.
@@ -797,6 +1051,7 @@ async function connect(
     return { deploymentName: invitation.deploymentName, ready: state === "connected" };
   } finally {
     pairingInProgress = false;
+    endPairing();
   }
 }
 
@@ -811,6 +1066,17 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
       return await checkInvitation(request.invitation, tab);
     case "ui.connect":
       return await connect(request.invitation, request.name, tab);
+    case "ui.tab.share": {
+      if (!liveTabs) throw new TabShareProblem("unsupported");
+      const tab = await chrome.tabs.get(request.tabId).catch((cause: unknown) => {
+        throw new TabShareProblem("tab-unavailable", { cause });
+      });
+      await liveTabs.share(request.sourceId, tab);
+      return await status();
+    }
+    case "ui.tab.stop":
+      liveTabs?.stop(request.sourceId, request.shareId);
+      return await status();
     case "ui.site.stop":
     case "ui.site.share":
       await setSiteStopped(request.sourceId, request.site, request.type === "ui.site.stop");
@@ -836,6 +1102,7 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
         clearReconnect(current);
         dropSocket(current, "connecting");
         current.backoffAttempt = 0;
+        await reconcileAlerts({ clearSourceId: request.sourceId });
         await connectLink(current);
         await waitForState(request.sourceId, (state) => state !== "connecting", 5_000);
       }
@@ -865,6 +1132,7 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
         }
         dropSocket(current, "offline");
       }
+      await reconcileAlerts({ clearSourceId: request.sourceId });
       return await status();
     }
   }
@@ -874,33 +1142,40 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // Only this extension's own top-level pages may drive it. connect.html is
   // reachable from the web, so a framed copy must not be able to pair.
   const extensionOrigin = chrome.runtime.getURL("");
+  const tabShare =
+    typeof request === "object" &&
+    request !== null &&
+    "type" in request &&
+    request.type === "ui.tab.share";
   if (
     sender.id !== chrome.runtime.id ||
     !sender.url?.startsWith(extensionOrigin) ||
     (sender.frameId !== undefined && sender.frameId !== 0)
   ) {
-    sendResponse({ code: "failed", deploymentName: null, ok: false, origin: null });
+    sendResponse(uiFailure(tabShare ? "untrusted-request" : undefined));
     return false;
   }
   const parsed = UiRequestSchema.safeParse(request);
   if (!parsed.success) {
-    sendResponse({ code: "failed", deploymentName: null, ok: false, origin: null });
+    sendResponse(uiFailure(tabShare ? "invalid-request" : undefined));
     return false;
   }
   void handle(parsed.data, sender.tab)
     .then((value) => sendResponse({ ok: true, value }))
-    .catch((error: unknown) =>
-      sendResponse(
-        error instanceof ConnectProblem
-          ? {
-              code: error.code,
-              deploymentName: error.deploymentName,
-              ok: false,
-              origin: error.origin,
-            }
-          : { code: "failed", deploymentName: null, ok: false, origin: null },
-      ),
-    );
+    .catch((error: unknown) => {
+      if (error instanceof ConnectProblem)
+        sendResponse({
+          code: error.code,
+          deploymentName: error.deploymentName,
+          ok: false,
+          origin: error.origin,
+        });
+      else if (error instanceof TabShareProblem) sendResponse(uiFailure(error.reason));
+      else {
+        if (tabShare) console.error("Chrome tab sharing failed", error);
+        sendResponse(uiFailure(tabShare ? "unexpected" : undefined));
+      }
+    });
   return true;
 });
 
@@ -918,26 +1193,35 @@ void (async () => {
   // Chrome stops an idle service worker; the alarm wakes it to reconnect.
   await chrome.alarms.create("reconnect", { periodInMinutes: 1 });
   await checkForUpdate();
+  await reconcileAlerts({ pruneOrphans: true });
   connectAll();
 })().catch(() => undefined);
 
 async function checkForUpdate(): Promise<void> {
-  if (pairingInProgress || storageBusy()) return;
+  await reloadWhenReplaced({
+    self: import.meta.url,
+    replacement: workerOnDisk,
+    pairing: () => (pairingInProgress ? pairingEnded : null),
+    storageTurn,
+    reload: () => chrome.runtime.reload(),
+  });
+}
+
+/** The service worker the manifest on disk names, or null when it cannot be read. */
+async function workerOnDisk(): Promise<string | null> {
   try {
     const response = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
     const manifest: unknown = await response.json();
-    if (typeof manifest !== "object" || manifest === null || !("background" in manifest)) return;
+    if (typeof manifest !== "object" || manifest === null || !("background" in manifest))
+      return null;
     const background = manifest.background;
     if (typeof background !== "object" || background === null || !("service_worker" in background))
-      return;
-    if (
-      typeof background.service_worker === "string" &&
-      chrome.runtime.getURL(background.service_worker) !== import.meta.url &&
-      !pairingInProgress &&
-      !storageBusy()
-    )
-      chrome.runtime.reload();
+      return null;
+    return typeof background.service_worker === "string"
+      ? chrome.runtime.getURL(background.service_worker)
+      : null;
   } catch {
     /* A failed read leaves this worker running. */
+    return null;
   }
 }

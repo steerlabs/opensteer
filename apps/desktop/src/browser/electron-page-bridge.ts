@@ -1,0 +1,1193 @@
+import { BrowserFaviconSchema } from "@opensteer/protocol/browser";
+import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
+import type {
+  CdpSession,
+  NativeBrowserSurface,
+  NativeEditingTransport,
+  NativeFaviconObserver,
+  NativeSurfaceEvent,
+  NativeSurfaceNavigationResult,
+} from "@opensteer/browser-runtime-core";
+import {
+  webFrameMain,
+  type IpcMain,
+  type IpcMainEvent,
+  type WebContents,
+  type WebFrameMain,
+} from "electron";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+
+const faviconByteLimit = 1_024 * 1_024;
+const faviconFetchTimeoutMs = 1_500;
+const defaultRpcTimeoutMs = 2_000;
+
+const planSchema = z.object({ key: z.string().max(64), count: z.number().int().min(0).max(9) });
+const faviconReadSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("icon"), icon: BrowserFaviconSchema }),
+  z.object({ kind: z.literal("opaque"), url: z.string().optional() }),
+  z.object({ kind: z.literal("miss") }),
+]);
+const scriptTargetSchema = z.strictObject({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  scale: z.number().finite().positive(),
+});
+const rectSchema = z.object({ left: z.number().finite(), top: z.number().finite() });
+const viewportMetricsSchema = z.object({
+  clientWidth: z.number().finite().positive(),
+  clientHeight: z.number().finite().positive(),
+});
+
+interface PendingRpc {
+  readonly frameId: string | null;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface TrackedFrame {
+  readonly frame: WebFrameMain;
+  readonly contextId: number;
+  readonly isMainFrame: boolean;
+}
+
+interface EditingHooks {
+  readonly personFill: boolean;
+  readonly personSave: boolean;
+  remote: boolean;
+  readonly onEvent: (frameId: string, contextId: number, payload: string) => void;
+  readonly onFrameNavigated: (frameId: string) => void;
+  readonly onFrameDestroyed: (frameId: string, contextId: number) => void;
+}
+
+interface PageBridgeSlot {
+  readonly webContents: WebContents;
+  readonly frames: Map<string, TrackedFrame>;
+  mainFrameId: string | null;
+  readonly pendingRpcs: Map<number, PendingRpc>;
+  readonly titleListeners: Set<(href: string, title: string) => void>;
+  readonly faviconListeners: Set<(event: "changed" | "loaded") => void>;
+  readonly scriptTargetWatchers: Set<
+    (target: { readonly x: number; readonly y: number; readonly scale: number }) => void
+  >;
+  readonly onDestroy: Set<() => void>;
+  editing: EditingHooks | null;
+  disposeListeners: () => void;
+}
+
+/**
+ * Main-process IPC coordinator for Electron browser pages' isolated preload world.
+ * Keeps human browsing 100% debugger-free: titles, favicons, dialogs, editing/autofill,
+ * script targets, layout fences, fullscreen exit, and restore reads all travel over
+ * Electron's native sandboxed frame IPC instead of CDP `Runtime.enable`.
+ */
+export class ElectronPageBridge {
+  readonly #ipcMain: IpcMain;
+  readonly #slots = new Map<number, PageBridgeSlot>();
+  #nextRpcId = 1;
+  #closed = false;
+
+  readonly #onFrameReady = (
+    event: IpcMainEvent,
+    payload: { readonly contextId?: unknown; readonly isMainFrame?: unknown },
+  ): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot || !event.senderFrame || event.senderFrame.isDestroyed()) return;
+    const contextId = typeof payload?.contextId === "number" ? payload.contextId : 0;
+    if (contextId <= 0) return;
+    const frame = event.senderFrame;
+    const frameId = frameKey(frame);
+    const isMainFrame = payload?.isMainFrame === true || frame === slot.webContents.mainFrame;
+    const previous = slot.frames.get(frameId);
+    if (previous && previous.contextId !== contextId) {
+      this.#rejectPendingForFrame(slot, frameId, "Frame navigated.");
+      slot.editing?.onFrameDestroyed(frameId, previous.contextId);
+      slot.editing?.onFrameNavigated(frameId);
+    }
+    slot.frames.set(frameId, { frame, contextId, isMainFrame });
+    if (isMainFrame) {
+      slot.mainFrameId = frameId;
+      if (slot.scriptTargetWatchers.size > 0)
+        this.#safeSend(frame, "opensteer:script-targets", true);
+      if (slot.faviconListeners.size > 0) this.#safeSend(frame, "opensteer:favicon-watch", true);
+    }
+    if (slot.editing) {
+      this.#safeSend(frame, "opensteer:editing-start", {
+        contextId,
+        personFill: slot.editing.personFill,
+        personSave: slot.editing.personSave,
+        initialRemote: slot.editing.remote,
+      });
+    }
+  };
+
+  readonly #onRpcResult = (
+    event: IpcMainEvent,
+    payload: {
+      readonly requestId?: unknown;
+      readonly ok?: unknown;
+      readonly value?: unknown;
+      readonly error?: unknown;
+    },
+  ): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot || typeof payload?.requestId !== "number") return;
+    const pending = slot.pendingRpcs.get(payload.requestId);
+    if (!pending) return;
+    slot.pendingRpcs.delete(payload.requestId);
+    clearTimeout(pending.timer);
+    if (payload.ok === true) pending.resolve(payload.value);
+    else
+      pending.reject(
+        new Error(typeof payload.error === "string" ? payload.error : "Preload RPC failed."),
+      );
+  };
+
+  readonly #onEditingEvent = (
+    event: IpcMainEvent,
+    payload: { readonly contextId?: unknown; readonly payload?: unknown },
+  ): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot?.editing || !event.senderFrame || event.senderFrame.isDestroyed()) return;
+    if (typeof payload?.contextId !== "number" || typeof payload?.payload !== "string") return;
+    const frameId = frameKey(event.senderFrame);
+    const tracked = slot.frames.get(frameId);
+    if (!tracked || tracked.contextId !== payload.contextId) {
+      slot.frames.set(frameId, {
+        frame: event.senderFrame,
+        contextId: payload.contextId,
+        isMainFrame: event.senderFrame === slot.webContents.mainFrame,
+      });
+    }
+    slot.editing.onEvent(frameId, payload.contextId, payload.payload);
+  };
+
+  readonly #onPageTitle = (
+    event: IpcMainEvent,
+    payload: { readonly href?: unknown; readonly title?: unknown },
+  ): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot) return;
+    if (
+      event.senderFrame &&
+      slot.webContents.mainFrame &&
+      event.senderFrame !== slot.webContents.mainFrame
+    )
+      return;
+    if (typeof payload?.href !== "string" || typeof payload?.title !== "string") return;
+    for (const listener of slot.titleListeners) listener(payload.href, payload.title);
+  };
+
+  readonly #onScriptTarget = (event: IpcMainEvent, payload: unknown): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot || slot.scriptTargetWatchers.size === 0) return;
+    if (
+      event.senderFrame &&
+      slot.webContents.mainFrame &&
+      event.senderFrame !== slot.webContents.mainFrame
+    )
+      return;
+    const parsed = scriptTargetSchema.safeParse(payload);
+    if (!parsed.success) return;
+    for (const watcher of slot.scriptTargetWatchers) watcher(parsed.data);
+  };
+
+  readonly #onFaviconEvent = (event: IpcMainEvent, payload: { readonly event?: unknown }): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot || slot.faviconListeners.size === 0) return;
+    if (
+      event.senderFrame &&
+      slot.webContents.mainFrame &&
+      event.senderFrame !== slot.webContents.mainFrame
+    )
+      return;
+    if (payload?.event !== "changed" && payload?.event !== "loaded") return;
+    for (const listener of slot.faviconListeners) listener(payload.event);
+  };
+
+  constructor(ipc: IpcMain) {
+    this.#ipcMain = ipc;
+    ipc.on("opensteer:frame-ready", this.#onFrameReady);
+    ipc.on("opensteer:rpc-result", this.#onRpcResult);
+    ipc.on("opensteer:editing-event", this.#onEditingEvent);
+    ipc.on("opensteer:page-title", this.#onPageTitle);
+    ipc.on("opensteer:script-target", this.#onScriptTarget);
+    ipc.on("opensteer:favicon-event", this.#onFaviconEvent);
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#ipcMain.off("opensteer:frame-ready", this.#onFrameReady);
+    this.#ipcMain.off("opensteer:rpc-result", this.#onRpcResult);
+    this.#ipcMain.off("opensteer:editing-event", this.#onEditingEvent);
+    this.#ipcMain.off("opensteer:page-title", this.#onPageTitle);
+    this.#ipcMain.off("opensteer:script-target", this.#onScriptTarget);
+    this.#ipcMain.off("opensteer:favicon-event", this.#onFaviconEvent);
+    for (const slot of this.#slots.values()) this.#disposeSlot(slot);
+    this.#slots.clear();
+  }
+
+  register(webContents: WebContents): PageBridgeSlot {
+    const existing = this.#slots.get(webContents.id);
+    if (existing) return existing;
+    const slot: PageBridgeSlot = {
+      webContents,
+      frames: new Map(),
+      mainFrameId: null,
+      pendingRpcs: new Map(),
+      titleListeners: new Set(),
+      faviconListeners: new Set(),
+      scriptTargetWatchers: new Set(),
+      onDestroy: new Set(),
+      editing: null,
+      disposeListeners: () => undefined,
+    };
+    const onRenderProcessGone = () => {
+      this.#rejectAllPending(slot, "Renderer process gone.");
+      for (const [frameId, tracked] of slot.frames) {
+        slot.editing?.onFrameDestroyed(frameId, tracked.contextId);
+      }
+      slot.frames.clear();
+      slot.mainFrameId = null;
+    };
+    const onDestroyed = () => {
+      this.#disposeSlot(slot);
+      this.#slots.delete(webContents.id);
+    };
+    webContents.on("render-process-gone", onRenderProcessGone);
+    webContents.once("destroyed", onDestroyed);
+    slot.disposeListeners = () => {
+      if (!webContents.isDestroyed()) {
+        webContents.off("render-process-gone", onRenderProcessGone);
+        webContents.off("destroyed", onDestroyed);
+      }
+    };
+    this.#slots.set(webContents.id, slot);
+    return slot;
+  }
+
+  hasMainFrame(webContents: WebContents): boolean {
+    const slot = this.#slots.get(webContents.id);
+    if (!slot || !slot.mainFrameId) return false;
+    const tracked = slot.frames.get(slot.mainFrameId);
+    return tracked !== undefined && !tracked.frame.isDestroyed();
+  }
+
+  async layoutFence(webContents: WebContents): Promise<void> {
+    await this.#mainRpc(webContents, "layoutFence", [], defaultRpcTimeoutMs);
+  }
+
+  async readSessionStorage(
+    webContents: WebContents,
+  ): Promise<{ origin: string; items: [string, string | null][] } | null> {
+    const result = await this.#mainRpc(webContents, "readSessionStorage", [], defaultRpcTimeoutMs);
+    return result as { origin: string; items: [string, string | null][] } | null;
+  }
+
+  async exitFullscreen(webContents: WebContents): Promise<void> {
+    await this.#mainRpc(webContents, "exitFullscreen", [], defaultRpcTimeoutMs);
+  }
+
+  createNativeSurface(
+    webContents: WebContents,
+    options: {
+      readonly targetId: () => Promise<string>;
+      readonly isPageDomainEnabled: () => boolean;
+      readonly cdp: () => Promise<CdpSession>;
+      readonly isAllowedUrl: (url: string) => boolean;
+      readonly onDialogState?: (dialog: unknown | null) => void;
+    },
+  ): NativeBrowserSurface {
+    const slot = this.register(webContents);
+    const listeners = new Set<(event: NativeSurfaceEvent) => void>();
+    const emit = (event: NativeSurfaceEvent) => {
+      for (const listener of listeners) listener(event);
+    };
+
+    let loaderId: string = randomUUID();
+    let pendingNavLoaderId: string | null = null;
+    let unreachableUrl: string | null = null;
+    let lastUrl = webContents.getURL() || "about:blank";
+    let loading = false;
+    let pendingNativeDialog: {
+      readonly callback: (success: boolean, userInput?: string) => void;
+      readonly dialog: {
+        readonly type: "alert" | "beforeunload" | "confirm" | "prompt";
+        readonly message: string;
+        readonly defaultPrompt?: string;
+      };
+    } | null = null;
+    let pendingCdpDialog: {
+      readonly type: "alert" | "beforeunload" | "confirm" | "prompt";
+      readonly message: string;
+      readonly defaultPrompt?: string;
+    } | null = null;
+
+    // Remove Electron's default OS message-box handler; this surface owns dialogs
+    // natively when debugger Page domain is disabled and yields to CDP when enabled.
+    webContents.removeAllListeners("-run-dialog");
+
+    const onRunDialog = (
+      event: {
+        readonly dialogType?: string;
+        readonly messageText?: string;
+        readonly defaultPromptText?: string;
+      },
+      callback: (success: boolean, userInput?: string) => void,
+    ) => {
+      if (options.isPageDomainEnabled()) return;
+      const type =
+        event.dialogType === "confirm" ||
+        event.dialogType === "prompt" ||
+        event.dialogType === "beforeunload"
+          ? event.dialogType
+          : "alert";
+      const dialog = {
+        type,
+        message: typeof event.messageText === "string" ? event.messageText : "",
+        ...(typeof event.defaultPromptText === "string"
+          ? { defaultPrompt: event.defaultPromptText }
+          : {}),
+      } as const;
+      pendingNativeDialog = { callback, dialog };
+      pendingCdpDialog = null;
+      options.onDialogState?.(dialog);
+      emit({ type: "dialogOpening", dialog });
+    };
+
+    const onDebuggerMessage = (_event: unknown, method: string, parameters: unknown) => {
+      if (method === "Page.javascriptDialogOpening") {
+        const record = asRecord(parameters);
+        const rawType = record.type;
+        const type =
+          rawType === "confirm" || rawType === "prompt" || rawType === "beforeunload"
+            ? rawType
+            : "alert";
+        const dialog = {
+          type,
+          message: typeof record.message === "string" ? record.message : "",
+          ...(typeof record.defaultPrompt === "string"
+            ? { defaultPrompt: record.defaultPrompt }
+            : {}),
+        } as const;
+        pendingNativeDialog = null;
+        pendingCdpDialog = dialog;
+        options.onDialogState?.(parameters);
+        emit({ type: "dialogOpening", dialog });
+      } else if (method === "Page.javascriptDialogClosed") {
+        pendingCdpDialog = null;
+        options.onDialogState?.(null);
+        emit({ type: "dialogClosed" });
+      }
+    };
+
+    const onDidNavigate = (_event: unknown, url?: string) => {
+      const nextUrl =
+        typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
+      loaderId = pendingNavLoaderId ?? randomUUID();
+      pendingNavLoaderId = null;
+      unreachableUrl = null;
+      lastUrl = nextUrl;
+      emit({ type: "frameNavigated", url: nextUrl, loaderId });
+    };
+
+    const onDidNavigateInPage = (_event: unknown, url?: string, isMainFrame?: boolean) => {
+      if (isMainFrame === false) return;
+      const nextUrl =
+        typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
+      const fragment = isFragmentOnlyChange(lastUrl, nextUrl);
+      lastUrl = nextUrl;
+      emit({ type: "sameDocumentNavigation", url: nextUrl, fragment });
+    };
+
+    const onDidStartLoading = () => {
+      loading = true;
+      emit({ type: "loadingChanged", loading: true });
+    };
+
+    const onDidStopLoading = () => {
+      loading = false;
+      emit({ type: "loadingChanged", loading: false });
+    };
+
+    const onDidFailLoad = (
+      _event: unknown,
+      errorCode?: number,
+      _errorDescription?: string,
+      validatedURL?: string,
+      isMainFrame?: boolean,
+    ) => {
+      if (isMainFrame === false || errorCode === -3) return;
+      const failedUrl =
+        typeof validatedURL === "string" && validatedURL.length > 0 ? validatedURL : null;
+      loaderId = pendingNavLoaderId ?? randomUUID();
+      pendingNavLoaderId = null;
+      unreachableUrl = failedUrl;
+      lastUrl = "chrome-error://chromewebdata/";
+      loading = false;
+      emit({
+        type: "frameNavigated",
+        url: "chrome-error://chromewebdata/",
+        loaderId,
+        unreachableUrl: failedUrl,
+      });
+      emit({ type: "loadingChanged", loading: false });
+    };
+
+    const onPageTitleUpdated = (_event: unknown, title?: string, explicitSet?: boolean) => {
+      if (explicitSet === false || typeof title !== "string") return;
+      emit({ type: "titleChanged", href: webContents.getURL() || "about:blank", title });
+    };
+
+    const onPreloadTitle = (href: string, title: string) => {
+      emit({ type: "titleChanged", href, title });
+    };
+
+    const clearPendingDialog = () => {
+      if (!pendingNativeDialog && !pendingCdpDialog) return;
+      pendingNativeDialog = null;
+      pendingCdpDialog = null;
+      options.onDialogState?.(null);
+      emit({ type: "dialogClosed" });
+    };
+
+    const rawWebContents = webContents as unknown as {
+      on(event: string, listener: (...args: never[]) => void): void;
+      off(event: string, listener: (...args: never[]) => void): void;
+    };
+    rawWebContents.on("-run-dialog", onRunDialog as (...args: never[]) => void);
+    webContents.debugger.on("message", onDebuggerMessage);
+    webContents.on("did-navigate", onDidNavigate);
+    webContents.on("did-navigate-in-page", onDidNavigateInPage);
+    webContents.on("did-start-loading", onDidStartLoading);
+    webContents.on("did-stop-loading", onDidStopLoading);
+    webContents.on("did-fail-load", onDidFailLoad);
+    webContents.on("page-title-updated", onPageTitleUpdated);
+    webContents.on("render-process-gone", clearPendingDialog);
+    slot.titleListeners.add(onPreloadTitle);
+    slot.onDestroy.add(() => {
+      clearPendingDialog();
+      slot.titleListeners.delete(onPreloadTitle);
+      listeners.clear();
+      if (!webContents.isDestroyed()) {
+        rawWebContents.off("-run-dialog", onRunDialog as (...args: never[]) => void);
+        webContents.debugger.off("message", onDebuggerMessage);
+        webContents.off("did-navigate", onDidNavigate);
+        webContents.off("did-navigate-in-page", onDidNavigateInPage);
+        webContents.off("did-start-loading", onDidStartLoading);
+        webContents.off("did-stop-loading", onDidStopLoading);
+        webContents.off("did-fail-load", onDidFailLoad);
+        webContents.off("page-title-updated", onPageTitleUpdated);
+        webContents.off("render-process-gone", clearPendingDialog);
+      }
+    });
+
+    return {
+      currentDocument: () => ({
+        url: webContents.isDestroyed() ? "about:blank" : webContents.getURL() || "about:blank",
+        loaderId,
+        unreachableUrl,
+        title: webContents.isDestroyed() ? "" : webContents.getTitle(),
+        loading,
+      }),
+      navigate: async (url: string): Promise<NativeSurfaceNavigationResult> => {
+        if (webContents.isDestroyed()) throw new Error("Electron browser page is closed.");
+        if (!options.isAllowedUrl(url)) {
+          throw new Error("Electron browser navigation scheme is not allowed.");
+        }
+        const frameId = await options.targetId();
+        const current = webContents.getURL() || "about:blank";
+        const sameDoc = isFragmentOnlyChange(current, url);
+        const navLoaderId = sameDoc ? undefined : randomUUID();
+        if (navLoaderId) pendingNavLoaderId = navLoaderId;
+        try {
+          await webContents.loadURL(url);
+          if (pendingNavLoaderId === navLoaderId) pendingNavLoaderId = null;
+          return {
+            frameId,
+            ...(navLoaderId ? { loaderId: navLoaderId } : {}),
+          };
+        } catch (error) {
+          if (pendingNavLoaderId === navLoaderId) pendingNavLoaderId = null;
+          const code =
+            error && typeof error === "object" && "code" in error && typeof error.code === "string"
+              ? error.code
+              : null;
+          if (code && code.startsWith("ERR_")) {
+            return {
+              frameId,
+              ...(navLoaderId ? { loaderId: navLoaderId } : {}),
+              errorText: `net::${code}`,
+            };
+          }
+          throw error;
+        }
+      },
+      reload: async (ignoreCache = false) => {
+        if (webContents.isDestroyed()) throw new Error("Electron browser page is closed.");
+        if (ignoreCache && typeof webContents.reloadIgnoringCache === "function")
+          webContents.reloadIgnoringCache();
+        else if (typeof webContents.reload === "function") webContents.reload();
+      },
+      stopLoading: async () => {
+        if (webContents.isDestroyed()) return;
+        if (typeof webContents.stop === "function") webContents.stop();
+      },
+      goBack: async () => {
+        if (webContents.isDestroyed()) return false;
+        const history = webContents.navigationHistory as
+          (Electron.NavigationHistory & { goBack?: () => void }) | undefined;
+        if (!history?.canGoBack()) return false;
+        if (typeof history.goBack === "function") history.goBack();
+        else (webContents as unknown as { goBack?: () => void }).goBack?.();
+        return true;
+      },
+      goForward: async () => {
+        if (webContents.isDestroyed()) return false;
+        const history = webContents.navigationHistory as
+          (Electron.NavigationHistory & { goForward?: () => void }) | undefined;
+        if (!history?.canGoForward()) return false;
+        if (typeof history.goForward === "function") history.goForward();
+        else (webContents as unknown as { goForward?: () => void }).goForward?.();
+        return true;
+      },
+      handleDialog: async (accept: boolean, promptText?: string) => {
+        if (pendingNativeDialog) {
+          const { callback } = pendingNativeDialog;
+          pendingNativeDialog = null;
+          // Electron's -run-dialog callback must be invoked after the event unwinds.
+          await Promise.resolve();
+          callback(accept, promptText ?? "");
+          options.onDialogState?.(null);
+          emit({ type: "dialogClosed" });
+          return;
+        }
+        const cdp = await options.cdp();
+        await cdp.send("Page.handleJavaScriptDialog", {
+          accept,
+          ...(promptText === undefined ? {} : { promptText }),
+        });
+      },
+      onEvent: (listener) => {
+        listeners.add(listener);
+        const activeDialog = pendingNativeDialog?.dialog ?? pendingCdpDialog;
+        if (activeDialog) listener({ type: "dialogOpening", dialog: activeDialog });
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      observeFavicon: (publish) => this.#createFaviconObserver(slot, publish),
+      watchScriptTargets: (watcher) => {
+        const wasEmpty = slot.scriptTargetWatchers.size === 0;
+        slot.scriptTargetWatchers.add(watcher);
+        if (wasEmpty) this.#sendToMainFrame(slot, "opensteer:script-targets", true);
+        return () => {
+          slot.scriptTargetWatchers.delete(watcher);
+          if (slot.scriptTargetWatchers.size === 0)
+            this.#sendToMainFrame(slot, "opensteer:script-targets", false);
+        };
+      },
+    };
+  }
+
+  createNativeEditingTransport(
+    webContents: WebContents,
+    getBounds: () => { readonly width: number; readonly height: number },
+  ): NativeEditingTransport {
+    const slot = this.register(webContents);
+    const onFrameNavigate = (
+      _event: unknown,
+      _url: string,
+      _httpResponseCode: number,
+      _httpStatusText: string,
+      _isMainFrame: boolean,
+      frameProcessId: number,
+      frameRoutingId: number,
+    ) => {
+      const frame =
+        typeof webFrameMain?.fromId === "function"
+          ? webFrameMain.fromId(frameProcessId, frameRoutingId)
+          : null;
+      if (frame && !frame.isDestroyed()) {
+        const key = frameKey(frame);
+        this.#rejectPendingForFrame(slot, key, "Frame navigated.");
+        slot.editing?.onFrameNavigated(key);
+      }
+      this.#pruneDestroyedFrames(slot);
+    };
+    let listening = false;
+    const stopListening = () => {
+      if (!listening) return;
+      listening = false;
+      if (!webContents.isDestroyed()) webContents.off("did-frame-navigate", onFrameNavigate);
+    };
+    slot.onDestroy.add(stopListening);
+
+    return {
+      start: async (options) => {
+        if (webContents.isDestroyed()) return;
+        if (!listening) {
+          listening = true;
+          webContents.on("did-frame-navigate", onFrameNavigate);
+        }
+        slot.editing = {
+          personFill: options.personFill,
+          personSave: options.personSave,
+          remote: options.initialRemote,
+          onEvent: options.onEvent,
+          onFrameNavigated: options.onFrameNavigated,
+          onFrameDestroyed: options.onFrameDestroyed,
+        };
+        this.#pruneDestroyedFrames(slot);
+        for (const tracked of slot.frames.values()) {
+          this.#safeSend(tracked.frame, "opensteer:editing-start", {
+            contextId: tracked.contextId,
+            personFill: options.personFill,
+            personSave: options.personSave,
+            initialRemote: options.initialRemote,
+          });
+        }
+        // Also nudge any existing frames that haven't announced ready yet (e.g.
+        // frames created before register or without a frame-ready yet).
+        const main = webContents.mainFrame;
+        if (main && !main.isDestroyed() && Array.isArray(main.framesInSubtree)) {
+          for (const frame of main.framesInSubtree) {
+            if (frame.isDestroyed()) continue;
+            if (!slot.frames.has(frameKey(frame))) {
+              this.#safeSend(frame, "opensteer:editing-start", {
+                personFill: options.personFill,
+                personSave: options.personSave,
+                initialRemote: options.initialRemote,
+              });
+            }
+          }
+        }
+      },
+      setRemote: (enabled) => {
+        if (!slot.editing) return;
+        slot.editing.remote = enabled;
+        for (const tracked of slot.frames.values()) {
+          void this.#frameRpc(
+            slot,
+            tracked.frame,
+            frameKey(tracked.frame),
+            "opensteer:editing-rpc",
+            "setRemote",
+            [enabled],
+            tracked.contextId,
+            1_000,
+          ).catch(() => undefined);
+        }
+      },
+      refresh: () => {
+        for (const tracked of slot.frames.values()) {
+          void this.#frameRpc(
+            slot,
+            tracked.frame,
+            frameKey(tracked.frame),
+            "opensteer:editing-rpc",
+            "publish",
+            [],
+            tracked.contextId,
+            1_000,
+          ).catch(() => undefined);
+        }
+      },
+      callFrame: async <Result = unknown>(
+        frameId: string,
+        contextId: number,
+        method: string,
+        args: readonly unknown[] = [],
+      ): Promise<Result | null> => {
+        const tracked = slot.frames.get(frameId);
+        if (!tracked || tracked.contextId !== contextId || tracked.frame.isDestroyed()) return null;
+        try {
+          return (await this.#frameRpc(
+            slot,
+            tracked.frame,
+            frameId,
+            "opensteer:editing-rpc",
+            method,
+            args,
+            contextId,
+            1_500,
+          )) as Result | null;
+        } catch {
+          return null;
+        }
+      },
+      allFrames: () => {
+        this.#pruneDestroyedFrames(slot);
+        return [...slot.frames.entries()].map(([frameId, tracked]) => ({
+          frameId,
+          contextId: tracked.contextId,
+        }));
+      },
+      frameOrigin: async (frameId: string) => {
+        const frame = this.#findFrame(slot, frameId);
+        if (!frame || frame.isDestroyed()) return null;
+        const origin = frame.origin;
+        return typeof origin === "string" && origin.length > 0 && origin !== "null" ? origin : null;
+      },
+      mapCaret: async (frameId, caret) => {
+        if (!caret) return null;
+        const frame = this.#findFrame(slot, frameId);
+        const main = webContents.mainFrame;
+        if (!frame || frame.isDestroyed() || !main || main.isDestroyed()) return null;
+        let x = caret.x;
+        let y = caret.y;
+        let current: WebFrameMain | null = frame;
+        while (current && current !== main && current.parent && !current.parent.isDestroyed()) {
+          const parent: WebFrameMain = current.parent;
+          const siblings = Array.isArray(parent.frames) ? parent.frames : [];
+          const index = siblings.indexOf(current);
+          const rectRaw = await this.#frameRpc(
+            slot,
+            parent,
+            frameKey(parent),
+            "opensteer:editing-rpc",
+            "childFrameRect",
+            [{ url: current.url, name: current.name, index }],
+            undefined,
+            1_000,
+          ).catch(() => null);
+          const rect = rectSchema.safeParse(rectRaw);
+          if (!rect.success) return null;
+          x += rect.data.left;
+          y += rect.data.top;
+          current = parent;
+        }
+        const metricsRaw = await this.#frameRpc(
+          slot,
+          main,
+          frameKey(main),
+          "opensteer:editing-rpc",
+          "viewportMetrics",
+          [],
+          undefined,
+          1_000,
+        ).catch(() => null);
+        const parsedMetrics = viewportMetricsSchema.safeParse(metricsRaw);
+        let clientWidth: number;
+        let clientHeight: number;
+        if (parsedMetrics.success) {
+          clientWidth = parsedMetrics.data.clientWidth;
+          clientHeight = parsedMetrics.data.clientHeight;
+        } else {
+          const bounds = getBounds();
+          const zoom =
+            typeof webContents.getZoomFactor === "function" ? webContents.getZoomFactor() || 1 : 1;
+          clientWidth = bounds.width / zoom;
+          clientHeight = bounds.height / zoom;
+        }
+        if (!(clientWidth > 0 && clientHeight > 0)) return null;
+        const clamp = (value: number) => Math.max(0, Math.min(1, value));
+        return {
+          x: clamp(x / clientWidth),
+          y: clamp(y / clientHeight),
+          height: clamp(caret.height / clientHeight),
+        };
+      },
+      close: async () => {
+        stopListening();
+        slot.editing = null;
+        const stops = [...slot.frames.entries()].map(([frameId, tracked]) =>
+          this.#frameRpc(
+            slot,
+            tracked.frame,
+            frameId,
+            "opensteer:editing-rpc",
+            "stop",
+            [],
+            tracked.contextId,
+            250,
+          ).catch(() => undefined),
+        );
+        await Promise.allSettled(stops);
+      },
+    };
+  }
+
+  #createFaviconObserver(
+    slot: PageBridgeSlot,
+    publish: (favicon: string | null) => void,
+  ): NativeFaviconObserver {
+    let documentId: string | null = null;
+    let documentUrl = "about:blank";
+    let closed = false;
+    let dialogOpen = false;
+    let dirty = false;
+    let force = false;
+    let running: Promise<void> | null = null;
+    let revision = 0;
+    let lastKey: string | null = null;
+    let attemptKey: string | null = null;
+    let attempts = 0;
+    let retryAfter = 0;
+    let nextRead = 0;
+    let wake: ReturnType<typeof setTimeout> | null = null;
+    let fetchAbort: AbortController | null = null;
+
+    const clearWake = () => {
+      if (wake) clearTimeout(wake);
+      wake = null;
+    };
+
+    const pump = () => {
+      if (running || closed || dialogOpen || !dirty) return;
+      const delay = nextRead - Date.now();
+      if (delay > 0) {
+        wake ??= setTimeout(() => {
+          wake = null;
+          pump();
+        }, delay);
+        return;
+      }
+      running = drain()
+        .catch(() => undefined)
+        .finally(() => {
+          running = null;
+          pump();
+        });
+    };
+
+    const onFaviconEvent = (event: "changed" | "loaded") => {
+      if (closed || !documentId) return;
+      if (event === "changed") {
+        revision++;
+        fetchAbort?.abort();
+        lastKey = attemptKey = null;
+        attempts = 0;
+        clearWake();
+        nextRead = 0;
+        force = true;
+      } else if (event === "loaded") {
+        attemptKey = null;
+        force = true;
+      }
+      dirty = true;
+      pump();
+    };
+
+    const wasEmpty = slot.faviconListeners.size === 0;
+    slot.faviconListeners.add(onFaviconEvent);
+    if (wasEmpty) this.#sendToMainFrame(slot, "opensteer:favicon-watch", true);
+
+    const readOpaqueInMain = async (url: string, myRevision: number): Promise<string | null> => {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        return null;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      const session = slot.webContents.session as
+        (Electron.Session & { fetch?: typeof fetch }) | undefined;
+      if (typeof session?.fetch !== "function") return null;
+      fetchAbort?.abort();
+      const controller = new AbortController();
+      fetchAbort = controller;
+      const timer = setTimeout(() => controller.abort(), faviconFetchTimeoutMs);
+      try {
+        const response = await session.fetch(parsed.href, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body || closed || myRevision !== revision) return null;
+        const contentType = (response.headers.get("content-type") ?? "").split(";", 1)[0]!.trim();
+        if (contentType && /^(text\/html|application\/json|text\/plain)$/i.test(contentType))
+          return null;
+        const { readBoundedResponse } = createBoundedResponseReader();
+        const bytes = await readBoundedResponse(response, {
+          maximumBytes: faviconByteLimit,
+          signal: controller.signal,
+        });
+        if (closed || myRevision !== revision || bytes.byteLength === 0) return null;
+        const buffer = Buffer.from(bytes);
+        const svg =
+          /^image\/svg\+xml$/i.test(contentType) ||
+          /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(buffer.toString("utf8"));
+        const mime = svg ? "image/svg+xml" : contentType || "image/png";
+        const dataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+        const normalized = await this.#mainRpc(
+          slot.webContents,
+          "faviconNormalize",
+          [dataUrl],
+          2_000,
+        ).catch(() => null);
+        const valid = BrowserFaviconSchema.safeParse(normalized);
+        return valid.success ? valid.data : null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+        if (fetchAbort === controller) fetchAbort = null;
+      }
+    };
+
+    const drain = async (): Promise<void> => {
+      while (!closed && !dialogOpen && dirty) {
+        dirty = false;
+        const forced = force;
+        force = false;
+        if (!documentId || !isWebDocumentUrl(documentUrl)) {
+          publish(null);
+          return;
+        }
+        if (!this.hasMainFrame(slot.webContents)) return;
+        const myRevision = revision;
+        const planRaw = await this.#mainRpc(slot.webContents, "faviconPlan", [], 1_500).catch(
+          () => null,
+        );
+        if (closed || dialogOpen || myRevision !== revision) return;
+        const parsedPlan = planSchema.safeParse(planRaw);
+        if (!parsedPlan.success) return;
+        const { key, count } = parsedPlan.data;
+        if (count === 0) return;
+        if (!forced && (key === lastKey || (key === attemptKey && attempts >= 3))) return;
+        if (key !== attemptKey) {
+          attemptKey = key;
+          attempts = 0;
+        }
+        attempts++;
+        nextRead = Date.now() + 200;
+        let icon: string | null = null;
+        for (let index = 0; index < count; index++) {
+          if (closed || dialogOpen || myRevision !== revision) return;
+          const raw = await this.#mainRpc(slot.webContents, "faviconRead", [index], 2_000).catch(
+            () => null,
+          );
+          if (closed || dialogOpen || myRevision !== revision) return;
+          const result = faviconReadSchema.safeParse(raw);
+          if (!result.success) continue;
+          if (result.data.kind === "icon") {
+            icon = result.data.icon;
+            break;
+          }
+          if (result.data.kind === "opaque" && result.data.url) {
+            const fetched = await readOpaqueInMain(result.data.url, myRevision);
+            if (fetched) {
+              icon = fetched;
+              break;
+            }
+          }
+        }
+        if (closed || dialogOpen || myRevision !== revision) return;
+        if (icon) {
+          lastKey = key;
+          retryAfter = 0;
+          publish(icon);
+        } else if (attempts < 3) {
+          retryAfter = Date.now() + 2_000;
+          wake ??= setTimeout(() => {
+            wake = null;
+            if (!closed && !dialogOpen) {
+              dirty = true;
+              pump();
+            }
+          }, 2_000);
+        } else {
+          publish(null);
+        }
+      }
+    };
+
+    return {
+      refresh: (id, url) => {
+        if (closed) return;
+        if (documentId !== id) {
+          revision++;
+          fetchAbort?.abort();
+          documentId = id;
+          documentUrl = url;
+          lastKey = attemptKey = null;
+          attempts = 0;
+          retryAfter = 0;
+          nextRead = 0;
+          clearWake();
+        } else {
+          documentUrl = url;
+          if (retryAfter && Date.now() >= retryAfter) {
+            attemptKey = null;
+            force = true;
+            retryAfter = 0;
+          }
+        }
+        dirty = true;
+        pump();
+      },
+      dialog: (open) => {
+        dialogOpen = open;
+        if (!open) {
+          if (retryAfter) attemptKey = null;
+          dirty = force = true;
+          pump();
+        }
+      },
+      close: async () => {
+        if (closed) return;
+        closed = true;
+        revision++;
+        clearWake();
+        fetchAbort?.abort();
+        slot.faviconListeners.delete(onFaviconEvent);
+        if (slot.faviconListeners.size === 0 && this.hasMainFrame(slot.webContents)) {
+          await this.#mainRpc(slot.webContents, "faviconStop", [], 250).catch(() => undefined);
+        }
+      },
+    };
+  }
+
+  #findFrame(slot: PageBridgeSlot, frameId: string): WebFrameMain | null {
+    const tracked = slot.frames.get(frameId);
+    if (tracked && !tracked.frame.isDestroyed()) return tracked.frame;
+    const main = slot.webContents.mainFrame;
+    if (!main || main.isDestroyed() || !Array.isArray(main.framesInSubtree)) return null;
+    for (const frame of main.framesInSubtree) {
+      if (!frame.isDestroyed() && frameKey(frame) === frameId) return frame;
+    }
+    return null;
+  }
+
+  #pruneDestroyedFrames(slot: PageBridgeSlot): void {
+    for (const [frameId, tracked] of slot.frames) {
+      if (!tracked.frame.isDestroyed()) continue;
+      slot.frames.delete(frameId);
+      if (slot.mainFrameId === frameId) slot.mainFrameId = null;
+      this.#rejectPendingForFrame(slot, frameId, "Frame destroyed.");
+      slot.editing?.onFrameDestroyed(frameId, tracked.contextId);
+    }
+  }
+
+  #mainRpc(
+    webContents: WebContents,
+    method: string,
+    args: readonly unknown[],
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const slot = this.#slots.get(webContents.id);
+    if (!slot || webContents.isDestroyed())
+      return Promise.reject(new Error("Electron browser page is closed."));
+    const main = webContents.mainFrame;
+    if (!main || main.isDestroyed() || !this.hasMainFrame(webContents))
+      return Promise.reject(new Error("Electron page preload is not active."));
+    return this.#frameRpc(
+      slot,
+      main,
+      frameKey(main),
+      "opensteer:page-rpc",
+      method,
+      args,
+      undefined,
+      timeoutMs,
+    );
+  }
+
+  #frameRpc(
+    slot: PageBridgeSlot,
+    frame: WebFrameMain,
+    frameId: string,
+    channel: "opensteer:page-rpc" | "opensteer:editing-rpc",
+    method: string,
+    args: readonly unknown[],
+    contextId: number | undefined,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    if (this.#closed || slot.webContents.isDestroyed() || frame.isDestroyed())
+      return Promise.reject(new Error("Target frame is unavailable."));
+    if (typeof frame.send !== "function")
+      return Promise.reject(new Error("Target frame does not support IPC."));
+    const requestId = this.#nextRpcId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!slot.pendingRpcs.delete(requestId)) return;
+        reject(new Error(`Preload RPC ${method} timed out.`));
+      }, timeoutMs);
+      timer.unref?.();
+      slot.pendingRpcs.set(requestId, { frameId, resolve, reject, timer });
+      try {
+        frame.send(channel, {
+          requestId,
+          ...(contextId === undefined ? {} : { contextId }),
+          method,
+          args,
+        });
+      } catch (error) {
+        slot.pendingRpcs.delete(requestId);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  #sendToMainFrame(slot: PageBridgeSlot, channel: string, payload: unknown): void {
+    const main = slot.webContents.mainFrame;
+    if (main && !main.isDestroyed()) this.#safeSend(main, channel, payload);
+  }
+
+  #safeSend(frame: WebFrameMain, channel: string, payload: unknown): void {
+    if (frame.isDestroyed() || typeof frame.send !== "function") return;
+    try {
+      frame.send(channel, payload);
+    } catch {
+      /* Frame detached concurrently. */
+    }
+  }
+
+  #rejectPendingForFrame(slot: PageBridgeSlot, frameId: string, message: string): void {
+    for (const [id, pending] of slot.pendingRpcs) {
+      if (pending.frameId !== frameId) continue;
+      slot.pendingRpcs.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+  }
+
+  #rejectAllPending(slot: PageBridgeSlot, message: string): void {
+    for (const [id, pending] of slot.pendingRpcs) {
+      slot.pendingRpcs.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+  }
+
+  #disposeSlot(slot: PageBridgeSlot): void {
+    slot.disposeListeners();
+    for (const fn of slot.onDestroy) fn();
+    slot.onDestroy.clear();
+    this.#rejectAllPending(slot, "Electron browser page is closed.");
+    slot.frames.clear();
+    slot.titleListeners.clear();
+    slot.faviconListeners.clear();
+    slot.scriptTargetWatchers.clear();
+    slot.editing = null;
+  }
+}
+
+function frameKey(frame: WebFrameMain): string {
+  return String(frame.frameTreeNodeId);
+}
+
+function isWebDocumentUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isFragmentOnlyChange(previous: string, next: string): boolean {
+  if (previous === next) return false;
+  const prevBase = previous.split("#", 1)[0];
+  const nextBase = next.split("#", 1)[0];
+  return prevBase === nextBase && next.includes("#");
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}

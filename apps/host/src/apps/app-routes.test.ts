@@ -10,16 +10,17 @@ import { testHostApiContext } from "../server/test-host-api-context.js";
 
 const appId = "app_11111111-1111-4111-8111-111111111111";
 it("reads apps only as the signed-in person", async () => {
-  const get = vi.fn(async () => ({ appId }));
+  // The person's read of one app: with its access list and links, only on their session.
+  const read = vi.fn(async () => ({ appId }));
   const list = vi.fn(async () => []);
   const view = vi.fn(async () => ({ path: "/view" }));
-  const handlers = createAppHandlers({ get, list, view } as unknown as AppService);
+  const handlers = createAppHandlers({ read, list, view } as unknown as AppService);
   const userId = createId("user");
   const context = testHostApiContext(userId);
   await handlers["apps.get"]({ appId }, context);
   await handlers["apps.list"]({ query: "notes" }, context);
   await handlers["apps.view"]({ appId, theme: "dark" }, context);
-  expect(get).toHaveBeenCalledWith(userId, appId);
+  expect(read).toHaveBeenCalledWith(userId, appId);
   expect(list).toHaveBeenCalledWith({ kind: "person", ownerId: userId }, "notes");
   expect(view).toHaveBeenCalledWith(userId, appId, "dark");
   await expect(
@@ -158,13 +159,16 @@ it.each([
       headers: { host, "x-forwarded-proto": "https" },
     });
     expect(response.statusCode).toBe(200);
+    // Framed only by the Home's own web app (M3).
     expect(response.headers["content-security-policy"]).toBe(
-      ["localhost:1234", "example.test", "[::1]:1234"].includes(host)
-        ? appFrameContentSecurityPolicy.replace(
-            "connect-src 'self'",
-            `connect-src 'self' http://${host}`,
-          )
-        : appFrameContentSecurityPolicy,
+      `${
+        ["localhost:1234", "example.test", "[::1]:1234"].includes(host)
+          ? appFrameContentSecurityPolicy.replace(
+              "connect-src 'self'",
+              `connect-src 'self' http://${host}`,
+            )
+          : appFrameContentSecurityPolicy
+      }; frame-ancestors 'self'`,
     );
   } finally {
     await server.close();

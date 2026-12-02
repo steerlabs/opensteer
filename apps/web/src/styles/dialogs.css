@@ -389,11 +389,25 @@
   gap: var(--space-12);
 }
 
+.account-sign-in__fallback {
+  align-self: flex-start;
+  margin-left: calc(var(--space-8) * -1);
+  color: var(--muted);
+}
+
 .account-sign-in__alternative {
   margin-right: auto;
   margin-left: calc(var(--space-8) * -1);
   color: var(--muted);
   font-size: var(--text-md);
+}
+
+.account-sign-in-aside {
+  margin: var(--space-8) var(--space-12) 0;
+}
+
+.account-sign-in-aside > .btn + .btn {
+  margin-left: 0;
 }
 
 .account-sign-in__alternative + .account-sign-in__alternative {

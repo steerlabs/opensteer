@@ -62,7 +62,7 @@ export function GeneralSettingsForm(
   return (
     <>
       {
-        <Section title="Deployment">
+        <Section title="Home">
           <Button
             modifiers={[
               accessibilityLabel(

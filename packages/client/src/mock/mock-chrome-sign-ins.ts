@@ -93,42 +93,65 @@ export class MockChromeSignIns {
   }
 
   state(): BrowserSourcesState {
-    return { extensionDirectory: null, sites: [...this.#sites], sources: [...this.#sources] };
+    return {
+      extensionDirectory: null,
+      sites: [...this.#sites],
+      sources: [...this.#sources],
+      supportsReplaceSource: true,
+    };
   }
 
   inspect(url: string): BrowserSourceInspection {
     const site = browserSiteFromUrl(url);
     return {
       candidates: this.#sources.map((source) => ({
+        lastSeenAt: source.lastSeenAt,
         name: source.name,
+        ...(source.reconnectReason ? { reconnectReason: source.reconnectReason } : {}),
         sourceId: source.id,
         status: source.connected ? this.#status(site, source.name) : "offline",
       })),
       site,
+      supportsSkip: true,
     };
   }
 
-  pair(origin: string): BrowserSourcePairing {
+  pair(origin: string, replaceSourceId?: string | null): BrowserSourcePairing {
     const expiresAt = new Date(this.#now().getTime() + 15 * 60_000).toISOString();
+    const pairingId = crypto.randomUUID();
     if (this.#pairingTimer) clearTimeout(this.#pairingTimer);
     this.#pairingTimer = setTimeout(() => {
       this.#pairingTimer = null;
+      const replaced = replaceSourceId
+        ? this.#sources.find((source) => source.id === replaceSourceId)
+        : undefined;
+      const nextId = BrowserSourceIdSchema.parse(createId("browserSource"));
       const count = this.#sources.length;
+      const remaining = replaced
+        ? this.#sources.filter((source) => source.id !== replaced.id)
+        : this.#sources;
       this.#sources = [
-        ...this.#sources,
+        ...remaining,
         {
           connected: true,
           createdAt: this.#now().toISOString(),
-          id: BrowserSourceIdSchema.parse(createId("browserSource")),
+          id: nextId,
           lastSeenAt: this.#now().toISOString(),
-          name: count === 0 ? macName : `Chrome on Mac (${count + 1})`,
+          name: replaced?.name ?? (count === 0 ? macName : `Chrome on Mac (${count + 1})`),
+          pairingId,
         },
       ];
+      if (replaced) {
+        this.#sites = this.#sites.map((grant) =>
+          grant.preferredSourceId === replaced.id ? { ...grant, preferredSourceId: nextId } : grant,
+        );
+      }
     }, 3_500);
     return {
       destinations: [{ origin, remote: false }],
       expiresAt,
       invitation: `opensteer-browser-source:preview-${crypto.randomUUID()}`,
+      pairingId,
     };
   }
 

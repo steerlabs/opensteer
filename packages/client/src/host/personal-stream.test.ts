@@ -2,6 +2,7 @@ import { AppIdSchema, createId, SequenceSchema, TabSchema } from "@opensteer/cor
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   personalChangesFrameMaxBytes,
+  type PersonalTaskExternalWork,
   type ScopedClientMessage,
 } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceRevisions } from "@opensteer/protocol/resources";
@@ -15,6 +16,8 @@ import { ScopedPersonalStream, type PersonalResourcePort } from "./scoped-person
 import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
+import { mainDoneTasks } from "./client.js";
+import { doneTaskList, taskList } from "./task-list.js";
 
 const deploymentId = createId("deployment");
 const viewerId = createId("user");
@@ -860,6 +863,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:1",
       position: "1",
       toolCallId: "call-1",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
       deferredWork: { itemCount: 2, startedAt: time, endedAt: time },
     };
@@ -869,6 +873,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:2",
       position: "2",
       toolCallId: "call-2",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
     };
     const hidden3: TranscriptItem = {
@@ -877,6 +882,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:3",
       position: "3",
       toolCallId: "call-3",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
     };
     const reply: TranscriptItem = { ...item, id: "reply", position: "4" };
@@ -1535,6 +1541,7 @@ test.each(["message", "reasoning"] as const)(
       kind: "tool" as const,
       id: "search",
       toolCallId: "search",
+      step: { kind: "other", effect: "write" } as const,
       position: "2",
       revision: "2",
       view: { status: "done" },
@@ -1708,6 +1715,7 @@ test("refuses raw tool text in a feed preview while keeping the stable tool iden
     id: "tool:1",
     kind: "tool" as const,
     toolCallId: "1",
+    step: { kind: "other", effect: "write" } as const,
     view: { status: "done", preview: "synthetic-private-marker" },
   };
   const { messageId: _messageId, ...toolOnly } = tool;
@@ -2571,6 +2579,7 @@ test("a whole Run arrives as values: no resubscribe after attach and no connecti
       kind: "tool",
       id: "tool-1",
       toolCallId: "call-1",
+      step: { kind: "other", effect: "write" } as const,
       position: "2",
       revision: String(revision),
       messageId: undefined,
@@ -2844,6 +2853,35 @@ test("shows a task's new return hint from its republished thread value, with no 
   }
 });
 
+test("an open task carries each republished revision, so its activity is read again when only that moves", async () => {
+  // Real Home: a connected agent's call refused before anything was sent republished its task,
+  // yet the open task kept showing the call "Running…": the open task's summary had no revision.
+  const host = scriptedHost({ tasks: [{ ...task, status: "idle" }] });
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({
+      ok: false,
+      error: { code: "not_found", message: "Unavailable", retryable: false },
+    }),
+  );
+  const client = scriptedClient(host, fetch);
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() =>
+      expect(client.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true),
+    );
+    const revisionShown = () =>
+      client.getSnapshot().threads.find(({ id }) => id === threadId)?.revision;
+    for (const revision of ["2", "3"]) {
+      const value = detailThread({ ...task, status: "idle" as const, revision });
+      host.commit([], { threadId, changes: [upsert("thread", threadId, value)] });
+      expect(revisionShown()).toBe(revision);
+    }
+  } finally {
+    client.dispose();
+  }
+});
+
 test("opening a task reads each follow-up once, beside its snapshot, and the family's open work only when the newest page is not all of it", async () => {
   const calls: string[] = [];
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -2939,6 +2977,119 @@ test("opening a task reads each follow-up once, beside its snapshot, and the fam
       "thread.browserUsage.get",
       "triggers.list",
     ]);
+  } finally {
+    client.dispose();
+  }
+});
+
+test("a conversation's browsers that could not be read say so in the app's words, never the failure's text", async () => {
+  const calls: string[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const url = new URL(String(input));
+    const name = url.pathname.slice("/v1/rpc/".length);
+    calls.push(name);
+    if (name === "thread.assignments.list")
+      return Response.json({
+        ok: true,
+        data: {
+          assignments: [],
+          threadId,
+          window: { byteCount: 0, hasMore: false, itemCount: 0, nextBefore: null, totalItems: 0 },
+        },
+      });
+    if (name === "thread.browserUsage.get")
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "bad_request",
+            message: "Request is invalid: runIds.0: Invalid string",
+            reason: "invalid-request",
+            retryable: false,
+          },
+        },
+        { status: 400 },
+      );
+    return Response.json(
+      { ok: false, error: { code: "not_found", message: "Unavailable", retryable: false } },
+      { status: 404 },
+    );
+  });
+  let socket: MockPersonalSocket;
+  let detailSent = 0;
+  const connect = () =>
+    (socket = new MockPersonalSocket((raw) => {
+      const message = JSON.parse(raw) as ScopedClientMessage;
+      const deliverDetail = (
+        subscription: Pick<
+          Extract<ScopedClientMessage, { type: "client.subscribe" }>,
+          "scope" | "subscriptionId" | "generation"
+        >,
+      ) => {
+        const address = {
+          scope: subscription.scope,
+          subscriptionId: subscription.subscriptionId,
+          generation: subscription.generation,
+          throughSequence: "1",
+        };
+        detailSent++;
+        socket.deliver({
+          ...address,
+          type: "host.snapshot",
+          snapshot: {
+            thread: detailThread(task),
+            items: [item],
+            activeItems: [],
+            pendingRequests: [],
+            nextBefore: null,
+          },
+        } as never);
+        socket.deliver({ ...address, type: "host.synchronized" } as never);
+      };
+      queueMicrotask(() => {
+        if (message.type === "client.subscribe") deliverDetail(message);
+        if (message.type !== "client.attach") return;
+        const shell = {
+          scope: shellScope,
+          subscriptionId: "shell" as const,
+          generation: message.generation,
+          throughSequence: "1",
+        };
+        socket.deliver({
+          ...shell,
+          type: "host.snapshot",
+          snapshot: {
+            deploymentId,
+            viewerId,
+            epoch,
+            session,
+            tasks: [task],
+            visits: [],
+            attention: [],
+            counts,
+            ...shellLists,
+          },
+        });
+        socket.deliver({ ...shell, type: "host.synchronized" });
+      });
+    }));
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch,
+    webSocketFactory: connect,
+    capabilities: ["task-family-v1"],
+  });
+  try {
+    await client.load();
+    calls.length = 0;
+    client.activateThread(threadId);
+    await vi.waitFor(() => expect(detailSent).toBe(1));
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().browserUsage?.[threadId]?.loading).toBe(false),
+    );
+    expect(client.getSnapshot().browserUsage?.[threadId]?.error).toBe(
+      "Could not load this conversation’s browsers.",
+    );
   } finally {
     client.dispose();
   }
@@ -3340,6 +3491,7 @@ function taskPageResponse(
     status?: "idle" | "running";
     doneReason?: "quiet";
     runQueued?: boolean;
+    externalWork?: PersonalTaskExternalWork;
   }[],
   window: { nextBefore: string | null; totalItems?: number },
 ) {
@@ -3365,6 +3517,7 @@ function taskPageResponse(
         lastReply: null,
         failure: null,
         ...(row.runQueued === undefined ? {} : { runQueued: row.runQueued }),
+        ...(row.externalWork ? { externalWork: row.externalWork } : {}),
       })),
       window: {
         nextBefore: window.nextBefore,
@@ -3381,6 +3534,86 @@ const minutesBefore = (minutes: number) =>
   new Date(Date.parse(time) - minutes * 60_000).toISOString();
 
 describe("task lists from the shell and its pages", () => {
+  it("keeps a direct session's own task out of the person's open and Done lists after paging", async () => {
+    const openId = createId("thread");
+    const doneId = createId("thread");
+    const ordinaryId = createId("thread");
+    const ownerDoneId = createId("thread");
+    const externalWork: PersonalTaskExternalWork = {
+      sessionId: createId("agentSession"),
+      status: "ended",
+      endReason: "idle",
+      connection: { id: "mcn_fixture", label: "Fixture", clientName: "Fixture" },
+    };
+    const recent = Array.from({ length: 25 }, (_, index) => ({
+      ...task,
+      id: createId("thread"),
+      askedAt: minutesBefore(index),
+      status: "idle" as const,
+    }));
+    const host = scriptedHost({
+      tasks: recent,
+      lists: { recentTaskIds: recent.map(({ id }) => id), nextBefore: "older" },
+    });
+    const requests: unknown[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: host.connect,
+      capabilities: ["quiet-tasks-v1"],
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+        const page = JSON.parse(url.searchParams.get("input") ?? "{}");
+        requests.push(page);
+        const done = page.done === true;
+        return taskPageResponse(
+          host,
+          [
+            {
+              id: done ? doneId : openId,
+              askedAt: minutesBefore(25),
+              doneAt: done ? time : null,
+              externalWork,
+            },
+            {
+              id: done ? ownerDoneId : ordinaryId,
+              askedAt: minutesBefore(26),
+              doneAt: done ? time : null,
+            },
+          ],
+          { nextBefore: null, totalItems: 2 },
+        );
+      },
+    });
+    try {
+      await client.load();
+      expect(requests).toEqual([]);
+      await client.loadEarlierTasks();
+      await client.loadDoneTasks();
+      expect(requests).toEqual([
+        expect.objectContaining({ before: "older" }),
+        expect.objectContaining({ done: true }),
+      ]);
+      const snapshot = client.getSnapshot();
+      expect(snapshot.tasks?.entries.map(({ thread }) => thread.id)).toContain(openId);
+      expect(snapshot.doneTasks[mainDoneTasks]?.entries.map(({ thread }) => thread.id)).toContain(
+        doneId,
+      );
+      const person = taskList(snapshot, { personTasksOnly: true });
+      expect(person.ready.map(({ threadId }) => threadId)).toEqual([
+        ...recent.map(({ id }) => id),
+        ordinaryId,
+      ]);
+      const doneRows = doneTaskList(snapshot)?.rows;
+      expect(doneRows?.find(({ threadId }) => threadId === doneId)?.connectedAgentTask).toBe(true);
+      expect(
+        doneRows?.filter((row) => !row.connectedAgentTask).map(({ threadId }) => threadId),
+      ).toEqual([ownerDoneId]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("refills the settled list when synchronization arrives, counting settled tasks only", async () => {
     // 25 newer Runs at work, and the Host's settled window of only three.
     const active = Array.from({ length: 25 }, (_, index) => ({
@@ -4422,6 +4655,7 @@ describe("reads that race a repair", () => {
       kind: "tool",
       id,
       toolCallId: id,
+      step: { kind: "other", effect: "write" } as const,
       messageId: undefined,
       view: { status: "running" },
     });
@@ -5400,5 +5634,166 @@ test("an in-flight usage read capturing pre-archive rows is discarded and re-rea
     stopProfileWatch();
   } finally {
     client.dispose();
+  }
+});
+
+test("shell snapshot and live task changes carry icon and color into unopened tasks, and failed icon edits roll back", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const listed = mock
+    .getSnapshot()
+    .threads.filter((candidate) => candidate.listed && candidate.purpose === "task");
+  expect(listed.length).toBeGreaterThan(0);
+  const target = listed[0]!;
+  expect(target.color).not.toBeNull();
+  await mock.dispatch({
+    type: "thread.icon.set",
+    threadId: target.id,
+    icon: "plane",
+    idempotencyKey: "seed-icon-plane",
+  });
+  const host = new MockPersonalHost(mock);
+  let failIconSet = false;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-marks-v1"],
+    fetch: (input, init) => {
+      const requestUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (
+        failIconSet &&
+        new URL(requestUrl).pathname.endsWith("/commands.dispatch") &&
+        typeof init?.body === "string" &&
+        init.body.includes('"thread.icon.set"')
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "internal", message: "icon write failed", retryable: true },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  try {
+    await client.load();
+    // Without opening the task's detail scope, the Tasks tab reads its icon and colour from the shell.
+    expect(client.getSnapshot().threads.find((thread) => thread.id === target.id)).toBeUndefined();
+    const initialEntry = client
+      .getSnapshot()
+      .tasks?.entries.find(({ thread }) => thread.id === target.id);
+    expect(initialEntry?.thread.icon).toBe("plane");
+    expect(initialEntry?.thread.color).toBe(target.color);
+
+    // Live icon updates (such as background ThreadNaming or another client) arrive over the shell.
+    await mock.dispatch({
+      type: "thread.icon.set",
+      threadId: target.id,
+      icon: "rocket",
+      idempotencyKey: "live-icon-rocket",
+    });
+    await vi.waitFor(() => {
+      const updated = client
+        .getSnapshot()
+        .tasks?.entries.find(({ thread }) => thread.id === target.id);
+      expect(updated?.thread.icon).toBe("rocket");
+      expect(updated?.thread.color).toBe(target.color);
+    });
+
+    // A failed optimistic icon edit rolls back cleanly instead of sticking in the task list.
+    failIconSet = true;
+    await expect(
+      client.dispatch({
+        type: "thread.icon.set",
+        threadId: target.id,
+        icon: "coffee",
+        idempotencyKey: "icon-fail-rollback",
+      }),
+    ).rejects.toThrow();
+    const afterFailure = client
+      .getSnapshot()
+      .tasks?.entries.find(({ thread }) => thread.id === target.id);
+    expect(afterFailure?.thread.icon).toBe("rocket");
+    expect(afterFailure?.thread.color).toBe(target.color);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("receives host.connected-agent-activity with no opt-in, drops calls in flight when the socket goes, and restores them on reconnect", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const client = new HttpHostClient({
+    baseUrl: "http://mock-host.test",
+    fetch: host.fetch,
+    webSocketFactory: host.connect,
+    reconnectBaseDelayMs: 5,
+    reconnectMaxDelayMs: 10,
+  });
+  const agentId = "mcn_00000000-0000-4000-8000-000000000088";
+  const targetThreadId = createId("thread");
+  const readThreadId = createId("thread");
+  const at = "2026-11-30T19:00:00.000Z";
+  const running = {
+    key: `task:${targetThreadId}`,
+    tool: "opensteer_task_send",
+    summary: "Steering “Ship release”",
+    liveSummary: "Steering “Ship release”",
+    inFlight: true,
+    lastActivityAt: at,
+    destination: { kind: "task" as const, threadId: targetThreadId },
+  };
+  const returned = {
+    key: `task:${readThreadId}`,
+    tool: "opensteer_task_read",
+    summary: "Read “Notes”",
+    inFlight: false,
+    lastActivityAt: at,
+    destination: { kind: "task" as const, threadId: readThreadId },
+  };
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(host.sockets.size).toBe(1));
+    const firstSocket = [...host.sockets][0]!;
+
+    mock.mockConnectedAgentActivity([
+      {
+        connectionId: agentId,
+        agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
+        items: [running, returned],
+      },
+    ]);
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([
+        running,
+        returned,
+      ]),
+    );
+
+    // The socket goes: the call in flight may have ended any way, so it is not shown at all;
+    // what had returned stays, as it was.
+    firstSocket.close();
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([returned]),
+    );
+
+    // A new socket attaches and the Home tells it again what each connected agent is doing.
+    await vi.waitFor(() =>
+      expect([...host.sockets].some((socket) => socket !== firstSocket)).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([
+        running,
+        returned,
+      ]),
+    );
+  } finally {
+    client.dispose();
+    host.dispose();
   }
 });

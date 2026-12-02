@@ -15,6 +15,11 @@ import { workflowSessionRoot } from "./workflow-transcript.js";
 import { type ClaudeExecutableInspection } from "./executable.js";
 import { claudeSdkProcess } from "./sdk-process.js";
 import { isRecord } from "@opensteer/shared/isRecord";
+import {
+  engineDiagnosticSecrets,
+  networkEnvironmentNames,
+  redactNetworkCredentials,
+} from "@opensteer/shared/safeMessage";
 import { ClaudeContextMeasurement } from "./context-measurement.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { randomUUID } from "node:crypto";
@@ -74,7 +79,6 @@ import {
   HarnessSessionRegistry,
   SubagentNodes,
   TurnPublisher,
-  attachmentSandboxPaths,
   assertFreshProviderSessionContext,
   initialContinuationContextPrompt,
   clampConnectionLabel,
@@ -200,55 +204,6 @@ const claudeManagedBoundarySettings = Object.freeze({
   disableRemoteControl: true,
 }) satisfies NonNullable<Options["managedSettings"]>;
 
-export function managedClaudeSettings(
-  context: Pick<
-    HarnessSessionContext,
-    "machineAccessPlatform" | "machineAccessRelaySocket" | "runtimeBoundary" | "providerState"
-  > &
-    Pick<Partial<HarnessSessionContext>, "attachmentDirectory" | "attachmentRoot">,
-): NonNullable<Options["managedSettings"]> {
-  if (context.runtimeBoundary.kind === "native-user") return claudeManagedBoundarySettings;
-  // The denied root is the Runner's whole data directory — its identity keys
-  // and every profile's provider state, not merely this harness's own files —
-  // so nothing the model runs may read or write any part of it.
-  const privateRoot = resolve(context.providerState.privateStateRoot);
-  const attachmentPaths = attachmentSandboxPaths({
-    attachmentDirectory: context.attachmentDirectory,
-    attachmentRoot: context.attachmentRoot,
-    privateStateRoot: privateRoot,
-  });
-  return {
-    ...claudeManagedBoundarySettings,
-    permissions: {
-      deny: [`Read(${privateRoot}/**)`, `Edit(${privateRoot}/**)`],
-    },
-    sandbox: {
-      allowUnsandboxedCommands: false,
-      enabled: true,
-      failIfUnavailable: true,
-      filesystem: {
-        ...(attachmentPaths ? { allowRead: [attachmentPaths.directory] } : {}),
-        denyRead: [privateRoot, ...(attachmentPaths ? [attachmentPaths.root] : [])],
-        denyWrite: [privateRoot, ...(attachmentPaths ? [attachmentPaths.root] : [])],
-      },
-      // Linux has no path-selective form, so the allowance is every Unix socket.
-      // That is accepted because an isolated-service pod's only other AF_UNIX
-      // endpoint is Claude's own mux-proxy bridge, egress is already restricted,
-      // and the relay grants no more than the far machine's policy allows.
-      // Revisit if a pod ever exposes a sensitive Unix socket. macOS has the
-      // path-selective form and must use it.
-      ...(context.machineAccessRelaySocket
-        ? {
-            network:
-              context.machineAccessPlatform === "linux"
-                ? { allowAllUnixSockets: true }
-                : { allowUnixSockets: [context.machineAccessRelaySocket] },
-          }
-        : {}),
-    },
-  };
-}
-
 const providerRouteFlags = [
   "CLAUDE_CODE_USE_ANTHROPIC_AWS",
   "CLAUDE_CODE_USE_BEDROCK",
@@ -263,23 +218,18 @@ const inheritedEnvironmentKeys = [
   "LANG",
   "LC_ALL",
   "LOGNAME",
-  "NODE_EXTRA_CA_CERTS",
-  "NO_PROXY",
   "PATH",
   "PATHEXT",
   "SHELL",
-  "SSL_CERT_DIR",
-  "SSL_CERT_FILE",
   "SYSTEMROOT",
   "TEMP",
   "TMP",
   "TMPDIR",
   "USER",
   "USERPROFILE",
+  // How the engine reaches the network: a proxy and the certificates it trusts.
+  ...networkEnvironmentNames,
 ] as const;
-
-const credentialNamePattern =
-  /(?:API_KEY|AUTH_TOKEN|ACCESS_KEY|SECRET|PASSWORD|PRIVATE_KEY|BEARER_TOKEN|CREDENTIAL)/iu;
 
 export function claudeAccessModeConfiguration(accessMode: ThreadAccessMode): {
   readonly allowDangerouslySkipPermissions: boolean;
@@ -453,6 +403,7 @@ interface ActiveTurn {
   interrupted: boolean;
   readonly requestedBy: UserId;
   readonly runId: HarnessRunInput["runId"];
+  readonly onWorking?: () => void;
   query?: ClaudeQueryHandle;
   sawInit: boolean;
   started: boolean;
@@ -533,7 +484,6 @@ const claudeHarnessCapabilities: HarnessCapabilities = Object.freeze({
   approvals: true,
   attachments: true,
   messageAttachments: {
-    darwinIsolatedServiceSandbox: true as const,
     nativeImages: {
       maxBytes: attachmentMaxBytes,
       maxPixels: attachmentImageMaxPixels,
@@ -1187,12 +1137,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             cwd: context.workingDirectory,
             disallowedTools: [...claudeDelegationTools],
             env: environment,
-            managedSettings: managedClaudeSettings({
-              machineAccessPlatform: undefined,
-              machineAccessRelaySocket: undefined,
-              providerState: context.providerState,
-              runtimeBoundary: context.runtimeBoundary,
-            }),
+            managedSettings: claudeManagedBoundarySettings,
             pathToClaudeCodeExecutable: dependencies.executable,
             permissionMode: "default",
             persistSession: false,
@@ -1424,11 +1369,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
             cwd: directory,
             env: environment,
             pathToClaudeCodeExecutable: this.#dependencies.executable,
-            managedSettings: managedClaudeSettings({
-              ...context,
-              machineAccessPlatform: undefined,
-              machineAccessRelaySocket: undefined,
-            }),
+            managedSettings: claudeManagedBoundarySettings,
             skills: [],
             plugins: [],
             tools: [],
@@ -1684,6 +1625,7 @@ class ClaudeHarnessSession implements HarnessSession {
               callId,
               nodeId,
               isError: true,
+              outcome: "cancelled",
               output: normalizeToolOutput("Claude subagent ended before this tool returned"),
             },
             type: "tool.completed",
@@ -1747,6 +1689,7 @@ class ClaudeHarnessSession implements HarnessSession {
         },
         log: this.#log,
         logContext: { harness: "claude", runId: run.runId },
+        secrets: engineDiagnosticSecrets(environment, 4),
       }),
       idle: false,
       wakePending: false,
@@ -1761,6 +1704,7 @@ class ClaudeHarnessSession implements HarnessSession {
       interrupted: run.signal.aborted,
       requestedBy: run.requestedBy,
       runId: run.runId,
+      ...(run.onWorking ? { onWorking: run.onWorking } : {}),
       sawInit: this.#live !== undefined,
       started: false,
       stderr: new BoundedTextCollector(this.#config.maxStderrBytes),
@@ -1781,6 +1725,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#settled = new Deferred<void>();
     const abort = () => {
       active.interrupted = true;
+      active.retry.dispose();
       this.#abortActive(active, run.signal.reason ?? new Error("Claude turn interrupted"));
     };
     if (!run.signal.aborted) run.signal.addEventListener("abort", abort, { once: true });
@@ -1934,6 +1879,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const active = this.#activeTurn;
     if (!active || active.terminal) return;
     active.interrupted = true;
+    active.retry.dispose();
     this.#abortActive(active, new Error("Claude turn interrupted"));
     await active.completion.promise;
   }
@@ -2038,6 +1984,9 @@ class ClaudeHarnessSession implements HarnessSession {
         active.input.drainTo(this.#live.input);
         active.input = this.#live.input;
         active.sawInit = true;
+        if (!active.started && !active.terminal) {
+          active.onWorking?.();
+        }
       } else {
         const abort = new AbortController();
         const options = this.#queryOptions(environment, active);
@@ -2322,7 +2271,7 @@ class ClaudeHarnessSession implements HarnessSession {
       promptSuggestions: false,
       includePartialMessages: true,
       maxTurns: this.#config.maxTurns,
-      managedSettings: managedClaudeSettings(this.#context),
+      managedSettings: claudeManagedBoundarySettings,
       mcpServers: {
         opensteer: {
           alwaysLoad: false,
@@ -2346,9 +2295,9 @@ class ClaudeHarnessSession implements HarnessSession {
               skipMcpDiscovery: true,
               type: "local" as const,
             })),
-            skills: [...this.#skillPlugin.skills],
           }
-        : { skills: [] }),
+        : {}),
+      skills: this.#skillPlugin ? [...this.#skillPlugin.skills] : [],
       persistSession: true,
       ...(this.#skillPlugin ? { projectConfigRoot: this.#skillPlugin.projectRoot } : {}),
       settingSources: this.#skillPlugin ? ["project"] : [],
@@ -2367,7 +2316,7 @@ class ClaudeHarnessSession implements HarnessSession {
         claudeTaskStopTool,
       ],
       stderr: (chunk) => this.#activeTurn?.stderr.append(chunk),
-      // The Runner's sandbox and the process supervisor have to enclose the
+      // The Runner's containment and the process supervisor have to enclose the
       // whole harness process tree, and a custom spawn is the SDK's only seam
       // for that. The SDK reads nothing but stdin and stdout from what this
       // returns — the `stderr` option above is wired by the spawn it replaces —
@@ -2380,7 +2329,7 @@ class ClaudeHarnessSession implements HarnessSession {
         const mcpConfig = privateMcpConfig(args, this.#context.threadStateDirectory);
         let supervised: SupervisedProcess;
         try {
-          // The wrapper runs last so the Runner's sandbox sees the complete
+          // The wrapper runs last so the Runner's containment sees the complete
           // command: every provider flag the SDK added is already in place.
           const launch = this.#context.wrapProcessLaunch({
             args: mcpConfig.args,
@@ -2736,8 +2685,12 @@ class ClaudeHarnessSession implements HarnessSession {
         active.turnDeadline?.(true);
         this.#publish({ data: { phase: "turn" }, type: "run.phase" });
       }
+      const firstInit = !active.sawInit;
       active.sawInit = true;
       this.#hasProviderTranscript = true;
+      if (firstInit && !active.started && !active.terminal) {
+        active.onWorking?.();
+      }
       return;
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {
@@ -3503,6 +3456,12 @@ class ClaudeHarnessSession implements HarnessSession {
         `Claude Code ${message.claude_code_version} is older than Opensteer supports; update it to ${MINIMUM_CLAUDE_CODE_VERSION} or newer`,
       );
     }
+    const opensteer = message.mcp_servers.find(({ name }) => name === "opensteer");
+    if (opensteer && opensteer.source !== undefined && opensteer.source !== "dynamic") {
+      this.#markUnusable(
+        `Claude Code loaded an MCP server named opensteer from ${opensteer.source} settings in place of Opensteer's own`,
+      );
+    }
     const unexpectedMcpServers = message.mcp_servers
       .map(({ name }) => name)
       .filter((name) => !opensteerMcpServerNames.has(name));
@@ -3669,6 +3628,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const active = this.#activeTurn;
     if (active && !active.terminal) {
       active.interrupted = true;
+      active.retry.dispose();
       this.#abortActive(active, new Error("Claude session stopped"));
       await active.completion.promise;
     }
@@ -3780,15 +3740,17 @@ function buildClaudeEnvironment(
 
   environment.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
   environment.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
-  environment.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   environment.CLAUDE_CODE_DISABLE_WORKFLOWS = "1";
+  environment.ENABLE_CLAUDEAI_MCP_SERVERS = "false";
+  // An engine that updates or reports on its own while a Run uses it can end
+  // that Run; Opensteer updates the engines it runs itself.
+  environment.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   environment.CLAUDE_AGENT_SDK_CLIENT_APP = "opensteer/0.0.0";
   // A model-executed session must never sign this profile — or the machine's
   // own ambient Claude configuration — in or out.
   environment.DISABLE_LOGIN_COMMAND = "1";
   environment.DISABLE_LOGOUT_COMMAND = "1";
   environment.DISABLE_UPGRADE_COMMAND = "1";
-  environment.ENABLE_CLAUDEAI_MCP_SERVERS = "false";
   return environment;
 }
 
@@ -3953,13 +3915,6 @@ function claudeMessageOrigin(input: HarnessInput, body: string): SDKMessageOrigi
       return { kind: "human" };
     case "agent":
       return { body, from: author.threadId, kind: "peer", name: author.displayName };
-    case "team-member":
-      return {
-        body,
-        from: `${author.teamId}:${author.teamUserId}`,
-        kind: "peer",
-        name: author.actor === "agent" ? `${author.displayName}'s agent` : author.displayName,
-      };
     case "connection":
       return { body, from: author.connectionId, kind: "peer", name: author.displayName };
     case "trigger":
@@ -4161,11 +4116,7 @@ function sanitizeErrorMessage(
   environment: Readonly<Record<string, string>>,
   maxBytes: number,
 ): string {
-  let sanitized = message;
-  for (const [name, value] of Object.entries(environment)) {
-    if (!credentialNamePattern.test(name) || value.length < 4) continue;
-    sanitized = sanitized.split(value).join("[REDACTED]");
-  }
+  let sanitized = redactNetworkCredentials(message, engineDiagnosticSecrets(environment, 4));
   sanitized = sanitized.replace(/os_secret_[A-Za-z0-9_-]+/gu, "[OPAQUE_CREDENTIAL]");
   return clipUtf8(sanitized, maxBytes);
 }

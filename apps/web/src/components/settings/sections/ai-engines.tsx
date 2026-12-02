@@ -153,6 +153,22 @@ export function installationUpdateLabel(update: HarnessInstallation["update"]): 
   }
 }
 
+/**
+ * The line under an installed engine: how to update one Opensteer cannot
+ * update or whose update failed, and otherwise the Runner's own sentence, such
+ * as Opensteer's own copy running while every copy here is too old.
+ */
+export function installationDetailLine(installation: HarnessInstallation): string | null {
+  const { detail, manualCommand, update } = installation;
+  if (update === "failed" || update === "manual") {
+    const sentence =
+      detail ??
+      (update === "manual" ? "Update this agent on its computer." : "The update did not finish.");
+    return manualCommand ? `${sentence} Run ${manualCommand}.` : sentence;
+  }
+  return update === "succeeded" || update === "updating" ? null : (detail ?? null);
+}
+
 function authKindLabel(authKind: HarnessAuthKind): string {
   switch (authKind) {
     case "subscription":
@@ -308,7 +324,7 @@ export function AiEngineSettings({
       return;
     }
     onError(
-      `${signInAfterCreate.name} isn’t ready: ${placement?.detail ?? "AI engine is unavailable"}`,
+      `${signInAfterCreate.name} isn’t ready: ${placement?.detail ?? "This agent is unavailable"}`,
     );
   }, [client, environments, onAuthenticate, onError, placements, signInAfterCreate]);
 
@@ -431,6 +447,22 @@ export function AiEngineSettings({
       return;
     }
     setAdding({ continued: false, engine });
+  };
+
+  const installEngine = (engine: EngineGroup) => {
+    if (!environment || pending || !engine.install) return;
+    run(`install:${engine.driverKind}`, async () => {
+      const result = await client.dispatch({
+        driverKind: engine.driverKind,
+        environmentId: environment.id,
+        idempotencyKey: mutationIdempotencyKey(
+          `harness-install:${environment.id}:${engine.driverKind}`,
+        ),
+        type: "harness.install",
+      });
+      if (result.type !== "harness.install") throw new Error("AI engine install command mismatch.");
+      await client.refresh();
+    });
   };
 
   const updateEngine = (engine: EngineGroup) => {
@@ -871,6 +903,27 @@ export function AiEngineSettings({
                     {pending === `update:${engine.driverKind}` ? "Updating…" : "Update"}
                   </button>
                 ) : null}
+                {engine.install &&
+                (engine.install.status === "installing" ||
+                  pending === `install:${engine.driverKind}`) ? (
+                  <span className="settings-engine__update-state" role="status">
+                    Installing…
+                  </span>
+                ) : null}
+                {environment.connected &&
+                environment.harnessAuthenticationAllowed &&
+                engine.install &&
+                (engine.install.status === "available" || engine.install.status === "failed") &&
+                pending !== `install:${engine.driverKind}` ? (
+                  <button
+                    className="btn btn--small settings-engine__add"
+                    disabled={pending !== null}
+                    onClick={() => installEngine(engine)}
+                    type="button"
+                  >
+                    {engine.install.status === "failed" ? "Retry install" : "Install"}
+                  </button>
+                ) : null}
                 {engine.addable ? (
                   <button
                     className="btn btn--small settings-engine__add"
@@ -882,17 +935,14 @@ export function AiEngineSettings({
                   </button>
                 ) : null}
               </header>
-              {engine.installation &&
-              (engine.installation.update === "failed" ||
-                engine.installation.update === "manual") ? (
+              {engine.install?.status === "failed" && engine.install.detail ? (
                 <p className="settings-engine__update-detail" role="status">
-                  {engine.installation.detail ??
-                    (engine.installation.update === "manual"
-                      ? "Update this engine on its computer."
-                      : "The update did not finish.")}
-                  {engine.installation.manualCommand
-                    ? ` Run ${engine.installation.manualCommand}.`
-                    : ""}
+                  {engine.install.detail}
+                </p>
+              ) : null}
+              {engine.installation && installationDetailLine(engine.installation) ? (
+                <p className="settings-engine__update-detail" role="status">
+                  {installationDetailLine(engine.installation)}
                 </p>
               ) : null}
               {engine.profiles.map((profile) =>
@@ -900,7 +950,17 @@ export function AiEngineSettings({
               )}
               {engine.profiles.length === 0 && !engine.addable ? (
                 <p className="card__empty">
-                  {engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`}
+                  {engine.install && engine.install.status !== "manual"
+                    ? engine.install.status === "installing" ||
+                      pending === `install:${engine.driverKind}`
+                      ? `Installing ${engine.engineName} on this computer…`
+                      : engine.install.status === "failed"
+                        ? engine.install.manualCommand
+                          ? `Retry above, or install manually with ${engine.install.manualCommand}.`
+                          : `Retry above to install ${engine.engineName} on this computer.`
+                        : `${engine.engineName} is not installed on this computer yet.`
+                    : (engine.unavailableReason ??
+                      `No ${engine.engineName} account on this computer.`)}
                 </p>
               ) : null}
             </section>
@@ -910,8 +970,8 @@ export function AiEngineSettings({
           <div className="card">
             <p className="card__empty">
               {environment.connected
-                ? "This work location has no AI engines installed."
-                : "Reconnect this work location to see its AI engines."}
+                ? "This work location has no agents installed."
+                : "Reconnect this work location to see its agents."}
             </p>
           </div>
         ) : null}
@@ -946,7 +1006,7 @@ export function aiEngineAccountFacts({
         // gives; only a source an available engine dropped is worth naming.
         unavailableReason !== null
         ? null
-        : "A source this engine no longer offers here"
+        : "A source this agent no longer offers here"
       : source.kind === "first-party"
         ? null
         : source.kind === "compatible-endpoint" && connection

@@ -3,7 +3,7 @@ import type { OnBeforeRequestListenerDetails, Session, WebContents } from "elect
 import { shell } from "electron";
 import type { DesktopConfiguration } from "../config.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
-import { DesktopAppOriginPolicy } from "./navigation-policy.js";
+import { DesktopAppOriginPolicy, type AttachedHost } from "./navigation-policy.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import { expect, it, vi } from "vitest";
 import {
@@ -146,8 +146,8 @@ it("decides the app's own files without waiting on the attached Host", async () 
     },
     { get: (target, name) => Reflect.get(target, name) ?? vi.fn() },
   );
-  let attach!: (host: string) => void;
-  const attachedHost = vi.fn(() => new Promise<string>((resolve) => (attach = resolve)));
+  let attach!: (host: AttachedHost) => void;
+  const attachedHost = vi.fn(() => new Promise<AttachedHost>((resolve) => (attach = resolve)));
   configureDesktopSession(
     session as unknown as Session,
     new DesktopAppOriginPolicy(),
@@ -162,14 +162,14 @@ it("decides the app's own files without waiting on the attached Host", async () 
   const appFrame = vi.fn();
   listener({ url: `http://${"a".repeat(26)}.localhost:4310/`, resourceType: "subFrame" }, appFrame);
   expect(appFrame).not.toHaveBeenCalled();
-  attach("http://127.0.0.1:4310");
+  attach({ origin: "http://127.0.0.1:4310" });
   await vi.waitFor(() => expect(appFrame).toHaveBeenCalledExactlyOnceWith({ cancel: false }));
 });
 
 it("leaves a frame an app embeds to the network policy", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();
-  policy.setAttachedHost("http://127.0.0.1:4310");
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
   const contents = {
     focusedFrame: { url: origin },
     setWindowOpenHandler: vi.fn(),
@@ -205,10 +205,60 @@ it("leaves a frame an app embeds to the network policy", () => {
   ).toBe(false);
 });
 
+it("lets a networked Home's app entry redirect when the Host was learned after the frame started", () => {
+  // The real order on a first open: the frame starts its navigation, THEN the request resolves
+  // the attached Host (configureDesktopSession's onBeforeRequest fills the policy), THEN the
+  // Home's entry answers 303. A decision taken when the navigation started, before the policy
+  // knew the Host, cancelled that redirect and left the view at "Loading app…" for good.
+  const suffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
+  const origin = `https://${"a".repeat(26)}.${suffix}`;
+  const policy = new DesktopAppOriginPolicy();
+  const contents = {
+    focusedFrame: null,
+    setWindowOpenHandler: vi.fn(),
+    on: vi.fn(),
+    send: vi.fn(),
+    isDestroyed: () => false,
+  };
+  configureDesktopWindowNavigation(contents as unknown as WebContents, policy);
+  const handler = (name: string) => contents.on.mock.calls.find(([event]) => event === name)![1];
+  const start = handler("did-start-navigation") as (event: {
+    isMainFrame: boolean;
+    frame: { url: string };
+    url: string;
+  }) => void;
+  const redirect = handler("will-redirect") as (event: {
+    isMainFrame: boolean;
+    frame: { url: string };
+    url: string;
+    preventDefault: () => void;
+  }) => void;
+  const frame = { url: "" };
+  start({ isMainFrame: false, frame, url: `${origin}/?opensteer-ticket=${"t".repeat(43)}` });
+  policy.setAttachedHost({
+    origin: "https://cc-00000000-0000-4000-8000-000000000001.home.example.test",
+    appHostSuffix: suffix,
+  });
+  const entryRedirect = vi.fn();
+  redirect({ isMainFrame: false, frame, url: `${origin}/`, preventDefault: entryRedirect });
+  expect(entryRedirect).not.toHaveBeenCalled();
+  // A frame that started somewhere that is no app of the attached Home still may not redirect.
+  const stranger = { url: "" };
+  start({ isMainFrame: false, frame: stranger, url: "https://elsewhere.example/start" });
+  const strangerRedirect = vi.fn();
+  redirect({
+    isMainFrame: false,
+    frame: stranger,
+    url: `${origin}/`,
+    preventDefault: strangerRedirect,
+  });
+  expect(strangerRedirect).toHaveBeenCalledOnce();
+});
+
 it("keeps real-origin redirects inside the app and opens departures externally", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();
-  policy.setAttachedHost("http://127.0.0.1:4310");
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
   const contents = {
     focusedFrame: { url: origin },
     setWindowOpenHandler: vi.fn(),

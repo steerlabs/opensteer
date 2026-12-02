@@ -9,7 +9,6 @@ import {
 import { AcpHarnessAdapter, type AcpSessionConfigOption } from "@opensteer/harness-acp";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
-  nativeUserHarnessRuntimeBoundary,
   spawnSupervised,
   type HarnessEvent,
   type HarnessRunInput,
@@ -21,6 +20,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AntigravityHarnessDriver,
   antigravityHarnessCapabilities,
   antigravityModelDescriptors,
   antigravityPermissionDisposition,
@@ -29,6 +29,7 @@ import {
   normalizeAntigravityUpdate,
   settleAntigravityHeldAssistant,
 } from "./driver.js";
+import * as antigravityRuntime from "./runtime.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -64,10 +65,11 @@ const initial: readonly AcpSessionConfigOption[] = [
 ];
 
 describe("Antigravity ACP policy", () => {
-  it("uses Opensteer identity, prompt steering, read-only files, resume, and explicit access-mode mappings", () => {
+  it("uses Opensteer identity, native prompt steering on ACP v1, read-only files, resume, and explicit access-mode mappings", () => {
     expect(antigravityHarnessCapabilities.steering).toBe(true);
     expect(antigravityHarnessCapabilities.messageAttachments?.nativeImages?.steering).toBe(true);
-    expect(antigravitySessionPolicy(1)).toMatchObject({
+    const policyV1 = antigravitySessionPolicy(1);
+    expect(policyV1).toMatchObject({
       accessModeIds: {
         "approval-required": "default",
         "auto-accept-edits": "auto_edit",
@@ -229,6 +231,78 @@ describe("Antigravity ACP policy", () => {
         writableRoots: [workspacePath],
       }),
     ).toBe("ask");
+    const readCall = {
+      options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+      toolCall: { id: "call-read", kind: "read" },
+    };
+    const searchCall = {
+      options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+      toolCall: { id: "call-search", kind: "search" },
+    };
+    const thinkCall = {
+      options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+      toolCall: { id: "call-think", kind: "think" },
+    };
+    for (const invalidMode of [undefined, "unrecognized-mode"] as unknown as [
+      Parameters<typeof antigravityPermissionDisposition>[1]["accessMode"],
+      Parameters<typeof antigravityPermissionDisposition>[1]["accessMode"],
+    ]) {
+      for (const request of [readCall, searchCall, thinkCall, opensteerMcp, opensteerMetaMcp]) {
+        expect(
+          antigravityPermissionDisposition(request, {
+            accessMode: invalidMode,
+            workspacePath,
+            writableRoots: [workspacePath],
+          }),
+        ).toBe("ask");
+      }
+    }
+  });
+
+  it("enables native prompt steering on ACP v1 and falls back to restart steering on ACP v2", async () => {
+    expect(antigravitySessionPolicy(1).steering).toBe("prompt");
+    expect(antigravitySessionPolicy(2).steering).toBeUndefined();
+
+    for (const protocolVersion of [1, 2] as const) {
+      const fixture = await setupTurn("skills");
+      const prepared = vi.spyOn(antigravityRuntime, "prepareAntigravityRuntime").mockResolvedValue({
+        directory: fixture.context.workspacePath,
+        executable: process.execPath,
+        protocolVersion,
+        version: "1.5.16",
+      });
+      const driver = new AntigravityHarnessDriver({
+        nodeExecutable: process.execPath,
+        runtimeCacheDirectory: fixture.context.workspacePath,
+      });
+      try {
+        expect(driver.capabilities.steering).toBe(true);
+        await driver.prepare({
+          config: {},
+          environment: fixture.context.environment,
+          providerState: fixture.context.providerState,
+          signal: AbortSignal.timeout(2_000),
+          sourceId: "google",
+          workingDirectory: fixture.context.workspacePath,
+        });
+        const adapter = await driver.create({
+          config: {},
+          instanceId: fixture.context.harnessInstanceId,
+          sourceId: "google",
+        });
+        try {
+          expect(adapter.capabilities.steering).toBe(protocolVersion === 1);
+          expect(adapter.capabilities.messageAttachments?.nativeImages?.steering).toBe(
+            protocolVersion === 1,
+          );
+        } finally {
+          await adapter.close();
+        }
+      } finally {
+        prepared.mockRestore();
+        await fixture.adapter.close();
+      }
+    }
   });
 
   it("classifies missing Claude thinking signatures as harness_session_broken", () => {
@@ -658,9 +732,9 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
     history: [],
     historyWindow: { byteCount: 0, hasEarlier: false, itemCount: 0 },
     instructions: undefined,
+    personalContext: true,
+    personLineage: true,
     machineAccessNotice: "No other computers are reachable.",
-    machineAccessPlatform: undefined,
-    machineAccessRelaySocket: undefined,
     modelSelection: ModelSelectionSchema.parse({
       modelId: "gemini-test",
       options: {},
@@ -674,7 +748,6 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
       providerHomeDirectory: join(directory, "profile"),
       store: { directory, id: "test-store" },
     },
-    runtimeBoundary: nativeUserHarnessRuntimeBoundary,
     signal: new AbortController().signal,
     skills: undefined,
     threadId: createId("thread"),
@@ -692,7 +765,6 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
     turn(text: string): HarnessRunInput {
       return {
         context: {
-          teamTurnContext: null,
           assignment: null,
           threadState: { previousAssignment: null, previousRun: null },
           startedAt: "2026-08-22T00:00:00.000Z",
@@ -785,4 +857,23 @@ it("delivers two namespaced review skills and a loose review through Antigravity
     expect(payload).toContain(skill.path);
   }
   await fixture.adapter.close();
+});
+
+it("runs connected-agent and stripped tasks on Antigravity without refusing", async () => {
+  const fixture = await setupTurn("skills");
+  try {
+    for (const overrides of [
+      { personalContext: true, personLineage: false },
+      { personalContext: false, personLineage: false },
+    ] as const) {
+      const session = await fixture.adapter.startSession({
+        ...fixture.context,
+        ...overrides,
+        threadId: createId("thread"),
+      });
+      await session.stop();
+    }
+  } finally {
+    await fixture.adapter.close();
+  }
 });

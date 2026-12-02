@@ -1,5 +1,6 @@
 import { type ReactNode } from "react";
 
+import { DictationController } from "@opensteer/client/dictation";
 import { createUsageNoticeDismissals, type HostClient } from "@opensteer/client/host";
 
 import { vi } from "vitest";
@@ -8,6 +9,7 @@ import { Window } from "happy-dom";
 // Keep the actual screens, picker controller, shared client, HTTP, Runner and
 // database. Only native display/navigation controls get DOM equivalents.
 vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ fontScale: 1, height: 844, width: 390 }),
@@ -128,6 +130,11 @@ vi.mock("@react-navigation/native", () => ({
   useFocusEffect: () => undefined,
   useIsFocused: () => true,
 }));
+const dictation = new DictationController({
+  port: null,
+  createId: () => "00000000-0000-4000-8000-000000000000",
+});
+vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
@@ -192,10 +199,10 @@ vi.mock("react-native-reanimated", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaFrame: () => ({ height: 844, width: 390, x: 0, y: 0 }),
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
-vi.mock("../thread/attachment-views.js", () => ({ AttachmentStrip: () => null }));
 vi.mock("../platform/attachment-draft-files.js", () => ({
   copyFirstMessageDraftFileToThread: vi.fn(),
 }));
@@ -239,6 +246,7 @@ vi.mock("../ui/composer-action.js", () => ({
   ),
 }));
 vi.mock("../ui/screen.js", () => ({
+  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: 560 }),
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
   useGutter: () => 16,
@@ -249,6 +257,7 @@ vi.mock("react-native-svg", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/primitives.js", () => ({
+  DisplayTitle: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppText: ({
     children,
     numberOfLines,

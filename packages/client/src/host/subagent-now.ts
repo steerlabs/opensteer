@@ -102,6 +102,19 @@ export function runningNow(
       ? [{ key: node.id, command: node.title, startedAt: node.createdAt }]
       : [],
   );
+  return summarizeRunningNow(rows, commands);
+}
+
+/**
+ * What the Running now line says of these rows and commands: how many of each, who needs the
+ * person, who is working and who the person paused, the newest progress line and the card whose
+ * mark leads. A paused task is listed and said to be paused, never working. Null when there is
+ * nothing, which is when the line leaves.
+ */
+export function summarizeRunningNow(
+  rows: readonly RunningRow[],
+  commands: readonly RunningCommand[],
+): RunningNow | null {
   if (rows.length === 0 && commands.length === 0) return null;
   const subagents = rows.filter((row) => row.card.origin === "subagent").length;
   const tasks = rows.length - subagents;
@@ -110,17 +123,22 @@ export function runningNow(
     ...(tasks ? [plural(tasks, "task")] : []),
   ].join(", ");
   const asking = rows.filter((row) => row.card.tone === "needs-you").length;
+  const paused = rows.filter((row) => row.card.tone === "stopped").length;
   const offline = rows.some((row) => row.card.lastKnown);
-  const working = rows.length - asking;
-  const commandPhrase = commands.length
-    ? [{ text: plural(commands.length, "command"), tone: "quiet" as const }]
+  const working = rows.length - asking - paused;
+  const pausedPhrase: AgentPhrase[] = paused ? [{ text: `${paused} paused`, tone: "quiet" }] : [];
+  const commandPhrase: AgentPhrase[] = commands.length
+    ? [{ text: plural(commands.length, "command"), tone: "quiet" }]
     : [];
   const count =
     rows.length === 0
       ? plural(commands.length, "command")
-      : offline || asking
+      : offline || asking || paused
         ? who
         : `${who} working`;
+  const workingPhrase: AgentPhrase[] = working
+    ? [{ text: `${working} working`, tone: "quiet" }]
+    : [];
   const detail: AgentPhrase[] =
     rows.length === 0
       ? [{ text: "running", tone: "quiet" }]
@@ -129,10 +147,13 @@ export function runningNow(
         : asking
           ? [
               { text: `${asking} ${asking === 1 ? "needs" : "need"} you`, tone: "attention" },
-              ...(working ? [{ text: `${working} working`, tone: "quiet" as const }] : []),
+              ...workingPhrase,
+              ...pausedPhrase,
               ...commandPhrase,
             ]
-          : commandPhrase;
+          : paused
+            ? [...workingPhrase, ...pausedPhrase, ...commandPhrase]
+            : commandPhrase;
   // The newest line a subagent itself reported, never its prompt or a status of ours.
   const newest = offline
     ? null

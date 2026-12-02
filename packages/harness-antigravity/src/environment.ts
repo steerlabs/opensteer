@@ -79,6 +79,7 @@ export async function prepareAntigravityLaunch(input: {
   readonly authMethod: AntigravityAuthMethod;
   readonly baseEnvironment: Readonly<Record<string, string>>;
   readonly config: AntigravityHarnessConfig;
+  readonly isolateHome?: boolean;
   readonly nodeExecutable: string;
   readonly providerState: HarnessProviderState;
   readonly runtime: Pick<PreparedAntigravityRuntime, "executable">;
@@ -110,6 +111,18 @@ export async function prepareAntigravityLaunch(input: {
       environment[key] = value;
     }
   }
+  if (input.isolateHome) {
+    // Isolate HOME and XDG paths so an anyone-chat Run cannot read personal files from $HOME.
+    const strippedHome = resolve(input.providerState.privateStateRoot, "antigravity-stripped-home");
+    await ensurePrivateDirectory(
+      strippedHome,
+      "Antigravity stripped home must be a real directory",
+    );
+    environment.CLOUDSDK_CONFIG = join(strippedHome, "gcloud");
+    environment.HOME = strippedHome;
+    environment.XDG_CONFIG_HOME = join(strippedHome, "config");
+    environment.XDG_DATA_HOME = join(strippedHome, "data");
+  }
   if (input.authMethod === "gemini-api-key" && input.apiKey) {
     environment.GEMINI_API_KEY = input.apiKey;
   } else if (input.authMethod === "agent-platform" && input.apiKey) {
@@ -124,7 +137,8 @@ export async function prepareAntigravityLaunch(input: {
     environment.SSH_CONNECTION = input.baseEnvironment.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
   }
   environment.AGY_ACP_FORCE_FILE_STORAGE = "1";
-  environment.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
+  environment.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   environment.BROWSER = browserCommand;
   environment.ELECTRON_RUN_AS_NODE = "1";
   environment.GEMINI_HOME = geminiHome;

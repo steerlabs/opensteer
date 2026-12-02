@@ -9,7 +9,7 @@ export interface GuidanceTicket {
  * Which stable guidance a native conversation already holds, for engines with
  * no system channel that survives a resume: the guidance rides on a turn once
  * and again only when its text changes or a compaction drops it. Process-local
- * on purpose, as in T3 Code: a new engine process starts empty and resends
+ * on purpose: a new engine process starts empty and resends
  * once, so a missed compaction can never strand the conversation without it.
  */
 export class GuidanceDelivery {

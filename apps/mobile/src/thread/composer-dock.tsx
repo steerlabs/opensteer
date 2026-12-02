@@ -21,9 +21,10 @@ import {
   type KeyboardChatScrollViewProps,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { space } from "../theme.js";
+import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import { color, space } from "../theme.js";
 import { move } from "../ui/motion.js";
+import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useReadingColumn } from "../ui/screen.js";
 
@@ -68,13 +69,14 @@ export function ComposerDockLayout(props: {
   readonly dock: ReactNode;
 }): ReactNode {
   const insets = useContentInsets();
+  const duoBottomBarInset = useDuoBottomBarInset();
   const column = useReadingColumn();
   const [height, setHeight] = useState(firstGuess);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.height;
     setHeight((current) => (current === next ? current : next));
   }, []);
-  const bottom = Math.max(insets.bottom, space[8]);
+  const bottom = deriveComposerBottomInset(insets.bottom, duoBottomBarInset);
   const clearance = height + bottom;
   const keyboard = useMemo(
     () => ({ follow: props.avoidKeyboard, settle: bottom - space[8] }),
@@ -86,6 +88,7 @@ export function ComposerDockLayout(props: {
         {props.children(clearance)}
         <OverDock>
           <Animated.View layout={move} pointerEvents="box-none" style={styles.dock}>
+            <View pointerEvents="none" style={[styles.scrim, dockScrimStyle]} />
             <View
               pointerEvents="box-none"
               style={[
@@ -122,16 +125,42 @@ export function ComposerDockLayout(props: {
  * and goes, for what floats just above the dock, such as a jump-to-latest pill.
  */
 export function OverDock(props: { readonly children: ReactNode }): ReactNode {
-  const { follow, settle } = use(DockKeyboardContext);
-  const { height, progress } = useReanimatedKeyboardAnimation();
+  const { follow, height, progress, settle } = useDockKeyboard();
   const lift = useAnimatedStyle(() => ({
-    transform: [{ translateY: (follow ? height.value : 0) + progress.value * settle }],
+    transform: [{ translateY: dockOffset(follow, height.value, progress.value, settle) }],
   }));
   return (
     <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, lift]}>
       {props.children}
     </Animated.View>
   );
+}
+
+/**
+ * What moves the dock as the keyboard comes and goes, in the keyboard's own frames on the UI
+ * thread, for what has to keep clear of the dock without laying out again: pass the values to
+ * `dockOffset` inside an animated style.
+ */
+export function useDockKeyboard(): {
+  readonly follow: boolean;
+  readonly height: SharedValue<number>;
+  readonly progress: SharedValue<number>;
+  readonly settle: number;
+} {
+  const { follow, settle } = use(DockKeyboardContext);
+  const { height, progress } = useReanimatedKeyboardAnimation();
+  return { follow, height, progress, settle };
+}
+
+/** How far the dock is moved from where it rests: negative as it rises over the keyboard. */
+export function dockOffset(
+  follow: boolean,
+  height: number,
+  progress: number,
+  settle: number,
+): number {
+  "worklet";
+  return (follow ? height : 0) + progress * settle;
 }
 
 /**
@@ -148,18 +177,37 @@ export function DockScrollView(
       readonly top: number;
     }) => void;
     readonly ref?: Ref<ScrollViewInstance>;
+    /** Whether the content rises with the keyboard (the default) or stays where it is. */
+    readonly keyboardLiftBehavior?: KeyboardChatScrollViewProps["keyboardLiftBehavior"] | undefined;
   },
 ): ReactNode {
   const { follow, settle } = use(DockKeyboardContext);
   if (!follow) {
-    const { inverted: _inverted, onContentInsetChange: _onInset, ...rest } = props;
+    const {
+      inverted: _inverted,
+      keyboardLiftBehavior: _lift,
+      onContentInsetChange: _onInset,
+      ...rest
+    } = props;
     return <ScrollView {...rest} />;
   }
-  return <KeyboardDockScrollView {...props} offset={settle} />;
+  const { keyboardLiftBehavior, ...rest } = props;
+  return (
+    <KeyboardDockScrollView
+      {...rest}
+      {...(keyboardLiftBehavior === undefined ? {} : { keyboardLiftBehavior })}
+      offset={settle}
+    />
+  );
 }
+
+const dockScrimStyle = {
+  backgroundImage: `linear-gradient(to bottom, rgba(8, 8, 8, 0) 0%, rgba(8, 8, 8, 0.88) 28%, ${color.background} 62%, ${color.background} 100%)`,
+};
 
 const styles = StyleSheet.create({
   dock: { alignItems: "center", bottom: 0, left: 0, position: "absolute", right: 0 },
   fill: { flex: 1 },
+  scrim: { bottom: 0, left: 0, position: "absolute", right: 0, top: -space[12] },
   stack: { gap: space[8], paddingTop: space[8] },
 });

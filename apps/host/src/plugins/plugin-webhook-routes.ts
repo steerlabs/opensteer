@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
+import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
+import { PluginServiceError, pluginComputerStoppedReason } from "./engine-protocol.js";
 import type { PluginService } from "./plugin-service.js";
 
 const params = z.strictObject({
@@ -31,7 +33,7 @@ export function registerPluginWebhookRoutes(
         bodyLimit: pluginWebhookBodyLimit,
         logLevel: "silent",
         onRequest: async (request, reply) => {
-          if (!(await options.admit(request.ip)))
+          if (!(await options.admit(anonymousClientAddress(request))))
             return reply.header("retry-after", "60").code(429).send();
         },
       },
@@ -91,7 +93,9 @@ export function registerPluginWebhookRoutes(
               )
             : Buffer.from(result.body, "base64");
           return reply.code(result.status).send(Buffer.from(body));
-        } catch {
+        } catch (error) {
+          if (error instanceof PluginServiceError && error.tag === pluginComputerStoppedReason)
+            return reply.code(503).send({ error: { code: pluginComputerStoppedReason } });
           return reply.code(503).send();
         } finally {
           reply.raw.off("close", disconnected);

@@ -307,7 +307,6 @@ integration.sequential("thread input queue promotion", () => {
             ],
 
             maxConcurrentRuns: 4,
-            providerStateModes: ["isolated"],
           },
         },
       };
@@ -732,6 +731,49 @@ integration.sequential("thread input queue promotion", () => {
         .where("type", "=", "run.steer")
         .execute(),
     ).toHaveLength(1);
+  });
+  it("keeps an everything connection's input out of the owner's live voice Run", async ({
+    storeFixture,
+  }) => {
+    const { store, database } = storeFixture;
+    const { call, f } = await startedCall(storeFixture, "voice-connection-inbox");
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      userId: f.ownerId,
+      label: "Agent",
+      clientName: "Agent",
+      accessMode: "full-access",
+      resource: "https://test-host.invalid",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await connections.connect(connection.id, { accessHash: randomUUID() });
+    const sent = await store.enqueueThreadInput({
+      threadId: call.threadId,
+      requestedBy: f.ownerId,
+      idempotencyKey: "connected-voice-followup",
+      source: { kind: "connection", connectionId: connection.id },
+      policy: "queue",
+      content: [{ type: "text", text: "Follow up from a connected agent" }],
+    });
+    expect(
+      await database
+        .selectFrom("threadInputs")
+        .select(["state", "runId", "connectionId"])
+        .where("messageId", "=", sent.message.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      state: "pending",
+      runId: null,
+      connectionId: connection.id,
+    });
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", call.runId)
+        .where("type", "=", "run.steer")
+        .execute(),
+    ).toEqual([]);
   });
   it("keeps what arrives as a call ends for the next Run, and wakes it", async ({
     storeFixture,
@@ -2193,10 +2235,9 @@ integration.sequential("thread input queue promotion", () => {
           resource: "https://test-host.invalid/internal/v1/mcp",
           expiresAt: new Date(Date.now() + 60_000),
         });
-        await connections.activate(
-          connection.id,
-          createHash("sha256").update(connection.id).digest("hex"),
-        );
+        await connections.connect(connection.id, {
+          accessHash: createHash("sha256").update(connection.id).digest("hex"),
+        });
         return {
           kind: "connection",
           connectionId: connection.id,
@@ -2507,7 +2548,18 @@ integration.sequential("thread input queue promotion", () => {
     });
     const sequences = await messageSequences(f);
     expect(sequences.map(({ id }) => id)).toEqual([f.initial.message.id, reply, a.message.id]);
-    expect((await threadItems(f)).map(({ id }) => id)).not.toContain(a.message.id);
+    const claimedItems = await threadItems(f);
+    expect(claimedItems).toContainEqual(
+      expect.objectContaining({
+        kind: "message",
+        messageId: a.message.id,
+        runId: f.initial.run!.id,
+        view: expect.objectContaining({ published: false }),
+      }),
+    );
+    expect(claimedItems.findIndex(({ id }) => id === a.message.id)).toBeGreaterThan(
+      claimedItems.findIndex(({ id }) => id === reply),
+    );
     expect(steer.command).not.toBeNull();
     await store.claimCommand(steer.command!.id, "placed-steer-dispatcher");
     await store.succeedCommand(steer.command!.id);
@@ -2516,8 +2568,83 @@ integration.sequential("thread input queue promotion", () => {
         kind: "message",
         messageId: a.message.id,
         runId: f.initial.run!.id,
+        view: expect.objectContaining({ published: true }),
       }),
     );
+  });
+  it("moves a steered message behind pre-steer trace flushed between claim and message.injected", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, messageSequences, threadItems } = storeFixture;
+    const f = await fixture("placed-steer-race");
+    const a = await queued(f, "placed-steer-race");
+    const steer = await store.steerThreadInput({
+      expectedRunId: f.initial.run!.id,
+      idempotencyKey: "steer-placed-race",
+      messageId: a.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(steer.command).not.toBeNull();
+    // Before `message.injected` arrives, the running turn flushes pre-steer reasoning and prose.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { blockId: "reasoning", text: "Pre-steer thinking" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "reasoning.completed",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const preSteerProseId = createId("message");
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { content: [{ type: "text", text: "Pre-steer note" }], messageId: preSteerProseId },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "assistant.message",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { messageId: a.message.id },
+        environmentId: f.environmentId,
+        ordinal: 3,
+        runId: f.initial.run!.id,
+        threadId: f.thread.id,
+        type: "message.injected",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    const sequences = await messageSequences(f);
+    expect(sequences.map(({ id }) => id)).toEqual([
+      f.initial.message.id,
+      preSteerProseId,
+      a.message.id,
+    ]);
+    const items = await threadItems(f);
+    const reasoningIdx = items.findIndex((item) => item.kind === "reasoning");
+    const proseIdx = items.findIndex((item) => item.id === preSteerProseId);
+    const steerIdx = items.findIndex((item) => item.id === a.message.id);
+    expect(reasoningIdx).toBeGreaterThanOrEqual(0);
+    expect(proseIdx).toBeGreaterThan(reasoningIdx);
+    expect(steerIdx).toBeGreaterThan(proseIdx);
+    expect(items[steerIdx]?.view).toMatchObject({ published: true });
   });
 });
 function pendingEvent<T extends PendingAgentEvent>(input: Omit<T, "emittedAt">): T {

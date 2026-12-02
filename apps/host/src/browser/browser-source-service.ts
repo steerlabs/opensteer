@@ -1,10 +1,23 @@
+import {
+  BrowserSourcePairV6InputSchema,
+  browserSourceTabWire,
+  browserSourceTabDetachWire,
+  browserSourceTabDetachReplayWire,
+  browserSourceTabFrameBytes,
+  browserSourceTabBufferedBytes,
+} from "@opensteer/browser-source-wire/frames";
+import type { ChromeSharedTabs } from "./chrome-shared-tabs.js";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import WebSocket, { type RawData } from "ws";
 import {
   OpensteerError,
   browserSessionClosedReason,
+  isLoopbackHostname,
   type BrowserSourceId,
+  type DeviceId,
   type Request,
   type RequestId,
   type RunId,
@@ -20,7 +33,6 @@ import type { BrowserSessionId } from "@opensteer/protocol";
 import {
   BrowserSignInRequestResponseSchema,
   BrowserSourceClientMessageSchema,
-  BrowserSourcePairInputSchema,
   browserSourceWireCurrent,
   browserSourceWireFloor,
   maxBrowserSourceFrameBytes,
@@ -29,6 +41,7 @@ import {
   readClientMessage,
   type ChromeCookiesResult,
   type ChromeCookiesUnavailableReason,
+  type BrowserExtensionInstallType,
   type BrowserSignInDecision,
   type BrowserSignInOutcome,
   type BrowserSignInProblem,
@@ -38,6 +51,7 @@ import {
   type BrowserSourceHostFrame,
   type BrowserSourceHostMessage,
   type BrowserSourceInspection,
+  type BrowserSourceReconnectReason,
   type BrowserSourceStatus,
   type BrowserSourcesState,
   type UnknownMessage,
@@ -60,6 +74,7 @@ import {
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/deployment-authority";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import {
   admitSignIn,
   admitWithin,
@@ -95,12 +110,18 @@ type AgentCopyInput = {
 type ClientMessage = BrowserSourceClientMessage | BrowserSourceClientFrame;
 type SourceReply = Extract<ClientMessage, { operationId: string }>;
 type SourceSocket = {
+  tabRelay?: ReturnType<ChromeSharedTabs["connectSource"]>;
+  readonly liveTabsOnly: boolean;
   readonly sourceId: BrowserSourceId;
   readonly ownerId: UserId;
   readonly generation: number;
   readonly socket: WebSocket;
   readonly origin: string;
   readonly routeGeneration: number | null;
+  readonly wire: number;
+  readonly connectedAt: number;
+  readonly extensionVersion?: string | undefined;
+  readonly extensionInstallType?: BrowserExtensionInstallType | undefined;
   ready: boolean;
   lastPongAt: number;
   readonly pending: Map<
@@ -153,6 +174,7 @@ type SignInRequests = Pick<
   | "get"
   | "listDeliverableBrowserSignIns"
   | "listUngrantedBrowserSignIns"
+  | "skipBrowserSignInRequest"
 >;
 
 /**
@@ -162,6 +184,7 @@ type SignInRequests = Pick<
  * checks the site scope, re-checks authority, and sends `state.import` itself.
  */
 export class BrowserSourceService {
+  readonly liveTabs: ChromeSharedTabs | undefined;
   readonly #deploymentId: DeploymentId;
   readonly #store: BrowserSourceStore;
   readonly #requests: SignInRequests;
@@ -170,7 +193,11 @@ export class BrowserSourceService {
   readonly #sign: (bytes: Uint8Array) => string;
   readonly #canonicalOrigin: string;
   readonly #extensionDirectory: string | null;
+  readonly #fixedBundledExtensionVersion: string | null | undefined;
+  #cachedManifestMtimeMs: number | null = null;
+  #cachedManifestVersion: string | null = null;
   readonly #currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
+  readonly #log: (event: string, fields: Record<string, unknown>) => void;
   readonly #onError: (error: unknown) => void;
   readonly #now: () => number;
   readonly #connections = new Map<BrowserSourceId, SourceSocket>();
@@ -180,26 +207,42 @@ export class BrowserSourceService {
   readonly #authenticating = new Set<SourceSocket>();
   readonly #pendingByAddress = new Map<string, number>();
   readonly #turns = new Map<string, Promise<unknown>>();
+  /** Invocations whose `state.import` crossed the submit edge and lost their reply (rule 4). */
+  readonly #uncertainInvocations = new Set<string>();
   readonly #pairChallenges = new Map<string, number[]>();
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
+  readonly #computerName:
+    ((ownerId: UserId, deviceId: DeviceId) => Promise<string | null>) | undefined;
+  readonly #pairingDevice: ((ownerId: UserId) => Promise<DeviceId | undefined>) | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
   constructor(options: {
+    readonly liveTabs?: ChromeSharedTabs;
+    readonly computerName?: (ownerId: UserId, deviceId: DeviceId) => Promise<string | null>;
+    readonly pairingDevice?: (ownerId: UserId) => Promise<DeviceId | undefined>;
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
     readonly browser: Pick<BrowserService, "applySiteCookies" | "signInTarget">;
     readonly sign: (bytes: Uint8Array) => string;
     readonly canonicalOrigin: string;
+    /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
+    readonly appHostSuffix?: string | undefined;
     /** The unpacked extension folder the desktop app keeps current, when there is one. */
     readonly extensionDirectory?: string | null;
+    /** Version of the bundled extension; derived from `extensionDirectory/manifest.json` when omitted. */
+    readonly bundledExtensionVersion?: string | null;
     readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
+    readonly log?: (event: string, fields: Record<string, unknown>) => void;
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
   }) {
+    this.liveTabs = options.liveTabs;
+    this.#pairingDevice = options.pairingDevice;
+    this.#computerName = options.computerName;
     this.#deploymentId = options.deploymentId;
     this.#store = options.store;
     this.#requests = options.requests;
@@ -207,12 +250,18 @@ export class BrowserSourceService {
     this.#sign = options.sign;
     this.#canonicalOrigin = options.canonicalOrigin;
     this.#extensionDirectory = options.extensionDirectory ?? null;
+    this.#fixedBundledExtensionVersion =
+      options.bundledExtensionVersion !== undefined
+        ? normalizeDottedVersion(options.bundledExtensionVersion)
+        : undefined;
     this.#currentRoute = options.currentRoute;
+    this.#log = options.log ?? (() => {});
     this.#onError = options.onError ?? (() => {});
     this.#now = options.now ?? Date.now;
     this.#refusesSite = signInSiteRefusal({
       canonicalOrigin: options.canonicalOrigin,
       currentRoute: options.currentRoute,
+      appHostSuffix: options.appHostSuffix,
     });
     this.#heartbeat = setInterval(() => {
       void this.#pulse().catch(() => {});
@@ -224,26 +273,37 @@ export class BrowserSourceService {
   async createPairing(input: {
     readonly ownerId: UserId;
     readonly route: PersonalHostAccessRouteEnvelope | null;
-  }): Promise<{ readonly code: string; readonly expiresAt: string }> {
+    readonly replaceSourceId?: BrowserSourceId | null;
+  }): Promise<{ readonly code: string; readonly expiresAt: string; readonly pairingId: string }> {
     const code = randomBytes(32).toString("base64url");
+    const pairingId = randomUUID();
     const expiresAt = new Date(this.#now() + pairingLifetimeMs);
+    const deviceId = await this.#pairingDevice?.(input.ownerId);
     await this.#store.createPairing({
+      ...(deviceId ? { deviceId } : {}),
       codeHash: digest(code),
       ownerId: input.ownerId,
       expiresAt,
       canonicalOrigin: this.#canonicalOrigin,
       remoteOrigin: input.route?.document.route.origin ?? null,
       remoteGeneration: input.route?.document.route.generation ?? null,
+      replaceSourceId: input.replaceSourceId ?? null,
+      pairingId,
     });
-    return { code, expiresAt: expiresAt.toISOString() };
+    return { code, expiresAt: expiresAt.toISOString(), pairingId };
   }
 
   async pair(
     input: unknown,
     ingressOrigin: string,
   ): Promise<{ readonly sourceId: BrowserSourceId; readonly token: string }> {
-    const parsed = BrowserSourcePairInputSchema.parse(input);
-    if (parsed.version < browserSourceWireFloor || parsed.version > browserSourceWireCurrent) {
+    const parsed = BrowserSourcePairV6InputSchema.parse(input);
+    if (
+      parsed.version < browserSourceWireFloor ||
+      parsed.version > browserSourceWireCurrent ||
+      (parsed.capability === "live-tabs" &&
+        (parsed.version < browserSourceTabWire || !this.liveTabs))
+    ) {
       throw new OpensteerError({
         code: "bad_request",
         reason: "unsupported-version",
@@ -255,6 +315,7 @@ export class BrowserSourceService {
     const source = await this.#store.consumePairing({
       codeHash: digest(parsed.code),
       tokenHash: digest(token),
+      liveTabsOnly: parsed.capability === "live-tabs",
       name: parsed.name,
       origin: parsed.origin,
       routeGeneration: parsed.routeGeneration,
@@ -262,7 +323,16 @@ export class BrowserSourceService {
         ? { sourceId: parsed.replaces.sourceId, tokenHash: digest(parsed.replaces.token) }
         : null,
     });
-    if (parsed.replaces) this.#endConnections(parsed.replaces.sourceId, source.ownerId);
+    for (const retiredId of source.replacedSourceIds) {
+      await this.liveTabs?.stopSource(retiredId);
+      this.#endConnections(retiredId, source.ownerId);
+    }
+    this.#log("browser_source.paired", {
+      sourceId: source.id,
+      replacedCount: source.replacedSourceIds.length,
+      ingress: ingressKind(ingressOrigin),
+      version: parsed.version,
+    });
     return { sourceId: source.id, token };
   }
 
@@ -328,10 +398,13 @@ export class BrowserSourceService {
     let destination: { origin: string; routeGeneration: number | null } | null = null;
     let challengeAdmitted = false;
     let challenge: BrowserSourceChallenge | null = null;
-    const helloTimer = setTimeout(
-      () => socket.close(1008, "Source authentication timed out"),
-      helloTimeoutMs,
-    );
+    const helloTimer = setTimeout(() => {
+      this.#log("browser_source.rejected", {
+        reason: "auth-timeout",
+        ingress: ingressKind(ingressOrigin),
+      });
+      socket.close(1008, "Source authentication timed out");
+    }, helloTimeoutMs);
     socket.on("message", (raw: RawData, isBinary: boolean) => {
       if (isBinary) {
         socket.close(1003, "JSON frames only");
@@ -342,7 +415,10 @@ export class BrowserSourceService {
         socket.close(1009, "Frame too large");
         return;
       }
-      const message = readSourceMessage(bytes.toString("utf8"), tolerant);
+      const message = readSourceMessage(
+        bytes.toString("utf8"),
+        tolerant && wire.kind === "negotiated" ? wire.wire : 4,
+      );
       if (!message) {
         socket.close(1007, "Invalid source frame");
         return;
@@ -424,6 +500,44 @@ export class BrowserSourceService {
           .finally(() => socket.close(1000, "Disconnected in Chrome"));
         return;
       }
+      if (
+        message.type === "tab.shared" ||
+        message.type === "tab.unshared" ||
+        message.type === "tab.detached" ||
+        message.type === "tab.result" ||
+        message.type === "tab.event"
+      ) {
+        if (!peer.tabRelay) return;
+        if (bytes.byteLength > browserSourceTabFrameBytes) {
+          socket.close(1009, "Chrome tab frame too large");
+          return;
+        }
+        try {
+          const recorded = peer.tabRelay.receive(message);
+          if (recorded && message.type === "tab.detached") {
+            const source = peer;
+            void recorded
+              .then(() => {
+                if (
+                  wire.kind === "negotiated" &&
+                  wire.wire >= browserSourceTabDetachReplayWire &&
+                  socket.readyState === WebSocket.OPEN &&
+                  this.#connections.get(source.sourceId) === source
+                )
+                  socket.send(JSON.stringify(message), (error) => {
+                    if (error) socket.close();
+                  });
+              })
+              .catch((error: unknown) => {
+                this.#onError(error);
+                socket.close(1011, "Chrome detach receipt could not be recorded");
+              });
+          }
+        } catch {
+          socket.close(1007, "Invalid Chrome tab frame");
+        }
+        return;
+      }
       const pending = peer.pending.get(message.operationId);
       // A source can finish after the caller's timeout. Its stale reply must
       // not disconnect unrelated concurrent operations.
@@ -432,33 +546,83 @@ export class BrowserSourceService {
       clearTimeout(pending.timeout);
       pending.resolve(message);
     });
-    socket.on("close", () => {
+    socket.on("close", (code: number, reason: Buffer) => {
       clearTimeout(helloTimer);
       this.#sockets.delete(socket);
       clearPending();
       if (!peer) return;
       if (this.#connections.get(peer.sourceId) === peer) this.#connections.delete(peer.sourceId);
+      peer.tabRelay?.close();
+      this.#log("browser_source.disconnected", {
+        sourceId: peer.sourceId,
+        code,
+        reason: reason.toString("utf8") || null,
+        lifetimeMs: Math.max(0, this.#now() - peer.connectedAt),
+      });
       rejectPending(peer, new Error("Browser source disconnected"));
       void this.#store.markSeen(peer.sourceId).catch(this.#onError);
     });
     socket.on("error", () => socket.close());
   }
 
+  async grantableChromeTabs(ownerId: UserId) {
+    return (await this.chromeTabGrantCatalog(ownerId)).chromeTabs;
+  }
+
+  async chromeTabGrantCatalog(ownerId: UserId, sources?: readonly BrowserSourceRecord[]) {
+    const companions = (sources ?? (await this.#store.list(ownerId))).filter(
+      (source) => source.liveTabsOnly,
+    );
+    const entries = await Promise.all(
+      companions.map(async ({ id, name, deviceId }) => {
+        const computerName = deviceId && (await this.#computerName?.(ownerId, deviceId));
+        return computerName ? { sourceId: id, computerName, paired: true } : name;
+      }),
+    );
+    const chromeTabs = entries.filter((entry) => typeof entry !== "string");
+    const chromeTabsRepairNames = entries.filter((entry) => typeof entry === "string");
+    return {
+      chromeTabs,
+      chromeTabsNeedPairing: chromeTabsRepairNames.length > 0,
+      chromeTabsRepairNames,
+    };
+  }
+
   async listState(input: { readonly ownerId: UserId }): Promise<BrowserSourcesState> {
-    const [sources, grants] = await Promise.all([
+    const [sources, grants, currentRoute] = await Promise.all([
       this.#store.list(input.ownerId),
       this.#store.listGrants(input.ownerId),
+      this.#currentRoute(),
     ]);
     const active = new Set(sources.map((source) => source.id));
+    const bundledExtensionVersion = this.#bundledExtensionVersion();
     return {
+      ...(await this.chromeTabGrantCatalog(input.ownerId, sources)),
+      ...(bundledExtensionVersion !== null ? { bundledExtensionVersion } : {}),
       extensionDirectory: this.#extensionDirectory,
-      sources: sources.map((source) => ({
-        connected: this.#isConnected(source.id),
-        createdAt: source.createdAt.toISOString(),
-        id: source.id,
-        lastSeenAt: source.lastSeenAt?.toISOString() ?? null,
-        name: source.name,
-      })),
+      sources: sources.map((source) => {
+        const peer = this.#connections.get(source.id);
+        const connected = Boolean(peer?.ready);
+        const extensionVersion = connected
+          ? (peer?.extensionVersion ?? null)
+          : source.extensionVersion;
+        const extensionInstallType = connected
+          ? (peer?.extensionInstallType ?? null)
+          : source.extensionInstallType;
+        const reconnectReason = this.#reconnectReason(source, currentRoute);
+        return {
+          connected,
+          ...(source.liveTabsOnly ? { capability: "live-tabs" as const } : {}),
+          createdAt: source.createdAt.toISOString(),
+          ...(extensionInstallType !== null ? { extensionInstallType } : {}),
+          ...(extensionVersion !== null ? { extensionVersion } : {}),
+          id: source.id,
+          lastSeenAt: source.lastSeenAt?.toISOString() ?? null,
+          name: source.name,
+          ...(source.pairingId !== null ? { pairingId: source.pairingId } : {}),
+          ...(reconnectReason !== null ? { reconnectReason } : {}),
+        };
+      }),
       sites: grants.map((grant) => ({
         createdAt: grant.createdAt.toISOString(),
         lastSignedInAt: grant.lastSignedInAt?.toISOString() ?? null,
@@ -469,6 +633,7 @@ export class BrowserSourceService {
         site: grant.site,
         deploymentId: grant.deploymentId,
       })),
+      supportsReplaceSource: true,
     };
   }
 
@@ -478,14 +643,24 @@ export class BrowserSourceService {
     readonly url: string;
   }): Promise<BrowserSourceInspection> {
     const site = parseSignInSite(input.url);
-    const candidates = await this.#candidates(await this.#store.list(input.ownerId), site);
+    const [sources, currentRoute] = await Promise.all([
+      this.#cookieSources(input.ownerId),
+      this.#currentRoute(),
+    ]);
+    const candidates = await this.#candidates(sources, site);
     return {
       site,
-      candidates: candidates.map((candidate) => ({
-        name: candidate.source.name,
-        sourceId: candidate.source.id,
-        status: candidate.status,
-      })),
+      supportsSkip: true,
+      candidates: candidates.map((candidate) => {
+        const reconnectReason = this.#reconnectReason(candidate.source, currentRoute);
+        return {
+          lastSeenAt: candidate.source.lastSeenAt?.toISOString() ?? null,
+          name: candidate.source.name,
+          ...(reconnectReason !== null ? { reconnectReason } : {}),
+          sourceId: candidate.source.id,
+          status: candidate.status,
+        };
+      }),
     };
   }
 
@@ -507,7 +682,11 @@ export class BrowserSourceService {
     readonly sourceId: BrowserSourceId;
   }): Promise<boolean> {
     const revoked = await this.#store.revoke(input);
-    if (revoked) this.#endConnections(input.sourceId, input.ownerId);
+    if (revoked) {
+      await this.liveTabs?.stopSource(input.sourceId);
+      this.liveTabs?.closeForSource(input.sourceId);
+      this.#endConnections(input.sourceId, input.ownerId);
+    }
     return revoked;
   }
 
@@ -546,6 +725,11 @@ export class BrowserSourceService {
     const invocationId = invocationUuid(`owner:${input.ownerId}:${input.idempotencyKey}`);
     const receipt = await this.#store.getSignIn({ ownerId: input.ownerId, invocationId });
     if (receipt) return appliedOutcome(assertReceiptScope(receipt, target.sessionId, site));
+    if (this.#uncertainInvocations.has(invocationId)) {
+      throw new OperationOutcomeUnknown(
+        "The sign-in may have been applied. Check the page before trying again.",
+      );
+    }
     if (!target.live) return problem("session-closed", site, null);
     if (!target.stateImport) return problem(stateImportRefusal(target), site, null);
     const choice = await this.#chooseForOwner(
@@ -591,6 +775,11 @@ export class BrowserSourceService {
     const invocationId = invocationUuid(`agent:${input.runId}:${input.callId}`);
     const receipt = await this.#store.getSignIn({ ownerId: input.ownerId, invocationId });
     if (receipt) return copiedResult(assertReceiptScope(receipt, sessionId, site));
+    if (this.#uncertainInvocations.has(invocationId)) {
+      throw new OperationOutcomeUnknown(
+        "The sign-in may have been applied. Check the page before trying again.",
+      );
+    }
     const prior = await this.#requests.findByCallIdentity({
       callId: input.callId,
       originatingRunId: input.runId,
@@ -605,7 +794,7 @@ export class BrowserSourceService {
       site,
       deploymentId: target.deploymentId,
     });
-    const sources = await this.#store.list(input.ownerId);
+    const sources = await this.#cookieSources(input.ownerId);
     const candidates = grant ? [] : await this.#candidates(sources, site);
     if (!this.#admitCall(input.runId, sessionId, site)) return unavailable(site, "rate-limited");
     if (candidates.length > 0 && candidates.every((candidate) => candidate.status === "no-state"))
@@ -642,7 +831,7 @@ export class BrowserSourceService {
     const asked = await ask();
     // A Chrome that connected after `candidates` may have run its check before
     // this Request was stored; check again for it.
-    const connectedSince = (await this.#store.list(input.ownerId)).some(
+    const connectedSince = (await this.#cookieSources(input.ownerId)).some(
       (source) =>
         this.#isConnected(source.id) &&
         !candidates.some(
@@ -676,12 +865,23 @@ export class BrowserSourceService {
     ) {
       throw new OpensteerError({ code: "not_found", message: "Sign-in Request not found." });
     }
-    const { site } = request.payload;
+    const { sessionId, site } = request.payload;
     if (input.decision.decision === "decline") {
       // In the Request's turn, so a delivery already past its last check
       // finishes first and one that has not reached it sees the decline.
       await this.#inTurn(`request\0${request.id}`, () =>
         this.#requests.declineBrowserSignInRequest({
+          requestId: input.requestId,
+          resolvedBy: input.ownerId,
+          expectedRevision: input.expectedRevision,
+          ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
+        }),
+      );
+      return null;
+    }
+    if (input.decision.decision === "skip") {
+      await this.#inTurn(`request\0${request.id}`, () =>
+        this.#requests.skipBrowserSignInRequest({
           requestId: input.requestId,
           resolvedBy: input.ownerId,
           expectedRevision: input.expectedRevision,
@@ -707,35 +907,56 @@ export class BrowserSourceService {
             };
           case "not-signed-in":
             return problem("no-state", site, null);
+          case "chrome-unreachable":
+            return problem("chrome-offline", site, null);
           case "session-closed":
             return problem("session-closed", site, null);
+          case "unconfirmed":
+            throw new OperationOutcomeUnknown(
+              "The sign-in may have been applied. Check the page before trying again.",
+            );
         }
       }
       throw new OpensteerError({ code: "conflict", message: "The sign-in Request is closed." });
     }
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
-    const source = await this.#store.get(input.decision.sourceId, input.ownerId);
-    if (!source) {
-      throw new OpensteerError({
-        code: "not_found",
-        message: "That Chrome is no longer connected.",
-      });
-    }
-    await this.#store.upsertGrant({
-      ownerId: input.ownerId,
-      preferredSourceId: source.id,
-      site,
-      deploymentId: this.#deploymentId,
-      requestReview: {
-        requestId: input.requestId,
-        revision: input.expectedRevision,
-        browserSessionId: request.payload.sessionId,
-        ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
-      },
+    const deliverDecision = input.decision;
+    const delivered = await this.#inTurn(`request\0${request.id}`, async () => {
+      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId);
+      if (!source || source.liveTabsOnly) {
+        throw new OpensteerError({
+          code: "not_found",
+          message: "That Chrome is no longer connected.",
+        });
+      }
+      if (deliverDecision.decision === "retry") {
+        // Automatic retries must never recreate a site grant the owner removed.
+        const grant = await this.#store.getGrant({
+          ownerId: input.ownerId,
+          deploymentId: this.#deploymentId,
+          site,
+        });
+        if (!grant || grant.preferredSourceId !== source.id) {
+          return problem("site-removed", site, source.name);
+        }
+      } else {
+        await this.#store.upsertGrant({
+          ownerId: input.ownerId,
+          preferredSourceId: source.id,
+          site,
+          deploymentId: this.#deploymentId,
+          requestReview: {
+            requestId: input.requestId,
+            revision: input.expectedRevision,
+            browserSessionId: sessionId,
+            ...(input.settlementSessionId
+              ? { settlementSessionId: input.settlementSessionId }
+              : {}),
+          },
+        });
+      }
+      return this.#deliverRequestInTurn(request, source, input);
     });
-    const delivered = await this.#inTurn(`request\0${request.id}`, () =>
-      this.#deliverRequestInTurn(request, source, input),
-    );
     if (delivered.status === "request-closed") {
       throw new OpensteerError({ code: "conflict", message: "The sign-in Request is closed." });
     }
@@ -746,6 +967,7 @@ export class BrowserSourceService {
     if (this.#closed) return;
     this.#closed = true;
     clearInterval(this.#heartbeat);
+    this.liveTabs?.close();
     for (const socket of this.#sockets) socket.close(1001, "Host stopping");
     this.#connections.clear();
   }
@@ -765,7 +987,21 @@ export class BrowserSourceService {
   }
 
   #sourceReady(peer: SourceSocket): void {
-    void this.#store.markSeen(peer.sourceId).catch(this.#onError);
+    this.#log("browser_source.connected", {
+      sourceId: peer.sourceId,
+      wire: peer.wire,
+      extensionVersion: peer.extensionVersion ?? null,
+      installType: peer.extensionInstallType ?? null,
+      ingress: ingressKind(peer.origin),
+    });
+    void this.#inTurn(`source-health\0${peer.sourceId}`, () =>
+      this.#store.recordAuthenticatedHello({
+        sourceId: peer.sourceId,
+        extensionVersion: peer.extensionVersion,
+        extensionInstallType: peer.extensionInstallType,
+      }),
+    ).catch(this.#onError);
+    if (peer.liveTabsOnly) return;
     const previous = this.#drains.get(peer.ownerId) ?? Promise.resolve();
     const drain = previous
       .then(() => this.#drain(peer.ownerId, peer.sourceId))
@@ -792,7 +1028,7 @@ export class BrowserSourceService {
         ownerId,
         sourceId,
       });
-      const sources = await this.#store.list(ownerId);
+      const sources = await this.#cookieSources(ownerId);
       const ready = sources.find((source) => source.id === sourceId);
       if (!ready) return;
       for (const request of page) {
@@ -882,7 +1118,7 @@ export class BrowserSourceService {
     ownerId: UserId,
     site: string,
   ): Promise<BrowserSignInRequestResponse | null> {
-    const candidates = await this.#candidates(await this.#store.list(ownerId), site);
+    const candidates = await this.#candidates(await this.#cookieSources(ownerId), site);
     if (
       candidates.length === 0 ||
       !candidates.every((candidate) => candidate.status === "no-state")
@@ -926,8 +1162,12 @@ export class BrowserSourceService {
       request.payload.kind === "browser.sign-in" && request.payload.sessionId === sessionId;
     const chosen = grant && sameSession ? await this.#standingSource(grant, sources, site) : null;
     if (!chosen) return { status: "pending", site, requestId: request.id, replayed: true };
-    const delivered = await this.#deliverRequest(request, chosen);
-    if (delivered.status === "applied") return copiedResult(delivered);
+    try {
+      const delivered = await this.#deliverRequest(request, chosen);
+      if (delivered.status === "applied") return copiedResult(delivered);
+    } catch (error) {
+      if (!(error instanceof OperationOutcomeUnknown)) throw error;
+    }
     const current = (await this.#requests.get(request.id)) ?? request;
     return this.#requestResult(current, sessionId, site);
   }
@@ -945,6 +1185,7 @@ export class BrowserSourceService {
     review?: { readonly settlementSessionId?: string; readonly expectedRevision: string },
   ): Promise<RequestDelivery> {
     if (request.payload.kind !== "browser.sign-in") throw new Error("Not a sign-in Request");
+    const invocationId = invocationUuid(`request:${request.id}`);
     const { site } = request.payload;
     const sessionId = parseSignInSessionId(request.payload.sessionId);
     const target = await this.#browser.signInTarget({
@@ -964,19 +1205,33 @@ export class BrowserSourceService {
     if (!target?.live || target.deploymentId !== this.#deploymentId) return closed();
     if (!target.stateImport) return problem(stateImportRefusal(target), site, null);
     if (!this.#isConnected(source.id)) return problem("chrome-offline", site, source.name);
-    const delivered = await this.#deliver({
-      actor: "request",
-      ...(review?.settlementSessionId ? { settlementSessionId: review.settlementSessionId } : {}),
-      ...(review ? { expectedRequestRevision: review.expectedRevision } : {}),
-      invocationId: invocationUuid(`request:${request.id}`),
-      ownerId: request.requestedBy,
-      rememberSite: false,
-      requestId: request.id,
-      requireGrant: true,
-      site,
-      source,
-      target,
-    });
+    let delivered: Delivery;
+    try {
+      delivered = await this.#deliver({
+        actor: "request",
+        ...(review?.settlementSessionId ? { settlementSessionId: review.settlementSessionId } : {}),
+        ...(review ? { expectedRequestRevision: review.expectedRevision } : {}),
+        invocationId,
+        ownerId: request.requestedBy,
+        rememberSite: false,
+        requestId: request.id,
+        requireGrant: true,
+        site,
+        source,
+        target,
+      });
+    } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) {
+        // Durably settle the Request as unconfirmed (Sol 8) so cards clear on phone/web and
+        // a Home restart cannot replay the import.
+        await this.#requests.fulfilBrowserSignInRequest({
+          ownerId: request.requestedBy,
+          requestId: request.id,
+          response: { outcome: "unconfirmed" },
+        });
+      }
+      throw error;
+    }
     if (delivered.status === "grant-removed") return problem("site-removed", site, null);
     if (delivered.status === "problem" && delivered.problem === "session-closed") return closed();
     return delivered;
@@ -1074,7 +1329,7 @@ export class BrowserSourceService {
   ): Promise<SourceChoice> {
     if (sourceId) {
       const source = await this.#store.get(sourceId, ownerId);
-      if (!source) {
+      if (!source || source.liveTabsOnly) {
         throw new OpensteerError({
           code: "not_found",
           message: "That Chrome is no longer connected.",
@@ -1086,7 +1341,7 @@ export class BrowserSourceService {
     }
     const [grant, sources] = await Promise.all([
       this.#store.getGrant({ ownerId, site, deploymentId }),
-      this.#store.list(ownerId),
+      this.#cookieSources(ownerId),
     ]);
     const preferred = sources.find((source) => source.id === grant?.preferredSourceId);
     if (preferred && this.#isConnected(preferred.id)) return { source: preferred };
@@ -1140,6 +1395,11 @@ export class BrowserSourceService {
     const { site, source, target } = input;
     const receipt = await this.#store.getSignIn(input);
     if (receipt) return appliedOutcome(assertReceiptScope(receipt, target.sessionId, site));
+    if (this.#uncertainInvocations.has(input.invocationId)) {
+      throw new OperationOutcomeUnknown(
+        "The sign-in may have been applied. Check the page before trying again.",
+      );
+    }
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
     const peer = this.#connections.get(source.id);
     if (!peer?.ready) return problem("chrome-offline", site, source.name);
@@ -1202,7 +1462,15 @@ export class BrowserSourceService {
       ...(target.agentBindingId ? { agentBindingId: target.agentBindingId } : {}),
     });
     if (!admitted?.live) return problem("session-closed", site, null);
-    const applied = await this.#browser.applySiteCookies(target.sessionId, site, cookies);
+    let applied: Awaited<ReturnType<BrowserService["applySiteCookies"]>>;
+    try {
+      applied = await this.#browser.applySiteCookies(target.sessionId, site, cookies);
+    } catch (error) {
+      if (error instanceof OperationOutcomeUnknown && input.requestId === null) {
+        this.#uncertainInvocations.add(input.invocationId);
+      }
+      throw error;
+    }
     if (applied !== "applied") return problem(applied, site, null);
     const committed = await this.#store.commitSignIn({
       actor: input.actor,
@@ -1229,7 +1497,13 @@ export class BrowserSourceService {
     return Promise.all(
       sources.map(async (source): Promise<Candidate> => {
         const peer = this.#connections.get(source.id);
-        if (!peer?.ready) return { source, status: "offline" };
+        if (!peer?.ready) {
+          this.#log("browser_source.inspect.offline", {
+            sourceId: source.id,
+            reason: peer ? "not-ready" : "not-connected",
+          });
+          return { source, status: "offline" };
+        }
         try {
           const reply = await this.#request(peer, {
             type: "source.inspect",
@@ -1237,14 +1511,43 @@ export class BrowserSourceService {
             site,
           });
           if (reply.type !== "source.inspect.result" || this.#connections.get(source.id) !== peer) {
+            this.#log("browser_source.inspect.offline", {
+              sourceId: source.id,
+              reason: "superseded",
+            });
             return { source, status: "offline" };
           }
           return { source, status: reply.status };
-        } catch {
+        } catch (error) {
+          this.#log("browser_source.inspect.offline", {
+            sourceId: source.id,
+            reason:
+              error instanceof Error && error.message.includes("timed out") ? "timeout" : "error",
+          });
           return { source, status: "offline" };
         }
       }),
     );
+  }
+
+  /** Derived from durable destination binding vs. current route, or post-auth version refusal. */
+  #reconnectReason(
+    source: BrowserSourceRecord,
+    currentRoute: PersonalHostAccessRouteEnvelope | null,
+  ): BrowserSourceReconnectReason | null {
+    if (this.#isConnected(source.id)) return null;
+    if (source.pairedOrigin !== null) {
+      if (source.pairedRouteGeneration === null) {
+        if (source.pairedOrigin !== this.#canonicalOrigin) return "route-changed";
+      } else if (
+        currentRoute?.document.route.origin !== source.pairedOrigin ||
+        currentRoute.document.route.generation !== source.pairedRouteGeneration
+      ) {
+        return "route-changed";
+      }
+    }
+    if (source.unsupportedVersionAt !== null) return "update-required";
+    return null;
   }
 
   /** In-memory, so a restart forgets it; the admission ledger still bounds each Run. */
@@ -1258,8 +1561,31 @@ export class BrowserSourceService {
     ]);
   }
 
+  #bundledExtensionVersion(): string | null {
+    if (this.#fixedBundledExtensionVersion !== undefined) return this.#fixedBundledExtensionVersion;
+    if (!this.#extensionDirectory) return null;
+    const manifestPath = path.join(this.#extensionDirectory, "manifest.json");
+    try {
+      const mtimeMs = statSync(manifestPath).mtimeMs;
+      if (this.#cachedManifestMtimeMs === mtimeMs) return this.#cachedManifestVersion;
+      const version = readBundledExtensionVersion(manifestPath);
+      this.#cachedManifestMtimeMs = mtimeMs;
+      this.#cachedManifestVersion = version;
+      return version;
+    } catch {
+      this.#cachedManifestMtimeMs = null;
+      this.#cachedManifestVersion = null;
+      return null;
+    }
+  }
+
   #isConnected(sourceId: BrowserSourceId): boolean {
-    return this.#connections.get(sourceId)?.ready ?? false;
+    const peer = this.#connections.get(sourceId);
+    return peer?.ready === true && !peer.liveTabsOnly;
+  }
+
+  async #cookieSources(ownerId: UserId): Promise<readonly BrowserSourceRecord[]> {
+    return (await this.#store.list(ownerId)).filter((source) => !source.liveTabsOnly);
   }
 
   async #admitDestination(
@@ -1318,17 +1644,21 @@ export class BrowserSourceService {
       error.code === "forbidden" &&
       error.message === "Browser source route changed"
     ) {
+      this.#log("browser_source.rejected", { reason: "route-changed" });
       this.#routeChanged(socket, challenge);
       return;
     }
     if (error instanceof OpensteerError && error.code === "forbidden") {
       if (error.message === "Invalid source credential") {
+        this.#log("browser_source.rejected", { reason: "source-unauthorized" });
         this.#sourceUnauthorized(socket);
         return;
       }
+      this.#log("browser_source.rejected", { reason: "forbidden" });
       socket.close(1008, "Source authentication failed");
       return;
     }
+    this.#log("browser_source.rejected", { reason: "unavailable" });
     socket.close(1011, "Source temporarily unavailable");
   }
 
@@ -1352,27 +1682,63 @@ export class BrowserSourceService {
     if (!(await this.#store.claimDestination({ sourceId: source.id, ...destination })))
       throw new OpensteerError({ code: "forbidden", message: "Browser source route changed" });
     if (wire.kind !== "negotiated" || message.version !== wire.wire) {
+      const supportedVersion = wire.kind === "negotiated" ? wire.wire : wire.supportedVersion;
+      if (message.version < browserSourceWireFloor) {
+        // Post-auth only: record that this source's extension is below the minimum
+        // supported wire, serialized per source so a parallel refusal cannot
+        // overwrite a live ready peer.
+        void this.#inTurn(`source-health\0${source.id}`, async () => {
+          if (this.#isConnected(source.id)) return;
+          await this.#store.recordUnsupportedVersion(source.id);
+        }).catch(this.#onError);
+      }
+      this.#log("browser_source.rejected", {
+        sourceId: source.id,
+        reason: "unsupported-version",
+        requestedVersion: message.version,
+        supportedVersion,
+      });
       if (socket.readyState === WebSocket.OPEN) {
         socket.send(
           JSON.stringify({
             type: "source.error",
             code: "unsupported-version",
-            supportedVersion: wire.kind === "negotiated" ? wire.wire : wire.supportedVersion,
+            supportedVersion,
           } satisfies BrowserSourceHostMessage),
         );
       }
       socket.close(1008, "Browser extension update required");
       return null;
     }
+    const liveTabsOnly = "capability" in message && message.capability === "live-tabs";
+    if (
+      liveTabsOnly !== !!source.liveTabsOnly ||
+      (liveTabsOnly && (wire.wire < browserSourceTabWire || !this.liveTabs))
+    )
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "This Chrome extension cannot use that sharing mode.",
+      });
+    const extensionVersion =
+      "extensionVersion" in message
+        ? (normalizeDottedVersion(message.extensionVersion) ?? undefined)
+        : undefined;
+    const extensionInstallType = "installType" in message ? message.installType : undefined;
+    const now = this.#now();
     const peer: SourceSocket = {
+      liveTabsOnly,
       sourceId: source.id,
       ownerId: source.ownerId,
       generation: source.generation,
       socket,
       origin: destination.origin,
       routeGeneration: destination.routeGeneration,
+      wire: wire.wire,
+      connectedAt: now,
+      extensionVersion,
+      extensionInstallType,
       ready: false,
-      lastPongAt: this.#now(),
+      lastPongAt: now,
       pending: new Map(),
     };
     // Registered before the re-check, so a revoke that lands meanwhile ends it.
@@ -1388,8 +1754,33 @@ export class BrowserSourceService {
       }
       const previous = this.#connections.get(source.id);
       if (previous) {
+        previous.tabRelay?.close();
         rejectPending(previous, new Error("Browser source superseded"));
         previous.socket.close(1008, "New connection");
+      }
+      if (liveTabsOnly && this.liveTabs) {
+        const fail = () => socket.close(1013, "Chrome tab transport overloaded");
+        peer.tabRelay = this.liveTabs.connectSource({
+          sourceId: source.id,
+          ownerId: source.ownerId,
+          name: source.name,
+          ...(source.deviceId ? { deviceId: source.deviceId } : {}),
+          detachReceipts: wire.wire >= browserSourceTabDetachWire,
+          detachReplay: wire.wire >= browserSourceTabDetachReplayWire,
+          fail,
+          write: (frame) => {
+            const data = JSON.stringify(frame);
+            if (socket.readyState !== WebSocket.OPEN) return false;
+            if (socket.bufferedAmount + Buffer.byteLength(data) > browserSourceTabBufferedBytes) {
+              fail();
+              return false;
+            }
+            socket.send(data, (error) => {
+              if (error) socket.close();
+            });
+            return true;
+          },
+        });
       }
       this.#connections.set(source.id, peer);
       peer.ready = true;
@@ -1397,7 +1788,8 @@ export class BrowserSourceService {
         JSON.stringify({
           type: "source.ready",
           sourceId: source.id,
-        } satisfies BrowserSourceHostMessage),
+          ...(liveTabsOnly ? { capability: "live-tabs" as const } : {}),
+        } satisfies BrowserSourceHostFrame),
       );
       return peer;
     } finally {
@@ -1409,6 +1801,11 @@ export class BrowserSourceService {
     peer: SourceSocket,
     message: Extract<BrowserSourceHostMessage, { operationId: string }>,
   ): Promise<SourceReply> {
+    if (peer.liveTabsOnly)
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "This Chrome connection shares live tabs.",
+      });
     if (!(await this.#destinationIsCurrent(peer))) {
       this.#routeChanged(peer.socket);
       throw new OpensteerError({ code: "runner_offline", message: "Browser source route changed" });
@@ -1574,8 +1971,12 @@ export function chromeCookiesResult(request: Request, replayed = true): ChromeCo
           return copiedResult({ ...response, site });
         case "not-signed-in":
           return unavailable(site, "chrome-signed-out");
+        case "chrome-unreachable":
+          return unavailable(site, "chrome-unreachable");
         case "session-closed":
           return unavailable(site, "session-closed");
+        case "unconfirmed":
+          return unavailable(site, "unconfirmed");
       }
     }
     case "cancelled":
@@ -1605,8 +2006,8 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function readSourceMessage(raw: string, tolerant: boolean): ClientMessage | UnknownMessage | null {
-  if (tolerant) return readClientMessage(raw);
+function readSourceMessage(raw: string, wire: number): ClientMessage | UnknownMessage | null {
+  if (wire >= tolerantWire) return readClientMessage(raw, wire);
   try {
     return BrowserSourceClientMessageSchema.parse(JSON.parse(raw));
   } catch {
@@ -1620,4 +2021,41 @@ function rejectPending(peer: SourceSocket, error: Error): void {
     pending.reject(error);
   }
   peer.pending.clear();
+}
+
+function ingressKind(origin: string): "loopback" | "remote" {
+  try {
+    return isLoopbackHostname(new URL(origin).hostname) ? "loopback" : "remote";
+  } catch {
+    return "remote";
+  }
+}
+
+const dottedVersionPattern = /^\d+(?:\.\d+)*$/u;
+
+function normalizeDottedVersion(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 64 || !dottedVersionPattern.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function readBundledExtensionVersion(manifestPath: string): string | null {
+  try {
+    const raw = readFileSync(manifestPath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "version" in parsed &&
+      typeof parsed.version === "string"
+    ) {
+      return normalizeDottedVersion(parsed.version);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

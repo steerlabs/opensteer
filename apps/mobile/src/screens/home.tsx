@@ -1,14 +1,18 @@
-import { useHeaderHeight } from "@react-navigation/elements";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
-import { useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
+import { ConnectionTitle } from "../ui/connection-title.js";
+import { useHostValue, useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
+import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
+import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { NeedsYouCard, needsYouShown } from "./needs-you.js";
 import { HeldNewTaskPane, NewTaskPane } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
+import { useAiSetup } from "./setup-ai.js";
 import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 
 export type HomeScreenProps = StaticScreenProps<{
@@ -16,20 +20,43 @@ export type HomeScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Home: what the reader's agent should do next, and nothing else. Today's
- * composer, with the AI that runs the task; empty, its circle starts Voice.
- * A task once started becomes the place, in front of Home. The live tasks are
- * in the sidebar; the rest are in Done. It is the root of every computer's
- * stack and stays mounted under every place.
+ * Home: what the reader's agent should do next, and what is waiting on the
+ * reader already. Today's composer, with the AI that runs the task; empty, its
+ * circle starts Voice. Above what to ask, a card names the first request
+ * waiting on them and how many more. A task once started becomes the place, in
+ * front of Home. The live tasks are in the sidebar; the rest are in Done. It
+ * is the root of every computer's stack and stays mounted under every place.
  *
  * Until the computer has answered once, or a saved view of it is on this
  * phone, a task can't start and there is nothing to show: the gate explains,
  * as it does on the web. Over a saved view the composer stays, under the pill.
+ *
+ * Its bar carries no title: the question below already says what this is.
+ * While the Home is still trying to reach the computer, the bar says so where a
+ * title would stand (`ConnectionTitle`), rather than a
+ * capsule floating over the question.
+ * Beside iOS's vertical bar, where UIKit stands the Menu in that bar, Home has
+ * no row at all, as a page has none there (`page-header.tsx`), and the row's
+ * height goes back to the question. Elsewhere the bar keeps its opaque row for
+ * the Menu, and the stack lays Home out below it: nothing here clears it again.
  */
+/** Drawn as an element: the bar calls its title as a function, and the title has hooks. */
+const connectionTitle = () => <ConnectionTitle />;
+
 export function HomeScreen(props: HomeScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const navigation = useNavigation();
-  const headerHeight = useHeaderHeight();
+  const insets = useContentInsets();
+  const noRow = useVerticalBar();
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerTransparent: noRow,
+      // With no row there is nowhere in the bar to say it: the pill does.
+      headerTitle: noRow ? "" : connectionTitle,
+    });
+  }, [navigation, noRow]);
+  // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
+  const topInset = noRow ? insets.top : 0;
   const hostClient = useAttachedHost(deploymentId);
   const answered = useClientConnectionEverReady(hostClient?.connection ?? null);
   const view = useSavedSurface(deploymentId, "tasks");
@@ -44,7 +71,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       ? savedUserId
       : null;
   const setupDue = usePhoneSetup(hostClient, deploymentId);
-  useNotificationsIntro(setupDue ? null : hostClient);
+  const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);
+  useNotificationsIntro(setupDue || aiSetupDue ? null : hostClient);
   const onStarted = useCallback(
     (threadId: string): boolean => {
       if (!navigation.isFocused()) return false;
@@ -54,11 +82,16 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     },
     [deploymentId, navigation],
   );
+  // Drawn only while a request waits: the stage and the dock make room for it then.
+  const waiting =
+    useHostValue(hostClient, needsYouShown, false) && hostClient !== null ? (
+      <NeedsYouCard client={hostClient} deploymentId={deploymentId} />
+    ) : null;
   return (
     <Gated
       gate={
         live || held !== null ? null : (
-          <DeploymentGate deploymentId={deploymentId} paddingTop={headerHeight} />
+          <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
         )
       }
     >
@@ -66,25 +99,29 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
         <Screen edgeToEdge>
           <NewTaskPane
             autoFocus={false}
+            avoidKeyboard
             deploymentId={deploymentId}
             hostClient={hostClient}
             key={deploymentId}
             onStarted={onStarted}
             savedUserId={savedUserId}
-            underHeader
+            topInset={topInset}
             voice
+            waiting={waiting}
           />
         </Screen>
       ) : held !== null ? (
         <Screen edgeToEdge>
           <HeldNewTaskPane
+            avoidKeyboard
             connection={selection.session?.connection ?? null}
             deploymentId={deploymentId}
             key={deploymentId}
             name={row?.name ?? null}
-            underHeader
+            topInset={topInset}
             userId={held}
             voice
+            waiting={waiting}
           />
         </Screen>
       ) : null}

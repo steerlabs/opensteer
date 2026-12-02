@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useApp, useAppView } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
+import { AppShareFor } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
 import { useToastToolbar } from "../toast.js";
 import { useTabCloser } from "./tab-closer.js";
@@ -31,7 +32,7 @@ export function AppTab({
   const origin = useApp(hostClient, place.tab.appId ?? null)?.taskId ?? null;
   const unavailable = place.unavailableReason;
   // A stopped or failed server is never started by viewing it; its tab says why.
-  const { view, failed, retry } = useAppView(hostClient, appId, theme, !unavailable);
+  const { view, failed, retry, reopen } = useAppView(hostClient, appId, theme, !unavailable);
   return (
     <section
       aria-label={place.title}
@@ -42,6 +43,7 @@ export function AppTab({
       {selected ? (
         <AppTabBar
           directory={directory}
+          hostClient={hostClient}
           leading={leading}
           originTaskId={origin}
           place={place}
@@ -58,6 +60,7 @@ export function AppTab({
           fill
           key={view.url}
           retry={retry}
+          reopen={reopen}
           theme={theme}
           title={place.title}
           url={view.url}
@@ -73,12 +76,14 @@ export function AppTab({
 
 function AppTabBar({
   directory,
+  hostClient,
   leading,
   originTaskId,
   place,
   trailing,
 }: {
   readonly directory: TaskDirectory;
+  readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly originTaskId: string | null;
   readonly place: PlaceItem;
@@ -97,6 +102,7 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
+      {place.tab.appId ? <AppShareFor appId={place.tab.appId} hostClient={hostClient} /> : null}
       <button
         aria-label="Close tab"
         className="icon-btn"

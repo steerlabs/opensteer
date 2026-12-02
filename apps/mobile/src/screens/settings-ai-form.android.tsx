@@ -39,6 +39,7 @@ export function AiSettingsForm(
     | "engineUpdates"
     | "onEngineUpdate"
     | "onChooseModel"
+    | "onSetUpAi"
     | "backgroundModels"
   >,
 ): ReactNode {
@@ -47,6 +48,9 @@ export function AiSettingsForm(
     <>
       <Section>
         <LinkRow onPress={() => props.onChooseModel?.()} title="Choose account and model" />
+        {props.onSetUpAi ? (
+          <LinkRow onPress={() => props.onSetUpAi?.()} title="Set up AI plans" />
+        ) : null}
       </Section>
       {props.aiAccounts ? (
         <Accounts

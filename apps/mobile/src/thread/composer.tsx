@@ -2,32 +2,28 @@ import { useThreadTranscript } from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
-import { setStringAsync } from "expo-clipboard";
+import { clientIssue } from "@opensteer/client/feedback";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
-import { useConnectionReady } from "../ui/connection-live.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { ComposerEditor } from "../ui/composer-editor.js";
 import {
   activeReferenceQuery,
+  clearReference,
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
   startReference,
 } from "../ui/composer-reference-picker.js";
 import { useCompactionOffer } from "@opensteer/client/react";
-import { compactionOfferText } from "@opensteer/client/host";
+import { commandRequestView, compactionOfferText } from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { useHostSelector } from "@opensteer/client/react";
-import { useFocusEffect } from "@react-navigation/native";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
-import { useVoiceAvailable, useVoiceOn } from "../voice/use-voice-value.js";
-import { useId } from "react";
-import { useDictation } from "../dictation/context.js";
+import { useVoiceAvailable } from "../voice/use-voice-value.js";
+import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
-import { dictationLabels, dictationView } from "@opensteer/client/dictation";
 import {
   deriveSurface,
   mutationIdempotencyKey,
@@ -55,41 +51,35 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
-import { pageIdentity } from "../browser/surface-route.js";
 import {
   threadDraftRevision,
-  type TaskStartRecord,
   type ThreadDraftQuote,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import { Symbol } from "../ui/symbol.js";
-import {
-  color,
-  material,
-  controlFontScaleLimit,
-  radius,
-  space,
-  touchTarget,
-  type,
-} from "../theme.js";
+import { controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
 import { appear, enter, exit } from "../ui/motion.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
-import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
+import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
-import { AttachmentStrip } from "./attachment-views.js";
 import {
   attachmentKey,
   draftAttachmentPart,
   sameDraftAttachmentKeys,
   useDraftAttachments,
 } from "./draft-attachments.js";
+import { ComposerShelf } from "./shelf/composer-shelf.js";
+import { PlaceSheet } from "./shelf/place-sheet.js";
+import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
+import { askAbout, RestMark } from "./shelf/shelf-lane.js";
+import { useComposerShelf, useDraftPlaces } from "./shelf/use-composer-shelf.js";
 import { AnswerBar } from "./answer-bar.js";
+import { CommandRequestCard } from "./command-request-card.js";
 import { QuestionRequestCard } from "./question-card.js";
 import { RequestCard } from "./request-card.js";
 import type { ThreadMutationClaim, ThreadMutationGate } from "./thread-mutation-gate.js";
@@ -139,8 +129,8 @@ export function Composer(props: {
   readonly mutationGate: ThreadMutationGate;
   /**
    * The page the person is looking at, included with the next message unless
-   * they remove it. Removing it holds for this message and this page only. A
-   * page Ask put on the draft comes first.
+   * they remove it. Removing it holds for this message and this page only.
+   * Places put on the draft stand beside it.
    */
   readonly page?: BrowserPageContentPart | null;
   readonly onChangeModel: (conversation?: boolean) => void;
@@ -180,33 +170,10 @@ export function Composer(props: {
   const userId = props.user.id;
   useSyncExternalStore(drafts.subscribe, drafts.getVersion);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
-  const dictated = drafts.readDictatedText(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
-  const dictation = useDictation();
-  const dictationState = useSyncExternalStore(dictation.subscribe, dictation.getSnapshot);
-  const instance = useId();
-  const owner = JSON.stringify([deploymentId, userId, threadId, instance]);
-  const currentOwner = useRef(owner);
-  currentOwner.current = owner;
-  const selection = useRef({ start: text.length, end: text.length });
   // The caret, as state only so an `@` it follows opens the reference picker.
   const [caret, setCaret] = useState(text.length);
-  const speechView = dictationView(dictationState, owner);
-  const preview = speechView.preview;
-  const dictating = ["starting", "listening", "finishing"].includes(speechView.phase);
-  const displayedText = preview?.text ?? text;
-  const visible = useRef(false);
   const inView = usePaneInView();
-  useFocusEffect(
-    useCallback(() => {
-      if (!inView) return;
-      visible.current = true;
-      return () => {
-        visible.current = false;
-        dictation.leave(owner);
-      };
-    }, [dictation, inView, owner]),
-  );
   const quote = draft?.quote ?? null;
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
@@ -217,9 +184,10 @@ export function Composer(props: {
     {
       label: "stop this run",
       done: "stopped",
-      execute: async (runId) => {
+      // Stop ends the task's current work, whichever Run that is by the time it lands.
+      execute: async () => {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        await props.hostClient.stopRun(threadId, runId);
+        await props.hostClient.stopRun(threadId);
       },
       reconcile: async (runId) => {
         const detail = props.hostClient.getThreadTranscript(threadId)?.getSnapshot();
@@ -272,13 +240,11 @@ export function Composer(props: {
    * leave while the menu was still anchored to it.
    */
   const [presenting, setPresenting] = useState(false);
+  /** "Tabs & Apps…" is open over the bar. */
+  const [sheetOpen, setSheetOpen] = useState(false);
   const inFlight = useRef(false);
   const draftText = useRef(text);
   draftText.current = text;
-  /** The key already tried while this connection has been up, so a refusal is
-   * not retried on a loop. A reconnection is what makes it worth trying again. */
-  /** A message the Host refused, on its way back into the draft. */
-  const [refused, setRefused] = useState<TaskStartRecord | null>(null);
   /**
    * False once this bar is gone. A refusal that arrives after that leaves the
    * command on the phone, to be answered again and handed back to the draft
@@ -297,21 +263,18 @@ export function Composer(props: {
     drafts,
     files: { deploymentId, threadId, userId },
   });
-  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
-  // Files still on their way hold Send; offline, the bar says why once.
-  const connectionReady = useConnectionReady(hostClient.connection);
-  const filesWait = !attachmentsReady && !connectionReady && !(props.readOnly ?? false);
-
-  // The page this message includes. One Ask put on the draft is the person's
-  // own choice and stays with the draft until it is sent or removed. Otherwise
-  // it is the page in front of them, unless they took that page off this
-  // message; another page, and the next message, bring it back.
-  const draftPage = draft?.page ?? null;
-  const offeredPage = props.page ?? null;
-  const offeredKey = offeredPage === null ? null : pageIdentity(offeredPage);
-  const [declinedPage, setDeclinedPage] = useState<string | null>(null);
-  const includedPage =
-    draftPage ?? (offeredKey === null || offeredKey === declinedPage ? null : offeredPage);
+  // Files still on their way, or a place still being read, hold Send; the
+  // shelf says why on its one line.
+  const places = useDraftPlaces({
+    deploymentId,
+    draftKey: threadId,
+    drafts,
+    hostClient,
+    offered: props.page ?? null,
+    userId,
+  });
+  const attachmentsReady =
+    staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading;
 
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   const done = useHostSelector(hostClient, (snapshot) =>
@@ -327,23 +290,37 @@ export function Composer(props: {
   // A question the viewer can answer turns this bar into its answer field,
   // unless a message is already being written here: that draft keeps the bar
   // until it is sent or emptied, or the person chooses to answer instead.
+  // A command an agent proposed is reviewed on its own card, whatever its form says.
+  const commandCard = surface === null ? null : commandRequestView(surface.request);
   const question = surface !== null && surface.textRole === "answer" && !readOnly ? surface : null;
-  const holdsDraft = text.trim() !== "" || staged.items.length > 0 || quote !== null;
+  const holdsDraft =
+    text.trim() !== "" || staged.items.length > 0 || places.chosen > 0 || quote !== null;
   const [answerInstead, setAnswerInstead] = useState<string | null>(null);
   const answering = question !== null && (!holdsDraft || answerInstead === question.request.id);
+  const speech = useComposerDictation({
+    deploymentId,
+    draftKey: threadId,
+    drafts,
+    inactive: readOnly || textHidden || answering,
+    inputRef: input,
+    text,
+    userId,
+  });
+  const { dictating, displayedText, owner, voiceOn } = speech;
   // Which control the bar shows, and whether its settings row is open, is
   // arithmetic over the state above — including the rule that keeps one message
   // in flight at a time, because a second claim would be a second key for a
   // Thread that has not answered the first.
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
-    attachments: staged.items.length,
+    attachments: staged.items.length + places.chosen,
     attachmentsReady,
     canRespond: outbox !== null,
     disabledReason: props.disabledReason,
     focused,
     pendingCommand: false,
-    presenting,
+    presenting: presenting || sheetOpen,
+    quote: quote !== null,
     readOnly,
     running: props.running,
     sending,
@@ -361,105 +338,18 @@ export function Composer(props: {
   const referenceSections =
     referenceQuery === null
       ? []
-      : personalReferenceSections(hostClient.getSnapshot(), referenceQuery.query, threadId);
+      : [
+          placeReferenceSection(places, referenceQuery.query),
+          ...personalReferenceSections(hostClient.getSnapshot(), referenceQuery.query, threadId),
+        ];
   const changeText = (next: string): void => {
     draftText.current = next;
+    speech.syncDraftText(next);
     void drafts.writeDraft(deploymentId, userId, threadId, next).catch(() => undefined);
-  };
-  /** Puts other words in the field outright; a keystroke still on its way cannot undo it. */
-  const replaceText = (next: string): void => {
-    changeText(next);
-    const editor = input.current;
-    editor?.restore({
-      composing: false,
-      generation: editor.readSnapshot().generation + 1,
-      selection: { start: next.length, end: next.length },
-      text: next,
-    });
-  };
-
-  // Dictation shows its words in the field without making them the draft or an undo
-  // step; when it ends the field returns to the draft, with the words if they were kept.
-  const committedSelection = useRef<{ text: string; start: number; end: number } | null>(null);
-  const dictationBase = useRef(selection.current);
-  const previewing = useRef(false);
-  useEffect(() => {
-    const editor = input.current;
-    if (preview) {
-      previewing.current = true;
-      selection.current = preview.selection;
-      editor?.preview({ ...editor.readSnapshot(), composing: false, ...preview });
-      return;
-    }
-    if (!previewing.current) return;
-    previewing.current = false;
-    const committed = committedSelection.current;
-    committedSelection.current = null;
-    const next = draftText.current;
-    const at = committed?.text === next ? committed : dictationBase.current;
-    if (editor === null) return;
-    editor.restore({
-      composing: false,
-      generation: editor.readSnapshot().generation,
-      selection: { start: Math.min(at.start, next.length), end: Math.min(at.end, next.length) },
-      text: next,
-    });
-  }, [preview?.text]);
-  useEffect(() => {
-    if (readOnly || textHidden || answering) dictation.leave(owner);
-  }, [readOnly, textHidden, answering, dictation, owner]);
-  const phase = speechView.phase;
-  const notice = speechView.notice?.message ?? null;
-  const previousPhase = useRef(phase);
-  useEffect(() => {
-    const previous = previousPhase.current;
-    previousPhase.current = phase;
-    if (!visible.current) return;
-    if (phase === "idle" && previous !== "idle" && previous !== "downloading" && notice === null)
-      AccessibilityInfo.announceForAccessibility(dictationLabels.stopped);
-    if (phase === "listening") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      AccessibilityInfo.announceForAccessibility(dictationLabels.listening);
-    } else if (phase === "starting")
-      AccessibilityInfo.announceForAccessibility(dictationLabels.starting);
-    else if (phase === "finishing")
-      AccessibilityInfo.announceForAccessibility(dictationLabels.finishing);
-    else if (phase === "downloading")
-      AccessibilityInfo.announceForAccessibility("Downloading language for dictation");
-  }, [phase]);
-  useEffect(() => {
-    if (notice && visible.current) AccessibilityInfo.announceForAccessibility(notice);
-  }, [notice]);
-  // While voice holds the microphone, dictation steps aside on every composer.
-  const voiceOn = useVoiceOn();
-  const dictationSave = useRef<Promise<boolean> | null>(null);
-  const startDictation = (): void => {
-    if (voiceOn) return;
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const target = drafts.captureEdit(deploymentId, userId, threadId);
-    dictationSave.current = null;
-    let readText = "";
-    dictation.start({
-      owner,
-      read: () => {
-        dictationBase.current = selection.current;
-        return {
-          text: (readText = drafts.readDraft(deploymentId, userId, threadId)?.text ?? ""),
-          selection: selection.current,
-        };
-      },
-      commit: (next, caret, transcript) => {
-        selection.current = caret;
-        if (mounted.current && currentOwner.current === owner)
-          committedSelection.current = { text: next, ...caret };
-        dictationSave.current = drafts.keepDictation(target, readText, next, transcript);
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      },
-    });
   };
   const editText = (next: string): void => {
     changeText(next);
-    dictation.release(owner);
+    speech.release();
   };
 
   // The update this message answers. It lives with the draft, so it survives
@@ -468,52 +358,9 @@ export function Composer(props: {
     void drafts.writeDraftQuote(deploymentId, userId, threadId, next).catch(() => undefined);
   };
 
-  const changePage = (next: BrowserPageContentPart | null): void => {
-    void drafts.writeDraftPage(deploymentId, userId, threadId, next).catch(() => undefined);
-  };
-  /** Takes the shown page off this message, the page in front included. */
-  const removePage = (): void => {
-    if (draftPage !== null) changePage(null);
-    setDeclinedPage(offeredKey);
-  };
-
   useEffect(() => {
     if (props.focusDraft) input.current?.focus();
   }, [props.focusDraft]);
-
-  useEffect(() => {
-    if (refused === null) return;
-    setRefused(null);
-    if (refused.text) {
-      const current = draftText.current;
-      replaceText(current.trim() ? `${refused.text}\n${current}` : refused.text);
-    }
-    // Each file returns with this phone's copy when it has one, and by
-    // reference to the Host's when it does not.
-    staged.restore(
-      (refused.attachments ?? []).map((part, index) => ({
-        localUri: refused.localUris?.[index] ?? null,
-        part,
-      })),
-    );
-    // The page goes back with the words, as the message was written: the one
-    // it carried, onto the draft unless Ask has put another there since, or
-    // none if it had been taken off.
-    if (refused.browserPage === undefined) setDeclinedPage(offeredKey);
-    else if (drafts.readDraft(deploymentId, userId, threadId)?.page === undefined) {
-      changePage(refused.browserPage);
-    }
-    if (refused.quotedMessageId !== undefined && quote === null) {
-      // The excerpt is gone with the sent message; the reference is what
-      // matters, and it is shown as the source it is.
-      changeQuote({
-        attribution: "Quoted update",
-        excerpt: "",
-        messageId: refused.quotedMessageId,
-      });
-    }
-    // Only a new refusal is handed back; a re-render leaves the draft alone.
-  }, [refused]);
 
   /**
    * The Thread's one claim, in this bar's name. A pending command is durable
@@ -542,7 +389,11 @@ export function Composer(props: {
     sourceText: string,
     choice?: import("@opensteer/core").CompactionSendChoice,
   ): Promise<void> => {
-    if (!canSend || inFlight.current || (sourceText.trim() === "" && staged.items.length === 0))
+    if (
+      !canSend ||
+      inFlight.current ||
+      (sourceText.trim() === "" && staged.items.length === 0 && places.chosen === 0)
+    )
       return;
     // Every file is on the Host, or Send is not offered: words never go on
     // without the files meant to travel with them.
@@ -552,13 +403,15 @@ export function Composer(props: {
       return part === null ? [] : [part];
     });
     if (attachments.length !== carried.length) return;
+    const shownPlaces = draft?.places ?? [];
+    const carriedPlaces = places.carried();
     const source = await drafts.readSavedDraft(deploymentId, userId, threadId);
     const revision = threadDraftRevision(source);
     if (
       !revision ||
       source?.text.trim() !== sourceText.trim() ||
       source?.quote?.messageId !== quote?.messageId ||
-      JSON.stringify(source?.page ?? null) !== JSON.stringify(draftPage) ||
+      JSON.stringify(source?.places ?? []) !== JSON.stringify(shownPlaces) ||
       !sameDraftAttachmentKeys(source?.attachments ?? [], carried)
     ) {
       setFailure(issueLine({ code: "draft-changed" }, `send:${Date.now()}`));
@@ -588,7 +441,7 @@ export function Composer(props: {
           threadId,
           content: [
             ...(sourceText.trim() ? [{ type: "text" as const, text: sourceText.trim() }] : []),
-            ...(includedPage ? [includedPage] : []),
+            ...carriedPlaces,
             ...attachments,
           ],
           delivery: "queue",
@@ -624,7 +477,7 @@ export function Composer(props: {
           selection: { start: 0, end: 0 },
           text: "",
         });
-        setDeclinedPage(null);
+        places.reset();
       }
       staged.release(carried.map(attachmentKey));
     } catch (error) {
@@ -650,9 +503,8 @@ export function Composer(props: {
     finishingSend.current = true;
     try {
       const generation = input.current?.readSnapshot().generation ?? null;
-      const result = dictating ? await dictation.stop(owner) : { kind: "idle" as const };
-      if (result.kind === "failed" || result.kind === "aborted" || !mounted.current) return;
-      if (result.kind === "committed" && !(await dictationSave.current)) return;
+      const result = await speech.finishForSend();
+      if (result.kind === "abort" || !mounted.current) return;
       let words = result.kind === "committed" ? result.text : draftText.current;
       // The field's last keystroke, or an autocorrection the tap on Send accepted, can
       // still be on its way to React: read what the field holds now.
@@ -661,7 +513,7 @@ export function Composer(props: {
         if (flushed === null || flushed.composing) return;
         words = flushed.text;
       }
-      if (!mounted.current || !visible.current || !latestSend.current.canSend) return;
+      if (!mounted.current || !speech.visible.current || !latestSend.current.canSend) return;
       await latestSend.current.sendMessage(scope, words, choice);
     } finally {
       finishingSend.current = false;
@@ -689,42 +541,54 @@ export function Composer(props: {
   const settle = useCallback(() => setPresenting(false), []);
 
   const cannotAttach = disabled || textHidden || staged.items.length >= attachmentMessageMaxCount;
-  const menuOptions: readonly NativeMenuOption[] = [
-    {
-      disabled: cannotAttach,
-      icon: "paperclip",
-      id: "attach-file",
-      label: "Attach file…",
-      onPress: () => void staged.pick("file"),
-    },
-    {
-      disabled: cannotAttach,
-      icon: "photo",
-      id: "attach-photo",
-      label: "Attach photo…",
-      onPress: () => void staged.pick("photo"),
-    },
-    {
-      icon: "gearshape",
-      id: "model",
-      label: props.variant === "conversation" ? "AI settings" : "Change model…",
-      onPress: () => props.onChangeModel(),
-    },
-    ...props.conversationActions,
-    ...(props.running
-      ? [
-          {
-            destructive: true,
-            icon: "stop.fill" as const,
-            id: "stop",
-            label: props.stopLabel ?? "Stop run",
-            onPress: () => void stop(),
-          } satisfies NativeMenuOption,
-        ]
-      : []),
+  // Media first, then the places the message can carry, then this Thread's own.
+  const menuSections: readonly NativeMenuSection[] = [
+    [
+      {
+        disabled: cannotAttach,
+        icon: "photo",
+        id: "attach-photo",
+        label: "Photo Library…",
+        onPress: () => void staged.pick("photo"),
+      },
+      {
+        disabled: cannotAttach,
+        icon: "paperclip",
+        id: "attach-file",
+        label: "Choose File…",
+        onPress: () => void staged.pick("file"),
+      },
+    ],
+    placeMenuOptions(places, () => setSheetOpen(true), disabled || textHidden),
+    [
+      {
+        icon: "gearshape",
+        id: "model",
+        label: props.variant === "conversation" ? "AI settings" : "Change model…",
+        onPress: () => props.onChangeModel(),
+      },
+      ...props.conversationActions,
+      ...(props.running
+        ? [
+            {
+              destructive: true,
+              icon: "stop.fill" as const,
+              id: "stop",
+              label: props.stopLabel ?? "Stop run",
+              onPress: () => void stop(),
+            } satisfies NativeMenuOption,
+          ]
+        : []),
+    ],
   ];
 
-  const pageInBar = view.readOnly ? null : includedPage;
+  const shelf = useComposerShelf({
+    places: view.readOnly ? null : places,
+    quote: view.readOnly ? null : quote,
+    sending,
+    staged,
+  });
+  const firstPlace = view.readOnly ? undefined : places.shown[0];
   if (done === "closed")
     return (
       <View style={styles.dock}>
@@ -741,7 +605,7 @@ export function Composer(props: {
             </AppText>
           </Pressable>
         </View>
-        {reopenLine === null ? null : <ActionLine line={reopenLine} numberOfLines={2} />}
+        {reopenLine === null ? null : <ActionLine line={reopenLine} />}
       </View>
     );
   return (
@@ -751,7 +615,19 @@ export function Composer(props: {
           <AppText role="caption">Show more requests</AppText>
         </Pressable>
       ) : null}
-      {surface === null ? null : question !== null ? (
+      {surface === null ? null : commandCard !== null ? (
+        <Animated.View entering={appear}>
+          <CommandRequestCard
+            deploymentId={deploymentId}
+            disabled={!props.canRespond || requestDisabledReason !== null}
+            highlighted={surface.request.id === props.highlightRequestId}
+            hostClient={hostClient}
+            key={surface.request.id}
+            request={surface.request}
+            view={commandCard}
+          />
+        </Animated.View>
+      ) : question !== null ? (
         <Animated.View entering={appear}>
           <QuestionRequestCard
             canRespond={props.canRespond}
@@ -790,21 +666,14 @@ export function Composer(props: {
       )}
       {failure === null ? null : (
         <View style={styles.failure}>
-          <ActionLine line={failure} numberOfLines={2} onDismiss={() => setFailure(null)} />
+          <ActionLine line={failure} onDismiss={() => setFailure(null)} />
         </View>
       )}
       {stopAction.line === null ? null : (
         <View style={styles.failure}>
-          <ActionLine line={stopAction.line} numberOfLines={2} onDismiss={stopAction.dismiss} />
+          <ActionLine line={stopAction.line} onDismiss={stopAction.dismiss} />
         </View>
       )}
-      {filesWait ? (
-        <View style={styles.failure}>
-          <AppText role="caption" tone="muted">
-            {presentClientIssue({ code: "preparation-required" }).detail}
-          </AppText>
-        </View>
-      ) : null}
       {draftNotice === null ? null : (
         <Animated.View entering={enter} exiting={exit} style={styles.failure}>
           <AppText role="secondary" tone="danger">
@@ -812,79 +681,13 @@ export function Composer(props: {
           </AppText>
         </Animated.View>
       )}
-      {dictated === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine
-            line={{
-              ...issueLine(
-                { code: "dictation-recovered", ...(dictated.unsaved ? { reason: "unsaved" } : {}) },
-                `dictation:${threadId}`,
-              ),
-              link: {
-                label: "Copy",
-                accessibilityLabel: "Copy dictated text",
-                onPress: () => {
-                  setDraftFailure(null);
-                  void setStringAsync(dictated.text).catch(() =>
-                    setDraftFailure(
-                      presentClientIssue({ code: "rejected", action: "copy dictated text" }).title,
-                    ),
-                  );
-                },
-              },
-            }}
-            numberOfLines={2}
-          />
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              setDraftFailure(null);
-              void drafts
-                .discardDictatedText(deploymentId, userId, threadId)
-                .catch(() => setDraftFailure(presentClientIssue({ code: "draft-unsaved" }).title));
-            }}
-          >
-            <AppText role="caption" tone="soft">
-              Discard dictated text
-            </AppText>
-          </Pressable>
-        </View>
-      )}
-      {quote === null || view.readOnly || answering ? null : (
-        <View accessibilityLabel="Quoted update" style={styles.quote}>
-          <View style={styles.quoteText}>
-            <AppText numberOfLines={1} role="secondaryMedium">
-              {quote.attribution}
-            </AppText>
-            {quote.excerpt === "" ? null : (
-              <AppText numberOfLines={2} role="secondary" tone="muted">
-                {quote.excerpt}
-              </AppText>
-            )}
-          </View>
-          <Pressable
-            accessibilityLabel="Remove quote"
-            accessibilityRole="button"
-            hitSlop={space[8]}
-            onPress={() => changeQuote(null)}
-            style={styles.quoteRemove}
-          >
-            <AppText role="secondaryMedium" tone="muted">
-              Remove
-            </AppText>
-          </Pressable>
-        </View>
-      )}
-      {view.readOnly || answering ? null : (
-        <AttachmentStrip
-          disabled={disabled}
-          items={staged.items}
-          notice={staged.notice}
-          onRemove={staged.remove}
-          onRetry={staged.retry}
-          waiting={staged.waiting}
-        />
-      )}
+      <DictationRecovery
+        deploymentId={deploymentId}
+        draftKey={threadId}
+        drafts={drafts}
+        onError={setDraftFailure}
+        userId={userId}
+      />
       {done === "reopens" ? (
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
@@ -921,11 +724,18 @@ export function Composer(props: {
       ) : null}
       {referenceQuery === null ? null : (
         <ComposerReferencePicker
-          onPick={(row) => insertReference(input.current, referenceQuery, caret, row.markdown)}
+          hostClient={hostClient}
+          onPick={(row) => {
+            if (row.kind === "place") {
+              clearReference(input.current, referenceQuery, caret);
+              places.add([row.place]);
+            } else insertReference(input.current, referenceQuery, caret, row.markdown);
+          }}
           sections={referenceSections}
         />
       )}
-      <DictationStatus controller={dictation} snapshot={dictationState} owner={owner} />
+      {sheetOpen ? <PlaceSheet onClose={() => setSheetOpen(false)} places={places} /> : null}
+      <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
       {answering ? (
         <AnswerBar
@@ -942,24 +752,44 @@ export function Composer(props: {
       ) : (
         <ComposerBar
           shape={view.shape}
-          // The page stands above the words once the bar opens. At rest the
-          // capsule's one line belongs to the words, and the placeholder names it.
-          {...(pageInBar === null || view.shape !== "rounded"
+          // What the message carries stands above the words once the bar opens.
+          // At rest the capsule's one line belongs to the words; a page it
+          // picked up by itself is only its mark there, and the placeholder names it.
+          {...(view.readOnly
             ? {}
             : {
-                caption: <IncludedPage onRemove={removePage} page={pageInBar} />,
+                shelf: (
+                  <ComposerShelf
+                    disabled={disabled}
+                    hostClient={hostClient}
+                    onDismissNotice={() => {
+                      staged.dismissNotice();
+                      places.dismissError();
+                    }}
+                    onRemoveFile={staged.remove}
+                    onRemovePlace={places.remove}
+                    onRemoveReply={() => changeQuote(null)}
+                    onRetry={(keys) => {
+                      for (const key of keys) staged.retry(key);
+                    }}
+                    shelf={shelf}
+                  />
+                ),
               })}
+          {...(firstPlace?.auto === true
+            ? { restLeading: <RestMark hostClient={hostClient} icon={firstPlace.icon} /> }
+            : {})}
           {...(view.readOnly
             ? {}
             : {
                 leading: (
                   <View style={styles.leading}>
                     <NativeMenu
-                      accessibilityHint="Change the model, and what else can be done here"
+                      accessibilityHint="Attach photos, files, tabs or apps, change the model, and what else can be done here"
                       accessibilityLabel="Thread actions"
                       onPresent={hold}
                       onSettle={settle}
-                      options={menuOptions}
+                      options={menuSections}
                     >
                       <ComposerGlyph icon="plus" />
                     </NativeMenu>
@@ -1013,13 +843,14 @@ export function Composer(props: {
                   onPasteImages={(pasted) => void staged.paste(pasted)}
                   draftPasteTarget={staged.pasteTarget}
                   onSelectionChange={(next) => {
-                    selection.current = next;
+                    speech.onSelectionChange(next);
                     setCaret(next.start);
                   }}
                   paddingVertical={fieldPadding}
-                  placeholder={pageInBar === null ? props.placeholder : "Ask about this page…"}
+                  placeholder={
+                    firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
+                  }
                   ref={input}
-                  scope="personal"
                   value={text}
                 />
               </Pressable>
@@ -1036,11 +867,11 @@ export function Composer(props: {
                   <View style={{ flexDirection: "row" }}>
                     {!dictating && !voiceOn ? (
                       <DictationMic
-                        controller={dictation}
-                        snapshot={dictationState}
+                        controller={speech.controller}
+                        snapshot={speech.snapshot}
                         owner={owner}
                         disabled={readOnly || textHidden}
-                        onStart={startDictation}
+                        onStart={speech.start}
                       />
                     ) : null}
                     {!dictating ? (
@@ -1084,10 +915,10 @@ export function Composer(props: {
                 accessory: (
                   <DictationBar
                     canSend={canSend}
-                    controller={dictation}
+                    controller={speech.controller}
                     onSend={() => void send()}
                     owner={owner}
-                    snapshot={dictationState}
+                    snapshot={speech.snapshot}
                   />
                 ),
               }
@@ -1122,39 +953,6 @@ export function Composer(props: {
 }
 
 /**
- * The message this phone still owes the Host: shown with its own words, so a
- * send that has not landed is visible rather than lost between the composer and
- * the transcript.
- */
-function IncludedPage(props: {
-  readonly onRemove: () => void;
-  readonly page: BrowserPageContentPart;
-}): ReactNode {
-  return (
-    <View style={styles.page}>
-      <Symbol name="globe" size={12} tint={color.textSoft} />
-      <AppText
-        accessibilityLabel={`${props.page.title || "This page"}. This page is included with your message`}
-        numberOfLines={1}
-        role="caption"
-        style={styles.pageTitle}
-      >
-        {props.page.title || "This page"}
-      </AppText>
-      <Pressable
-        accessibilityLabel="Remove page"
-        accessibilityRole="button"
-        hitSlop={space[10]}
-        onPress={props.onRemove}
-        style={styles.pageRemove}
-      >
-        <Symbol name="xmark" size={10} tint={color.muted} weight="semibold" />
-      </Pressable>
-    </View>
-  );
-}
-
-/**
  * The field's padding, the same above and below. One 24-point body line plus
  * this on each side fills the 36-point lane, so a wrapped last line stays level
  * with the controls the way the first line is.
@@ -1162,26 +960,6 @@ function IncludedPage(props: {
 const fieldPadding = space[6];
 
 const styles = StyleSheet.create({
-  // The update the next message answers. The excerpt is shown so the reader
-  // knows what they are asking about; only its id is ever sent.
-  quote: {
-    alignItems: "center",
-    backgroundColor: color.surface,
-    borderLeftColor: color.ember,
-    borderLeftWidth: 2,
-    borderRadius: radius.md,
-    flexDirection: "row",
-    gap: space[8],
-    paddingHorizontal: space[12],
-    paddingVertical: space[8],
-  },
-  quoteRemove: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: touchTarget,
-    minWidth: touchTarget,
-  },
-  quoteText: { flex: 1, gap: space[2] },
   done: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[16] },
   doneHint: { paddingHorizontal: space[16] },
   reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },
@@ -1196,18 +974,5 @@ const styles = StyleSheet.create({
   dock: { gap: space[8] },
   failure: { paddingHorizontal: space[12] },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
-  page: {
-    ...material.control,
-    alignItems: "center",
-    alignSelf: "flex-start",
-    borderRadius: radius.full,
-    flexDirection: "row",
-    gap: space[6],
-    maxWidth: 240,
-    minHeight: 26,
-    paddingLeft: space[8] - 1,
-  },
-  pageRemove: { alignItems: "center", height: 26, justifyContent: "center", width: 26 },
-  pageTitle: { flexShrink: 1 },
   spacer: { flex: 1, minHeight: composerLaneHeight },
 });

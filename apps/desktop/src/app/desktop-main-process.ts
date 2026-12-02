@@ -8,8 +8,9 @@ export interface DesktopWindowHandle {
 
 export interface DesktopWindowFactory {
   /**
-   * Creates the one app window. Closing it hides it: its page is where the
-   * person's notifications arrive, so it stays alive until quit or a load failure.
+   * Creates the one app window. Closing destroys it so the renderer and GPU
+   * surfaces are reclaimed while Electron main keeps notifications, menu bar,
+   * local Home, and browser resting hosts alive.
    */
   create(
     onClosed: () => void,
@@ -50,13 +51,16 @@ export class DesktopMainProcess {
     if (this.#started || this.#stopPromise)
       throw new Error("Desktop main process already started.");
     this.#started = true;
-    // A launch that should not show a window, such as at login, still creates
-    // it hidden, so notifications reach the person from the moment the app runs.
-    try {
-      await this.#openWindow({ show: options.openWindow !== false });
-    } catch (error) {
-      this.#started = false;
-      throw error;
+    // A background launch (such as at login or after a silent update) skips
+    // creating a hidden renderer window; main-process notification streams keep
+    // alerts arriving until the person activates the app.
+    if (options.openWindow !== false) {
+      try {
+        await this.#openWindow({ show: true });
+      } catch (error) {
+        this.#started = false;
+        throw error;
+      }
     }
     if (!this.#started || this.#stopPromise) return;
     let starting: Promise<void>;

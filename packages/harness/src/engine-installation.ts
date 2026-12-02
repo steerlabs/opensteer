@@ -1,4 +1,4 @@
-import type { HarnessInstallation } from "@opensteer/protocol";
+import type { HarnessInstallState, HarnessInstallation } from "@opensteer/protocol";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 import { hostCommandPlatform, resolveCommand } from "@opensteer/shared/command";
@@ -48,6 +48,19 @@ export interface EngineUpdatePlan {
   readonly args: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
   readonly serializationKey: string;
+}
+
+export interface EngineInstallPlan {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+  readonly manualCommand: string;
+  readonly serializationKey: string;
+}
+
+export interface ResolvedEngineInstall {
+  readonly descriptor: HarnessInstallState;
+  readonly plan?: EngineInstallPlan;
 }
 
 export interface ResolvedEngineInstallation {
@@ -171,6 +184,15 @@ export class EngineInstallationResolver {
     };
     this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, value });
     return value;
+  }
+
+  /** The version one copy of an engine reports, or `undefined` when it cannot be read. */
+  async readVersion(
+    executable: string,
+    facts: InstalledEngineUpdateFacts,
+  ): Promise<string | undefined> {
+    const target = await realpath(executable).catch(() => executable);
+    return this.#readVersion(target, facts).catch(() => undefined);
   }
 
   async #readVersion(executable: string, facts: InstalledEngineUpdateFacts): Promise<string> {

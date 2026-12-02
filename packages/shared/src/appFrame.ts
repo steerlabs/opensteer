@@ -1,3 +1,7 @@
+import { appHostName, isAppHostSuffix, isUnderAppHostSuffix } from "./homeAddress.js";
+
+export { isAppHostSuffix, isUnderAppHostSuffix };
+
 /** Kept identical on HTTP and Electron's isolated app scheme. */
 export const appFrameScheme = "opensteer-app";
 export const appFrameSandbox = "allow-scripts allow-popups";
@@ -16,10 +20,21 @@ export const appFrameContentSecurityPolicy = [
   "form-action 'none'",
 ].join("; ");
 
+/**
+ * Who may frame an app the Home serves from its own address: the Home's own web app there
+ * (`'self'`) and at the Home's other origins, and nothing else. Set where those routes are served:
+ * no response of the Home renders in a frame of an origin that is not the Home's own app (M3).
+ */
+export function appFrameAncestors(origins: readonly string[]): string {
+  return ["frame-ancestors", "'self'", ...new Set(origins)].join(" ");
+}
+
 /** An app with a real origin is isolated by that origin, so its frame keeps it. */
 export const appOriginFrameSandbox =
   "allow-same-origin allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads";
 export const appOriginTicketParameter = "opensteer-ticket";
+/** A share link's entry: `<accessId>.<mac>`, a signed reference to one entry of the access list. */
+export const appOriginShareParameter = "opensteer-share";
 /** Set by the Connect edge, where the Host only sees its own hostname. */
 export const appOriginHeader = "x-opensteer-app-origin";
 
@@ -61,6 +76,17 @@ export function appIdFromHostname(hostname: string): string | null {
   }
   const appId = `app_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   return appOriginKey(appId) === key ? appId : null;
+}
+
+/**
+ * The one exact test for a networked Home's app address: `<appkey>.<suffix>` with the canonical
+ * key of one app, no other label and no userinfo, at HTTPS's default port (named or not; a proxy
+ * forwards Host as the client sent it). Null for anything else.
+ */
+export function appIdFromAppHost(authority: string, suffix: string): string | null {
+  const host = appHostName(authority.endsWith(":443") ? authority.slice(0, -4) : authority);
+  if (host.length !== 27 + suffix.length || !host.endsWith(`.${suffix}`)) return null;
+  return appIdFromHostname(host);
 }
 
 export function isAppOriginUrl(value: string): boolean {

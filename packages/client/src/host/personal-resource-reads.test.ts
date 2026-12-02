@@ -98,10 +98,10 @@ test("reads each watched kind until it holds the newest revision, as after a Hos
 test("an unwatched kind stops its read and a signal kind is never read", () => {
   const { reads, pending } = harness();
   const heard = vi.fn();
-  const releaseSignal = reads.watch("team-replies", heard);
-  reads.changed({ "team-replies": "5" });
+  const releaseSignal = reads.watch("plugin", heard);
+  reads.changed({ plugin: "5" });
   expect(heard).toHaveBeenCalledTimes(1);
-  expect(reads.interests().installed).toEqual({ "team-replies": "5" });
+  expect(reads.interests().installed).toEqual({ plugin: "5" });
   expect(pending).toEqual([]);
   const release = reads.watch("machine", () => {});
   expect(pending.map(({ kind }) => kind)).toEqual(["machine"]);
@@ -619,4 +619,54 @@ test("a read the attachment cut off is a cancel: the kind stays readable and not
   await vi.waitFor(() => expect(applied).toHaveLength(1));
   expect(unreadable).toEqual([]);
   release();
+});
+
+test("refresh reads a resource fresh at once, cancelling runner settle and superseding any older in-flight read", async () => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    let firstGate = Promise.withResolvers<void>();
+    const applied: string[] = [];
+    const reads = new PersonalResourceReads({
+      read: async (kind) => {
+        const index = ++calls;
+        if (index === 2 || index === 4) await firstGate.promise;
+        return {
+          ok: true,
+          data: {
+            revision: `1.0123456789abcdef.${index}`,
+            next: null,
+            data: { kind, tag: `rev-${index}` } as never,
+          },
+        };
+      },
+      apply: (pages) => applied.push((pages[0] as unknown as { tag: string }).tag),
+      canRead: () => true,
+      watchChanged: () => undefined,
+    });
+    // Unwatched kind: refresh leases it and reads exactly once.
+    await reads.refresh("machine", 5_000);
+    expect(calls).toBe(1);
+    expect(applied).toEqual(["rev-1"]);
+
+    // A live push starts the 2s settle timer; refresh cancels it and reads immediately.
+    reads.changed({ machine: "1.0123456789abcdef.2" });
+    const second = reads.refresh("machine", 5_000);
+    // An older in-flight read (call #2) is superseded by a newer refresh (call #3).
+    const third = reads.refresh("machine", 5_000);
+    firstGate.resolve();
+    await Promise.all([second, third]);
+    expect(calls).toBe(3);
+    // Call #2 was superseded before installing; call #3 installed.
+    expect(applied).toEqual(["rev-1", "rev-3"]);
+
+    // Aborting an in-flight refresh on an already-installed kind rejects rather than accepting stale data.
+    firstGate = Promise.withResolvers<void>();
+    const aborted = reads.refresh("machine", 5_000);
+    reads.abort();
+    await expect(aborted).rejects.toMatchObject({ code: "unavailable" });
+    reads.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });

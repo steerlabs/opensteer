@@ -29,7 +29,7 @@ import {
   transcriptMessageRefLimits,
   type TranscriptItem,
 } from "@opensteer/protocol/transcript";
-import { type PersonalInputQueue } from "@opensteer/protocol";
+import { toolCallStep, toolCardStatus, type PersonalInputQueue } from "@opensteer/protocol";
 import type { TranscriptFixtureSnapshot, ThreadSummary, TranscriptEntry } from "../host/client.js";
 import { messageBody } from "../host/transcript.js";
 
@@ -62,16 +62,19 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
+  session?: Pick<ThreadSummary, "agentSessionId" | "externalWork">,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
   return {
     title: thread.title,
+    icon: thread.icon ?? null,
+    color: thread.color ?? null,
     id: thread.id,
     revision,
     status: thread.status,
     inputQueuePaused: thread.inputQueuePaused,
     purpose: thread.purpose,
-    askedAt: thread.askedAt,
+    askedAt: thread.askedAt ?? thread.createdAt,
     doneAt: thread.doneAt,
     doneReason: thread.doneReason,
     pendingRequestCount: thread.pendingRequests,
@@ -80,6 +83,8 @@ export function mockScopedTask(
     latestRunCompletedAt: thread.latestRunCompletedAt,
     environmentId: thread.environmentId,
     harnessInstanceId: thread.harnessInstanceId,
+    ...(session?.agentSessionId ? { agentSessionId: session.agentSessionId } : {}),
+    ...(session?.externalWork ? { externalWork: session.externalWork } : {}),
     runQueued:
       own.some(({ status }) => status === "queued") &&
       !own.some(({ status }) => status !== "queued"),
@@ -102,27 +107,17 @@ export function mockScopedShell(
   const tasks = [...threads.values()]
     .slice(0, 256)
     .map(({ thread, lastReply, failure }) =>
-      mockScopedTask(toThread(thread), revision, lastReply, failure, snapshot.runQueue),
+      mockScopedTask(toThread(thread), revision, lastReply, failure, snapshot.runQueue, thread),
     );
   const listed = new Set<string>(tasks.map(({ id }) => id));
   const activeIds = active.map(({ thread }) => thread.id).filter((id) => listed.has(id));
-  const attention = (snapshot.needsYou?.entries ?? []).slice(0, 200).map((entry) =>
-    entry.kind === "request"
-      ? {
-          id: entry.request.id,
-          kind: "request",
-          threadId: entry.originThreadId,
-          revision,
-          title: entry.title,
-        }
-      : {
-          id: entry.requestId,
-          kind: "team-ask",
-          threadId: entry.task?.threadId ?? null,
-          revision,
-          title: "Teammate ask",
-        },
-  );
+  const attention = (snapshot.needsYou?.entries ?? []).slice(0, 200).map((entry) => ({
+    id: entry.request.id,
+    kind: "request",
+    threadId: entry.originThreadId,
+    revision,
+    title: entry.title,
+  }));
 
   return PersonalNetworkShellSnapshotSchema.parse({
     deploymentId: snapshot.deploymentId,
@@ -254,6 +249,8 @@ function mockScopedItem(
         kind: entry.kind,
         toolCallId: entry.callId,
         tool: entry.tool,
+        step: entry.step,
+        ...(entry.integration ? { integration: entry.integration } : {}),
         nodeId: entry.nodeId ?? null,
         view: { title: entry.tool?.name, status: entry.state, truncated: !!entry.output },
       });
@@ -445,7 +442,7 @@ export function mockScopedDetail(
     ).flatMap(([kind, entries]) => (entries.length > 20 ? [[kind, `${revision}:20`]] : [])),
   );
   const snapshotThread = {
-    ...mockScopedTask(toThread(thread), revision, null, null, snapshot.runQueue),
+    ...mockScopedTask(toThread(thread), revision, null, null, snapshot.runQueue, thread),
     thread: toThread(thread),
   };
   const activeItems = [...tools, ...nodes].slice(0, 20);
@@ -627,19 +624,39 @@ function mockScopedNodeItems(
             candidate.data.nodeId === nodeId &&
             candidate.data.callId === callId,
         );
+        const completion = complete?.type === "tool.completed" ? complete.data : undefined;
+        // The card the Home writes for this call (`toolCardView`).
+        const step = toolCallStep({
+          tool: event.data.tool,
+          arguments: event.data.arguments,
+          integration: event.data.integration ?? null,
+          ...(completion
+            ? {
+                output: completion.output,
+                isError: completion.isError,
+                ...(completion.outcome === "declined" ? { declined: true } : {}),
+              }
+            : {}),
+        });
+        const status = !completion
+          ? "open"
+          : completion.outcome === "cancelled"
+            ? "interrupted"
+            : "completed";
         items.push(
           TranscriptItemSchema.parse({
             ...base,
             kind: "tool",
             toolCallId: event.data.callId,
             tool: event.data.tool,
+            step,
+            ...(event.data.integration ? { integration: event.data.integration } : {}),
             view: {
-              status:
-                complete?.type === "tool.completed"
-                  ? complete.data.isError
-                    ? "failed"
-                    : "done"
-                  : "running",
+              status: toolCardStatus({
+                status,
+                isError: status === "completed" ? (completion?.isError ?? null) : null,
+                step,
+              }),
               truncated: true,
             },
           }),
@@ -679,6 +696,8 @@ export function mockScopedResource(
       profiles: unknown;
       profileDeletions?: unknown;
       placements: unknown;
+      /** A pooled browser's report, as only a Home with one sends it. */
+      pools?: unknown;
       profileHomes: unknown;
       available: boolean;
     };
@@ -714,7 +733,11 @@ export function mockScopedResource(
         deletions: bootstrap.browser.profileDeletions,
       };
     case "browser-placement":
-      return { kind, placements: bootstrap.browser.placements };
+      return {
+        kind,
+        placements: bootstrap.browser.placements,
+        ...(bootstrap.browser.pools ? { pools: bootstrap.browser.pools } : {}),
+      };
     case "browser-home":
       return { kind, homes: bootstrap.browser.profileHomes };
     case "plugin":
@@ -723,7 +746,6 @@ export function mockScopedResource(
     case "plugin-webhooks":
     case "plugin-webhook-sources":
     case "plugin-schedules":
-    case "team-replies":
       return { kind };
     case "plugin-engine":
       return { kind, engine: { status: "idle" } };
@@ -775,14 +797,6 @@ export function mockInputQueue(
         truncated: false,
       },
       input: { messageId: input.messageId, queueRank: String(index), state: input.state },
-      ask:
-        input.teamRequestId && input.teamSource
-          ? {
-              requestId: input.teamRequestId,
-              teamId: input.teamSource.teamId,
-              audience: input.teamSource.audience,
-            }
-          : null,
       lease: lease
         ? {
             deviceLabel: lease.deviceLabel,

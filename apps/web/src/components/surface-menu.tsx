@@ -57,7 +57,9 @@ export function SurfaceMenu({
       </button>
       {open && anchorRef.current ? (
         <Popover
+          align="end"
           anchor={anchorRef.current}
+          below
           className="popover--surface"
           label={label}
           onClose={close}

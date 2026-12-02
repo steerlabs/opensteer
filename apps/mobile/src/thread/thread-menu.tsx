@@ -1,5 +1,6 @@
 import { heldThread, taskCanBeDone, type HostClient } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -20,6 +21,8 @@ import type { TaskHeading } from "./task-status.js";
 
 interface ThreadMenuProps {
   readonly children: ReactNode;
+  /** The children already set `ThreadMenuChevron` beside the title's first line. */
+  readonly chevronInChildren?: boolean;
   readonly connectionLabel?: string | null;
   readonly deploymentId: string;
   /** What the place drawing the title adds, after everything the conversation offers. */
@@ -31,8 +34,8 @@ interface ThreadMenuProps {
   /** Hears the task after this one once it is marked Done here. */
   readonly onMarkedDone?: (next: string | null) => void;
   readonly onOpenThread: (threadId: string) => void;
-  /** Where the task works or the channel that asked, under its name in the menu's heading. */
-  readonly placeName?: string | null;
+  /** The computer can't be reached: asks again now, where the pill's Retry was. */
+  readonly onRetryConnection?: () => void;
   readonly task: TaskHeading | null;
   readonly threadId: string;
   readonly title: string;
@@ -40,8 +43,9 @@ interface ThreadMenuProps {
 
 /**
  * The menu behind a conversation's title. Every conversation has one, so a
- * title always answers a tap: what can be done with the conversation, then
- * with the task it is, then stopping it, each group apart from the next.
+ * title always answers a tap: what can be done with the task it is, then
+ * with the conversation — its automations among them while it has any —
+ * then stopping it, each group apart from the next.
  */
 export function ThreadMenu(props: ThreadMenuProps): ReactNode {
   const { task, threadId } = props;
@@ -65,7 +69,8 @@ function AssignedMenu(props: ThreadMenuProps & { readonly task: TaskHeading }): 
 function Menu(
   props: ThreadMenuProps & { readonly stop?: ReturnType<typeof useAssignmentStop> },
 ): ReactNode {
-  const { hostClient, task, title, threadId } = props;
+  const { deploymentId, hostClient, task, title, threadId } = props;
+  const navigation = useNavigation();
   const [renaming, setRenaming] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const trigger = useRef<HostInstance>(null);
@@ -82,6 +87,10 @@ function Menu(
     const thread = heldThread(snapshot, threadId);
     return thread !== null && taskCanBeDone(snapshot, thread) ? thread : null;
   });
+  // Read while the conversation is shown, as its family is.
+  const hasAutomations = useHostSelector(hostClient, (snapshot) =>
+    (snapshot.threadAutomations[threadId] ?? []).some(({ ended }) => !ended),
+  );
   const requesterThreadId = task?.requesterThreadId ?? null;
   const taskActions: readonly NativeMenuOption[] = [
     ...(doneThread === null
@@ -147,7 +156,7 @@ function Menu(
       ]
     : [];
   const state = props.connectionLabel ?? task?.word ?? null;
-  const label = [title, props.placeName, state].filter(Boolean).join(", ");
+  const label = [title, state].filter(Boolean).join(", ");
   return (
     <>
       {props.stop?.sheet}
@@ -172,12 +181,33 @@ function Menu(
         accessibilityHint="Shows what you can do with this conversation"
         accessibilityLabel={`${label}. Actions`}
         options={[
+          props.onRetryConnection === undefined
+            ? []
+            : [
+                {
+                  icon: "arrow.clockwise",
+                  id: "retry-connection",
+                  label: "Try connecting now",
+                  onPress: props.onRetryConnection,
+                },
+              ],
           taskActions,
-          conversationActions({
-            deploymentId: props.deploymentId,
-            onFind: props.onFind,
-            threadId,
-          }),
+          [
+            ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
+            ...(hasAutomations
+              ? [
+                  {
+                    icon: "clock" as const,
+                    id: "automations",
+                    label: "Automations",
+                    onPress: () =>
+                      navigation.dispatch(
+                        StackActions.push("Schedules", { deploymentId, threadId }),
+                      ),
+                  },
+                ]
+              : []),
+          ],
           stopAction,
           props.extraActions ?? [],
         ]}
@@ -186,16 +216,21 @@ function Menu(
         triggerStyle={[styles.trigger, { maxWidth: props.maxWidth }]}
       >
         {props.children}
-        <Symbol name="chevron.down" size={11} tint={color.muted} weight="bold" />
+        {props.chevronInChildren === true ? null : <ThreadMenuChevron />}
       </NativeMenu>
     </>
   );
 }
 
-/** Where the bar shortens things: the whole name or who asked, the place, and any blocker. */
+/** The mark that says a title opens a menu. */
+export function ThreadMenuChevron(): ReactNode {
+  return <Symbol name="chevron.down" size={10} tint={color.muted} weight="semibold" />;
+}
+
+/** Where the bar shortens things: the whole name or who asked, and any blocker. */
 function menuHeading(props: ThreadMenuProps): string {
-  const { placeName, task, title } = props;
-  return [task === null ? title : `From ${task.requester} · ${task.word}`, placeName, task?.detail]
+  const { task, title } = props;
+  return [task === null ? title : `From ${task.requester} · ${task.word}`, task?.detail]
     .filter(Boolean)
     .join("\n");
 }
@@ -206,6 +241,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: space[4],
     flexShrink: 1,
-    minHeight: Platform.OS === "android" ? 48 : 44,
+    minHeight: Platform.OS === "android" ? 48 : 32,
   },
 });

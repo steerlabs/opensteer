@@ -67,6 +67,7 @@ vi.mock("react-native-reanimated", () => ({
 }));
 vi.mock("../ui/motion.js", () => ({ appear: undefined, enter: undefined, exit: undefined }));
 vi.mock("../ui/primitives.js", () => ({
+  DisplayTitle: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   StatusDot: () => null,
   monoFontFamily: "monospace",
@@ -92,7 +93,7 @@ vi.mock("../ui/action-line.js", () => ({
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { readonly text: string }) => <p>{text}</p>,
 }));
-vi.mock("../thread/around-button.js", () => ({ barOverContentOptions: () => ({}) }));
+vi.mock("../ui/bar-over-content.js", () => ({ barOverContentOptions: () => ({}) }));
 vi.mock("../thread/answer-pill.js", () => ({
   AnswerPill: (props: {
     readonly accessibilityLabel?: string;

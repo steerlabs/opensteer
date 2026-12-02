@@ -3,42 +3,25 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 /** Every route presented over the stack rather than pushed onto it, by route name. */
 export const screenPresentations = {
   BrowserTabs: "formSheet",
+  PlaceAgents: "formSheet",
   OpenApp: "formSheet",
   ThreadSettings: "formSheet",
   ThreadFind: "formSheet",
   NewThread: "formSheet",
-  JoinTeam: "formSheet",
-  CreateTeam: "formSheet",
-  TeamSetup: "formSheet",
-  DeleteTeam: "formSheet",
-  TransferTeam: "formSheet",
-  TeamNewChannel: "formSheet",
-  TeamNewMessage: "formSheet",
-  ConnectOpensteer: "formSheet",
   ThreadStep: "formSheet",
   RequestSheet: "formSheet",
   ConversationActivity: "formSheet",
-  ThreadAround: "formSheet",
   RunningNow: "formSheet",
   MessageHistory: "formSheet",
   QuietlyMoved: "formSheet",
   ConnectionDetails: "formSheet",
   NotificationsIntro: "formSheet",
-  Settings: "modal",
-  Chrome: "modal",
-  BrowserProfiles: "modal",
-  ConnectedApps: "modal",
-  Plugins: "modal",
+  SetupAi: "modal",
   PluginConnect: "modal",
-  Computer: "modal",
-  DeploymentSwitcher: "modal",
   AgentAuthorization: "modal",
   FileViewer: "fullScreenModal",
-  // The Add group's presentation, which each of its screens takes.
+  // Adding a Home: one flow, whose steps are its own stack inside it.
   Add: "modal",
-  AddDeployment: "modal",
-  AddServer: "modal",
-  AddPersonal: "modal",
 } as const satisfies Readonly<Record<string, NativeStackNavigationOptions["presentation"]>>;
 
 const presentations: Readonly<Record<string, NativeStackNavigationOptions["presentation"]>> =
@@ -110,21 +93,6 @@ export function presentedFrom(state: {
   );
 }
 
-/**
- * Whether the route `key` is a page pushed inside a presented flow, such as a
- * Settings page. iOS presents it as one more sheet, which has no back chevron
- * of its own, so its bar must carry one.
- */
-export function pushedInPresentation(
-  state: { readonly routes: readonly { readonly key: string; readonly name: string }[] },
-  key: string,
-): boolean {
-  const index = state.routes.findIndex((route) => route.key === key);
-  const route = state.routes[index];
-  if (route === undefined || presentations[route.name] !== undefined) return false;
-  return state.routes.slice(0, index).some((below) => modalKinds.has(presentations[below.name]));
-}
-
 /** Sheets and modals leave the screen beneath them in charge of the surrounding layout. */
 export function layoutRoute<T extends { readonly name: string }>(state: {
   readonly index: number;
@@ -132,4 +100,16 @@ export function layoutRoute<T extends { readonly name: string }>(state: {
 }): T | undefined {
   const from = presentedFrom(state);
   return state.routes[from === -1 ? state.index : from - 1];
+}
+
+/**
+ * Whether the route `key` is the first step of its stack. In a flow that is its own stack, that
+ * step carries the flow's one way out, whichever step the flow opened at; a step pushed after it
+ * has the platform's own Back.
+ */
+export function isFirstStep(
+  state: { readonly routes: readonly { readonly key: string }[] },
+  key: string,
+): boolean {
+  return state.routes[0]?.key === key;
 }

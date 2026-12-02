@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet } from "react-native";
+import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { controlFontScaleLimit, material, radius, space } from "../theme.js";
+import { color, controlFontScaleLimit, material, radius, space } from "../theme.js";
 import { pillPlacement } from "./header-clearance.js";
 import { pillHeight } from "./pill-metrics.js";
 import { appear, descend, exit, move } from "./motion.js";
@@ -27,12 +27,16 @@ export interface ConnectionPillNotice {
  * Where an interrupted connection is said, once, for the whole app. It floats
  * over every screen under the focused header, so nothing moves under a reader
  * when it comes or goes. A change of state keeps the capsule and changes its
- * words; only arriving and leaving move it.
+ * words; only arriving and leaving move it. While the focused screen's bar says
+ * the connection's own trying, the capsule stays away and only the announcement
+ * is the pill's.
  */
 export const ConnectionPillView = memo(function ConnectionPillView(props: {
   readonly notice: ConnectionPillNotice | null;
   /** A gate is explaining instead: the pill steps aside without announcing a recovery. */
   readonly gated?: boolean;
+  /** The focused screen's bar says this notice: nothing floats, and it is still announced once. */
+  readonly inBar?: boolean;
   /** Opens the connection's details; without it the words are not a button. */
   readonly onOpenDetails?: (() => void) | undefined;
   /** Chrome that owns the top edge (a call bar, a full-screen picture) sets the pill's top. */
@@ -57,7 +61,7 @@ export const ConnectionPillView = memo(function ConnectionPillView(props: {
   const [pressed, setPressed] = useState(false);
   return (
     <Animated.View pointerEvents="box-none" style={[styles.anchor, anchor]}>
-      {notice === null ? null : (
+      {notice === null || props.inBar === true ? null : (
         <Animated.View
           entering={descend}
           exiting={exit}
@@ -83,7 +87,8 @@ export const ConnectionPillView = memo(function ConnectionPillView(props: {
               <AppText
                 maxFontSizeMultiplier={controlFontScaleLimit}
                 numberOfLines={1}
-                role="secondaryMedium"
+                role="caption"
+                style={styles.text}
                 tone="soft"
               >
                 {notice.label}
@@ -91,22 +96,26 @@ export const ConnectionPillView = memo(function ConnectionPillView(props: {
             </Animated.View>
           </Pressable>
           {notice.action === null ? null : (
-            <Pressable
-              accessibilityLabel={notice.action.accessibilityLabel ?? notice.action.label}
-              accessibilityRole="button"
-              hitSlop={space[12]}
-              onPress={notice.action.onPress}
-              style={styles.action}
-            >
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                numberOfLines={1}
-                role="secondaryMedium"
-                tone="ember"
+            <>
+              <View style={styles.divider} />
+              <Pressable
+                accessibilityLabel={notice.action.accessibilityLabel ?? notice.action.label}
+                accessibilityRole="button"
+                hitSlop={space[12]}
+                onPress={notice.action.onPress}
+                style={({ pressed: down }) => [styles.action, down && styles.actionPressed]}
               >
-                {notice.action.label}
-              </AppText>
-            </Pressable>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.text}
+                  tone="ember"
+                >
+                  {notice.action.label}
+                </AppText>
+              </Pressable>
+            </>
           )}
         </Animated.View>
       )}
@@ -141,28 +150,40 @@ function useConnectionAnnouncements(
 // Clear of a navigation bar on any platform, where no header said where it ends.
 const navigationBarClearance = 60;
 
+/**
+ * A status capsule: a caption's size in medium weight, a dot, and an action set off by a
+ * short rule, so it says a connection is interrupted without standing louder than the
+ * conversation under it. It stays opaque rather than glass: it floats over the transcript,
+ * where glass would bend the words under it into the pill's own.
+ */
 const styles = StyleSheet.create({
-  action: { justifyContent: "center", minHeight: pillHeight, paddingRight: space[16] },
+  action: {
+    justifyContent: "center",
+    minHeight: pillHeight,
+    paddingHorizontal: space[14],
+  },
+  actionPressed: { opacity: 0.6 },
   anchor: { alignItems: "center", left: 0, position: "absolute", right: 0 },
+  divider: { backgroundColor: color.lineStrong, height: 16, width: StyleSheet.hairlineWidth },
   label: { flexShrink: 1 },
-  // An opaque capsule, like the jump pill: its words read over any transcript.
   pill: {
     ...material.float,
     alignItems: "center",
     borderRadius: radius.full,
     flexDirection: "row",
-    gap: space[8],
     maxWidth: "100%",
     minHeight: pillHeight,
   },
   pillPressed: material.floatPressed,
+  text: { fontWeight: "500" },
   words: {
     alignItems: "center",
     flexDirection: "row",
     flexShrink: 1,
     gap: space[8],
     minHeight: pillHeight,
-    paddingLeft: space[16],
+    paddingLeft: space[14],
+    paddingRight: space[12],
   },
-  wordsAlone: { paddingRight: space[16] },
+  wordsAlone: { paddingRight: space[14] },
 });

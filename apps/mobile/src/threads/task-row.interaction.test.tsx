@@ -8,6 +8,7 @@ import {
   taskAfter,
   taskList,
   taskMark,
+  taskRowLabel,
   taskUnderWay,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -188,6 +189,7 @@ vi.mock("../ui/action-line.js", () => ({ RowSubtitle: () => null }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({ signIn: vi.fn() }),
   useSelectedHostClient: () => null,
+  useHostValue: (_client: unknown, _select: unknown, detached: unknown) => detached,
   useMobileState: () => ({ selection: { deploymentId: "test", hostClient: harness.client } }),
 }));
 import { setTaskDone, TaskRowState, TaskRowView } from "./task-row.js";
@@ -316,6 +318,31 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
   draw("finished", false);
   await act(async () => button("Mark Done").click());
   expect(move).toHaveBeenLastCalledWith(expect.objectContaining({ tone: "finished" }), true);
+});
+
+it("gives the title the width under an amber ask: the attention mark stands for Needs you, and is still said", () => {
+  const original = { ...row(), tone: "needs-you" as const, unread: false };
+  const draw = (ask: string | null) =>
+    render(
+      <TaskRowView
+        ask={ask}
+        onOpen={vi.fn()}
+        onSetDone={vi.fn()}
+        row={original}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
+    );
+  const asked = draw("Pick a room: King $212 or Twin $189?");
+  expect(asked.textContent).toContain("Pick a room");
+  expect(asked.textContent).not.toContain("Needs you");
+  expect(asked.querySelector('[data-symbol="exclamationmark.circle"]')).not.toBeNull();
+  expect(button(taskRowLabel(original)).getAttribute("aria-label")).toMatch(/needs you/u);
+  // Without the ask under its title, the row says it in words, as Done and search draw it.
+  const plain = draw(null);
+  expect(plain.textContent).toContain("Needs you");
+  expect(plain.querySelector('[data-symbol="exclamationmark.circle"]')).toBeNull();
 });
 
 it("repaints a memoized row on icon/color-only arrival and leaves unnamed or colourless marks on a neutral tile", () => {

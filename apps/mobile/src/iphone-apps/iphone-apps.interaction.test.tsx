@@ -32,7 +32,7 @@ import type { FakeIphoneApps } from "./fake-bridge.js";
  * - another device's view of the iPhone offers to turn an app on or widen it,
  *   loses the way to decline a waiting request, or cannot lower or turn off an
  *   app while a wider request waits or the iPhone is offline;
- * - Remove leaves the iPhone sharing, or forgets to tell the Host.
+ * - removing leaves the iPhone sharing, or forgets to tell the Host.
  *
  * Location and Photos:
  * - either offers Can read and change;
@@ -135,7 +135,7 @@ vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
 );
-vi.mock("../ui/sheet-bar.js", () => ({ SheetBarButton: () => null }));
+vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
   useNavigation: () => ({ dispatch: vi.fn() }),
@@ -309,7 +309,6 @@ describe("This iPhone's apps", () => {
     const dispatch = vi.spyOn(phone.host, "dispatch");
     await mount(<ThisIphone phone={phone} />);
 
-    expect(text()).toContain("Online · Agents can use its apps while Opensteer is open");
     expect(rowLabels()).toEqual([
       "Calendar, See events, and add, change or delete them",
       "Contacts, Find people. Agents can't change contacts.",
@@ -372,8 +371,8 @@ describe("This iPhone's apps", () => {
         "Contacts, Can read · Only contacts you chose",
       ]),
     );
-    // The first dot is the iPhone's own status line; only Calendar asks for attention.
-    expect(tones()).toEqual(["green", "amber"]);
+    // Only Calendar asks for attention.
+    expect(tones()).toEqual(["amber"]);
     expect(switches().slice(0, 2)).toEqual(["Calendar: on", "Contacts: on"]);
     expect(text()).toContain("Allow Calendar in iPhone Settings");
     await click(button("Open Settings"));
@@ -455,42 +454,32 @@ describe("This iPhone's apps", () => {
     );
   });
 
+  // Remove is the device page's, once, under everything this block lists.
+  it("offers no Remove of its own", async () => {
+    const phone = await addedIphone();
+    await mount(<ThisIphone phone={phone} />);
+    expect(text()).not.toContain("Remove");
+  });
+
   it("removes the iPhone: it stops at once and the Host forgets it", async () => {
     const phone = await addedIphone();
-    const onRemoved = vi.fn();
-    await mount(<ThisIphone onRemoved={onRemoved} phone={phone} />);
     const runnerId = phone.fake.device.runnerId();
 
-    await click(button("Remove Alex's iPhone"));
-    const confirm = harness.alerts.at(-1);
-    expect(confirm?.title).toBe("Remove Alex's iPhone?");
-    expect(confirm?.message).toBe("Agents lose access to this device.");
-    await act(async () =>
-      confirm?.buttons.find(({ text }) => text === "Remove device")?.onPress?.(),
-    );
+    await act(async () => phone.controller.remove({ hostClient: phone.host }));
 
     expect(phone.fake.device.calls).toContain("disconnect");
-    await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
     expect(phone.host.getSnapshot().machines.some(({ id }) => id === runnerId)).toBe(false);
     expect(phone.controller.getState().notice).toBeNull();
   });
 
-  it("allows the local iPhone to stop sharing while the Host is unreachable", async () => {
+  it("lets the iPhone stop sharing while the Host is unreachable", async () => {
     const phone = await addedIphone();
-    const onRemoved = vi.fn();
-    await mount(<ThisIphone canRespond={false} onRemoved={onRemoved} phone={phone} />);
     vi.spyOn(phone.host, "dispatch").mockRejectedValue(new Error("Host unreachable"));
 
-    expect(button("Remove Alex's iPhone").disabled).toBe(false);
-    await click(button("Remove Alex's iPhone"));
-    const confirm = harness.alerts.at(-1);
-    await act(async () =>
-      confirm?.buttons.find(({ text }) => text === "Remove device")?.onPress?.(),
-    );
+    await act(async () => phone.controller.remove({ hostClient: phone.host }));
 
     expect(phone.fake.device.calls.at(-1)).toBe("disconnect");
     expect(phone.fake.bridge.getSnapshot().enrollment).toBeNull();
-    await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
     expect(phone.controller.getState().notice?.kind).toBe("not-told");
   });
 });
@@ -498,22 +487,14 @@ describe("This iPhone's apps", () => {
 describe("A phone that lends only its browser", () => {
   it("shows no apps, and is not added again until a restart has erased it", async () => {
     const phone = await addedIphone({ browserOnly: true });
-    const onRemoved = vi.fn();
-    await mount(<ThisIphone onRemoved={onRemoved} phone={phone} />);
+    await mount(<ThisIphone phone={phone} />);
 
     expect(text()).not.toContain("Apps agents can use");
     expect(switches()).toEqual([]);
 
-    await click(button("Remove Alex's iPhone"));
-    await act(async () =>
-      harness.alerts
-        .at(-1)
-        ?.buttons.find(({ text }) => text === "Remove device")
-        ?.onPress?.(),
-    );
-    await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
+    await act(async () => phone.controller.remove({ hostClient: phone.host }));
     // The pending erasure is the device list's to show; nothing else interrupts.
-    expect(harness.alerts).toHaveLength(1);
+    expect(harness.alerts).toHaveLength(0);
 
     // Setup is not offered again until a restart has erased it.
     expect(
@@ -624,7 +605,7 @@ describe("Location and Photos on this iPhone", () => {
     act(() => phone.fake.device.setPermission("iphone-location", "not-determined"));
     await settle();
     expect(rowLabels()[3]).toBe("Location, Can read · iPhone hasn't asked yet");
-    expect(tones()).toEqual(["green", "amber"]);
+    expect(tones()).toEqual(["amber"]);
     expect(text()).toContain(
       "iPhone will ask you whether Opensteer can use Location. If you allowed it only once, that has ended.",
     );
@@ -1000,11 +981,7 @@ function useAppsData(
   return { data, machine, reload };
 }
 
-function ThisIphone(props: {
-  readonly canRespond?: boolean;
-  readonly onRemoved?: () => void;
-  readonly phone: Phone;
-}): ReactNode {
+function ThisIphone(props: { readonly canRespond?: boolean; readonly phone: Phone }): ReactNode {
   const { data, machine, reload } = useAppsData(
     props.phone.host,
     props.phone.fake.device.runnerId(),
@@ -1018,7 +995,6 @@ function ThisIphone(props: {
       hostClient={props.phone.host}
       machine={machine}
       onChanged={reload}
-      onRemoved={props.onRemoved ?? (() => undefined)}
       opensteer={opensteer}
     />
   );
@@ -1063,7 +1039,7 @@ function rowLabels(): readonly string[] {
     .filter((label) => /^(Calendar|Contacts|Reminders|Location|Photos), /u.test(label));
 }
 
-/** The status dots on screen, in order: the iPhone's own, then any row asking for attention. */
+/** The status dots on screen, in order: each row asking for attention. */
 function tones(): readonly string[] {
   return [...document.querySelectorAll<HTMLElement>("i[data-tone]")].map(
     (dot) => dot.dataset.tone ?? "",

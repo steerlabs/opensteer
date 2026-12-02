@@ -8,14 +8,18 @@ import {
   defaultDeploymentName,
   verifyPersonalDeployment,
 } from "../client/add-deployment.js";
-import type { RootParamList } from "../navigation.js";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { AddParamList } from "../navigation.js";
 import { resetToDeployment } from "../navigation-ref.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
-import { AppText, Field, PrimaryButton, RowGroup } from "../ui/primitives.js";
+import { AppText, DisplayTitle, Field, PrimaryButton, RowGroup } from "../ui/primitives.js";
 import { Screen, useReadingColumn } from "../ui/screen.js";
 import { DeploymentDoorSymbol } from "./add-deployment.js";
+import { AddressSentence, AddressText } from "../ui/address-text.js";
+import { sentence } from "../ui/sentence-parts.js";
+import { CopyableAddressText } from "../ui/copyable-address-text.js";
 
 /**
  * The personal-computer door.
@@ -28,15 +32,15 @@ import { DeploymentDoorSymbol } from "./add-deployment.js";
  * row in the list that can never open.
  *
  * A pairing link or a scanned code arrives as route params. They are moved into
- * this screen's state and cleared from the route at once, so the code lives only
- * as long as this sheet, and nothing is sent anywhere until the person confirms
- * the address with Connect.
+ * this screen's state and cleared from its route at once, so the code lives only
+ * as long as the Add flow that carried it in, and nothing is sent anywhere until
+ * the person confirms the address with Connect.
  */
 export function AddPersonalScreen(): ReactNode {
   const client = useMobileClient();
   const column = useReadingColumn();
-  const navigation = useNavigation();
-  const offered = useRoute<RouteProp<RootParamList, "AddPersonal">>().params;
+  const navigation = useNavigation<NativeStackNavigationProp<AddParamList, "AddPersonal">>();
+  const offered = useRoute<RouteProp<AddParamList, "AddPersonal">>().params;
   const [origin, setOrigin] = useState(offered?.origin ?? "https://");
   const [pairingCode, setPairingCode] = useState(offered?.code ?? "");
   const [confirming, setConfirming] = useState(offered?.code !== undefined);
@@ -110,10 +114,7 @@ export function AddPersonalScreen(): ReactNode {
 
   const failureNotice =
     failure === null ? null : (
-      <ActionLine
-        line={{ key: failure, text: failure, tone: "danger", haptic: "error" }}
-        numberOfLines={2}
-      />
+      <ActionLine line={{ key: failure, text: failure, tone: "danger", haptic: "error" }} />
     );
 
   if (confirming) {
@@ -129,12 +130,9 @@ export function AddPersonalScreen(): ReactNode {
           <RowGroup>
             {[
               <View key="address" style={styles.summary}>
-                <AppText numberOfLines={2} role="title" selectable>
-                  {hostOf(origin)}
-                </AppText>
-                <AppText numberOfLines={2} role="caption" selectable tone="muted">
-                  {origin}
-                </AppText>
+                {/* Once selectable: Copy in the system's menu gives each exactly. */}
+                <CopyableAddressText role="title" value={hostOf(origin)} />
+                <CopyableAddressText role="caption" tone="muted" value={origin} />
               </View>,
             ]}
           </RowGroup>
@@ -150,7 +148,7 @@ export function AddPersonalScreen(): ReactNode {
         contentContainerStyle={[styles.content, column]}
         keyboardShouldPersistTaps="handled"
       >
-        <Heading title="Connect by address" />
+        <Heading title="Pair your Mac" />
         <AppText role="secondary" tone="muted">
           Enter the address and pairing code your computer shows under Connect your phone.
         </AppText>
@@ -159,10 +157,12 @@ export function AddPersonalScreen(): ReactNode {
           <RowGroup>
             {[
               <View key="summary" style={styles.summary}>
-                <AppText role="title">{verified.discovery.canonicalOrigin}</AppText>
-                <AppText role="caption" tone="muted">
-                  Reached at {verified.endpoint.origin}
-                </AppText>
+                <AddressText role="title" value={verified.discovery.canonicalOrigin} />
+                <AddressSentence
+                  parts={sentence`Reached at ${verified.endpoint.origin}`}
+                  role="caption"
+                  tone="muted"
+                />
               </View>,
             ]}
           </RowGroup>
@@ -234,9 +234,9 @@ function Heading(props: { readonly title: string }): ReactNode {
       <View style={styles.headingMark}>
         <DeploymentDoorSymbol kind="computer" size={22} />
       </View>
-      <AppText role="displaySmall" style={styles.headingText}>
+      <DisplayTitle size="small" style={styles.headingText}>
         {props.title}
-      </AppText>
+      </DisplayTitle>
     </View>
   );
 }

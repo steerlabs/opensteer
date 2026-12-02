@@ -1,6 +1,9 @@
+import { runTerminationUnprovenCode } from "@opensteer/core";
 import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
 import {
   heldThread,
+  phoneSentence,
+  type SentencePart,
   reviewHostAction,
   type ActionReview,
   sameTaskRow,
@@ -42,6 +45,8 @@ import { useShowsLive } from "../ui/connection-live.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
+import { ExternalAgentMark } from "../screens/external-agent-mark.js";
+import { useSessionRow } from "../thread/agent-session-hooks.js";
 
 /**
  * One of the reader's tasks, as the sidebar, search and Done
@@ -71,6 +76,7 @@ export interface TaskRowProps {
   readonly onOpen: (threadId: string) => void;
   readonly onSetDone: (row: TaskRow, done: boolean) => void;
   readonly row: TaskRow;
+  readonly origin?: readonly SentencePart[] | undefined;
   readonly selected: boolean;
   readonly shelf: TaskShelf;
   /** When it stopped, from `taskTime`, read by the list as it draws. */
@@ -88,7 +94,12 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const inMenu = move !== null && width !== null;
   // Done or Reopen from a menu or a swipe answers here, in the second line's place.
   const line = useTaskDoneLine(row.threadId);
-  const subtitle = line === null ? (props.ask ?? null) : line;
+  // A connected agent's own task wears the agent's mark and says what it is using.
+  const session = useSessionRow(useSelectedHostClient(), row.threadId);
+  const ask = props.ask ?? null;
+  const said = ask ?? (session ? phoneSentence(session.lineParts) : null);
+  const subtitle = line === null ? said : line;
+  const startedBy = props.origin ? phoneSentence(props.origin) : null;
 
   const content = (
     <Pressable
@@ -96,7 +107,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
       accessibilityHint="Opens this task"
       accessibilityLabel={`${taskRowLabel(row)}${row.unread && needsYou ? ", unread" : ""}${
         props.drafted === true ? `, ${draftPenLabel}` : ""
-      }`}
+      }${startedBy ? ` — ${startedBy}` : ""}`}
       accessibilityRole="button"
       accessibilityState={{ selected: props.selected }}
       onAccessibilityAction={(event: AccessibilityActionEvent) => {
@@ -124,8 +135,16 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
               : styles.pressed),
       ]}
     >
-      <TaskMark mark={taskMark(row)} quiet={row.quiet && !props.selected} />
-      {subtitle === null ? (
+      {session === null ? (
+        <TaskMark mark={taskMark(row)} quiet={row.quiet && !props.selected} />
+      ) : (
+        <ExternalAgentMark
+          initial={session.agent.initial}
+          providerId={session.agent.providerId}
+          size={markColumn}
+        />
+      )}
+      {subtitle === null && startedBy === null ? (
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
           numberOfLines={1}
@@ -144,21 +163,33 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           >
             {row.title}
           </AppText>
-          {line === null ? (
+          {startedBy ? (
+            <AppText numberOfLines={1} role="caption" tone="muted">
+              {startedBy}
+            </AppText>
+          ) : null}
+          {subtitle === null ? null : line === null ? (
             <AppText
               maxFontSizeMultiplier={controlFontScaleLimit}
               numberOfLines={1}
               role="caption"
-              style={styles.ask}
+              style={ask === null ? undefined : styles.ask}
+              tone={ask === null ? "muted" : "default"}
             >
-              {props.ask}
+              {said}
             </AppText>
           ) : (
             <RowSubtitle line={line} subtitle={null} />
           )}
         </View>
       )}
-      <TaskRowState drafted={props.drafted === true} row={row} shelf={props.shelf} time={time} />
+      <TaskRowState
+        asked={ask !== null && line === null}
+        drafted={props.drafted === true}
+        row={row}
+        shelf={props.shelf}
+        time={time}
+      />
     </Pressable>
   );
 
@@ -192,10 +223,16 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
 
 /**
  * State in its own words; unread is never used as task identity. A task with
- * nothing to say draws nothing, so its title keeps the row's width.
+ * nothing to say draws nothing, so its title keeps the row's width. Under its
+ * amber ask, a task that needs the reader wears the compact attention mark
+ * rather than "Needs you": the ask already says it, and the title keeps the
+ * width.
  */
 export function TaskRowState(
-  props: Pick<TaskRowProps, "drafted" | "row" | "shelf" | "time">,
+  props: Pick<TaskRowProps, "drafted" | "row" | "shelf" | "time"> & {
+    /** The row draws the amber ask under its title. */
+    readonly asked?: boolean;
+  },
 ): ReactNode {
   const { row, shelf, time } = props;
   const drafted = props.drafted === true;
@@ -204,7 +241,11 @@ export function TaskRowState(
   const live = useShowsLive(useSelectedHostClient()?.connection ?? null);
   const tone =
     row.tone === "needs-you" ? (
-      <NeedsYouTag />
+      props.asked === true ? (
+        <NeedsYouMark />
+      ) : (
+        <NeedsYouTag />
+      )
     ) : row.tone === "working" ? (
       reducedMotion || !live ? (
         <Symbol name="circle.dotted" size={16} tint={color.ember} />
@@ -213,7 +254,9 @@ export function TaskRowState(
       )
     ) : row.tone === "failed" ? (
       <AppText role="caption" tone="danger">
-        Couldn't finish
+        {row.failureCode === runTerminationUnprovenCode
+          ? "Couldn’t confirm it stopped"
+          : "Couldn't finish"}
       </AppText>
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">
@@ -244,6 +287,15 @@ export function NeedsYouTag(): ReactNode {
       </AppText>
     </View>
   );
+}
+
+/**
+ * "Needs you" as a mark, beside the amber ask that says it in words: the
+ * attention symbol the Home's card and the sidebar's count wear, so a shape,
+ * not colour alone, carries it.
+ */
+function NeedsYouMark(): ReactNode {
+  return <Symbol name="exclamationmark.circle" size={16} tint={color.amber} weight="semibold" />;
 }
 
 export function UnreadDot(): ReactNode {
@@ -287,6 +339,8 @@ function Time(props: { readonly text: string }): ReactNode {
 function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
   return (
     left.drafted === right.drafted &&
+    left.ask === right.ask &&
+    left.origin === right.origin &&
     left.onOpen === right.onOpen &&
     left.onSetDone === right.onSetDone &&
     left.selected === right.selected &&
@@ -372,7 +426,9 @@ export function setTaskDone(
   const review = reviewHostAction(hostClient, { kind: "task-done", threadId, done });
   const thread = heldThread(hostClient.getSnapshot(), threadId);
   const confirm = () => {
-    const next = advance ? taskAfter(taskList(hostClient.getSnapshot()), threadId) : null;
+    const next = advance
+      ? taskAfter(taskList(hostClient.getSnapshot(), { personTasksOnly: true }), threadId)
+      : null;
     void runTaskDone(hostClient, threadId, done, review).then((outcome) => {
       if (outcome.kind !== "confirmed" || !outcome.value) return;
       AccessibilityInfo.announceForAccessibility(done ? "Marked Done" : "Reopened");

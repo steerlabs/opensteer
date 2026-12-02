@@ -27,6 +27,8 @@ export type SFSymbolName =
   | "arrow.clockwise"
   | "arrow.down"
   | "arrow.down.circle"
+  | "arrow.left"
+  | "arrow.right"
   | "arrow.triangle.branch"
   | "arrow.turn.down.right"
   | "arrow.up"
@@ -53,7 +55,6 @@ export type SFSymbolName =
   | "clock"
   | "cloud"
   | "cpu"
-  | "cursorarrow"
   | "desktopcomputer"
   | "doc"
   | "doc.text"
@@ -127,6 +128,7 @@ export type SFSymbolName =
   | "tv"
   | "waveform"
   | "waveform.path.ecg"
+  | "wifi.slash"
   | "xmark";
 
 export type SymbolWeightName = "regular" | "medium" | "semibold" | "bold";
@@ -251,6 +253,8 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.clockwise": "↻",
   "arrow.down": "↓",
   "arrow.down.circle": "⇩",
+  "arrow.left": "←",
+  "arrow.right": "→",
   "arrow.triangle.branch": "⑂",
   "arrow.turn.down.right": "↳",
   "arrow.up": "↑",
@@ -277,7 +281,6 @@ const glyph: Record<SFSymbolName, string> = {
   clock: "◷",
   cloud: "☁",
   cpu: "▣",
-  cursorarrow: "↖",
   desktopcomputer: "▭",
   doc: "▯",
   "doc.text": "▤",
@@ -351,6 +354,7 @@ const glyph: Record<SFSymbolName, string> = {
   tv: "⊡",
   waveform: "⦀",
   "waveform.path.ecg": "∿",
+  "wifi.slash": "⊘",
   xmark: "✕",
 };
 

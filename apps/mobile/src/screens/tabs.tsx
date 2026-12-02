@@ -24,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -40,17 +41,18 @@ import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { Symbol } from "../ui/symbol.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
 /**
- * Tabs: the person's one tab list, as web and desktop show it — pages, Mac
- * windows, Agent Phones and apps in the Host's one order, groups mixing any
- * of them. A row opens exactly its tab, alone; nothing here chooses a
- * conversation. The list draws no pictures: on cellular a picture per row
- * costs a stream per row.
+ * Tabs: the person's tabs as a phone's browser shows them, a grid of cards —
+ * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
+ * and desktop list them, groups mixing any of them. A card opens exactly its
+ * tab, alone, and an agent's mark on it opens that agent's task. A page's card
+ * is a small still the Home already holds of it, asked for once per card and
+ * never streamed: a stream per card is what a grid must not cost on cellular.
  */
 export function TabsScreen(props: TabsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -78,6 +80,7 @@ function AttachedTabs(props: {
   const reader = useHostSelector(hostClient, selectReader);
   // Tabs never listed and no connection to list them: the gate is the one explanation.
   const syncing = useTabsSyncing(hostClient);
+  const held = useTabsHeld(hostClient);
   const ready = useConnectionReady(hostClient.connection);
   const tabsRead = useUnreadableResources(hostClient, tabKinds);
   useEffect(() => {
@@ -94,8 +97,10 @@ function AttachedTabs(props: {
         />
       </Screen>
     );
+  // Only a list never received waits behind the gate. Rows held stay in view while the stream
+  // restarts (the client marks them `syncing` again on every reconnect), never covered by it.
   const gate =
-    reader === null || (syncing && !ready) ? (
+    reader === null || (syncing && !ready && !held) ? (
       <ConnectionRouteGate connection={hostClient.connection} />
     ) : null;
   return (
@@ -106,6 +111,14 @@ function AttachedTabs(props: {
       )}
     </Gated>
   );
+}
+
+/** Whether this phone holds any tab rows, re-rendering only when that changes. */
+function useTabsHeld(hostClient: HostClient): boolean {
+  const tabs = hostClient.getSnapshot().tabs;
+  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
+  const read = useCallback(() => tabs.rows.size > 0, [tabs]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** The list's narrowing: every tab or only those agents use, on every computer or one. */
@@ -123,7 +136,6 @@ function TabsForReader(props: {
   const { deploymentId, hostClient } = props;
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const syncing = useTabsSyncing(hostClient);
   const [filter, setFilter] = useState<TabFilter>(allTabs);
@@ -167,6 +179,11 @@ function TabsForReader(props: {
       navigation.dispatch(StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId))),
     [deploymentId, navigation],
   );
+  const openAgent = useCallback(
+    (threadId: string) =>
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
+    [deploymentId, navigation],
+  );
   const filtering = filter.agents || filter.computerId !== null;
   // Reopen is a bar action, so its answer stands at the head of the list.
   // A held list stays with its controls; above it, that it could not be refreshed.
@@ -188,7 +205,7 @@ function TabsForReader(props: {
   return (
     <Screen edgeToEdge>
       <TabList
-        contentStyle={[styles.content, column, insets]}
+        contentStyle={[styles.content, insets]}
         empty={
           syncing ? (
             <PlaceholderRows />
@@ -220,6 +237,7 @@ function TabsForReader(props: {
         hostClient={hostClient}
         matches={matches}
         onOpen={open}
+        onOpenAgent={openAgent}
         shown={focused}
       />
     </Screen>

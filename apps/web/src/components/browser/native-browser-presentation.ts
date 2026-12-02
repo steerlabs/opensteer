@@ -11,6 +11,7 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import {
   nativeBrowserPresented,
   nativeBrowserPresentationPending,
+  notifyNativeBrowserOutsidePointer,
 } from "../native-browser-overlays.js";
 
 export type BrowserHandoff = "pending" | "admitted" | "terminal";
@@ -79,6 +80,7 @@ export function useNativeBrowserPresentation({
   sessionId,
   surfaceId,
   stageRef,
+  onUnavailable,
 }: {
   readonly active: boolean;
   readonly handoff: BrowserHandoff;
@@ -86,6 +88,7 @@ export function useNativeBrowserPresentation({
   readonly sessionId: string;
   readonly surfaceId: BrowserSurfaceId;
   readonly stageRef: RefObject<HTMLDivElement | null>;
+  readonly onUnavailable?: (surfaceId: BrowserSurfaceId) => boolean;
 }) {
   const bridge = desktopBridge()?.browserPresentation;
   const target = useRef<DesktopBrowserPresentationTarget | null>(null);
@@ -93,6 +96,8 @@ export function useNativeBrowserPresentation({
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [findResult, setFindResult] = useState<FindResult | null>(null);
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
   const desired = useRef({ active, handoff, admissionId, sessionId, surfaceId, generation: 0 });
   const previous = desired.current;
   desired.current = {
@@ -111,7 +116,7 @@ export function useNativeBrowserPresentation({
           previous.surfaceId !== surfaceId,
       ),
   };
-  const schedule = useRef(() => {});
+  const schedule = useRef<(immediate?: boolean) => void>(() => {});
 
   useLayoutEffect(() => {
     if (!bridge || !active) return;
@@ -133,6 +138,10 @@ export function useNativeBrowserPresentation({
     let blockedGeneration: number | null = null;
     let pendingEvents: DesktopBrowserPresentationEvent[] = [];
     const event = (event: DesktopBrowserPresentationEvent, buffer = true) => {
+      if (event.type === "overlay-outside-pointer") {
+        notifyNativeBrowserOutsidePointer();
+        return;
+      }
       if (event.type === "key" || event.type === "window-focus") return;
       if (busy && buffer && event.type !== "ended") {
         pendingEvents.push(event);
@@ -152,7 +161,10 @@ export function useNativeBrowserPresentation({
       if ("revision" in event) target.current = { ...current, revision: event.revision };
       if (event.type === "placed") {
         setPlacement(event);
-        nativeBrowserPresented({ presentationId: event.presentationId, revision: event.revision });
+        nativeBrowserPresented(
+          { presentationId: event.presentationId, revision: event.revision },
+          { bounds: event.bounds, surfaceId: event.surfaceId },
+        );
         finishPending();
       } else if (event.type === "find") setFindResult(event);
       else if (event.type === "fullscreen") setFullscreen(event.active);
@@ -199,12 +211,15 @@ export function useNativeBrowserPresentation({
       if (!next.active || next.handoff !== "admitted") {
         blockedGeneration = null;
         setError(null);
-        // A new tab keeps the old page until its own socket is admitted.
+        // A same-session tab switch keeps the outgoing page visually on-stage while
+        // the Host admits the incoming surface (main blocks input during retarget).
+        // Cross-session switches release immediately so the old session takes no input.
         if (
           next.active &&
           next.handoff === "pending" &&
           target.current &&
-          (showingSession !== next.sessionId || showingSurface !== next.surfaceId)
+          showingSession === next.sessionId &&
+          showingSurface !== next.surfaceId
         )
           return;
         release();
@@ -269,9 +284,10 @@ export function useNativeBrowserPresentation({
         const buffered = pendingEvents;
         pendingEvents = [];
         for (const item of buffered) event(item, false);
-      } catch {
+      } catch (caught) {
         if (!disposed && desired.current.generation === next.generation) {
           release();
+          if (isPageUnavailableError(caught) && onUnavailableRef.current?.(next.surfaceId)) return;
           blockedGeneration = next.generation;
           setError("This tab can’t be shown.");
         }
@@ -281,29 +297,37 @@ export function useNativeBrowserPresentation({
         busy = false;
         if (dirty || desired.current.generation !== next.generation) {
           dirty = false;
-          queue();
+          queue(desired.current.generation !== next.generation);
         }
       }
     };
-    const queue = () => {
-      if (queued || disposed) return;
+    const queue = (immediate = false) => {
+      if (disposed) return;
+      if (immediate && frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        queued = false;
+      }
+      if (queued) return;
       queued = true;
-      // Hidden windows keep their native page mounted; their animation frames may be suspended.
-      if (document.visibilityState === "hidden") queueMicrotask(() => void measure());
+      // Discrete surface/handoff switches and hidden windows run on a microtask
+      // instead of waiting a full animation frame; continuous layout changes coalesce on rAF.
+      if (immediate || document.visibilityState === "hidden") queueMicrotask(() => void measure());
       else frame = requestAnimationFrame(() => void measure());
     };
+    const queueLayout = () => queue(false);
     const visibility = () => {
       if (document.visibilityState !== "hidden" || !frame) return;
       cancelAnimationFrame(frame);
       frame = 0;
       queued = false;
-      queue();
+      queue(true);
     };
     schedule.current = queue;
     const element = stageRef.current;
-    const stopResize = observeResize(element ? [element] : [], queue);
+    const stopResize = observeResize(element ? [element] : [], queueLayout);
     // Ancestor layout changes can move a same-sized stage without a ResizeObserver notification.
-    const layout = new MutationObserver(queue);
+    const layout = new MutationObserver(queueLayout);
     const scrollAncestors: EventTarget[] = [document];
     let ancestor: HTMLElement | null = element?.parentElement ?? null;
     if (element)
@@ -313,25 +337,25 @@ export function useNativeBrowserPresentation({
       layout.observe(ancestor, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
       ancestor = ancestor.parentElement;
     }
-    window.addEventListener("resize", queue);
-    for (const ancestor of scrollAncestors) ancestor.addEventListener("scroll", queue);
+    window.addEventListener("resize", queueLayout);
+    for (const ancestor of scrollAncestors) ancestor.addEventListener("scroll", queueLayout);
     document.addEventListener("visibilitychange", visibility);
-    queue();
+    queue(true);
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
       stopResize();
       layout.disconnect();
       unsubscribe();
-      window.removeEventListener("resize", queue);
-      for (const ancestor of scrollAncestors) ancestor.removeEventListener("scroll", queue);
+      window.removeEventListener("resize", queueLayout);
+      for (const ancestor of scrollAncestors) ancestor.removeEventListener("scroll", queueLayout);
       document.removeEventListener("visibilitychange", visibility);
       release();
       schedule.current = () => {};
     };
   }, [active, bridge, stageRef]);
   useLayoutEffect(() => {
-    schedule.current();
+    schedule.current(true);
   }, [handoff, admissionId, sessionId, surfaceId]);
   const focusPage = () => {
     if (bridge && target.current) void bridge.focusPage(target.current).catch(() => undefined);
@@ -360,3 +384,12 @@ export function nativeBrowserGeometry(placement: NativeBrowserPlacement | null) 
   };
 }
 export type NativeBrowserGeometry = NonNullable<ReturnType<typeof nativeBrowserGeometry>>;
+
+function isPageUnavailableError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "reason" in error &&
+    (error as { readonly reason?: unknown }).reason === "page-unavailable"
+  );
+}

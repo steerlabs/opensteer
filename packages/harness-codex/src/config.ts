@@ -55,7 +55,7 @@ export const CodexHarnessConfigSchema = z.preprocess(
       .default(16 * 1_024 * 1_024),
     maxEventItems: z.int().min(16).max(65_536).default(4_096),
     // One shared app-server carries every task of an account, so an oversized
-    // line ends all of them. The bound only guards memory, as T3 Code's does.
+    // line ends all of them. The bound only guards memory.
     maxProtocolLineBytes: z
       .int()
       .min(16 * 1_024)

@@ -1,7 +1,12 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopBridgeContext } from "../context.js";
-import { handleOpenExternalUrl, handlePickFolder } from "./window.js";
+import {
+  handleListInstalledBrowsers,
+  handleOpenExternalUrl,
+  handleOpenInChrome,
+  handlePickFolder,
+} from "./window.js";
 
 describe("openExternalUrl", () => {
   it("keeps the general external-link route to HTTPS", async () => {
@@ -44,6 +49,73 @@ describe("openExternalUrl", () => {
     }
     expect(openExternal).toHaveBeenCalledTimes(3);
   });
+
+  it("forwards only allowlisted browser targets and lists installed browsers", async () => {
+    const openExternal = vi.fn(async () => undefined);
+    const context = {
+      ...bridgeContext(openExternal),
+      options: {
+        bridgeToken: "b".repeat(43),
+        portal: {
+          listInstalledBrowsers: () => [{ id: "helium" as const, name: "Helium" }],
+          openExternal,
+          pickFolder: async () => null,
+        },
+      },
+    } as unknown as DesktopBridgeContext;
+
+    await expect(
+      handleOpenExternalUrl(context)(event(), {
+        bridgeToken: "b".repeat(43),
+        input: { browser: "helium", url: "http://127.0.0.1:4000/connect/chrome#osc1.abc" },
+      }),
+    ).resolves.toEqual({ opened: true });
+    expect(openExternal).toHaveBeenCalledWith(
+      "http://127.0.0.1:4000/connect/chrome#osc1.abc",
+      "helium",
+    );
+
+    await expect(
+      handleOpenExternalUrl(context)(event(), {
+        bridgeToken: "b".repeat(43),
+        input: { browser: "/bin/sh", url: "http://127.0.0.1:4000/connect/chrome#osc1.abc" },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      handleListInstalledBrowsers(context)(event(), { bridgeToken: "b".repeat(43) }),
+    ).resolves.toEqual({ browsers: [{ id: "helium", name: "Helium" }] });
+  });
+});
+
+describe("openInChrome", () => {
+  it("opens the Chrome connect page in Chrome, and nothing the default-browser route refuses", async () => {
+    const openInChrome = vi.fn(async () => ({ opened: true }) as const);
+    const context = bridgeContext(
+      vi.fn(async () => undefined),
+      undefined,
+      openInChrome,
+    );
+    const open = (url: string) =>
+      handleOpenInChrome(context)(event(), { bridgeToken: "b".repeat(43), input: { url } });
+
+    await expect(open("http://127.0.0.1:4000/connect/chrome#osc1.abc")).resolves.toEqual({
+      opened: true,
+    });
+    await expect(open("http://127.0.0.1:8080/admin/delete")).rejects.toThrow();
+    await expect(open("file:///etc/passwd")).rejects.toThrow();
+    expect(openInChrome).toHaveBeenCalledTimes(1);
+    expect(openInChrome).toHaveBeenCalledWith("http://127.0.0.1:4000/connect/chrome#osc1.abc");
+  });
+
+  it("says Chrome isn't here where it can't be asked for", async () => {
+    await expect(
+      handleOpenInChrome(bridgeContext(vi.fn(async () => undefined)))(event(), {
+        bridgeToken: "b".repeat(43),
+        input: { url: "http://127.0.0.1:4000/connect/chrome" },
+      }),
+    ).resolves.toEqual({ opened: false, reason: "chrome-not-installed" });
+  });
 });
 
 describe("pickFolder", () => {
@@ -66,12 +138,13 @@ describe("pickFolder", () => {
 function bridgeContext(
   openExternal: (url: string) => Promise<void>,
   pickFolder: () => Promise<string | null> = async () => null,
+  openInChrome?: DesktopBridgeContext["options"]["portal"]["openInChrome"],
 ): DesktopBridgeContext {
   return {
     downloadsSenders: new Set(),
     accessSenders: new Set(),
     localExecutionSenders: new Map(),
-    options: { bridgeToken: "b".repeat(43), portal: { openExternal, pickFolder } },
+    options: { bridgeToken: "b".repeat(43), portal: { openExternal, openInChrome, pickFolder } },
     personalRemoteSenders: new Set(),
     trackedHostSenders: new Set(),
   } as unknown as DesktopBridgeContext;

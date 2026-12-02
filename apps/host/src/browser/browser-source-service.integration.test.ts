@@ -66,6 +66,7 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } 
 import WebSocket, { WebSocketServer } from "ws";
 import { registerBrowserSourceWire } from "../server/browser-source-registration.js";
 import { normalizeHostError } from "../server/http-errors.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import {
   BrowserService,
   type BrowserConsumerPeer,
@@ -184,14 +185,33 @@ class FakeRuntimeConnection extends EventEmitter implements BrowserRuntimeConnec
     });
   }
 
+  /** Controls how `state.import` replies in tests: default replies, or drops/disconnects after submit. */
+  onStateImport: (
+    message: Extract<BrowserClientMessage, { type: "state.import" }>,
+  ) => "reply" | "drop" | "drop-and-close" | "error" = () => "reply";
+  /** Optional hook to delay a send callback (blocks `#commandTail` for queued-timeout tests). */
+  onSend?: (message: BrowserClientMessage, callback: (error?: Error) => void) => boolean;
   send(data: string, _options: { readonly binary: false }, callback: (error?: Error) => void) {
     const message = JSON.parse(data) as BrowserClientMessage;
     this.received.push(message);
+    if (this.onSend?.(message, callback)) return;
     if (!this.holdStartAck || message.type !== "login.authorize") callback();
     if (message.type === "state.import") {
-      queueMicrotask(() =>
-        this.#reply({ error: null, operationId: message.operationId, type: "state.import.result" }),
-      );
+      const mode = this.onStateImport(message);
+      if (mode === "reply" || mode === "error") {
+        queueMicrotask(() =>
+          this.#reply({
+            error:
+              mode === "error"
+                ? { code: "internal", message: "Cookie persistence failed.", retryable: false }
+                : null,
+            operationId: message.operationId,
+            type: "state.import.result",
+          }),
+        );
+      } else if (mode === "drop-and-close") {
+        queueMicrotask(() => this.close(1006, "lost after state.import"));
+      }
     }
     if (message.type === "cdp.command") {
       queueMicrotask(() =>
@@ -495,6 +515,11 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       deploymentId,
       browser,
       canonicalOrigin: sourceOrigin,
+      computerName: async (ownerId, deviceId) =>
+        ownerId === personal.userId &&
+        deviceId === (await store.requireSelfDeviceId(personal.runnerId))
+          ? "Work Mac"
+          : null,
       currentRoute: async () => {
         if (routeFault) throw routeFault;
         return currentRoute;
@@ -581,6 +606,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         passwordListeners.delete(listener);
       };
     },
+    // This release's Runner reads everything a connected agent's session adds.
+    agentSessionGuardsSupported: () => true,
+    refuseOutdatedForAgentSession: async () => "",
     passwordSignInSupported(runnerId: RunnerId) {
       return (
         runnerId === runtime.runnerId &&
@@ -1034,6 +1062,38 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ).length;
   }
 
+  it("offers a verified Chrome and names the one that needs pairing again", async () => {
+    const deviceId = await store.requireSelfDeviceId(personal.runnerId);
+    const pair = async (name: string, verified: boolean) => {
+      const codeHash = randomUUID();
+      await sourceStore.createPairing({
+        ownerId: personal.userId,
+        codeHash,
+        expiresAt: new Date(Date.now() + 60_000),
+        canonicalOrigin: sourceOrigin,
+        ...(verified ? { deviceId } : {}),
+        remoteOrigin: null,
+        remoteGeneration: null,
+      });
+      return sourceStore.consumePairing({
+        codeHash,
+        name,
+        tokenHash: randomUUID(),
+        origin: sourceOrigin,
+        routeGeneration: null,
+        liveTabsOnly: true,
+        replaces: null,
+      });
+    };
+    const verified = await pair("Work Chrome", true);
+    await pair("Home Mac", false);
+    expect(await service.chromeTabGrantCatalog(personal.userId)).toEqual({
+      chromeTabs: [{ sourceId: verified.id, computerName: "Work Mac", paired: true }],
+      chromeTabsNeedPairing: true,
+      chromeTabsRepairNames: ["Home Mac"],
+    });
+  });
+
   it("returns and replays autonomous joins without a Request or continuation", async () => {
     const ready = await passwordScene();
     ready.connection.onStart = (message) =>
@@ -1145,7 +1205,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
             ...row.pageBinding!,
             sessionId,
           }),
-        ).toBe(true);
+        ).toMatchObject({ pageBinding: { sessionId } });
       };
       const input = { ...ready.agent, callId: randomUUID(), site: "https://rebound.test" };
       if (credential === "login") {
@@ -3423,6 +3483,634 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
             }),
         ),
       );
+    }
+  });
+
+  it.each(["drop-and-close", "error"] as const)(
+    "keeps state.import unknown after submit on %s and never resends",
+    async (mode) => {
+      const ready = await scene();
+      const paired = await pairChrome(ready.ownerId, "Chrome on Mac");
+      const chrome = await connectChrome(paired);
+      try {
+        const asked = await service.agentCopyChromeCookies({
+          ...ready.agent,
+          callId: `m8-lost-${randomUUID()}`,
+          site: "https://example.test",
+        });
+        expect(asked.status).toBe("pending");
+        if (asked.status !== "pending") throw new Error("Expected pending Request");
+        const pending = await store.requests.get(asked.requestId);
+        expect(pending?.status).toBe("pending");
+
+        // A missing reply or a persistence error after send cannot rule out a cookie write.
+        ready.connection.onStateImport = () => mode;
+        const err = await service
+          .respond({
+            decision: { decision: "allow", sourceId: paired.sourceId },
+            expectedRevision: (await store.requests.revision(asked.requestId))!,
+            ownerId: ready.ownerId,
+            requestId: asked.requestId,
+          })
+          .then(
+            (value) => value,
+            (error: unknown) => error,
+          );
+        expect(err).toBeInstanceOf(OperationOutcomeUnknown);
+
+        // The Request must NOT have been settled as session-closed; it settles durably as unconfirmed (Sol 8).
+        const after = await store.requests.get(asked.requestId);
+        expect(after?.status).toBe("fulfilled");
+        expect(after?.response).toEqual({ kind: "external", value: { outcome: "unconfirmed" } });
+
+        // HTTP normalization carries the uncertain-outcome contract.
+        const normalized = normalizeHostError(err);
+        expect(normalized.error).toMatchObject({
+          code: "conflict",
+          reason: "outcome-unknown",
+          retryable: false,
+        });
+
+        // Retrying the same Request must still reject with OperationOutcomeUnknown and never send
+        // a second state.import with a fresh operationId.
+        await expect(
+          service.respond({
+            decision: { decision: "allow", sourceId: paired.sourceId },
+            expectedRevision: (await store.requests.revision(asked.requestId))!,
+            ownerId: ready.ownerId,
+            requestId: asked.requestId,
+          }),
+        ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+        expect(ready.connection.imports()).toHaveLength(1);
+      } finally {
+        await chrome.close();
+      }
+    },
+  );
+
+  it("M8: rejects with OperationOutcomeUnknown on state.import reply timeout after submit, while pre-submit disconnect stays a plain failure", async () => {
+    const ready = await scene();
+    const paired = await pairChrome(ready.ownerId, "Chrome on Mac");
+    const chrome = await connectChrome(paired);
+    try {
+      // Pre-submit disconnect: runtime closes BEFORE state.import is sent -> plain session-closed.
+      const preAsked = await service.agentCopyChromeCookies({
+        ...ready.agent,
+        callId: `m8-pre-${randomUUID()}`,
+        site: "https://example.test",
+      });
+      expect(preAsked.status).toBe("pending");
+      if (preAsked.status !== "pending") throw new Error("Expected pending Request");
+      const preRevision = (await store.requests.revision(preAsked.requestId))!;
+      ready.connection.close(1006, "gone before submit");
+      await waitFor(
+        async () =>
+          (await store.getBrowserSessionForOwner(ready.sessionId, ready.ownerId))?.state !==
+          "ready",
+      );
+      const preOutcome = await service.respond({
+        decision: { decision: "allow", sourceId: paired.sourceId },
+        expectedRevision: preRevision,
+        ownerId: ready.ownerId,
+        requestId: preAsked.requestId,
+      });
+      expect(preOutcome).toMatchObject({ status: "problem", problem: "session-closed" });
+      expect(ready.connection.imports()).toHaveLength(0);
+
+      // Post-submit timeout: open a fresh session, send state.import, drop reply, advance timer.
+      const ready2 = await scene();
+      const postAsked = await service.agentCopyChromeCookies({
+        ...ready2.agent,
+        callId: `m8-timeout-${randomUUID()}`,
+        site: "https://other.test",
+      });
+      expect(postAsked.status).toBe("pending");
+      if (postAsked.status !== "pending") throw new Error("Expected pending Request");
+      const postRevision = (await store.requests.revision(postAsked.requestId))!;
+      const importSent = Promise.withResolvers<void>();
+      ready2.connection.onStateImport = () => {
+        importSent.resolve();
+        return "drop";
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const responding = service
+          .respond({
+            decision: { decision: "allow", sourceId: paired.sourceId },
+            expectedRevision: postRevision,
+            ownerId: ready2.ownerId,
+            requestId: postAsked.requestId,
+          })
+          .then(
+            (value) => value,
+            (error: unknown) => error,
+          );
+        await importSent.promise;
+        await vi.advanceTimersByTimeAsync(35_000);
+        const timeoutErr = await responding;
+        expect(timeoutErr).toBeInstanceOf(OperationOutcomeUnknown);
+        expect(ready2.connection.imports()).toHaveLength(1);
+        // Retrying after timeout must also stay OperationOutcomeUnknown and never resend.
+        await expect(
+          service.respond({
+            decision: { decision: "allow", sourceId: paired.sourceId },
+            expectedRevision: (await store.requests.revision(postAsked.requestId))!,
+            ownerId: ready2.ownerId,
+            requestId: postAsked.requestId,
+          }),
+        ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+        expect(ready2.connection.imports()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  it("B (Sol 7): a state.import that times out while queued is never sent after the queue clears", async () => {
+    const ready = await scene();
+    let releaseBlockedSend: (() => void) | undefined;
+    const blockedSent = Promise.withResolvers<void>();
+    ready.connection.onSend = (message, callback) => {
+      if (message.type === "cdp.command") {
+        blockedSent.resolve();
+        releaseBlockedSend = () => callback();
+        return true;
+      }
+      return false;
+    };
+    // Queue a command whose socket write stays pending, blocking `#commandTail`.
+    const cdpClient = await browser.attachCdpForAgent(
+      {
+        agentBindingId: `run:${ready.agent.runId}`,
+        ownerId: ready.ownerId,
+        sessionId: ready.sessionId,
+      },
+      () => {},
+    );
+    try {
+      const blocked = cdpClient.request({ method: "Target.getTargets" }).catch(() => undefined);
+      await blockedSent.promise;
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const importPromise = browser
+          .applySiteCookies(ready.sessionId, "https://queued-timeout.test", [
+            {
+              domain: "queued-timeout.test",
+              expires: Math.floor(Date.now() / 1000) + 3600,
+              httpOnly: true,
+              name: "sid",
+              path: "/",
+              secure: true,
+              value: "secret-cookie",
+            },
+          ])
+          .then(
+            (value) => value,
+            (error: unknown) => error,
+          );
+        await vi.advanceTimersByTimeAsync(35_000);
+        const outcome = await importPromise;
+        // Timed out BEFORE crossing the submit edge -> retryable timeout, NOT OperationOutcomeUnknown.
+        expect(outcome).toBeInstanceOf(OpensteerError);
+        expect(outcome).not.toBeInstanceOf(OperationOutcomeUnknown);
+        expect(outcome).toMatchObject({ code: "timeout", retryable: true });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // Now unblock `#commandTail` and drain microtasks: the timed-out `state.import` must NEVER be sent.
+      releaseBlockedSend?.();
+      await blocked;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(ready.connection.imports()).toHaveLength(0);
+    } finally {
+      releaseBlockedSend?.();
+      cdpClient.close();
+    }
+  });
+
+  it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
+    const ready = await scene();
+    const paired = await pairChrome(ready.ownerId, "Chrome on Mac");
+    const chrome = await connectChrome(paired);
+    let restartedService: BrowserSourceService | undefined;
+    try {
+      const asked = await service.agentCopyChromeCookies({
+        ...ready.agent,
+        callId: `c-unconfirmed-${randomUUID()}`,
+        site: "https://unconfirmed.test",
+      });
+      expect(asked.status).toBe("pending");
+      if (asked.status !== "pending") throw new Error("Expected pending Request");
+
+      // Drop the reply after state.import is written to the runtime socket.
+      ready.connection.onStateImport = () => "drop-and-close";
+      const err = await service
+        .respond({
+          decision: { decision: "allow", sourceId: paired.sourceId },
+          expectedRevision: (await store.requests.revision(asked.requestId))!,
+          ownerId: ready.ownerId,
+          requestId: asked.requestId,
+        })
+        .then(
+          (value) => value,
+          (error: unknown) => error,
+        );
+      expect(err).toBeInstanceOf(OperationOutcomeUnknown);
+
+      // The Request is durably fulfilled as `unconfirmed` so cards clear on phone/web and Check
+      // sees it as settled rather than stuck pending.
+      const settled = await store.requests.get(asked.requestId);
+      expect(settled?.status).toBe("fulfilled");
+      expect(settled?.response).toEqual({ kind: "external", value: { outcome: "unconfirmed" } });
+
+      // Simulate a Home restart with a brand-new BrowserSourceService (empty in-memory set).
+      await chrome.close();
+      restartedService = new BrowserSourceService({
+        browser,
+        canonicalOrigin: sourceOrigin,
+        currentRoute: async () => currentRoute,
+        deploymentId: ready.deploymentId,
+        onError: () => {},
+        requests: store.requests,
+        sign: (bytes) => sign(null, bytes, hostKey.privateKey).toString("base64url"),
+        store: sourceStore,
+      });
+      // Re-calling respond after restart still refuses as OperationOutcomeUnknown and never replays.
+      await expect(
+        restartedService.respond({
+          decision: { decision: "allow", sourceId: paired.sourceId },
+          expectedRevision: (await store.requests.revision(asked.requestId))!,
+          ownerId: ready.ownerId,
+          requestId: asked.requestId,
+        }),
+      ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(ready.connection.imports()).toHaveLength(1);
+    } finally {
+      restartedService?.close();
+      await chrome.close();
+    }
+  });
+
+  it("lets the owner skip an unreachable Chrome without declining or losing site grants", async () => {
+    const { agent, ownerId } = await scene();
+    const paired = await pairChrome(ownerId, "Helium on Mac");
+    const callId = randomUUID();
+    const asked = await service.agentCopyChromeCookies({
+      ...agent,
+      callId,
+      site: "https://capitalone.test",
+      reason: "Sign in to Capital One",
+    });
+    expect(asked.status).toBe("pending");
+    if (asked.status !== "pending") return;
+
+    // Allow first while offline (creates the site grant), then skip to sign in another way.
+    expect(
+      await service.respond({
+        ownerId,
+        requestId: asked.requestId,
+        expectedRevision: (await store.requests.revision(asked.requestId))!,
+        decision: { decision: "allow", sourceId: paired.sourceId },
+      }),
+    ).toMatchObject({ status: "problem", problem: "chrome-offline", sourceName: "Helium on Mac" });
+
+    const revisionBeforeSkip = (await store.requests.revision(asked.requestId))!;
+    expect(
+      await service.respond({
+        ownerId,
+        requestId: asked.requestId,
+        expectedRevision: revisionBeforeSkip,
+        decision: { decision: "skip" },
+      }),
+    ).toBeNull();
+
+    // Replaying skip is idempotent.
+    expect(
+      await service.respond({
+        ownerId,
+        requestId: asked.requestId,
+        expectedRevision: revisionBeforeSkip,
+        decision: { decision: "skip" },
+      }),
+    ).toBeNull();
+
+    const settled = await store.requests.get(asked.requestId);
+    expect(settled?.status).toBe("fulfilled");
+    expect(
+      await service.agentCopyChromeCookies({
+        ...agent,
+        callId,
+        site: "https://capitalone.test",
+        reason: "Sign in to Capital One",
+      }),
+    ).toEqual({
+      status: "unavailable",
+      site: "https://capitalone.test",
+      reason: "chrome-unreachable",
+    });
+
+    // Site grant survived the skip so a future call auto-delivers once Helium reconnects.
+    const state = await service.listState({ ownerId });
+    expect(state.sites.map((grant) => grant.site)).toContain("https://capitalone.test");
+  });
+
+  it("retires a broken source via owner-authorized replaceSourceId without its old token and drains pending Requests", async () => {
+    const { agent, ownerId } = await scene();
+    const broken = await pairChrome(ownerId, "Helium on Mac");
+    const asked = await service.agentCopyChromeCookies({
+      ...agent,
+      callId: randomUUID(),
+      site: "https://example.test",
+      reason: "Sign in",
+    });
+    expect(asked.status).toBe("pending");
+    if (asked.status !== "pending") return;
+
+    await service.respond({
+      ownerId,
+      requestId: asked.requestId,
+      expectedRevision: (await store.requests.revision(asked.requestId))!,
+      decision: { decision: "allow", sourceId: broken.sourceId },
+    });
+
+    // Owner starts a targeted repair pairing; extension lost its old token (`replaces: null`).
+    const repair = await service.createPairing({
+      ownerId,
+      route: null,
+      replaceSourceId: broken.sourceId,
+    });
+    const repaired = await service.pair(
+      {
+        ...sourceDestination,
+        code: repair.code,
+        name: "Helium on Mac",
+        replaces: null,
+        version: browserSourceProtocolVersion,
+      },
+      sourceOrigin,
+    );
+
+    const state = await service.listState({ ownerId });
+    expect(state.sources.map((source) => source.id)).toEqual([repaired.sourceId]);
+    expect(
+      state.sites.find((grant) => grant.site === "https://example.test")?.preferredSourceId,
+    ).toBe(repaired.sourceId);
+
+    const chrome = await connectChrome(repaired);
+    try {
+      await waitFor(
+        async () => (await store.requests.get(asked.requestId))?.status === "fulfilled",
+      );
+      expect(await store.requests.get(asked.requestId)).toMatchObject({
+        status: "fulfilled",
+        response: {
+          kind: "external",
+          value: { outcome: "applied", sourceName: "Helium on Mac" },
+        },
+      });
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  it("derives route-changed, records update-required only post-auth, and persists wire-5 extension metadata", async () => {
+    const ownerId = personal.userId;
+    const paired = await pairChrome(ownerId, "Helium on Mac");
+
+    // 1. Unauthenticated wrong-token version mismatch must not mutate update-required.
+    const badToken = await handshake(
+      { sourceId: paired.sourceId, token: "x".repeat(48) },
+      { query: "wire=5", version: 3 },
+    );
+    expect(badToken.outcome).toBe("closed");
+    expect((await service.listState({ ownerId })).sources[0]?.reconnectReason).toBeUndefined();
+
+    // 2. Authenticated version mismatch records update-required on listState and inspect.
+    const outdated = await handshake(paired, { query: "wire=5", version: 3 });
+    expect(outdated.outcome).toBe("closed");
+    await waitFor(
+      async () =>
+        (await service.listState({ ownerId })).sources[0]?.reconnectReason === "update-required",
+    );
+    expect(
+      (await service.inspect({ ownerId, url: "https://example.test" })).candidates[0],
+    ).toMatchObject({
+      sourceId: paired.sourceId,
+      status: "offline",
+      reconnectReason: "update-required",
+    });
+
+    // 3. Successful wire-5 hello clears update-required and records extensionVersion + installType.
+    const socket = new WebSocket(socketUrl("wire=5"));
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    const ready = new Promise<void>((resolve) => {
+      socket.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as { type: string };
+        if (frame.type === "source.proof") {
+          socket.send(
+            JSON.stringify({
+              type: "source.hello",
+              sourceId: paired.sourceId,
+              token: paired.token,
+              version: 5,
+              extensionVersion: "0.1.742",
+              installType: "development",
+            }),
+          );
+        }
+        if (frame.type === "source.ready") resolve();
+      });
+    });
+    socket.send(
+      JSON.stringify({
+        ...sourceDestination,
+        nonce: randomUUID(),
+        sourceId: paired.sourceId,
+        type: "source.challenge",
+      }),
+    );
+    await withTimeout(ready, 5_000, {
+      timeoutError: () => new Error("Chrome never became ready"),
+    });
+    try {
+      await waitFor(
+        async () =>
+          (await service.listState({ ownerId })).sources[0]?.extensionVersion === "0.1.742",
+      );
+      expect((await service.listState({ ownerId })).sources[0]).toMatchObject({
+        connected: true,
+        extensionVersion: "0.1.742",
+        extensionInstallType: "development",
+      });
+      expect((await service.listState({ ownerId })).sources[0]?.reconnectReason).toBeUndefined();
+    } finally {
+      socket.close();
+      await new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    }
+
+    // 4. Remote route change derives route-changed on listState and inspect.
+    const remoteOrigin = "https://remote-health.test";
+    currentRoute = remoteRoute(remoteOrigin, 1);
+    const remotePairing = await service.createPairing({ ownerId, route: currentRoute });
+    const remoteSource = await service.pair(
+      {
+        origin: remoteOrigin,
+        routeGeneration: 1,
+        code: remotePairing.code,
+        name: "Remote Chrome",
+        replaces: null,
+        version: browserSourceProtocolVersion,
+      },
+      remoteOrigin,
+    );
+    currentRoute = remoteRoute(remoteOrigin, 2);
+    expect(
+      (await service.listState({ ownerId })).sources.find((s) => s.id === remoteSource.sourceId)
+        ?.reconnectReason,
+    ).toBe("route-changed");
+    expect(
+      (await service.inspect({ ownerId, url: "https://example.test" })).candidates.find(
+        (c) => c.sourceId === remoteSource.sourceId,
+      ),
+    ).toMatchObject({
+      status: "offline",
+      reconnectReason: "route-changed",
+    });
+  });
+
+  it("refuses cross-profile targeted reconnects and stale repair links without merging grants", async () => {
+    const ownerId = personal.userId;
+    const personalChrome = await pairChrome(ownerId, "Personal Chrome");
+    const workChrome = await pairChrome(ownerId, "Work Chrome");
+    await sourceStore.upsertGrant({
+      ownerId,
+      deploymentId: personal.deploymentId,
+      site: "https://personal-bank.test",
+      preferredSourceId: personalChrome.sourceId,
+    });
+    await sourceStore.upsertGrant({
+      ownerId,
+      deploymentId: personal.deploymentId,
+      site: "https://work-app.test",
+      preferredSourceId: workChrome.sourceId,
+    });
+
+    const repair = await service.createPairing({
+      ownerId,
+      route: null,
+      replaceSourceId: personalChrome.sourceId,
+    });
+
+    // Opening Personal's reconnect link inside the already-connected Work profile must fail
+    // and leave both profiles and their grants untouched.
+    await expect(
+      service.pair(
+        {
+          ...sourceDestination,
+          code: repair.code,
+          name: "Work Chrome",
+          replaces: { sourceId: workChrome.sourceId, token: workChrome.token },
+          version: browserSourceProtocolVersion,
+        },
+        sourceOrigin,
+      ),
+    ).rejects.toMatchObject({ code: "conflict", reason: "wrong-browser-profile" });
+
+    const afterMismatch = await service.listState({ ownerId });
+    expect(afterMismatch.supportsReplaceSource).toBe(true);
+    expect(afterMismatch.sources.map((s) => s.id).sort()).toEqual(
+      [personalChrome.sourceId, workChrome.sourceId].sort(),
+    );
+    expect(
+      afterMismatch.sites.find((g) => g.site === "https://personal-bank.test")?.preferredSourceId,
+    ).toBe(personalChrome.sourceId);
+    expect(
+      afterMismatch.sites.find((g) => g.site === "https://work-app.test")?.preferredSourceId,
+    ).toBe(workChrome.sourceId);
+
+    // Revoking Personal makes any outstanding repair link stale; consuming it must fail.
+    await service.revokeSource({ ownerId, sourceId: personalChrome.sourceId });
+    await expect(
+      service.pair(
+        {
+          ...sourceDestination,
+          code: repair.code,
+          name: "Personal Chrome",
+          replaces: null,
+          version: browserSourceProtocolVersion,
+        },
+        sourceOrigin,
+      ),
+    ).rejects.toMatchObject({ code: "conflict", reason: "stale-pairing" });
+
+    const afterStale = await service.listState({ ownerId });
+    expect(afterStale.sources.map((s) => s.id)).toEqual([workChrome.sourceId]);
+
+    // A fresh targeted repair on Work persists pairingId so clients can match the exact source.
+    const workRepair = await service.createPairing({
+      ownerId,
+      route: null,
+      replaceSourceId: workChrome.sourceId,
+    });
+    const repairedWork = await service.pair(
+      {
+        ...sourceDestination,
+        code: workRepair.code,
+        name: "Work Chrome",
+        replaces: null,
+        version: browserSourceProtocolVersion,
+      },
+      sourceOrigin,
+    );
+    const finalState = await service.listState({ ownerId });
+    expect(finalState.sources).toEqual([
+      expect.objectContaining({
+        id: repairedWork.sourceId,
+        pairingId: workRepair.pairingId,
+      }),
+    ]);
+  });
+
+  it("never recreates a removed site grant on grant-guarded automatic retry", async () => {
+    const { agent, ownerId } = await scene();
+    const paired = await pairChrome(ownerId, "Chrome on Mac");
+    const chrome = await connectChrome(paired);
+    try {
+      const asked = await service.agentCopyChromeCookies({
+        ...agent,
+        callId: "call-retry-guard",
+        site: "https://example.test",
+        reason: "Sign in to example.test",
+      });
+      expect(asked.status).toBe("pending");
+      if (asked.status !== "pending") return;
+
+      const inspected = await service.inspect({ ownerId, url: "https://example.test" });
+      expect(inspected.supportsSkip).toBe(true);
+
+      // Owner removes the site grant (or never granted it); automatic retry with
+      // decision "retry" must refuse without upserting a grant.
+      const retryOutcome = await service.respond({
+        ownerId,
+        requestId: asked.requestId,
+        expectedRevision: (await store.requests.revision(asked.requestId))!,
+        decision: { decision: "retry", sourceId: paired.sourceId },
+      });
+      expect(retryOutcome).toMatchObject({
+        status: "problem",
+        problem: "site-removed",
+      });
+      expect((await service.listState({ ownerId })).sites).toEqual([]);
+      expect((await store.requests.get(asked.requestId))?.status).toBe("pending");
+    } finally {
+      await chrome.close();
     }
   });
 });

@@ -1,16 +1,26 @@
+import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
+  browserCloseUnconfirmed,
+  browserRestartFailure,
+  browserSleepWords,
+  browserNotReady,
+  browserStartFailure,
   canRespondToRequests,
+  dismissBrowserSession,
   placeAgentState,
+  restartPooledBrowser,
   listedRowThreadId,
   tabSuccessor,
+  tabWakingWords,
   type HostClient,
   type TabStrip,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import {
   useBrowserPopupFollow,
+  useBrowserSleep,
   useHostSelector,
   useHostSnapshot,
   useApp,
@@ -52,6 +62,7 @@ import {
 } from "react";
 import {
   ActivityIndicator,
+  Alert,
   I18nManager,
   KeyboardAvoidingView,
   Platform,
@@ -68,20 +79,18 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BrowserPage, type PagePairChrome } from "../browser/browser-page.js";
+import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
   appMenuSections,
   askChoices,
-  PageAsk,
   usePageHeader,
   type AppMenu,
   type AskTarget,
 } from "../browser/page-header.js";
 import { CompanionCapsule } from "../browser/pair-chrome.js";
-import { usePlaceStatusRow } from "../browser/place-status.js";
-import type { PageDevice } from "../browser/address-bar.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
+import { ToolbarButton } from "../browser/toolbar.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
 import { tabRoute, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
@@ -91,6 +100,7 @@ import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
 import { usePhoneTabPresentation } from "../phone-browser/presentation.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { tabTitle } from "../tabs/tab-entries.js";
+import { useListedTabCount } from "../tabs/use-tabs.js";
 import { useTabViewer, type OpenIntent } from "../tabs/use-tab-viewer.js";
 import { computerSymbols } from "./settings-model.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
@@ -123,11 +133,13 @@ import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
 import { NewTaskPane } from "./new-task.js";
 import { ThreadTitlePill } from "./thread-header.js";
+import { AddressSentence } from "../ui/address-text.js";
+import type { SentencePart } from "../ui/sentence-parts.js";
 
 export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>): ReactNode {
   return (
     <Screen>
-      <TabStatus title="Opening…" detail={route.params.address} waiting />
+      <TabStatus title="Opening…" detail={[{ address: route.params.address }]} waiting />
     </Screen>
   );
 }
@@ -138,10 +150,12 @@ export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>):
  * so nothing here chooses or swaps what is shown.
  *
  * How the page was reached — from a conversation, from Tabs, from the sidebar
- * — changes only where Back goes, which is the stack's own business. Who is in
- * the page comes from its occupants alone. Where the room fits two panes, the
- * agent's own Thread sits beside the page; on a phone, tapping the agent goes
- * to it.
+ * — changes only where Back goes, which is the stack's own business, what a
+ * new tab or popup carries on, and which tabs its Tabs list starts with. Who is
+ * in the page comes from its occupants alone: its bar speaks for the tab's own
+ * agents, never for the conversation it was opened from. Where the room fits
+ * two panes, the agent's own Thread sits beside the page; on a phone, opening
+ * the agent goes to it.
  */
 export function WorkspaceBrowserScreen({ route }: StaticScreenProps<TabRoute>): ReactNode {
   const { selection } = useMobileState();
@@ -278,7 +292,9 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
         )}
       </Screen>
     );
-  if (tab.state === "unavailable")
+  const nativeOffline =
+    (tab.kind === "window" || tab.kind === "phone") && tab.unavailableCode === "computer-offline";
+  if (tab.state === "unavailable" && !nativeOffline)
     return (
       <Screen>
         <UnavailableTab hostClient={hostClient} key={tab.tabId} tab={tab} />
@@ -367,13 +383,20 @@ function ViewedTab(
   props: TabSurfaceProps & { readonly intent: OpenIntent; readonly tab: Tab },
 ): ReactNode {
   const { intent, ...rest } = props;
-  const { state, retry } = useTabViewer(
+  const available = props.tab.state !== "unavailable";
+  const { state, retry, reconnect } = useTabViewer(
     props.hostClient,
     props.tab.tabId,
     props.presence.shown,
     intent,
+    available,
+    props.tab,
   );
   const last = useRef<TabViewer | null>(null);
+  const reactivate = useCallback(() => {
+    last.current = null;
+    retry();
+  }, [retry]);
   const viewer: TabViewer | null =
     state.status === "ready"
       ? state.viewer
@@ -381,17 +404,31 @@ function ViewedTab(
         ? { ...last.current, surfaceId: props.tab.tabId }
         : null;
   last.current = viewer ?? last.current;
+  if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
+    return (
+      <Screen>
+        <UnavailableTab hostClient={props.hostClient} key={props.tab.tabId} tab={props.tab} />
+      </Screen>
+    );
   if (viewer === null)
     return (
       <Screen>
         {state.status === "failed" ? (
-          <TabStatus action={{ label: "Try again", onPress: retry }} title={state.error} />
+          <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
+        ) : props.tab.kind === "page" && props.tab.state === "asleep" ? (
+          // V10: a sleeping tab says it is waking, with its address.
+          <TabStatus
+            detail={props.tab.url ? [{ address: props.tab.url }] : null}
+            title={tabWakingWords}
+            waiting
+          />
         ) : (
           <TabStatus title="Opening…" waiting />
         )}
       </Screen>
     );
-  return <Focused {...rest} onReactivate={retry} viewer={viewer} />;
+  // Keep the last page viewer mounted across in-place reactivation so the beside companion stays.
+  return <Focused {...rest} onReactivate={retry} reconnect={reconnect} viewer={viewer} />;
 }
 
 /** What is beside the page: a Thread, or Home's new task being started from it. */
@@ -405,6 +442,7 @@ type Companion = { readonly kind: "thread"; readonly threadId: string } | { read
 function Focused(
   props: TabSurfaceProps & {
     readonly onReactivate: () => void;
+    readonly reconnect: ReturnType<typeof useTabViewer>["reconnect"];
     readonly tab: Tab;
     readonly viewer: TabViewer;
   },
@@ -472,9 +510,12 @@ function Focused(
   /**
    * Ask's page goes on Home's new task draft, and is this reader's, so it is
    * shown, removed and sent from that draft like the words with it, and
-   * survives leaving it unsent. A page Ask cannot name, such as a Mac app's,
-   * takes any earlier one off rather than leaving it to stand for what was
-   * asked about. Answers whether there is such a draft.
+   * survives leaving it unsent. It goes first, ahead of anything put there
+   * before, since it is what is being asked about; the same tab asked about
+   * again is the one place. A page Ask cannot name, such as a Mac app's, takes
+   * any page an earlier Ask left off rather than leaving it to stand for what
+   * was asked about; places picked from a list stay. Answers whether there is
+   * such a draft.
    */
   const putPageOnDraft = useCallback(
     (target: AskTarget): boolean => {
@@ -482,7 +523,12 @@ function Focused(
       const userId = hostClient.getSnapshot().user?.id;
       const draftKey = target === "thread" ? origin : newTaskDraftKey(homeDraftId);
       if (userId === undefined || draftKey === null) return false;
-      void drafts.writeDraftPage(deploymentId, userId, draftKey, included).catch(() => undefined);
+      const held = drafts.readDraft(deploymentId, userId, draftKey)?.places ?? [];
+      const next =
+        included === null
+          ? held.filter((part) => part.type !== "browser-page" || part.auto === false)
+          : [included, ...withoutPlace(held, placePartKey(included))];
+      void drafts.writeDraftPlaces(deploymentId, userId, draftKey, next).catch(() => undefined);
       return true;
     },
     [deploymentId, drafts, hostClient],
@@ -580,15 +626,20 @@ function Focused(
     },
     [deploymentId, navigation, route.threadId],
   );
+  // The list starts with the tabs of the conversation the tab was opened from, if it was.
   const onShowTabs = useCallback(() => {
     navigation.dispatch(
       StackActions.push("BrowserTabs", {
         deploymentId,
         tabId: route.tabId,
-        ...(besideId === null ? {} : { threadId: besideId }),
+        ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
       }),
     );
-  }, [besideId, deploymentId, navigation, route.tabId]);
+  }, [deploymentId, navigation, route.tabId, route.threadId]);
+  const onShowAgents = useCallback(
+    () => navigation.dispatch(StackActions.push("PlaceAgents", { deploymentId, tabId: tab.tabId })),
+    [deploymentId, navigation, tab.tabId],
+  );
   const [paired, setPaired] = useState(false);
   const title = tab.title.trim() || shownPage?.title || tabTitle(tab);
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
@@ -619,36 +670,36 @@ function Focused(
   );
   const onAsk = paired ? askBeside : askAway;
   const onOpenAgent = paired ? showBeside : openThread;
+  // A choice made in a sheet over this tab, handed back as it closed: done as the bar does it.
+  const handed = route.chosen ?? null;
+  const latestChoice = useRef({ navigation, onAsk, onOpenAgent });
+  latestChoice.current = { navigation, onAsk, onOpenAgent };
+  useEffect(() => {
+    if (handed === null) return;
+    const act = latestChoice.current;
+    act.navigation.setParams({ chosen: undefined });
+    if (handed.kind === "ask") act.onAsk("task");
+    else act.onOpenAgent(handed.threadId);
+  }, [handed]);
   const verticalBar = useVerticalBar();
   const companionShown = companion !== null;
   const pairedChrome = paired && companionShown && viewer.kind === "page";
-  usePageHeader({
-    agents,
-    app: appMenu,
-    asksThread: appThreadId !== null,
-    noAsk: pairedChrome,
-    onAsk,
-    onOpenAgent,
-    title,
-    verticalBar,
-  });
-  // The conversation the page was opened from, unless it is already beside the page.
-  const watchedId =
-    route.threadId === undefined ||
-    appId !== null ||
-    (paired && companionShown && besideId === route.threadId)
-      ? null
-      : route.threadId;
-  const status = usePlaceStatusRow({
-    agents,
-    hostClient,
-    onAnswer: openThread,
-    threadId: watchedId,
-  });
+  const place = useMemo(() => ({ hostClient, tabId: tab.tabId }), [hostClient, tab.tabId]);
   const hereId = useHereDeviceId(deploymentId);
-  const ask = useMemo(
-    () => <PageAsk agents={agents} onAsk={onAsk} onOpenAgent={onOpenAgent} />,
-    [agents, onAsk, onOpenAgent],
+  const placeAction = useMemo(
+    () => ({ onAsk: () => onAsk("task"), onShowAgents }),
+    [onAsk, onShowAgents],
+  );
+  const tabsButton = useMemo(
+    () => (
+      <PlaceTabsButton
+        hostClient={hostClient}
+        onPress={onShowTabs}
+        tabId={tab.tabId}
+        threadId={route.threadId ?? null}
+      />
+    ),
+    [hostClient, onShowTabs, route.threadId, tab.tabId],
   );
   const appPaired = paired && companionShown && appId !== null;
   // Beside its Thread an app has its own row, with Back, wherever the screen is.
@@ -706,6 +757,7 @@ function Focused(
           onRetryClose={closing.close}
           onTyping={setTyping}
           pair={appPair}
+          place={place}
           reloadRef={appReload}
           title={title}
         />
@@ -723,6 +775,8 @@ function Focused(
         menu={[closeItem]}
         onReopen={props.onReactivate}
         onTyping={setTyping}
+        reconnect={props.reconnect}
+        tabId={tab.tabId}
         viewId={viewer.view.viewId}
       />
     ) : (
@@ -736,7 +790,6 @@ function Focused(
         onOpenTab={onOpenTab}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
-        onShowTabs={onShowTabs}
         onSwitchTab={onSwitchTab}
         onTyping={setTyping}
         onViewing={setPage}
@@ -763,8 +816,8 @@ function Focused(
                 autoFocus
                 deploymentId={deploymentId}
                 hostClient={hostClient}
+                avoidKeyboard={false}
                 onStarted={onStarted}
-                underHeader={false}
               />
             ),
             floating: false,
@@ -823,11 +876,30 @@ function Focused(
   const notices =
     opening.line === null ? null : (
       <View style={styles.pageLine}>
-        <ActionLine line={opening.line} numberOfLines={2} onDismiss={opening.dismiss} />
+        <ActionLine line={opening.line} onDismiss={opening.dismiss} />
       </View>
     );
   return (
-    <PlaceBarProvider ask={ask} status={status} verticalBar={verticalBar}>
+    <PlaceBarProvider
+      action={placeAction}
+      onAnswer={openThread}
+      onShowTabs={onShowTabs}
+      tabs={tabsButton}
+      verticalBar={verticalBar}
+    >
+      <PlaceHeader
+        agents={agents}
+        app={appMenu}
+        asksThread={appThreadId !== null}
+        noAsk={pairedChrome}
+        onAsk={onAsk}
+        onShowAgents={onShowAgents}
+        onShowTabs={onShowTabs}
+        place={place}
+        threadId={route.threadId ?? null}
+        title={title}
+        verticalBar={verticalBar}
+      />
       <PagePairSurface
         bleed={appId !== null}
         body={body}
@@ -845,6 +917,49 @@ function Focused(
 
 /** Wide enough for a task's name, never wider than a pane beside a page leaves it. */
 const companionPillWidth = 320;
+
+/**
+ * The native bar the tab stands in for (`usePageHeader`). An app's bar carries its Tabs
+ * button, whose count this alone reads, so a tab opening or closing elsewhere redraws nothing
+ * else of the tab.
+ */
+function PlaceHeader(
+  props: Omit<Parameters<typeof usePageHeader>[0], "tabs"> & {
+    readonly onShowTabs: () => void;
+    readonly threadId: string | null;
+  },
+): null {
+  const { onShowTabs, threadId, ...header } = props;
+  const count = useListedTabCount(header.place.hostClient, threadId, header.place.tabId);
+  const tabs = useMemo(
+    () => (header.app === null ? null : { count, onPress: onShowTabs }),
+    [count, header.app, onShowTabs],
+  );
+  usePageHeader({ ...header, tabs });
+  return null;
+}
+
+/**
+ * The Tabs button on a tab's own bar: as many tabs as the list it opens shows as it opens
+ * (`useListedTabCount`), the one number it draws and says. It reads the count itself, so the tab
+ * redraws nothing for it.
+ */
+const PlaceTabsButton = memo(function PlaceTabsButton(props: {
+  readonly hostClient: HostClient;
+  readonly onPress: () => void;
+  readonly tabId: TabId;
+  readonly threadId: string | null;
+}): ReactNode {
+  const count = useListedTabCount(props.hostClient, props.threadId, props.tabId);
+  return (
+    <ToolbarButton
+      accessibilityHint={props.threadId === null ? "Shows your tabs" : "Shows this task’s tabs"}
+      count={count}
+      label="Tabs"
+      onPress={props.onPress}
+    />
+  );
+});
 
 /**
  * Whether a browser tab is drawn as a page now: listed awake, with a page, by
@@ -885,7 +1000,6 @@ function BrowserTab(props: {
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
   readonly onReactivate: () => void;
-  readonly onShowTabs: () => void;
   readonly onSwitchTab: (tabId: string) => void;
   readonly onTyping: (typing: boolean) => void;
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
@@ -920,7 +1034,7 @@ function BrowserTab(props: {
           online: elsewhere.online,
           onOpen: () =>
             navigation.dispatch(
-              StackActions.push("Computer", { deploymentId, machineId: elsewhere.id }),
+              StackActions.push("SettingsDeviceDetail", { deploymentId, machineId: elsewhere.id }),
             ),
         };
   // Which way the page came from the tab before it, by the browser's own order.
@@ -949,6 +1063,61 @@ function BrowserTab(props: {
     asked.current = sessionId;
     onReactivate();
   }, [onReactivate, sessionId, vanished]);
+  // A Cloud Computer's browser that could not start stands in for its page; tabs and sign-ins
+  // are kept. Every other browser is `not-pooled` and never shows this.
+  const sleep = useBrowserSleep(hostClient, tabId);
+  const closeUnconfirmed = browserCloseUnconfirmed(session, sleep.closeUnconfirmed);
+  const [dismissingUnconfirmed, setDismissingUnconfirmed] = useState(false);
+  const startFailure = browserStartFailure(sleep.browser);
+  const [trying, setTrying] = useState(false);
+  if (closeUnconfirmed) {
+    return (
+      <TabStatus
+        action={{
+          label: closeUnconfirmed.action,
+          onPress: () => {
+            if (dismissingUnconfirmed) return;
+            setDismissingUnconfirmed(true);
+            void dismissBrowserSession(hostClient, closeUnconfirmed.sessionId)
+              .catch(() => Alert.alert(closeUnconfirmed.title, "Try again in a moment."))
+              .finally(() => setDismissingUnconfirmed(false));
+          },
+        }}
+        detail={closeUnconfirmed.detail}
+        title={closeUnconfirmed.title}
+      />
+    );
+  }
+  if (startFailure && sleep.browser.kind === "failed") {
+    const computerId = sleep.browser.computerId;
+    return (
+      <TabStatus
+        action={{
+          label: trying ? browserSleepWords.trying : browserSleepWords.tryAgain,
+          onPress: () => {
+            if (trying) return;
+            setTrying(true);
+            void restartPooledBrowser(hostClient, computerId)
+              .catch((error: unknown) =>
+                Alert.alert(browserSleepWords.failedTitle, browserRestartFailure(error)),
+              )
+              .finally(() => setTrying(false));
+          },
+        }}
+        also={
+          startFailure.contactSupport
+            ? { label: browserSleepWords.contactSupport, onPress: () => contactSupport() }
+            : undefined
+        }
+        detail={startFailure.detail}
+        title={startFailure.title}
+      />
+    );
+  }
+  // Nothing the person does helps a browser being set up or paused: its words, and no action.
+  const notReady = browserNotReady(sleep.browser);
+  if (notReady)
+    return <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />;
 
   if ((live || local) && session !== null)
     return (
@@ -982,7 +1151,6 @@ function BrowserTab(props: {
         key={pageKey}
         editAddress={props.editAddress}
         onOpenTab={props.onOpenTab}
-        onShowTabs={props.onShowTabs}
         onSwitchTab={props.onSwitchTab}
         pair={props.pair}
         onTyping={props.onTyping}
@@ -1056,6 +1224,7 @@ const AppTab = memo(function AppTab(props: {
   readonly onRetryClose: () => void;
   readonly onTyping: (typing: boolean) => void;
   readonly pair: AppPairChrome | null;
+  readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly reloadRef: RefObject<(() => void) | null>;
   readonly title: string;
 }): ReactNode {
@@ -1145,6 +1314,7 @@ const AppTab = memo(function AppTab(props: {
             <AppPill
               floating
               maxWidth={companionPillWidth}
+              place={props.place}
               sections={pair.sections}
               title={props.title}
             />
@@ -1162,8 +1332,8 @@ function TabStatus(props: {
   readonly action?: { readonly label: string; readonly onPress: () => void };
   /** A second way out, under the first. */
   readonly also?: { readonly label: string; readonly onPress: () => void } | undefined;
-  /** Why, under the title, when there is more to say. */
-  readonly detail?: string | null;
+  /** Why, under the title, when there is more to say; with an address, as parts. */
+  readonly detail?: string | readonly SentencePart[] | null;
   readonly title: string;
   readonly waiting?: boolean;
 }): ReactNode {
@@ -1173,11 +1343,18 @@ function TabStatus(props: {
       <AppText role="bodyMedium" style={styles.centred}>
         {props.title}
       </AppText>
-      {props.detail ? (
+      {!props.detail ? null : typeof props.detail === "string" ? (
         <AppText role="secondary" style={styles.centred} tone="muted">
           {props.detail}
         </AppText>
-      ) : null}
+      ) : (
+        <AddressSentence
+          parts={props.detail}
+          role="secondary"
+          style={styles.centred}
+          tone="muted"
+        />
+      )}
       {props.action === undefined ? null : (
         <SecondaryButton label={props.action.label} onPress={props.action.onPress} />
       )}

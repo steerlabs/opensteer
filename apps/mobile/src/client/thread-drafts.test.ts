@@ -1,6 +1,10 @@
 import { clientScopeKey } from "@opensteer/client/connections";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
-import { BrowserPageContentPartSchema, ModelSelectionSchema } from "@opensteer/core";
+import {
+  BrowserPageContentPartSchema,
+  ModelSelectionSchema,
+  PlaceContentPartSchema,
+} from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { createThreadDraftStore, newTaskDraftKey, sameDraftSummary } from "./thread-drafts.js";
 
@@ -18,6 +22,12 @@ const page = BrowserPageContentPartSchema.parse({
   title: "Flights to Tokyo",
   type: "browser-page",
   url: "https://example.com/flights",
+});
+const phone = PlaceContentPartSchema.parse({
+  display: "main",
+  machineId: "rnr_0192f4a1-7777-4000-8000-000000000007",
+  name: "Pixel",
+  type: "phone",
 });
 
 /** A device that can be made to refuse writes, the way a full one does. */
@@ -63,7 +73,7 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toBe(referenced);
   });
 
-  it("keeps the queued message when the draft has its own quote and page", async () => {
+  it("keeps the queued message's places beside the draft's own, and refuses only another quote", async () => {
     const { drafts } = open();
     const scope = { authorityKey: "host", deploymentId, viewerId: userId, loginId: "login" };
     const firstQuote = "msg_0192f4a1-1111-4000-8000-000000000001";
@@ -74,7 +84,7 @@ describe("createThreadDraftStore", () => {
       attribution: "Current",
       excerpt: "Current",
     });
-    await drafts.writeDraftPage(deploymentId, userId, threadId, page);
+    await drafts.writeDraftPlaces(deploymentId, userId, threadId, [page]);
     const restore = (quotedMessageId: string, tabId: string) =>
       drafts.restoreMessage(scope, {
         localId: "waiting",
@@ -95,11 +105,17 @@ describe("createThreadDraftStore", () => {
         },
       });
     await expect(restore(firstQuote, page.tabId)).resolves.toBe("occupied");
-    await expect(restore(draftQuote, "another-tab")).resolves.toBe("occupied");
     expect(drafts.readDraft(deploymentId, userId, threadId)).toMatchObject({
       text: "current draft",
       quote: { messageId: draftQuote },
-      page,
+      places: [page],
+    });
+    // Another page is another place: both stand, the draft's first.
+    await expect(restore(draftQuote, "another-tab")).resolves.toBe("restored");
+    expect(drafts.readDraft(deploymentId, userId, threadId)).toMatchObject({
+      text: "queued\n\ncurrent draft",
+      quote: { messageId: draftQuote },
+      places: [page, { ...page, tabId: "another-tab" }],
     });
   });
 
@@ -113,7 +129,7 @@ describe("createThreadDraftStore", () => {
       ownerScope: clientScopeKey(scope)!,
       threadId: key,
       text: referenced,
-      browserPage: page,
+      places: [page],
     };
     await drafts.claimTaskStart(deploymentId, userId, key, held);
     privateFiles.failWrites = true;
@@ -128,7 +144,10 @@ describe("createThreadDraftStore", () => {
     await expect(
       reopened.restoreRefusedTaskStart(scope, key, held.idempotencyKey, () => true),
     ).resolves.toBe(true);
-    expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({ text: referenced, page });
+    expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
+      text: referenced,
+      places: [page],
+    });
     expect(reopened.readTaskStart(deploymentId, userId, key)).toBeNull();
 
     await reopened.claimTaskStart(deploymentId, userId, key, held);
@@ -143,7 +162,7 @@ describe("createThreadDraftStore", () => {
     const { drafts } = open();
     await drafts.load();
     await drafts.writeDraft(deploymentId, userId, otherThreadId, "private draft");
-    await drafts.writeDraftPage(deploymentId, userId, otherThreadId, page);
+    await drafts.writeDraftPlaces(deploymentId, userId, otherThreadId, [page]);
     await drafts.claimTaskStart(deploymentId, userId, threadId, {
       idempotencyKey: "message:private",
       text: "private message",
@@ -154,11 +173,11 @@ describe("createThreadDraftStore", () => {
     expect(drafts.readTaskStart(deploymentId, otherUserId, threadId)).toBeNull();
   });
 
-  it("keeps the page Ask put on a draft through edits and a restart, until it is removed or sent", async () => {
+  it("keeps the places put on a draft through edits and a restart, until they are removed or sent", async () => {
     const { drafts, privateFiles } = open();
     await drafts.load();
-    const written = drafts.writeDraftPage(deploymentId, userId, threadId, page);
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.page).toEqual(page);
+    const written = drafts.writeDraftPlaces(deploymentId, userId, threadId, [page, phone]);
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.places).toEqual([page, phone]);
     await written;
     await drafts.writeDraft(deploymentId, userId, threadId, "Which is cheapest?");
     await drafts.writeDraftQuote(deploymentId, userId, threadId, null);
@@ -167,24 +186,76 @@ describe("createThreadDraftStore", () => {
     const relaunched = open(privateFiles).drafts;
     await relaunched.load();
     expect(relaunched.readDraft(deploymentId, userId, threadId)).toMatchObject({
-      page,
+      places: [page, phone],
       text: "Which is cheapest?",
     });
-    // The words go; a page alone is still a draft.
+    // The words go; places alone are still a draft.
     await relaunched.writeDraft(deploymentId, userId, threadId, "");
-    expect(relaunched.readDraft(deploymentId, userId, threadId)?.page).toEqual(page);
-    await relaunched.writeDraftPage(deploymentId, userId, threadId, null);
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.places).toEqual([page, phone]);
+    await relaunched.writeDraftPlaces(deploymentId, userId, threadId, []);
     expect(relaunched.readDraft(deploymentId, userId, threadId)).toBeNull();
 
-    await relaunched.writeDraftPage(deploymentId, userId, threadId, page);
+    await relaunched.writeDraftPlaces(deploymentId, userId, threadId, [page]);
     await relaunched.claimTaskStart(deploymentId, userId, threadId, {
-      browserPage: page,
+      places: [page],
       idempotencyKey: "message:page",
       text: "Which is cheapest?",
       threadId,
     });
     expect(relaunched.readDraft(deploymentId, userId, threadId)).toBeNull();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.browserPage).toEqual(page);
+    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.places).toEqual([page]);
+  });
+
+  it("starts a task from its places alone", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    await drafts.claimTaskStart(deploymentId, userId, threadId, {
+      idempotencyKey: "message:places",
+      places: [phone],
+      text: "",
+      threadId,
+    });
+    expect(drafts.readTaskStart(deploymentId, userId, threadId)?.places).toEqual([phone]);
+  });
+
+  it("reads a draft's single page and a held message's page, saved by an earlier release, as places", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const draftKey = `${deploymentId}:${userId}:${threadId}`;
+    const startKey = `${deploymentId}:${userId}:${otherThreadId}`;
+    await privateFiles.writeFileAtomic(
+      filePath,
+      JSON.stringify({
+        drafts: {
+          [draftKey]: { page, text: "About this", updatedAt: "2026-09-14T11:00:00.000Z", userId },
+        },
+        pending: {
+          [startKey]: {
+            browserPage: page,
+            createdAt: "2026-09-14T11:00:00.000Z",
+            delivery: "queue",
+            idempotencyKey: "message:legacy",
+            text: "",
+            threadId: otherThreadId,
+            userId,
+          },
+        },
+        schemaVersion: 4,
+      }),
+    );
+    const { drafts } = open(privateFiles);
+    await drafts.load();
+    const draft = drafts.readDraft(deploymentId, userId, threadId)!;
+    expect(draft).toMatchObject({ places: [page], text: "About this" });
+    expect(draft).not.toHaveProperty("page");
+    const held = drafts.readTaskStart(deploymentId, userId, otherThreadId)!;
+    expect(held.places).toEqual([page]);
+    expect(held).not.toHaveProperty("browserPage");
+    // The next write keeps only the new field.
+    await drafts.writeDraft(deploymentId, userId, threadId, "About these");
+    const saved = new TextDecoder().decode((await privateFiles.readFile(filePath, 1_000_000))!);
+    expect(saved).not.toContain('"page"');
+    expect(saved).not.toContain('"browserPage"');
+    expect(JSON.parse(saved).drafts[draftKey].places).toEqual([page]);
   });
 
   it("brings back the exact command a killed app was sending, key and all", async () => {
@@ -652,6 +723,21 @@ describe("new-task drafts", () => {
     await drafts.discardDraft(deploymentId, userId, key);
     expect(drafts.readDraft(deploymentId, userId, key)).toBeNull();
     expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(second))?.text).toBe("Kept");
+  });
+
+  it("keeps recovered dictation for a new-task draft out of thread draft presence", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    const key = newTaskDraftKey("home");
+    const full = "a".repeat(50_000);
+    await drafts.writeDraft(deploymentId, userId, key, full);
+    const target = drafts.captureEdit(deploymentId, userId, key);
+    expect(await drafts.keepDictation(target, full, `${full} extra`, "extra")).toBe(false);
+    expect(drafts.readDictatedText(deploymentId, userId, key)).toEqual({
+      text: "extra",
+      unsaved: false,
+    });
+    expect([...drafts.readDraftSummary(deploymentId, userId).threadIds]).toEqual([]);
   });
 
   it("leaves a message in flight alone when its draft is discarded", async () => {

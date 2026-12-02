@@ -51,7 +51,7 @@ describe("Antigravity launch environment", () => {
       "antigravity-acp",
     ]);
     expect(launch.environment).toMatchObject({
-      AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GEMINI_API_KEY: "account-owned-key",
       GEMINI_HOME: join(root, "profile"),
       PATH: "/usr/bin",
@@ -92,6 +92,41 @@ describe("Antigravity launch environment", () => {
     expect(launch.profile.cliTokenPath).toBe(
       join(root, "profile", "antigravity-acp", "antigravity-oauth-token"),
     );
+  });
+
+  it("isolates HOME and XDG directories when isolateHome is true", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-antigravity-stripped-"));
+    temporaryDirectories.push(root);
+    const launch = await prepareAntigravityLaunch({
+      authMethod: "oauth-personal",
+      baseEnvironment: {
+        CLOUDSDK_CONFIG: "/Users/person/.config/gcloud",
+        HOME: "/Users/person",
+        PATH: "/usr/bin",
+        XDG_CONFIG_HOME: "/Users/person/.config",
+        XDG_DATA_HOME: "/Users/person/.local/share",
+      },
+      config: { gcpLocation: "", gcpProject: "" },
+      isolateHome: true,
+      nodeExecutable: "/opt/Opensteer Runtime/bin/node",
+      providerState: {
+        continuationKey: "profile-1",
+        kind: "isolated",
+        privateStateRoot: root,
+        providerHomeDirectory: join(root, "profile"),
+        store: { directory: join(root, "profile"), id: "profile-1" },
+      },
+      runtime: { executable: join(root, "runtime", "antigravity") },
+    });
+
+    const strippedHome = join(root, "antigravity-stripped-home");
+    expect(launch.environment).toMatchObject({
+      CLOUDSDK_CONFIG: join(strippedHome, "gcloud"),
+      GEMINI_HOME: join(root, "profile"),
+      HOME: strippedHome,
+      XDG_CONFIG_HOME: join(strippedHome, "config"),
+      XDG_DATA_HOME: join(strippedHome, "data"),
+    });
   });
 
   it("copies only authentication into an ephemeral title home", async () => {

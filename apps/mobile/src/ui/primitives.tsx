@@ -28,12 +28,16 @@ import {
   color,
   material,
   controlFontScaleLimit,
+  displayFontScaleLimit,
+  heroFontScaleLimit,
   radius,
   space,
   touchTarget,
   type,
 } from "../theme.js";
+import { AddressSentence } from "./address-text.js";
 import { useCopy } from "./copy-mark.js";
+import type { SentencePart } from "./sentence-parts.js";
 
 /**
  * The pieces every screen is built from.
@@ -49,11 +53,20 @@ export function AppText(props: {
   /** What the text means beyond its words, for a screen reader: a phone has no tooltip. */
   readonly accessibilityHint?: string;
   readonly accessibilityLabel?: string;
+  /**
+   * Break a title's lines evenly, never leaving one word alone on its last line: UIKit's
+   * push-out strategy and Android's balanced breaking, as the web's `text-wrap: balance`.
+   */
+  readonly balanced?: boolean;
   readonly children: ReactNode;
-  /** Which end a one-line text gives up; `head` keeps the newest words of a live caption. */
-  readonly ellipsizeMode?: "head" | "tail";
+  /** Which end a one-line text gives up; `head` keeps the newest words of a live caption, `middle` both ends of a name. */
+  readonly ellipsizeMode?: "head" | "middle" | "tail";
   /** Set only where a fixed-height control would clip the text it holds. */
   readonly maxFontSizeMultiplier?: number;
+  /** Never hyphenate on Android, whatever its default: set by `AddressText` (`address-text.tsx`). */
+  readonly noHyphens?: boolean;
+  /** Part of the text around it: no style or tone of its own, inheriting the surrounding text's. */
+  readonly inline?: boolean;
   readonly numberOfLines?: number;
   readonly selectable?: boolean;
   readonly role?: TextRole;
@@ -65,16 +78,56 @@ export function AppText(props: {
     <Text
       accessibilityHint={props.accessibilityHint}
       accessibilityLabel={props.accessibilityLabel}
+      {...(props.noHyphens === true ? { android_hyphenationFrequency: "none" as const } : {})}
+      {...(props.balanced === true
+        ? { lineBreakStrategyIOS: "push-out" as const, textBreakStrategy: "balanced" as const }
+        : {})}
       ellipsizeMode={props.ellipsizeMode}
       maxFontSizeMultiplier={props.maxFontSizeMultiplier}
       numberOfLines={props.numberOfLines}
       selectable={props.selectable}
-      style={[type[role], { color: textTone(props.tone ?? "default") }, props.style]}
+      style={
+        props.inline === true
+          ? props.style
+          : [type[role], { color: textTone(props.tone ?? "default") }, props.style]
+      }
     >
       {props.children}
     </Text>
   );
 }
+
+/**
+ * A screen's display title, the only way one is drawn (`tests/mobile-display-title.test.ts`): it
+ * grows only as far as `displayFontScaleLimit`, where its widest word fits the narrowest phone, so
+ * it never breaks inside a word, at any text size.
+ */
+export function DisplayTitle(props: {
+  readonly children: ReactNode;
+  /**
+   * The type scale's large display title (the default) or its small one; or Home's question in
+   * the display face, at the size its stage asks for. The question grows only to
+   * `heroFontScaleLimit` and breaks its lines evenly, so no word stands alone on the last.
+   */
+  readonly size?: "large" | "small" | HeroSize;
+  readonly style?: StyleProp<TextStyle>;
+}): ReactNode {
+  const size = props.size ?? "large";
+  const hero = size !== "large" && size !== "small";
+  return (
+    <AppText
+      balanced={hero}
+      maxFontSizeMultiplier={hero ? heroFontScaleLimit : displayFontScaleLimit}
+      role={hero ? size : size === "small" ? "displaySmall" : "displayLarge"}
+      style={props.style}
+    >
+      {props.children}
+    </AppText>
+  );
+}
+
+/** The sizes of Home's question: by default, on a short stage, and centred in a wide pane. */
+export type HeroSize = "hero" | "heroCompact" | "heroWide";
 
 function textTone(tone: "default" | "soft" | "muted" | "ember" | "emberDim" | "danger"): string {
   switch (tone) {
@@ -204,10 +257,11 @@ export function SecondaryButton(props: {
       {props.busy === true ? (
         <ActivityIndicator color={danger ? color.red : color.ember} />
       ) : (
+        // A label a person reads whole: it wraps inside the button, which grows to hold it.
         <Text
           maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
           style={[
+            styles.centredLabel,
             props.compact === true ? type.secondaryMedium : type.action,
             danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
           ]}
@@ -267,7 +321,7 @@ export function SwitchRow(props: {
       {props.detail ? (
         <View style={styles.switchLabel}>
           <AppText role="body">{props.label}</AppText>
-          <AppText numberOfLines={1} role="caption" tone="muted">
+          <AppText role="caption" tone="muted">
             {props.detail}
           </AppText>
         </View>
@@ -495,7 +549,8 @@ function FieldInput(props: {
  */
 export function Notice(props: {
   readonly action?: { readonly label: string; readonly onPress: () => void };
-  readonly detail: string;
+  /** Its sentence; one that holds an address comes as parts (`sentence-parts.ts`). */
+  readonly detail: string | readonly SentencePart[];
   readonly title: string;
   readonly tone?: "danger" | "neutral";
 }): ReactNode {
@@ -505,9 +560,13 @@ export function Notice(props: {
       <AppText role="secondaryMedium" tone={danger ? "danger" : "default"}>
         {props.title}
       </AppText>
-      <AppText role="secondary" tone="soft">
-        {props.detail}
-      </AppText>
+      {typeof props.detail === "string" ? (
+        <AppText role="secondary" tone="soft">
+          {props.detail}
+        </AppText>
+      ) : (
+        <AddressSentence parts={props.detail} role="secondary" tone="soft" />
+      )}
       {props.action === undefined ? null : (
         <SecondaryButton label={props.action.label} onPress={props.action.onPress} />
       )}
@@ -542,11 +601,7 @@ export function Chip(props: {
         disabled && styles.buttonDisabled,
       ]}
     >
-      <Text
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        style={[type.caption, styles.chipLabel]}
-      >
+      <Text maxFontSizeMultiplier={controlFontScaleLimit} style={[type.caption, styles.chipLabel]}>
         {props.label}
       </Text>
     </Pressable>
@@ -565,19 +620,27 @@ export const monoFontFamily = Platform.select({ android: "monospace", default: "
  * quiet caption text on the block's own top line; it says "Copied" for a
  * moment because the clipboard gives no other sign.
  */
-export function CodeBlock(props: { readonly label?: string; readonly text: string }): ReactNode {
+export function CodeBlock(props: {
+  readonly label?: string;
+  readonly text: string;
+  /** Runs inside the press, before the text is copied. */
+  readonly onCopy?: () => void;
+}): ReactNode {
   const { copied, copy } = useCopy();
   return (
     <View style={styles.codeBlock}>
       <View style={styles.codeHead}>
-        <AppText numberOfLines={1} role="caption" style={styles.codeLabel} tone="muted">
+        <AppText role="caption" style={styles.codeLabel} tone="muted">
           {props.label ?? ""}
         </AppText>
         <Pressable
           accessibilityLabel={copied ? "Copied" : "Copy this block"}
           accessibilityRole="button"
           hitSlop={space[12]}
-          onPress={() => copy(props.text)}
+          onPress={() => {
+            props.onCopy?.();
+            void copy(props.text);
+          }}
           style={styles.codeCopy}
         >
           <AppText role="caption" tone={copied ? "ember" : "muted"}>
@@ -693,6 +756,7 @@ const styles = StyleSheet.create({
     paddingVertical: space[12] - 1,
   },
   buttonProminent: { borderRadius: radius.full, minHeight: 50 },
+  centredLabel: { textAlign: "center" },
   primaryButtonLabel: { color: color.inkOnEmber },
   primaryButtonPressed: { ...material.accentPressed },
   rowPressed: { ...material.quiet },

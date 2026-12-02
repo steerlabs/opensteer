@@ -6,7 +6,6 @@ import {
   RowGroup,
   SecondaryButton,
   SectionLabel,
-  StatusDot,
   Toggle,
 } from "../ui/primitives.js";
 import { IphoneAppRow } from "./app-row.js";
@@ -18,15 +17,14 @@ import {
   type IntegrationConnectionSummary,
   type IntegrationDefinitionSummaryView,
 } from "@opensteer/client/integrations";
-import { deviceLendsApps, deviceRemovalConfirmation } from "@opensteer/client/computers";
+import { deviceLendsApps } from "@opensteer/client/computers";
 import type { MachineSummary } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import { useState, type ReactNode } from "react";
-import { Alert, Linking, StyleSheet } from "react-native";
+import { Linking, StyleSheet } from "react-native";
 
 import type { IphoneAppId } from "../platform/iphone-apps.js";
 import { useBlockActions } from "../computers/block-actions.js";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { color, space } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { clientIssueActions } from "@opensteer/client/feedback";
@@ -43,18 +41,17 @@ import {
   iphoneDefaultAccess,
   iphoneDisclosure,
   iphoneLevels,
-  iphoneStatusLine,
   iphoneTaskScope,
   iphoneUnknownChange,
   type IphoneAppRowView,
 } from "./model.js";
 
 /**
- * This phone, on its own device page: whether it is connected right now, its
- * browser, its apps with what agents can do with each now when the Host lists
- * it as lending apps, the requests waiting for an answer here, and Remove. An
- * app the Host or this build doesn't offer is listed with why, and can't be
- * turned on.
+ * This phone's apps, on its own device page: what agents can do with each now
+ * when the Host lists it as lending apps, and the requests waiting for an
+ * answer here. An app the Host or this build doesn't offer is listed with why,
+ * and can't be turned on. Whether the phone is connected, and Remove, are the
+ * page's own.
  *
  * Each app's switch and level act on the tap: turning on or widening asks
  * iOS when it must and stops if iOS says no, and success is the Host's answer;
@@ -62,9 +59,7 @@ import {
  * Turning off or lowering needs only the Host.
  */
 export function IphoneAppsBlock(props: {
-  /** The device's browser row, drawn under its status as every device's is. */
-  readonly browser?: ReactNode;
-  /** False while the Host is unreachable; local removal still stops sharing. */
+  /** False while the Host is unreachable: nothing is changed on a guess. */
   readonly canRespond: boolean;
   readonly controller: IphoneAppsController;
   readonly data: {
@@ -74,8 +69,6 @@ export function IphoneAppsBlock(props: {
   readonly hostClient: HostClient;
   readonly machine: MachineSummary;
   readonly onChanged: () => Promise<void>;
-  /** The iPhone stopped and left this Opensteer; the page it was on is gone. */
-  readonly onRemoved: () => void;
   readonly opensteer: string;
 }): ReactNode {
   const { controller, hostClient, machine } = props;
@@ -88,8 +81,6 @@ export function IphoneAppsBlock(props: {
     null,
   );
   const [answers, setAnswers] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [removing, setRemoving] = useState(false);
-  const status = iphoneStatusLine(snapshot, props.opensteer, sharesApps, thisPhoneNoun);
   const definitions = props.data?.definitions ?? [];
   const connected = computerConnectionsOn(props.data?.connections ?? [], machine.id);
   const rows = iphoneAppIds.flatMap((app) => {
@@ -116,12 +107,12 @@ export function IphoneAppsBlock(props: {
       },
     ];
   });
-  const disabled = !props.canRespond || busy !== null || removing;
+  const disabled = !props.canRespond || busy !== null;
   // iOS asks about one app at a time, so nothing else is turned on meanwhile.
   const turningOn = iphoneTurningOn(state);
   const disabledReason = !props.canRespond
     ? `${props.opensteer} can't be reached right now.`
-    : busy !== null || removing || turningOn
+    : busy !== null || turningOn
       ? "Wait for the current change to finish."
       : null;
 
@@ -195,39 +186,10 @@ export function IphoneAppsBlock(props: {
     });
   };
 
-  const remove = (): void => {
-    const ask = deviceRemovalConfirmation(machine, hostClient.getSnapshot().browserProfiles);
-    Alert.alert(ask.title, ask.message, [
-      { style: "cancel", text: "Cancel" },
-      {
-        onPress: () => {
-          setRemoving(true);
-          // The phone stops before the Host is asked anything; the controller
-          // says so if the Host could not be told.
-          void controller
-            .remove({ hostClient })
-            .then(props.onRemoved)
-            .finally(() => setRemoving(false));
-        },
-        style: "destructive",
-        text: ask.confirm,
-      },
-    ]);
-  };
-
   const openSettings = (): void => void Linking.openSettings().catch(() => undefined);
 
   return (
     <View style={styles.block}>
-      <View accessibilityRole="summary" style={styles.status}>
-        <StatusDot tone={status.tone} />
-        <AppText role="secondary" style={styles.statusText} tone="soft">
-          {status.text}
-        </AppText>
-      </View>
-
-      {props.browser}
-
       {!sharesApps ? null : (
         <View style={styles.section}>
           <SectionLabel>Apps agents can use</SectionLabel>
@@ -360,14 +322,6 @@ export function IphoneAppsBlock(props: {
           </AppText>
         </View>
       )}
-
-      <SecondaryButton
-        busy={removing}
-        disabled={removing}
-        label={`Remove ${machine.name}`}
-        onPress={remove}
-        tone="danger"
-      />
     </View>
   );
 }
@@ -395,7 +349,6 @@ function Unverified(props: {
             },
           },
         }}
-        numberOfLines={2}
       />
     </View>
   );
@@ -468,6 +421,4 @@ const styles = StyleSheet.create({
   },
   remedyText: { flex: 1 },
   section: { gap: space[8] },
-  status: { alignItems: "center", flexDirection: "row", gap: space[10] },
-  statusText: { flex: 1 },
 });

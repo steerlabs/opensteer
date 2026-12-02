@@ -1,5 +1,11 @@
 import type { MessageEntry } from "@opensteer/client/host";
-import type { UserId } from "@opensteer/core";
+import type {
+  BrowserPageContentPart,
+  ComputerAppContentPart,
+  PhoneContentPart,
+  PlaceContentPart,
+  UserId,
+} from "@opensteer/core";
 import type { TaskStartRecord } from "../client/thread-drafts.js";
 
 /**
@@ -8,7 +14,7 @@ import type { TaskStartRecord } from "../client/thread-drafts.js";
  * seen. The Host's copy takes its place without moving or rising again.
  */
 
-type OwedCommand = Pick<TaskStartRecord, "attachments" | "browserPage" | "idempotencyKey" | "text">;
+type OwedCommand = Pick<TaskStartRecord, "attachments" | "idempotencyKey" | "places" | "text">;
 
 const owedPrefix = "owed:";
 
@@ -26,9 +32,16 @@ export function owedMessageEntry(command: OwedCommand, userId: UserId): MessageE
     id: `${owedPrefix}${command.idempotencyKey}`,
     kind: "message",
     messageKind: "input",
-    pages: command.browserPage === undefined ? [] : [command.browserPage],
+    pages: (command.places ?? []).filter(isPage),
+    places: (command.places ?? []).filter(
+      (place): place is ComputerAppContentPart | PhoneContentPart => !isPage(place),
+    ),
     runId: null,
   };
+}
+
+function isPage(place: PlaceContentPart): place is BrowserPageContentPart {
+  return place.type === "browser-page";
 }
 
 export function isOwedMessage(messageId: string): boolean {

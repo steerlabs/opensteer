@@ -54,7 +54,8 @@ export function taskMark(thread: {
  */
 export function threadMark(
   threadId: string,
-  snapshot: Pick<HostSnapshot, "threads" | "tasks" | "activeTasks">,
+  snapshot: Pick<HostSnapshot, "threads" | "tasks" | "activeTasks"> &
+    Partial<Pick<HostSnapshot, "doneTasks">>,
 ): TaskMark {
   return taskMark(threadInDirectory(threadId, snapshot) ?? { icon: null, color: null });
 }

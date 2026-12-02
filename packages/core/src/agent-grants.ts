@@ -1,0 +1,534 @@
+import { z } from "zod";
+import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-app.js";
+import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
+import { BrowserProfileIdSchema, BrowserSourceIdSchema } from "./ids.js";
+import { ThreadAccessModeSchema, type ThreadAccessMode } from "./models.js";
+import type { ResourceAccessLevel } from "./resource-access.js";
+
+const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const integrationId = (prefix: string) =>
+  z
+    .string()
+    .regex(new RegExp(`^${prefix}_${uuid}$`, "i"))
+    .transform((value) => value.toLowerCase());
+
+export const agentGrantMaxResources = 64;
+
+/** Who may act through a plugin grant; the tagged kind is the identity boundary. */
+export const AgentGrantPluginTargetSchema = z.discriminatedUnion("kind", [
+  /** An installed plugin, by its stable package key. */
+  z.strictObject({ kind: z.literal("installed"), pluginId: z.string().min(1).max(200) }),
+  /** One local MCP server. */
+  z.strictObject({ kind: z.literal("local-server"), serverId: integrationId("isv") }),
+  /** One device data account, such as Calendar on one phone. */
+  z.strictObject({
+    kind: z.literal("device-account"),
+    integrationConnectionId: integrationId("con"),
+  }),
+]);
+export type AgentGrantPluginTarget = z.infer<typeof AgentGrantPluginTargetSchema>;
+
+/**
+ * What a granted app is: a Mac app pinned to its bundle id and signer (`null` is
+ * an explicitly unsigned app), or one phone screen by its display definition.
+ */
+export const AgentGrantAppIdentitySchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("mac-app"),
+    bundleId: ComputerAppBundleIdSchema.transform((value) => value.toLowerCase()),
+    teamId: ComputerAppTeamIdSchema.nullable(),
+  }),
+  z.strictObject({ kind: z.literal("phone-screen"), definitionId: PhoneDisplayDefinitionIdSchema }),
+]);
+export type AgentGrantAppIdentity = z.infer<typeof AgentGrantAppIdentitySchema>;
+
+export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("browser-profile"), profileId: BrowserProfileIdSchema }),
+  z.strictObject({ kind: z.literal("chrome-tabs"), sourceId: BrowserSourceIdSchema }),
+  /** The exact owner approval row on one Device, and the app it approved. */
+  z.strictObject({
+    kind: z.literal("computer-app"),
+    approvalId: integrationId("con"),
+    deviceId: DeviceIdSchema,
+    app: AgentGrantAppIdentitySchema,
+  }),
+  z.strictObject({
+    kind: z.literal("plugin"),
+    target: AgentGrantPluginTargetSchema,
+    access: z.enum(["read", "read-write"]),
+  }),
+  /**
+   * Everything on one of the person's devices (`agentGrantCoveringKinds`). On a computer: the
+   * browser profiles whose home it is, its Guest browser, every app approved there (now or
+   * later), its device data accounts and local servers, and a shell to it under the same mode
+   * rule as any shell. On a phone: its screen and its device data. Each still needs the device's
+   * switch and, for an app or a screen, the person's approval there.
+   */
+  z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
+  /** Every Mac app approved on one computer, now or later; on a phone it holds nothing. */
+  z.strictObject({ kind: z.literal("device-apps"), deviceId: DeviceIdSchema }),
+  /** The Guest browser on one computer. */
+  z.strictObject({ kind: z.literal("guest-browser"), deviceId: DeviceIdSchema }),
+]);
+export type AgentGrantResource = z.infer<typeof AgentGrantResourceSchema>;
+
+/**
+ * The kinds that cover narrower things on one device instead of naming one. What they cover is
+ * decided only by `agentGrantAccess` and by the Home's reading of a connection's standing
+ * (`readConnectionStanding`), which adds what a device covers of the things whose device is a
+ * fact it alone knows (a profile's home, a local server's computer, a data account's device).
+ */
+export const agentGrantCoveringKinds = ["device", "device-apps", "guest-browser"] as const;
+export type AgentGrantCoveringResource = Extract<
+  AgentGrantResource,
+  { kind: (typeof agentGrantCoveringKinds)[number] }
+>;
+export function isAgentGrantCoveringResource(
+  resource: AgentGrantResource,
+): resource is AgentGrantCoveringResource {
+  return (agentGrantCoveringKinds as readonly string[]).includes(resource.kind);
+}
+
+const AgentGrantInputSchema = z.discriminatedUnion("scope", [
+  z.strictObject({ scope: z.literal("everything") }),
+  z.strictObject({
+    scope: z.literal("selected"),
+    tasks: z.boolean(),
+    resources: z.array(AgentGrantResourceSchema).max(agentGrantMaxResources),
+  }),
+]);
+
+export type AgentGrant =
+  | { readonly scope: "everything" }
+  | {
+      readonly scope: "selected";
+      readonly tasks: boolean;
+      readonly resources: readonly AgentGrantResource[];
+    };
+/** One validated value: resources deduplicated by identity (widest access kept) and sorted. */
+export const AgentGrantSchema: z.ZodType<AgentGrant, unknown> =
+  AgentGrantInputSchema.transform(canonicalAgentGrant);
+export const AgentGrantPluginTargetViewSchema = z.discriminatedUnion("kind", [
+  z.object(AgentGrantPluginTargetSchema.options[0].shape),
+  z.object(AgentGrantPluginTargetSchema.options[1].shape),
+  z.object(AgentGrantPluginTargetSchema.options[2].shape),
+]);
+export const AgentGrantAppIdentityViewSchema = z.discriminatedUnion("kind", [
+  z.object(AgentGrantAppIdentitySchema.options[0].shape),
+  z.object(AgentGrantAppIdentitySchema.options[1].shape),
+]);
+const [
+  browserProfileGrant,
+  chromeTabsGrant,
+  appGrant,
+  pluginGrant,
+  deviceGrant,
+  deviceAppsGrant,
+  guestBrowserGrant,
+] = AgentGrantResourceSchema.options;
+const AgentGrantResourceViewSchema = z.discriminatedUnion("kind", [
+  z.object(browserProfileGrant.shape),
+  z.object(chromeTabsGrant.shape),
+  z.object({ ...appGrant.shape, app: AgentGrantAppIdentityViewSchema }),
+  z.object({ ...pluginGrant.shape, target: AgentGrantPluginTargetViewSchema }),
+  z.object(deviceGrant.shape),
+  z.object(deviceAppsGrant.shape),
+  z.object(guestBrowserGrant.shape),
+]);
+const [everythingGrant, selectedGrant] = AgentGrantInputSchema.options;
+export const AgentGrantViewSchema: z.ZodType<AgentGrant, unknown> = z
+  .discriminatedUnion("scope", [
+    z.object(everythingGrant.shape),
+    z.object({
+      ...selectedGrant.shape,
+      resources: z.array(AgentGrantResourceViewSchema).max(agentGrantMaxResources),
+    }),
+  ])
+  .transform(canonicalAgentGrant);
+
+export const everythingAgentGrant: AgentGrant = Object.freeze({ scope: "everything" });
+
+export function agentGrantResourceKey(resource: AgentGrantResource): string {
+  switch (resource.kind) {
+    case "browser-profile":
+      return `browser-profile:${resource.profileId}`;
+    case "chrome-tabs":
+      return `chrome-tabs:${resource.sourceId}`;
+    case "computer-app":
+      return `computer-app:${resource.approvalId}`;
+    case "plugin":
+      return `plugin:${agentGrantPluginTargetKey(resource.target)}`;
+    case "device":
+    case "device-apps":
+    case "guest-browser":
+      return `${resource.kind}:${resource.deviceId}`;
+  }
+}
+export function agentGrantPluginTargetKey(target: AgentGrantPluginTarget): string {
+  switch (target.kind) {
+    case "installed":
+      return `installed:${target.pluginId}`;
+    case "local-server":
+      return `local-server:${target.serverId}`;
+    case "device-account":
+      return `device-account:${target.integrationConnectionId}`;
+  }
+}
+
+function canonicalAgentGrant(
+  grant: z.output<typeof AgentGrantInputSchema>,
+  context: z.RefinementCtx,
+): AgentGrant {
+  if (grant.scope === "everything") return { scope: "everything" };
+  const byKey = new Map<string, AgentGrantResource>();
+  for (const resource of grant.resources) {
+    const key = agentGrantResourceKey(resource);
+    const held = byKey.get(key);
+    // Two different statements about one resource are refused, never merged.
+    if (held && JSON.stringify(held) !== JSON.stringify(resource))
+      context.addIssue({
+        code: "custom",
+        message: `The grant names ${key} twice with different terms`,
+        path: ["resources"],
+      });
+    else if (!held) byKey.set(key, resource);
+  }
+  return {
+    scope: "selected",
+    tasks: grant.tasks,
+    resources: [...byKey.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([, resource]) => resource),
+  };
+}
+
+/** A concrete thing an effect touches, as the Home resolved it at use time. */
+export type AgentGrantTarget =
+  | { readonly kind: "browser-profile"; readonly profileId: string }
+  | { readonly kind: "chrome-tabs"; readonly sourceId: string }
+  | {
+      readonly kind: "computer-app";
+      readonly approvalId: string;
+      readonly deviceId: string;
+      readonly app:
+        | { readonly kind: "mac-app"; readonly bundleId: string; readonly teamId: string | null }
+        | { readonly kind: "phone-screen"; readonly definitionId: string };
+    }
+  | { readonly kind: "plugin"; readonly target: AgentGrantPluginTarget }
+  /** The Guest browser on one computer: a `guest-browser` or `device` resource grants it. */
+  | { readonly kind: "guest-browser"; readonly deviceId: string }
+  /**
+   * A shell to one device: only a `device` resource grants it, and never on the computer that
+   * hosts the Home (the Home holds that one as what it covers, `grantAsHeld`); the caller applies
+   * its mode rule.
+   */
+  | { readonly kind: "shell"; readonly deviceId: string }
+  /** Remote Device files, forwarding and mini-apps: no selected resource grants them. */
+  | { readonly kind: "device" };
+
+/**
+ * The grant's ceiling for one target: `read-write` for `everything`, and otherwise the widest
+ * level of the resources that match it, or null. A named resource matches by identity: a target
+ * whose identity changed (another signer, a new approval row) does not match it. A covering
+ * resource matches by device: `device` matches an approval on it (an app or a phone screen), its
+ * Guest browser and a shell to it (the Home never holds a `device` on its own computer as itself,
+ * so that shell is `everything`'s alone); `device-apps` an approved Mac app on it; `guest-browser`
+ * its Guest browser. What a device covers whose device only the Home knows (a profile's home, a local
+ * server's computer, a data account's device) is added to the grant when the Home reads a
+ * connection's standing, so it is matched here by name.
+ */
+export function agentGrantAccess(
+  grant: AgentGrant,
+  target: AgentGrantTarget,
+): ResourceAccessLevel | null {
+  if (grant.scope === "everything") return "read-write";
+  let access: ResourceAccessLevel | null = null;
+  for (const resource of grant.resources) {
+    const level = resourceAccess(resource, target);
+    if (level === "read-write") return level;
+    access ??= level;
+  }
+  return access;
+}
+function resourceAccess(
+  resource: AgentGrantResource,
+  target: AgentGrantTarget,
+): ResourceAccessLevel | null {
+  switch (target.kind) {
+    case "browser-profile":
+      return resource.kind === "browser-profile" && resource.profileId === target.profileId
+        ? "read-write"
+        : null;
+    case "chrome-tabs":
+      return resource.kind === "chrome-tabs" && resource.sourceId === target.sourceId
+        ? "read-write"
+        : null;
+    case "computer-app":
+      if (resource.kind === "computer-app")
+        return resource.approvalId === target.approvalId.toLowerCase() &&
+          resource.deviceId === target.deviceId &&
+          sameApp(resource.app, target.app)
+          ? "read-write"
+          : null;
+      if (resource.kind === "device" || resource.kind === "device-apps")
+        return resource.deviceId === target.deviceId &&
+          (resource.kind === "device" || target.app.kind === "mac-app")
+          ? "read-write"
+          : null;
+      return null;
+    case "plugin":
+      return resource.kind === "plugin" &&
+        agentGrantPluginTargetKey(resource.target) === pluginTargetKey(target.target)
+        ? resource.access
+        : null;
+    case "guest-browser":
+      return (resource.kind === "guest-browser" || resource.kind === "device") &&
+        resource.deviceId === target.deviceId
+        ? "read-write"
+        : null;
+    case "shell":
+      return resource.kind === "device" && resource.deviceId === target.deviceId
+        ? "read-write"
+        : null;
+    case "device":
+      return null;
+  }
+}
+function pluginTargetKey(target: AgentGrantPluginTarget): string {
+  const parsed = AgentGrantPluginTargetSchema.safeParse(target);
+  return parsed.success ? agentGrantPluginTargetKey(parsed.data) : "";
+}
+function sameApp(
+  granted: AgentGrantAppIdentity,
+  current: Extract<AgentGrantTarget, { kind: "computer-app" }>["app"],
+): boolean {
+  if (granted.kind === "phone-screen")
+    return current.kind === "phone-screen" && current.definitionId === granted.definitionId;
+  return (
+    current.kind === "mac-app" &&
+    current.bundleId.toLowerCase() === granted.bundleId &&
+    current.teamId === granted.teamId
+  );
+}
+
+export function agentGrantAllows(
+  grant: AgentGrant,
+  target: AgentGrantTarget,
+  level: ResourceAccessLevel,
+): boolean {
+  const access = agentGrantAccess(grant, target);
+  return access !== null && (level === "read" || access === "read-write");
+}
+
+export function agentGrantAllowsTasks(grant: AgentGrant): boolean {
+  return grant.scope === "everything" || grant.tasks;
+}
+
+/** Tool families a grant implies; settings also need `full-access`, which the caller checks. */
+export type AgentGrantToolFamily = "tasks" | "browser" | "computer" | "plugins" | "settings";
+export function agentGrantToolFamilies(grant: AgentGrant): ReadonlySet<AgentGrantToolFamily> {
+  if (grant.scope === "everything")
+    return new Set(["tasks", "browser", "computer", "plugins", "settings"]);
+  const families = new Set<AgentGrantToolFamily>();
+  if (grant.tasks) families.add("tasks");
+  for (const resource of grant.resources)
+    switch (resource.kind) {
+      case "browser-profile":
+      case "chrome-tabs":
+      case "guest-browser":
+        families.add("browser");
+        break;
+      case "computer-app":
+      case "device-apps":
+        families.add("computer");
+        break;
+      case "plugin":
+        families.add("plugins");
+        break;
+      case "device":
+        // Its own target is a shell, which no tool family names. What it covers that a tool
+        // reaches (profiles, apps, the Guest browser, plugins) is in the grant as the Home reads it.
+        break;
+    }
+  return families;
+}
+
+/**
+ * Whether a grant allows everything one resource allows: the resource itself, or a covering one
+ * that holds it (`agentGrantAccess`), at the same access or wider. A `device` is held only by
+ * itself (nothing else grants its shell); `device-apps` by itself or its `device`.
+ */
+export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource): boolean {
+  if (grant.scope === "everything") return true;
+  switch (resource.kind) {
+    case "device":
+      return grant.resources.some(
+        (held) => held.kind === "device" && held.deviceId === resource.deviceId,
+      );
+    case "device-apps":
+      return grant.resources.some(
+        (held) =>
+          (held.kind === "device" || held.kind === "device-apps") &&
+          held.deviceId === resource.deviceId,
+      );
+    case "guest-browser":
+      return agentGrantAccess(grant, resource) !== null;
+    case "plugin": {
+      const access = agentGrantAccess(grant, { kind: "plugin", target: resource.target });
+      return access === "read-write" || (access === "read" && resource.access === "read");
+    }
+    case "browser-profile":
+    case "chrome-tabs":
+    case "computer-app":
+      return agentGrantAccess(grant, resource) !== null;
+  }
+}
+
+/**
+ * Whether `after` withdraws anything `before` allowed: what each resource of `before` allows is
+ * compared with what `after` covers, so removing or replacing a covering resource is a narrowing
+ * and replacing named things with one that covers them is not. Read over the grants as the Home
+ * holds them (`connectionGrantsAsHeld`), a profile, local server or data account a device covers
+ * is compared by what it is, not by how it was given.
+ */
+export function agentGrantNarrowed(before: AgentGrant, after: AgentGrant): boolean {
+  if (after.scope === "everything") return false;
+  if (before.scope === "everything") return true;
+  if (before.tasks && !after.tasks) return true;
+  // Any change to one approval's terms (another Device or signer) withdraws the original.
+  return before.resources.some((resource) => !agentGrantHolds(after, resource));
+}
+
+export function minThreadAccessMode(
+  ...modes: readonly (ThreadAccessMode | null | undefined)[]
+): ThreadAccessMode {
+  const present = modes.filter((mode): mode is ThreadAccessMode => Boolean(mode));
+  if (!present.length) throw new Error("minThreadAccessMode needs at least one mode");
+  return present.reduce((lowest, mode) =>
+    ThreadAccessModeSchema.options.indexOf(mode) < ThreadAccessModeSchema.options.indexOf(lowest)
+      ? mode
+      : lowest,
+  );
+}
+
+/**
+ * The modes a connection may hold, the one rule (the Home refuses by it, and the screens and the
+ * preview Home offer only it). A connected agent is Supervised, Auto or Full access: Auto-accept
+ * edits would ask before each of its own direct actions exactly as Supervised does. A chat has no
+ * direct actions, and each mode means something of its own for the tasks it starts, so a chat may
+ * hold all four. The person's own tasks are not connections and keep all four.
+ */
+export const connectedAgentAccessModes: readonly ThreadAccessMode[] = [
+  "approval-required",
+  "auto",
+  "full-access",
+];
+export function connectionAccessModes(kind: "agent" | "chat"): readonly ThreadAccessMode[] {
+  return kind === "chat" ? ThreadAccessModeSchema.options : connectedAgentAccessModes;
+}
+
+/**
+ * Why a connection may not hold this mode, or why a task in a connected agent's lineage may not be
+ * set to it by that lineage, in the Home's words; null when it may.
+ */
+export function connectionModeRefusal(
+  kind: "agent" | "chat",
+  mode: ThreadAccessMode,
+  of: "connection" | "task" = "connection",
+): { readonly reason: "connection-mode-unavailable"; readonly message: string } | null {
+  if (connectionAccessModes(kind).includes(mode)) return null;
+  return {
+    reason: "connection-mode-unavailable",
+    message:
+      of === "connection"
+        ? "A connected agent can be Supervised, Auto or Full access."
+        : "A connected agent’s tasks can be Supervised, Auto or Full access.",
+  };
+}
+
+/**
+ * What a chat's grant may contain, the one rule (the Home refuses by it, sends it with each chat,
+ * and the screens offer only it): Tasks always, since a chat can only ask your own agents to
+ * work; where anyone in its one channel may speak, only Tasks and the plugins chosen; otherwise
+ * everything a connected agent may hold.
+ */
+export interface ChatGrantShape {
+  readonly everything: boolean;
+  readonly resources: readonly AgentGrantResource["kind"][];
+  readonly tasks: "required";
+}
+export function chatGrantShape(senders: "owner" | "anyone"): ChatGrantShape {
+  return senders === "anyone"
+    ? { everything: false, resources: ["plugin"], tasks: "required" }
+    : {
+        everything: true,
+        resources: [
+          "browser-profile",
+          "chrome-tabs",
+          "computer-app",
+          "plugin",
+          ...agentGrantCoveringKinds,
+        ],
+        tasks: "required",
+      };
+}
+/** Why a chat may not hold this grant, in the Home's words; null when it may. */
+export function chatGrantRefusal(
+  shape: ChatGrantShape,
+  grant: AgentGrant,
+): {
+  readonly reason: "bridge-needs-tasks" | "bridge-anyone-grant";
+  readonly message: string;
+} | null {
+  if (grant.scope === "selected" && !grant.tasks)
+    return {
+      reason: "bridge-needs-tasks",
+      message: "A chat can only start tasks, so it always needs tasks.",
+    };
+  if (
+    (grant.scope === "everything" && !shape.everything) ||
+    (grant.scope === "selected" &&
+      grant.resources.some((resource) => !shape.resources.includes(resource.kind)))
+  )
+    return {
+      reason: "bridge-anyone-grant",
+      message:
+        "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",
+    };
+  return null;
+}
+
+/** The Home's words when a chat can't be added; the Home and its preview say the same. */
+export const chatAddRefusals = {
+  accountGone: "That messaging account is no longer connected.",
+  conversationTaken: "Another chat already answers in this conversation.",
+  directMessagesOwnerOnly: "Direct messages answer only you.",
+} as const;
+
+/**
+ * Why a chat may not be added with these senders and this grant, before anything is read: direct
+ * messages answer only you, and the grant must fit who may speak (`chatGrantRefusal`).
+ */
+export function chatConsentRefusal(
+  senders: "owner" | "anyone",
+  coversOneConversation: boolean,
+  grant: AgentGrant,
+): {
+  readonly reason?: "bridge-needs-tasks" | "bridge-anyone-grant";
+  readonly message: string;
+} | null {
+  if (senders === "anyone" && !coversOneConversation)
+    return { message: chatAddRefusals.directMessagesOwnerOnly };
+  return chatGrantRefusal(chatGrantShape(senders), grant);
+}
+
+/**
+ * The consent a connection gave covers direct work (browser, computer, plugins, asking the
+ * person) from this version on. The one predicate for listing those tools and for calling them
+ * (B5): a connection that consented before is listed none of them and refused none it is shown.
+ */
+export const directWorkConsentVersion = 2;
+
+export function consentAllowsDirectWork(consentVersion: number): boolean {
+  return consentVersion >= directWorkConsentVersion;
+}

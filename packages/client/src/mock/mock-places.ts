@@ -24,6 +24,9 @@ import {
   BrowserTabCloseResultSchema,
   BrowserTabIconInputSchema,
   BrowserTabIconResultSchema,
+  BrowserTabStillInputSchema,
+  BrowserTabStillResultSchema,
+  type BrowserTabStillResult,
   BrowserTabOpenCommandSchema,
   BrowserTabOpenResultSchema,
   ComputerUseSessionSummarySchema,
@@ -952,6 +955,7 @@ export class MockPlaceWorld {
       loading: tab.loading ?? false,
       navigationFailed: false,
       sizedByAgent: tab.sizedByAgent ?? false,
+      ...(tab.reopenedAt ? { reopenedAt: tab.reopenedAt } : {}),
       favicon: tab.favicon ?? null,
     };
   }
@@ -1659,6 +1663,28 @@ export class MockPlaceWorld {
     const stored = row?.kind === "page" && row.iconRef === iconRef;
     return BrowserTabIconResultSchema.parse({ favicon: stored ? iconData : null }).favicon;
   }
+  /**
+   * As the Host serves it: a listed page tab's still, from a picture it already carried. The
+   * mock has carried every page that can be opened, and none of one that cannot.
+   */
+  async still(
+    tabId: string,
+    have: string | undefined,
+    row: Tab | undefined,
+  ): Promise<BrowserTabStillResult> {
+    BrowserTabStillInputSchema.parse({ tabId, ...(have === undefined ? {} : { have }) });
+    if (row?.kind !== "page" || row.state === "unavailable") return { still: null };
+    const revision = `mock:${row.title}`;
+    if (have === revision) return { still: null, unchanged: true };
+    return BrowserTabStillResultSchema.parse({
+      still: {
+        height: 600,
+        image: `data:image/png;base64,${mockBrowserPageImage(row.title)}`,
+        revision,
+        width: 960,
+      },
+    });
+  }
   #notify(key: string): void {
     for (const listener of this.#watchListeners.get(key) ?? []) listener();
   }
@@ -1673,7 +1699,17 @@ export class MockPlaceWorld {
         session?.state === "ready" && session.catalog?.tabs.some((tab) => tab.id === surfaceId)
           ? session.surfaces.find((tab) => tab.id === surfaceId)
           : undefined;
-      if (!tab || snapshot.connection !== "connected" || snapshot.session !== "authenticated") {
+      // A Cloud Computer's pooled browser sends no picture while it wakes, starts or fails.
+      const pool = snapshot.browserPools?.find(
+        (report) => report.runnerId === session?.placement.runnerId,
+      );
+      const waking = pool !== undefined && !["running", "preparing", "parked"].includes(pool.phase);
+      if (
+        !tab ||
+        waking ||
+        snapshot.connection !== "connected" ||
+        snapshot.session !== "authenticated"
+      ) {
         const recoverable =
           snapshot.session === "authenticated" &&
           (tab !== undefined || snapshot.connection !== "connected");

@@ -6,9 +6,9 @@ import {
   canContinueThreadOnPlacement,
   routeOnAccount,
   withSetting,
-  type ModelSetting,
   lastExecutionSelection,
   accessModeOptions,
+  connectionModeDescriptions,
   accessModeUnavailableReason,
   placementForSelection,
   selectionForRoute,
@@ -29,25 +29,8 @@ import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  BackHandler,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from "react-native";
-import {
-  color,
-  material,
-  controlFontScaleLimit,
-  radius,
-  space,
-  touchTarget,
-  type,
-} from "../theme.js";
-import { NativeMenu } from "../thread/composer-menu.js";
+import { BackHandler, Pressable, StyleSheet, View } from "react-native";
+import { space, touchTarget } from "../theme.js";
 import { firstMessageExecution } from "../thread/first-message.js";
 import {
   cancelFirstMessagePickerAttempt,
@@ -64,15 +47,19 @@ import {
 } from "../thread/settings/settings-controller.js";
 import { useThreadMutation } from "../thread/thread-mutation-registry.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
-import { SheetBarButton } from "../ui/sheet-bar.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 import { ActionLine } from "../ui/action-line.js";
 import { unreadyIssue } from "../ui/client-feedback.js";
-import { AppText, Notice, PrimaryButton, SecondaryButton, SwitchRow } from "../ui/primitives.js";
-import { useListContentInsets, useReadingColumn } from "../ui/screen.js";
-import { EngineMark } from "../thread/settings/engine-mark.js";
-import { ReasoningSlider } from "../thread/settings/reasoning-slider.js";
-import { Symbol } from "../ui/symbol.js";
-import { placementSignIn, useAccountSignIn } from "./use-account-sign-in.js";
+import { AppText, DisplayTitle, Notice, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { SearchField } from "../ui/search-field.js";
+import { SheetGroup, SheetScroll } from "../ui/sheet-scroll.js";
+import {
+  ConversationLink,
+  EngineRail,
+  ModelOptions,
+  PickerChoice,
+} from "../thread/settings/model-picker-view.js";
+import { placementSignIn, useAccountSignInStep } from "./use-account-sign-in.js";
 
 export type ThreadSettingsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -94,10 +81,7 @@ export function ThreadSettingsScreen(props: ThreadSettingsScreenProps): ReactNod
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return (
-      <UnavailableSheet
-        detail="This deployment is no longer open."
-        onDone={() => navigation.goBack()}
-      />
+      <UnavailableSheet detail="This Home is no longer open." onDone={() => navigation.goBack()} />
     );
   }
   return (
@@ -127,9 +111,7 @@ function SubscribedThreadSettings(props: {
       snapshot.connection !== "offline" && snapshot.threadLookups[props.threadId] === undefined;
     return (
       <UnavailableSheet
-        {...(loading
-          ? {}
-          : { detail: "It may have been deleted, or it belongs to another deployment." })}
+        {...(loading ? {} : { detail: "It may have been deleted, or it belongs to another Home." })}
         onDone={() => navigation.goBack()}
       />
     );
@@ -595,6 +577,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     return (
       <ExecutionSwitchReviewPanel
         onCancel={() => setReview(null)}
+        onClose={close}
         onConfirm={(accessMode) => {
           const confirmed = { ...review, accessMode };
           setReview(null);
@@ -610,6 +593,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       accessMode={props.thread.accessMode}
       accessPlacement={currentPlacement}
       onChangeAccess={changeAccess}
+      startedByOther={props.thread.startedByOther}
       applyingKey={applyingKey}
       disabledReason={applyingKey === null ? disabledReason : "Updating thread settings…"}
       failure={failure}
@@ -698,6 +682,7 @@ function runningHere(client: HostClient, threadId: string): boolean {
  */
 function ExecutionSwitchReviewPanel(props: {
   readonly onCancel: () => void;
+  readonly onClose: () => void;
   readonly onConfirm: (accessMode: ThreadAccessMode) => void;
   readonly review: ExecutionSwitchReview;
 }): ReactNode {
@@ -705,58 +690,60 @@ function ExecutionSwitchReviewPanel(props: {
   const fresh = review.kind === "fresh";
   const [accessMode, setAccessMode] = useState(review.accessMode);
   return (
-    <View style={styles.review}>
-      <AppText role="displaySmall">
-        {fresh
-          ? `Start fresh with ${review.engineName}?`
-          : `Use ${review.engineName} for this conversation?`}
-      </AppText>
-      {review.startsFresh ? (
+    <SheetScroll bar={<SheetBar onClose={props.onClose} title="AI" />}>
+      <View style={styles.reviewWords}>
+        <DisplayTitle size="small">
+          {fresh
+            ? `Start fresh with ${review.engineName}?`
+            : `Use ${review.engineName} for this conversation?`}
+        </DisplayTitle>
+        {review.startsFresh ? (
+          <AppText role="secondary" tone="muted">
+            Your messages stay here. {review.engineName} starts fresh, with recent messages, your
+            shared notes, and access to earlier conversation.
+          </AppText>
+        ) : null}
         <AppText role="secondary" tone="muted">
-          Your messages stay here. {review.engineName} starts fresh, with recent messages, your
-          shared notes, and access to earlier conversation.
+          {review.accountName}
         </AppText>
-      ) : null}
-      <AppText role="secondary" tone="muted">
-        {review.accountName}
-      </AppText>
+      </View>
       {review.accessReason === null ? null : (
         <>
           <AppText role="secondary" tone="danger">
             {review.accessReason}. Choose an access mode.
           </AppText>
-          {accessModeOptions
-            .filter(
-              (option) =>
-                accessModeUnavailableReason(option.mode, review.requested.placement) === null,
-            )
-            .map((option) => (
-              <Pressable
-                accessibilityRole="radio"
-                accessibilityState={{ selected: accessMode === option.mode }}
-                key={option.mode}
-                onPress={() => setAccessMode(option.mode)}
-                style={styles.control}
-              >
-                <AppText role="body">{option.label}</AppText>
-                {accessMode === option.mode ? <Symbol name="checkmark" tint={color.ember} /> : null}
-              </Pressable>
-            ))}
+          <SheetGroup label="Access">
+            {accessModeOptions
+              .filter(
+                (option) =>
+                  accessModeUnavailableReason(option.mode, review.requested.placement) === null,
+              )
+              .map((option) => (
+                <PickerChoice
+                  key={option.mode}
+                  onPress={() => setAccessMode(option.mode)}
+                  selected={accessMode === option.mode}
+                  title={option.label}
+                />
+              ))}
+          </SheetGroup>
         </>
       )}
-      <PrimaryButton
-        disabled={accessMode === null}
-        label={fresh ? "Start fresh" : `Use ${review.engineName}`}
-        onPress={() => {
-          if (accessMode !== null) props.onConfirm(accessMode);
-        }}
-      />
-      <Pressable accessibilityRole="button" onPress={props.onCancel} style={styles.reviewCancel}>
-        <AppText role="secondaryMedium" tone="ember">
-          {fresh ? "Keep this session" : `Keep ${review.currentEngineName}`}
-        </AppText>
-      </Pressable>
-    </View>
+      <View style={styles.reviewActions}>
+        <PrimaryButton
+          disabled={accessMode === null}
+          label={fresh ? "Start fresh" : `Use ${review.engineName}`}
+          onPress={() => {
+            if (accessMode !== null) props.onConfirm(accessMode);
+          }}
+        />
+        <Pressable accessibilityRole="button" onPress={props.onCancel} style={styles.reviewCancel}>
+          <AppText role="secondaryMedium" tone="ember">
+            {fresh ? "Keep this session" : `Keep ${review.currentEngineName}`}
+          </AppText>
+        </Pressable>
+      </View>
+    </SheetScroll>
   );
 }
 
@@ -764,6 +751,7 @@ interface CurrentSettingsProps {
   readonly accessMode: ThreadAccessMode;
   readonly accessPlacement: ThreadPlacementOption | null;
   readonly onChangeAccess: (mode: ThreadAccessMode) => void;
+  readonly startedByOther?: boolean | undefined;
 }
 
 function ModelPickerList(
@@ -773,7 +761,8 @@ function ModelPickerList(
     /** This Thread cannot change engines, so the picker offers only models. */
     readonly engineFixed?: boolean;
     readonly failure: string | null;
-    readonly footer: ReactNode;
+    /** Under this conversation's access and account, what else it offers. */
+    readonly footer?: ReactNode;
     readonly hostClient: HostClient;
     readonly onAccount: (row: AccountRow) => void;
     readonly onBack: (() => void) | null;
@@ -799,10 +788,15 @@ function ModelPickerList(
     };
   }, []);
   const [signedIn, setSignedIn] = useState<string | null>(null);
-  const accountSignIn = useAccountSignIn(props.hostClient, (outcome) => {
-    if (outcome.kind === "done") setSignedIn(outcome.message);
-    else props.onFailure(outcome.message);
-  });
+  // Signing in is a step of this sheet, never a sheet over it; it ends back here.
+  const accountSignIn = useAccountSignInStep(
+    props.hostClient,
+    (outcome) => {
+      if (outcome.kind === "done") setSignedIn(outcome.message);
+      else props.onFailure(outcome.message);
+    },
+    { onCloseSheet: props.onClose },
+  );
   const chooseAccount = (row: AccountRow): void => {
     if (row.action.kind === "sign-in") {
       if (props.disabledReason !== null) return;
@@ -841,50 +835,37 @@ function ModelPickerList(
         if (mounted.current) setRefreshingKey(null);
       });
   };
-  const [searching, setSearching] = useState(false);
-  const column = useReadingColumn();
-  const insets = useListContentInsets(space[24]);
+  if (accountSignIn.step !== null) return accountSignIn.step;
   const { picker } = props;
   const conversation = picker.step.kind === "conversation";
   const disabled = props.disabledReason !== null || refreshingKey !== null;
   const access = accessModeOptions.find((o) => o.mode === props.accessMode);
-  // The engines scroll sideways to the sheet's own edges, not the column's:
-  // a row cut off by padding reads as broken rather than as more to scroll.
-  const bleed = { marginLeft: -insets.paddingLeft, marginRight: -insets.paddingRight };
-  const bleedContent = {
-    gap: space[8],
-    paddingLeft: insets.paddingLeft,
-    paddingRight: insets.paddingRight,
-    paddingVertical: space[12],
-  };
-  // The list is the sheet's direct child, as navigation.tsx requires: iOS sizes
-  // that list to each detent, so anything pinned beside it would stay where
-  // the smaller detent left it while the list ran on underneath. What this
-  // conversation runs with is therefore a row in the list, not a footer.
+  // A search spans every AI, so while one is typed the agents above it have nothing to narrow.
+  const searching = props.query.trim() !== "";
+  // The bar is the list's held first child and the list is the sheet's own child, as
+  // `SheetScroll` builds every sheet: iOS sizes that list to each detent, so anything pinned
+  // beside it would stay where the smaller detent left it. What this conversation runs with is
+  // therefore a row in the list, not a footer.
   return (
-    <ScrollView
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.content, column, insets]}
+    <SheetScroll
+      bar={
+        <SheetBar
+          {...(props.onBack === null
+            ? {}
+            : { back: { hint: "Shows every AI", onPress: props.onBack } })}
+          onClose={props.onClose}
+          title={conversation ? "This conversation" : "AI"}
+        />
+      }
     >
-      <SheetBar
-        title={conversation ? "This conversation" : "AI"}
-        {...(conversation
-          ? {}
-          : {
-              onSearch: () => {
-                if (searching) props.onChangeQuery("");
-                setSearching((v) => !v);
-              },
-            })}
-        subtitle={null}
-        onBack={props.onBack}
-        onClose={props.onClose}
-      />
-      {props.disabledReason ? <AppText tone="muted">{props.disabledReason}</AppText> : null}
+      {props.disabledReason ? (
+        <AppText role="secondary" tone="muted">
+          {props.disabledReason}
+        </AppText>
+      ) : null}
       {props.failure ? (
         <ActionLine
           line={{ key: props.failure, text: props.failure, tone: "muted", haptic: "warning" }}
-          numberOfLines={2}
           onDismiss={props.onDismissFailure}
         />
       ) : null}
@@ -895,101 +876,59 @@ function ModelPickerList(
       )}
       {conversation ? (
         <>
-          <AppText role="title">Access</AppText>
-          {accessModeOptions.map((option) => {
-            const reason = accessModeUnavailableReason(
-              option.mode,
-              props.accessPlacement ?? { accessModes: null, engineName: "This engine" },
-            );
-            return (
-              <Pressable
-                key={option.mode}
-                accessibilityRole="radio"
-                accessibilityState={{
-                  selected: option.mode === props.accessMode,
-                  disabled: disabled || reason !== null,
-                }}
-                disabled={disabled || reason !== null}
-                onPress={() => props.onChangeAccess(option.mode)}
-                style={styles.row}
-              >
-                <View style={styles.rowCopy}>
-                  <AppText>{option.label}</AppText>
-                  <AppText role="caption" tone="muted">
-                    {reason ?? option.description}
-                  </AppText>
-                </View>
-                {option.mode === props.accessMode ? <Symbol name="checkmark" /> : null}
-              </Pressable>
-            );
-          })}
-          <AppText role="title">Account</AppText>
-          {picker.accounts.map((row) => (
-            <Pressable
-              key={row.key}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: row.selected, disabled }}
-              disabled={disabled}
-              onPress={() => chooseAccount(row)}
-              style={styles.row}
-            >
-              <View style={styles.rowCopy}>
-                <AppText>{row.title}</AppText>
-                <AppText role="caption" tone={row.exhausted ? "danger" : "muted"}>
-                  {row.detail}
-                </AppText>
-              </View>
-              {row.selected ? <Symbol name="checkmark" /> : null}
-            </Pressable>
-          ))}
+          <SheetGroup label="Access">
+            {accessModeOptions.map((option) => {
+              const reason = accessModeUnavailableReason(
+                option.mode,
+                props.accessPlacement ?? { accessModes: null, engineName: "This agent" },
+              );
+              return (
+                <PickerChoice
+                  detail={
+                    reason ??
+                    (props.startedByOther
+                      ? connectionModeDescriptions[option.mode]
+                      : option.description)
+                  }
+                  disabled={disabled || reason !== null}
+                  key={option.mode}
+                  onPress={() => props.onChangeAccess(option.mode)}
+                  selected={option.mode === props.accessMode}
+                  title={option.label}
+                />
+              );
+            })}
+          </SheetGroup>
+          <SheetGroup label="Account">
+            {picker.accounts.map((row) => (
+              <PickerChoice
+                detail={row.detail}
+                detailTone={row.exhausted ? "danger" : "muted"}
+                disabled={disabled}
+                key={row.key}
+                onPress={() => chooseAccount(row)}
+                selected={row.selected}
+                title={row.title}
+              />
+            ))}
+          </SheetGroup>
           {props.footer}
         </>
       ) : (
         <>
-          {searching ? (
-            <TextInput
-              accessibilityLabel="Search models"
-              placeholder="Search models"
-              value={props.query}
-              onChangeText={props.onChangeQuery}
-              style={styles.searchField}
-              maxFontSizeMultiplier={controlFontScaleLimit}
+          <SearchField
+            accessibilityHint="Narrows the models of every AI to those that match"
+            label="Search all AIs"
+            onChange={props.onChangeQuery}
+            placeholder="Search all AIs"
+            value={props.query}
+          />
+          {props.engineFixed === true || searching ? null : (
+            <EngineRail
+              browsed={picker.menu.browsed?.driverKind ?? null}
+              engines={[...picker.menu.ready, ...picker.menu.unavailable]}
+              onEngine={props.onEngine}
             />
-          ) : null}
-          {props.engineFixed === true ? null : (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={bleed}
-              contentContainerStyle={bleedContent}
-            >
-              {[...picker.menu.ready, ...picker.menu.unavailable].map((engine) => {
-                const selected = picker.menu.browsed?.driverKind === engine.driverKind;
-                return (
-                  <Pressable
-                    key={engine.driverKind}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={`Engine: ${engine.name}${engine.note ? `, ${engine.note}` : ""}`}
-                    onPress={() => props.onEngine(engine.driverKind)}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      selected && styles.chipSelected,
-                      pressed && styles.chipPressed,
-                      engine.status !== "ready" && styles.dimmed,
-                    ]}
-                  >
-                    <EngineMark
-                      driverKind={engine.driverKind}
-                      tint={selected ? color.text : color.textSoft}
-                    />
-                    <AppText role="secondaryMedium" tone={selected ? "default" : "soft"}>
-                      {engine.name}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
           )}
           {picker.unavailableCurrent ? (
             <Notice
@@ -999,8 +938,10 @@ function ModelPickerList(
             />
           ) : null}
           {picker.menu.blocked ? (
-            <View style={styles.review}>
-              <AppText tone="muted">{picker.menu.blocked.detail}</AppText>
+            <View style={styles.blocked}>
+              <AppText role="secondary" tone="muted">
+                {picker.menu.blocked.detail}
+              </AppText>
               <SecondaryButton
                 label={
                   accountRecovery(picker.menu.blocked) === "sign-in" ? "Sign in" : "Check again"
@@ -1021,70 +962,41 @@ function ModelPickerList(
               />
             </View>
           ) : null}
-          {picker.models.map((row) => (
-            <Pressable
-              key={row.key}
-              accessibilityRole="radio"
-              accessibilityState={{
-                selected: row.selected,
-                disabled: disabled || row.blockedReason !== null,
-              }}
-              disabled={disabled || row.blockedReason !== null}
-              onPress={() => props.onModel(row)}
-              style={({ pressed }) => [
-                styles.row,
-                row.selected && styles.rowSelected,
-                pressed && styles.rowPressed,
-              ]}
-            >
-              <View style={styles.rowCopy}>
-                <AppText role="secondaryMedium">{row.title}</AppText>
-                {row.detail ? (
-                  <AppText numberOfLines={1} role="caption" tone="muted">
-                    {row.detail}
-                  </AppText>
-                ) : null}
-              </View>
-              {row.selected ? (
-                <Symbol name="checkmark" size={15} tint={color.ember} weight="semibold" />
-              ) : null}
-            </Pressable>
-          ))}
-          {picker.options.length ? (
-            <View style={styles.settingsCard}>
-              {picker.options.map((option, index) => (
-                <View key={option.id} style={index > 0 ? styles.settingDivider : null}>
-                  <OptionField
-                    option={option}
-                    busy={props.applyingKey === `option:${option.id}`}
-                    disabledReason={props.disabledReason}
-                    onChange={props.onChangeOption}
-                  />
-                </View>
-              ))}
-            </View>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="This conversation"
-            onPress={props.onConversation}
-            style={({ pressed }) => [styles.conversationRow, pressed && styles.rowPressed]}
-          >
-            <Symbol
-              name={props.accessMode === "full-access" ? "lock.open" : "lock"}
-              size={15}
-              tint={color.muted}
-            />
-            <AppText numberOfLines={1} role="secondary" style={styles.rowCopy} tone="muted">
-              {access?.label ?? props.accessMode} ·{" "}
-              {picker.accounts.find((a) => a.selected)?.title ?? "Choose account"}
+          {searching && picker.models.length === 0 ? (
+            <AppText role="secondary" style={styles.empty} tone="muted">
+              No models match “{props.query.trim()}”.
             </AppText>
-            <Symbol name="chevron.right" size={13} tint={color.muted} />
-          </Pressable>
+          ) : (
+            <SheetGroup label={searching ? "Matches" : "Models"}>
+              {picker.models.map((row) => (
+                <PickerChoice
+                  detail={row.blockedReason ?? row.detail}
+                  disabled={disabled || row.blockedReason !== null}
+                  key={row.key}
+                  onPress={() => props.onModel(row)}
+                  selected={row.selected}
+                  title={row.title}
+                />
+              ))}
+            </SheetGroup>
+          )}
+          {searching ? null : (
+            <ModelOptions
+              applyingKey={props.applyingKey}
+              disabledReason={props.disabledReason}
+              onChange={props.onChangeOption}
+              options={picker.options}
+            />
+          )}
+          <ConversationLink
+            access={access?.label ?? props.accessMode}
+            account={picker.accounts.find((a) => a.selected)?.title ?? "Choose account"}
+            locked={props.accessMode !== "full-access"}
+            onPress={props.onConversation}
+          />
         </>
       )}
-      {accountSignIn.sheet}
-    </ScrollView>
+    </SheetScroll>
   );
 }
 
@@ -1104,10 +1016,7 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
   }, [pickerAttemptId, unavailable]);
   if (unavailable || selection.hostClient === null) {
     return (
-      <UnavailableSheet
-        detail="This deployment is no longer open."
-        onDone={() => navigation.goBack()}
-      />
+      <UnavailableSheet detail="This Home is no longer open." onDone={() => navigation.goBack()} />
     );
   }
   return (
@@ -1357,7 +1266,7 @@ function SubscribedNewThread(props: {
         liveSelection === null ? null : placementForSelection(livePlacements, liveSelection);
       const reason = accessModeUnavailableReason(
         mode,
-        placement ?? { accessModes: null, engineName: "This engine" },
+        placement ?? { accessModes: null, engineName: "This agent" },
       );
       if (reason !== null) {
         setFailure(reason);
@@ -1438,13 +1347,6 @@ function SubscribedNewThread(props: {
       failure={failure}
       hostClient={props.hostClient}
       onFailure={setFailure}
-      footer={
-        <View style={styles.startThread}>
-          {/* The choice is recorded as the latest task default, so there is
-              nothing left to apply here. */}
-          <PrimaryButton label="Done" onPress={close} />
-        </View>
-      }
       onAccount={chooseAccount}
       onBack={step.kind === "engines" ? null : back}
       onChangeOption={changeOption}
@@ -1487,8 +1389,7 @@ function UnavailableSheet(props: {
   readonly onDone: () => void;
 }): ReactNode {
   return (
-    <ScrollView contentContainerStyle={[styles.unavailable, styles.content]}>
-      <SheetBar onBack={null} onClose={props.onDone} subtitle={null} title="Model" />
+    <SheetScroll bar={<SheetBar onClose={props.onDone} title="AI" />}>
       {props.detail === undefined ? (
         <AppText role="secondary" tone="muted">
           Opening this thread…
@@ -1496,269 +1397,15 @@ function UnavailableSheet(props: {
       ) : (
         <Notice detail={props.detail} title="The model picker is unavailable" tone="neutral" />
       )}
-    </ScrollView>
-  );
-}
-
-function SheetBar(props: {
-  readonly onSearch?: () => void;
-  readonly onBack: (() => void) | null;
-  readonly onClose: () => void;
-  readonly subtitle: string | null;
-  readonly title: string;
-}): ReactNode {
-  return (
-    <View style={styles.bar}>
-      {props.onBack === null ? (
-        <View style={styles.barButtonSpace} />
-      ) : (
-        <SheetBarButton icon="chevron.left" label="Back" onPress={props.onBack} />
-      )}
-      <View accessibilityRole="header" style={styles.barTitle}>
-        <AppText role="title">{props.title}</AppText>
-        {props.subtitle === null ? null : (
-          <AppText role="caption" tone="muted">
-            {props.subtitle}
-          </AppText>
-        )}
-      </View>
-      {props.onSearch ? (
-        <SheetBarButton icon="magnifyingglass" label="Search all AIs" onPress={props.onSearch} />
-      ) : null}
-      <SheetBarButton icon="xmark" label="Close model picker" onPress={props.onClose} />
-    </View>
-  );
-}
-
-function OptionField(props: {
-  readonly busy: boolean;
-  readonly disabledReason: string | null;
-  readonly onChange: (id: string, value: boolean | string) => void;
-  readonly option: ModelSetting;
-}): ReactNode {
-  const { option } = props;
-  if (option.kind === "switch") {
-    return (
-      <View style={styles.setting}>
-        <View style={styles.rowCopy}>
-          <SwitchRow
-            detail={option.description}
-            disabled={props.disabledReason !== null || props.busy}
-            label={option.label}
-            onChange={(next) => props.onChange(option.id, next)}
-            value={option.on}
-          />
-        </View>
-        {props.busy ? <ActivityIndicator color={color.ember} /> : null}
-      </View>
-    );
-  }
-  if (option.kind === "ladder")
-    return (
-      <ReasoningLadder
-        // A different ladder is a different slider: no step under a finger
-        // or on its way carries over to steps that are not there.
-        key={option.steps.map((step) => step.value).join("\n")}
-        busy={props.busy}
-        disabled={props.disabledReason !== null || props.busy}
-        onChange={props.onChange}
-        option={option}
-      />
-    );
-  // A native menu holds any number of values, where a segmented control
-  // squeezes past four into labels nobody can read.
-  return (
-    <NativeMenu
-      accessibilityHint={`Choose ${option.label.toLocaleLowerCase()}`}
-      accessibilityLabel={`${option.label}: ${option.valueLabel}`}
-      disabledReason={props.disabledReason}
-      onPresent={noop}
-      onSettle={noop}
-      options={option.choices.map((value) => ({
-        id: value.value,
-        label: value.label,
-        onPress: () => {
-          if (value.value !== option.value) props.onChange(option.id, value.value);
-        },
-        selected: value.value === option.value,
-      }))}
-      style={styles.menuTrigger}
-      title={option.label}
-    >
-      <View style={styles.setting}>
-        <AppText role="bodyMedium" style={styles.rowCopy}>
-          {option.label}
-        </AppText>
-        {props.busy ? (
-          <ActivityIndicator color={color.ember} />
-        ) : (
-          <>
-            <AppText role="body" style={styles.controlValue} tone="muted">
-              {option.valueLabel}
-            </AppText>
-            <Symbol name="chevron.right" size={12} tint={color.muted} />
-          </>
-        )}
-      </View>
-    </NativeMenu>
-  );
-}
-
-function noop(): void {}
-
-function ReasoningLadder({
-  busy,
-  disabled,
-  onChange,
-  option,
-}: {
-  /** This setting's change is on its way to the Host. */
-  busy: boolean;
-  disabled: boolean;
-  onChange: (id: string, value: string) => void;
-  option: Extract<ModelSetting, { kind: "ladder" }>;
-}): ReactNode {
-  // The step under a finger, and a step let go of that is still being applied:
-  // a round trip on a slow link must not snap the slider back meanwhile.
-  const [preview, setPreview] = useState<number | null>(null);
-  const [held, setHeld] = useState<number | null>(null);
-  useEffect(() => {
-    if (!busy) setHeld(null);
-  }, [busy, held]);
-  const applied = held ?? option.step;
-  const shown = preview ?? applied;
-  const valueText = shown === null ? option.valueLabel : option.steps[shown]!.label;
-  return (
-    <View style={styles.ladderSetting}>
-      <View style={styles.ladderHead}>
-        <AppText role="bodyMedium">{option.label}</AppText>
-        <AppText style={styles.rowCopy} tone={preview === null ? "muted" : "default"}>
-          {valueText}
-        </AppText>
-        {option.automatic ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: option.step === null, disabled }}
-            disabled={disabled}
-            hitSlop={space[8]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onChange(option.id, option.automatic!.value);
-            }}
-            style={[styles.automatic, option.step === null && material.selected]}
-          >
-            <AppText role="caption" tone={option.step === null ? "default" : "muted"}>
-              {option.automatic.label}
-            </AppText>
-          </Pressable>
-        ) : null}
-      </View>
-      <ReasoningSlider
-        disabled={disabled}
-        label={option.label}
-        onPreview={setPreview}
-        onSettle={(step) => {
-          setPreview(null);
-          if (step === applied) return;
-          setHeld(step);
-          onChange(option.id, option.steps[step]!.value);
-        }}
-        step={shown}
-        steps={option.steps.map((step) => step.label)}
-        valueText={valueText}
-      />
-    </View>
+    </SheetScroll>
   );
 }
 
 const styles = StyleSheet.create({
-  automatic: {
-    ...material.quiet,
-    borderColor: "transparent",
-    borderRadius: radius.full,
-    borderWidth: 1,
-    paddingHorizontal: space[10],
-    paddingVertical: space[2],
-  },
-  ladderHead: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: 28 },
-  ladderSetting: { gap: space[10], paddingVertical: space[12] },
-  // Engines are quiet capsules; the one being browsed is lifted, not filled
-  // with the accent, which belongs to the action that commits a choice.
-  chip: {
-    ...material.quiet,
-    alignItems: "center",
-    borderColor: "transparent",
-    borderRadius: radius.full,
-    borderWidth: 1,
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-    paddingHorizontal: space[16] - 1,
-  },
-  chipPressed: { transform: [{ scale: 0.97 }] },
-  chipSelected: { ...material.selected },
-  conversationRow: {
-    alignItems: "center",
-    marginTop: space[8],
-    borderRadius: radius.sm,
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-    paddingHorizontal: space[14],
-  },
-  review: { gap: space[12], padding: space[16] },
+  blocked: { gap: space[12] },
+  empty: { paddingHorizontal: space[4], paddingVertical: space[16], textAlign: "center" },
+  freshStart: { gap: space[8], paddingTop: space[8] },
+  reviewActions: { gap: space[4], paddingTop: space[8] },
   reviewCancel: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
-  bar: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-  },
-  barButtonSpace: { width: touchTarget },
-  barTitle: { alignItems: "center", flex: 1, minWidth: 0, paddingHorizontal: space[4] },
-  // The sheet owns the grabber; the list owns its clearance on every subpage.
-  content: { paddingTop: space[24] },
-  controlValue: { flexShrink: 1, textAlign: "right" },
-  control: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[10],
-    minHeight: 52,
-    paddingHorizontal: space[14],
-    paddingVertical: space[8],
-  },
-  dimmed: { opacity: 0.62 },
-  menuTrigger: { alignSelf: "stretch" },
-  row: {
-    alignItems: "center",
-    borderRadius: radius.sm,
-    flexDirection: "row",
-    gap: space[12],
-    minHeight: 52,
-    paddingHorizontal: space[14],
-    paddingVertical: space[8],
-  },
-  rowCopy: { flex: 1, gap: space[2], minWidth: 0 },
-  rowPressed: { ...material.quiet },
-  rowSelected: { ...material.quiet },
-  // A model's settings read as one group: a quiet card, one row per setting,
-  // every name on the same edge.
-  settingsCard: {
-    ...material.quiet,
-    borderRadius: radius.lg,
-    marginTop: space[8],
-    paddingHorizontal: space[16],
-  },
-  setting: { alignItems: "center", flexDirection: "row", gap: space[12], minHeight: 56 },
-  settingDivider: { borderColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
-  // No line height: iOS lifts a text field's glyphs inside a fixed one.
-  searchField: {
-    color: color.text,
-    fontSize: type.body.fontSize,
-    minHeight: touchTarget,
-    paddingVertical: space[8],
-  },
-  freshStart: { gap: space[8], paddingTop: space[24] },
-  startThread: { paddingTop: space[24] },
-  unavailable: { gap: space[12], padding: space[16] },
+  reviewWords: { gap: space[12] },
 });

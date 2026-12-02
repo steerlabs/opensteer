@@ -89,6 +89,89 @@
   flex: 1 1 14rem;
 }
 
+/* In the desktop app: which installed browser opens the connect page. */
+.connect-chrome__browsers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.connect-chrome__browsers-label {
+  align-self: center;
+  margin-right: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+/* Reconnect & update: reload the extension before the button. */
+.connect-chrome__update {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.connect-chrome__update p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+
+.connect-chrome__update p > code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.connect-chrome__update strong {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.connect-chrome__update .connect-chrome__hint {
+  color: var(--muted-dim);
+  font-size: var(--text-xs);
+}
+
+.connect-chrome__browser {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-full);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.connect-chrome__browser:hover {
+  background-color: var(--fill-plate-hover);
+  color: var(--text);
+}
+
+.connect-chrome__browser:has(input:checked) {
+  border-color: var(--ember-line);
+  background: var(--ember-wash);
+  box-shadow: none;
+  color: var(--text);
+}
+
+.connect-chrome__browser:has(input:focus-visible) {
+  outline: 2px solid var(--ember);
+  outline-offset: 2px;
+}
+
 /* The moment detection succeeds is the one motion here: the button arrives. */
 .connect-chrome__ready {
   animation: rise-in var(--duration-med) var(--ease-out);
@@ -331,9 +414,146 @@
 /* ---- The sign-in card ---- */
 
 .sign-in-card {
+  --sign-in-mark: 34px;
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+}
+
+/* The site's own icon and name head the card, as an access card names its app. */
+.sign-in-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.sign-in-card__head .site-mark {
+  width: var(--sign-in-mark);
+  height: var(--sign-in-mark);
+  border-radius: var(--radius-sm);
+}
+
+.sign-in-card__head .site-mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sign-in-card__head .site-mark__image {
+  border-radius: var(--radius-xs);
+}
+
+.sign-in-card__title {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* The agent's own reason, quietly under the title, when it adds to it. */
+.sign-in-card__reason {
+  margin: calc(var(--space-6) * -1) 0 0;
+  padding-left: calc(var(--sign-in-mark) + var(--space-12));
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* One line under the title: where the sign-in comes from, or what keeps it. */
+.sign-in-card__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  padding-left: calc(var(--sign-in-mark) + var(--space-12));
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+}
+
+.sign-in-card__status--ok {
+  color: var(--green);
+}
+
+.sign-in-card__status > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.sign-in-card__meta {
+  color: var(--muted);
+}
+
+.sign-in-card .status-dot--ok {
+  box-shadow: 0 0 0 3px var(--green-wash);
+}
+
+.sign-in-card .status-dot--warn {
+  box-shadow: 0 0 0 3px var(--amber-wash);
+}
+
+.sign-in-card__row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.sign-in-card__row-status .status-dot {
+  width: 5px;
+  height: 5px;
+  box-shadow: none;
+}
+
+/* Don't allow at the left edge, the answer at the right. */
+.sign-in-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+/* Reconnecting opens in the card, in place of its answers. */
+.sign-in-card__tray {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--fill-match);
+  animation: rise-in var(--duration-med) var(--ease-out);
+}
+
+.sign-in-card__tray-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+@media (max-width: 520px) {
+  .sign-in-card__status,
+  .sign-in-card__reason {
+    padding-left: 0;
+  }
+
+  .sign-in-card__foot,
+  .sign-in-card__foot .sign-in-card__answers {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .sign-in-card__foot .sign-in-card__answers {
+    margin-left: 0;
+  }
+
+  .sign-in-card__foot .btn {
+    min-height: 36px;
+  }
 }
 
 .sign-in-card__lead {
@@ -636,32 +856,6 @@
   font-size: var(--text-md);
 }
 
-.sign-in-card__facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.sign-in-card__facts li {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  color: var(--muted);
-  font-size: var(--text-md);
-  line-height: 1.45;
-}
-
-.sign-in-card__facts svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin-top: 2px;
-  color: var(--muted-dim);
-}
-
 /* A narrow card wraps its answers onto another line, never inside a label. */
 .sign-in-card .action-buttons {
   flex-wrap: wrap;
@@ -791,6 +985,11 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
+}
+
+/* Outdated, or needing a reconnect: amber, with the fix beside it. */
+.chrome-profile__presence--warn {
+  color: var(--amber-text);
 }
 
 .chrome-sites {

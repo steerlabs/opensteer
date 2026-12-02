@@ -1,16 +1,18 @@
 import { requestDecision } from "@opensteer/client/host";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useHostSelector } from "@opensteer/client/react";
+import { useHostSelector, useTab, useTabIcon } from "@opensteer/client/react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { BrowserSourceId } from "@opensteer/core";
 import {
   browserSignInProblemClearsInChrome,
   browserSignInProblemMessage,
-  browserSignInProblemResolvesItself,
   browserSiteLabel,
   browserSitePreferredSource,
+  browserSourceLastSeenText,
+  browserSourceReconnectReasonText,
   chromeSignInAvailability,
   mutationIdempotencyKey,
   unwrapRpcResult,
+  type BrowserFavicon,
   type ChromeSignInAvailability,
   type ChromeSignInChoice,
   type HostClient,
@@ -20,6 +22,7 @@ import {
 import {
   BrowserSignInRequestResponseSchema,
   type BrowserSignInOutcome,
+  type BrowserSourceInspection,
 } from "@opensteer/protocol/browser-sources";
 import { outcomeWords, runAction } from "./use-action.js";
 import { ActionNote } from "./action-rows.js";
@@ -29,6 +32,7 @@ import { ConnectChrome } from "./chrome/connect-chrome.js";
 import { useChromeInspection } from "./chrome/use-chrome-inspection.js";
 import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
 import { Icon } from "./icon.js";
+import { SiteMark } from "./site-mark.js";
 
 export type BrowserSignInRequestClient = Pick<HostClient, "connection" | "dispatch" | "rpc">;
 
@@ -41,7 +45,8 @@ export function ThreadBrowserSignInAction({
 }) {
   const { hostClient } = useShell();
   const environment = useShellChromeEnvironment();
-  const sessionId = request.payload.kind === "browser.sign-in" ? request.payload.sessionId : null;
+  const payload = request.payload.kind === "browser.sign-in" ? request.payload : null;
+  const sessionId = payload?.sessionId ?? null;
   // The stable shell leaves browser sessions out; the profile signing in is read live.
   const selectProfileName = useCallback(
     (snapshot: HostSnapshot) => {
@@ -53,11 +58,15 @@ export function ThreadBrowserSignInAction({
     [sessionId],
   );
   const profileName = useHostSelector(hostClient, selectProfileName);
+  // The page the agent is signing in on shows its own icon at the head of the card.
+  const tab = useTab(hostClient, payload?.tabId ?? null);
+  const favicon = useTabIcon(hostClient, tab?.tabId ?? null, tab?.iconRef ?? null);
   return (
     <BrowserSignInRequestBody
       client={hostClient}
       disabled={disabled}
       environment={environment}
+      favicon={favicon}
       key={JSON.stringify([request.id, request.reviewedRevision])}
       profileName={profileName}
       request={request}
@@ -71,23 +80,31 @@ interface AllowedSignIn {
   readonly sourceId: BrowserSourceId;
 }
 
+type Decision = "allow" | "decline" | "skip";
+
 /**
  * An agent wants one site signed in, in its live browser, with the person's
- * own Chrome sign-in. The card follows Chrome while it is on screen, so every
- * blocker says its one fix. After an Allow the card never picks a Chrome by
- * itself: it retries only the Chrome the person allowed, once, when that
- * Chrome turns signed in, and only while the site is still allowed.
+ * own Chrome sign-in. The card names the site, says in one line where the
+ * sign-in comes from, and offers the one answer that moves things on: Allow
+ * when that Chrome is connected; Reconnect or Sign in another way when it
+ * isn't. After an Allow the card never picks a Chrome by itself: it retries
+ * only the Chrome the person allowed, once, when that Chrome turns signed in,
+ * and only while the site is still allowed. The person can always switch to
+ * another Chrome instead. An older Host that can't take Sign in another way
+ * keeps its offline Allow instead.
  */
 export function BrowserSignInRequestBody({
   client,
   disabled,
   environment,
+  favicon = null,
   profileName,
   request,
 }: {
   readonly client: BrowserSignInRequestClient;
   readonly disabled: boolean;
   readonly environment: ChromeConnectEnvironment;
+  readonly favicon?: BrowserFavicon;
   readonly profileName: string | null;
   readonly request: RequestView;
 }) {
@@ -96,8 +113,9 @@ export function BrowserSignInRequestBody({
   const pending = request.status === "pending";
   const { error: checkError, inspection, refresh } = useChromeInspection(client, site, pending);
   const [chosenId, setChosenId] = useState<BrowserSourceId | null>(null);
-  const [answer, setAnswer] = useState<"allow" | "decline" | null>(null);
+  const [answer, setAnswer] = useState<Decision | null>(null);
   const [allowed, setAllowed] = useState<AllowedSignIn | null>(null);
+  const [reconnecting, setReconnecting] = useState<ChromeSignInChoice | null>(null);
   // Set when the allowed Chrome turned signed in but the site is no longer
   // allowed with it: only the person's own Try again may allow it again.
   const [retryStopped, setRetryStopped] = useState(false);
@@ -108,26 +126,38 @@ export function BrowserSignInRequestBody({
   const latestInspection = useRef(inspection);
   latestInspection.current = inspection;
   const groupName = useId();
+  // Hosts that predate Sign in another way reject `skip` and a guarded `retry`.
+  const supportsSkip = inspection?.supportsSkip === true;
+  // After a reconnect, the inspection read before it may still list the old
+  // Chromes; nothing is allowed until one read after it arrives.
+  const [reconnectedFrom, setReconnectedFrom] = useState<{
+    readonly inspection: BrowserSourceInspection | null;
+  } | null>(null);
+  const awaitingFresh = reconnectedFrom !== null && reconnectedFrom.inspection === inspection;
 
   const availability: ChromeSignInAvailability | null = inspection
     ? chromeSignInAvailability(inspection, { offlineCounts: true })
     : null;
-  const choices = availability?.kind === "choices" ? availability.choices : [];
+  const choices = inspection && availability ? signInChoices(inspection, availability) : [];
   const chosen =
     choices.find((choice) => choice.sourceId === chosenId) ??
     choices.find((choice) => choice.online) ??
     choices[0] ??
     null;
-  // A Chrome disconnected since the Allow can't be retried; the person chooses again.
+  // Pinned while the person stays with the Chrome they allowed and it is still
+  // connected to Opensteer; choosing another Chrome lets it go.
   const pinned =
     allowed?.outcome.status === "problem" &&
+    chosenId === allowed.sourceId &&
     (!inspection || inspection.candidates.some(({ sourceId }) => sourceId === allowed.sourceId))
       ? allowed
       : null;
 
+  /** `guarded` sends a `retry`: the Host delivers only while the site is still allowed with `sourceId`. */
   const respond = (
-    decision: "allow" | "decline",
-    sourceId: BrowserSourceId | null = chosen?.sourceId ?? null,
+    decision: Decision,
+    sourceId: BrowserSourceId | null = null,
+    guarded = false,
   ) => {
     if (answer || disabled || !payload) return;
     if (decision === "allow" && !sourceId) return;
@@ -141,8 +171,10 @@ export function BrowserSignInRequestBody({
         client.dispatch({
           decision:
             decision === "allow" && sourceId
-              ? { decision: "allow", sourceId }
-              : { decision: "decline" },
+              ? { decision: guarded ? "retry" : "allow", sourceId }
+              : decision === "skip"
+                ? { decision: "skip" }
+                : { decision: "decline" },
           idempotencyKey: mutationIdempotencyKey(`browser-sign-in:${request.id}`),
           ...requestDecision(request),
           type: "browser.sign-in.respond",
@@ -160,7 +192,10 @@ export function BrowserSignInRequestBody({
           (candidate) => candidate.sourceId === sourceId,
         )?.status;
         setChosenId(sourceId);
-        setRetryStopped(false);
+        // A removed site is never added back by a retry; only Try again may.
+        setRetryStopped(
+          result.outcome.status === "problem" && result.outcome.problem === "site-removed",
+        );
         setAllowed({ outcome: result.outcome, sourceId });
         if (result.outcome.status === "problem") refresh();
       })
@@ -182,19 +217,24 @@ export function BrowserSignInRequestBody({
     allowedStatus.current = pinnedStatus;
     if (pinnedStatus !== "available" || before === "available") return;
     // Removing the site since the Allow withdraws it; retrying would add it back.
+    // This read skips a retry that can't land; a Host that can guards the
+    // retry itself, so a removal racing this read still stops it.
+    const guarded = latestInspection.current?.supportsSkip === true;
     let current = true;
     void client.rpc["browser.sources.get"]({})
       .then(unwrapRpcResult)
       .then((state) => {
         if (!current) return;
         if (browserSitePreferredSource(state, site) === pinned.sourceId) {
-          respondRef.current("allow", pinned.sourceId);
+          respondRef.current("allow", pinned.sourceId, guarded);
         } else {
           setRetryStopped(true);
         }
       })
       .catch(() => {
-        if (current) setRetryStopped(true);
+        if (!current) return;
+        if (guarded) respondRef.current("allow", pinned.sourceId, true);
+        else setRetryStopped(true);
       });
     return () => {
       current = false;
@@ -202,147 +242,392 @@ export function BrowserSignInRequestBody({
   }, [client, pending, pinned, pinnedStatus, retryable, site]);
 
   if (!payload || !site) return <ActionNote alert>This sign-in request is invalid.</ActionNote>;
+  const domain = browserSiteLabel(site);
+  const head = <SignInHead domain={domain} favicon={favicon} />;
+  const reason = agentReason(payload.reason, domain);
+
   if (!pending) {
-    const response = BrowserSignInRequestResponseSchema.safeParse(
-      request.response?.kind === "external" ? request.response.value : null,
-    );
-    const notSignedIn = response.success && response.data.outcome === "not-signed-in";
     return (
-      <ActionNote>
-        {request.status === "declined"
-          ? "Not allowed."
-          : notSignedIn
-            ? `Chrome isn’t signed in to ${browserSiteLabel(site)}. Your agent will help you sign in another way.`
-            : "Answered."}
-      </ActionNote>
+      <div className="sign-in-card">
+        {head}
+        <SettledLine domain={domain} request={request} />
+      </div>
     );
   }
 
-  const domain = browserSiteLabel(site);
-  const single = choices.length === 1 ? choices[0] : undefined;
   const signedIn = allowed?.outcome.status === "applied";
-  const pinnedName = pinned
-    ? (inspection?.candidates.find(({ sourceId }) => sourceId === pinned.sourceId)?.name ?? null)
-    : null;
-  const allowSource = pinned ? pinned.sourceId : (chosen?.sourceId ?? null);
+  const busy = disabled || answer !== null || signedIn;
+  const reconnectedTo = (sourceId: BrowserSourceId) => {
+    setReconnecting(null);
+    setAllowed(null);
+    setChosenId(sourceId);
+    setReconnectedFrom({ inspection: latestInspection.current });
+    refresh();
+  };
+
+  const decline = (
+    <button
+      className="btn btn--ghost"
+      disabled={busy}
+      onClick={() => respond("decline")}
+      type="button"
+    >
+      {answer === "decline" ? "Declining…" : "Don’t allow"}
+    </button>
+  );
+  const anotherWay = (primary: boolean, small = false) => (
+    <button
+      className={primary ? "btn btn--primary" : small ? "btn btn--small" : "btn"}
+      disabled={busy}
+      onClick={() => respond("skip")}
+      type="button"
+    >
+      {answer === "skip" ? <span aria-hidden className="spinner" /> : null}
+      Sign in another way
+    </button>
+  );
+  const reconnect = (choice: ChromeSignInChoice, primary: boolean) => (
+    <button
+      className={primary ? "btn btn--primary" : "btn"}
+      disabled={busy}
+      onClick={() => setReconnecting(choice)}
+      type="button"
+    >
+      Reconnect
+    </button>
+  );
+  const allow = (sourceId: BrowserSourceId | null, label: string) => (
+    <button
+      className="btn btn--primary"
+      disabled={busy || awaitingFresh || sourceId === null}
+      onClick={() => respond("allow", sourceId)}
+      type="button"
+    >
+      {answer === "allow" ? <span aria-hidden className="spinner" /> : null}
+      {answer === "allow" ? "Signing in…" : label}
+    </button>
+  );
+
+  let state: ReactNode;
+  let actions: ReactNode = null;
+  if (signedIn) {
+    state = (
+      <p className="sign-in-card__status sign-in-card__status--ok" role="status">
+        <Icon name="check-circle" />
+        Signed in to {domain}.
+      </p>
+    );
+  } else if (pinned?.outcome.status === "problem") {
+    const others = choices.some(({ sourceId }) => sourceId !== pinned.sourceId);
+    // An Allowed Chrome that went offline or must reconnect is reconnected here.
+    const live = inspection?.candidates.find(({ sourceId }) => sourceId === pinned.sourceId);
+    const comeBack: ChromeSignInChoice | null =
+      live && (live.status === "offline" || live.reconnectReason)
+        ? {
+            lastSeenAt: live.lastSeenAt ?? null,
+            name: live.name,
+            online: false,
+            reconnectReason: live.reconnectReason ?? null,
+            sourceId: live.sourceId,
+          }
+        : null;
+    state = (
+      <SignInProblem
+        detail={
+          retryable
+            ? "Allowed. Opensteer tries again once that’s fixed."
+            : "Choose Try again once that’s fixed."
+        }
+        message={browserSignInProblemMessage(pinned.outcome.problem, {
+          context: "request",
+          site,
+          sourceName: pinned.outcome.sourceName,
+        })}
+      >
+        {others ? (
+          <button
+            className="link-button"
+            disabled={busy}
+            onClick={() => {
+              setAllowed(null);
+              setChosenId(null);
+            }}
+            type="button"
+          >
+            Use another browser
+          </button>
+        ) : null}
+      </SignInProblem>
+    );
+    actions = (
+      <>
+        {supportsSkip ? anotherWay(false) : null}
+        {comeBack ? reconnect(comeBack, false) : null}
+        {allow(pinned.sourceId, "Try again")}
+      </>
+    );
+  } else if (availability === null) {
+    state = (
+      <p className="sign-in-card__status" role={checkError ? "alert" : undefined}>
+        {checkError ? <Icon name="alert-circle" /> : <span aria-hidden className="spinner" />}
+        {checkError ?? "Checking your browsers…"}
+      </p>
+    );
+    actions = checkError ? (
+      <button className="btn" disabled={busy} onClick={refresh} type="button">
+        Try again
+      </button>
+    ) : (
+      allow(null, "Allow")
+    );
+  } else if (availability.kind === "no-chrome") {
+    state = (
+      <ConnectChrome
+        client={client}
+        compact
+        environment={environment}
+        intro={`Connect the browser you’re signed in to ${domain} with, then choose Allow.`}
+        onConnected={(source) => reconnectedTo(source.id)}
+      />
+    );
+    actions = supportsSkip ? anotherWay(false) : null;
+  } else if (availability.kind === "problem") {
+    state = (
+      <SignInProblem
+        detail="This updates by itself."
+        message={browserSignInProblemMessage(availability.problem, {
+          context: "request",
+          site,
+          sourceName: availability.sourceName,
+        })}
+      />
+    );
+    actions = supportsSkip ? anotherWay(false) : null;
+  } else {
+    state =
+      choices.length > 1 ? (
+        <ChromeChoice
+          choices={choices}
+          chosenId={chosen?.sourceId ?? null}
+          disabled={busy}
+          name={groupName}
+          onChoose={(sourceId) => {
+            setChosenId(sourceId);
+            setReconnecting(null);
+          }}
+          profileName={profileName}
+        />
+      ) : chosen ? (
+        <ChoiceStatus choice={chosen} profileName={profileName} />
+      ) : null;
+    actions = !chosen ? null : chosen.online ? (
+      allow(chosen.sourceId, "Allow")
+    ) : !supportsSkip ? (
+      // An older Host finishes an offline Allow once that Chrome is back.
+      <>
+        {reconnect(chosen, false)}
+        {allow(chosen.sourceId, "Allow")}
+      </>
+    ) : chosen.reconnectReason ? (
+      <>
+        {anotherWay(false)}
+        {reconnect(chosen, true)}
+      </>
+    ) : (
+      <>
+        {reconnect(chosen, false)}
+        {anotherWay(true)}
+      </>
+    );
+  }
 
   return (
     <div className="sign-in-card">
-      <p className="sign-in-card__lead">
-        Your agent wants to use your {domain} sign-in from{" "}
-        {pinnedName || single ? <strong>{pinnedName ?? single?.name}</strong> : "Chrome"}.
-      </p>
+      {head}
+      {reason ? <p className="sign-in-card__reason">{reason}</p> : null}
       <div aria-live="polite" className="sign-in-card__state">
-        {signedIn ? (
-          <p className="sign-in-card__line sign-in-card__line--ok" role="status">
-            <Icon name="check-circle" />
-            Signed in to {domain}.
-          </p>
-        ) : pinned?.outcome.status === "problem" ? (
-          <SignInProblem
-            detail={
-              browserSignInProblemResolvesItself(pinned.outcome.problem)
-                ? "Allowed. This finishes by itself when that browser is back."
-                : retryable
-                  ? "Allowed. This finishes by itself once that’s fixed."
-                  : "Choose Try again once that’s fixed."
-            }
-            message={browserSignInProblemMessage(pinned.outcome.problem, {
-              context: "request",
-              site,
-              sourceName: pinned.outcome.sourceName,
-            })}
-          />
-        ) : availability === null ? (
-          <p className="sign-in-card__line">
-            <span aria-hidden className="spinner" />
-            {checkError ?? "Checking Chrome…"}
-          </p>
-        ) : availability.kind === "no-chrome" ? (
-          <ConnectChrome
-            client={client}
-            compact
-            environment={environment}
-            intro="Chrome isn’t connected yet. Connect it, then choose Allow."
-            onConnected={refresh}
-          />
-        ) : availability.kind === "problem" ? (
-          <SignInProblem
-            detail="This updates by itself."
-            message={browserSignInProblemMessage(availability.problem, {
-              context: "request",
-              site,
-              sourceName: availability.sourceName,
-            })}
-          />
-        ) : single ? (
-          single.online ? (
-            <p className="sign-in-card__line">
-              <span aria-hidden className="status-dot status-dot--ok" />
-              {single.name} is signed in to {domain}.
-            </p>
-          ) : (
-            <SignInProblem
-              detail="Allow now; this finishes by itself when it opens."
-              message={`${single.name} is offline. Open that browser on its computer.`}
-            />
-          )
-        ) : (
-          <ChromeChoice
-            choices={choices}
-            chosenId={chosen?.sourceId ?? null}
-            name={groupName}
-            onChoose={setChosenId}
-          />
-        )}
+        {state}
       </div>
-      <ul className="sign-in-card__facts">
-        <li>
-          <Icon name="workspace" />
-          Your agent will be able to use {domain} as you.
-        </li>
-        {profileName ? (
-          <li>
-            <Icon name="user" />
-            Saved to profile {profileName}.
-          </li>
-        ) : null}
-      </ul>
       {error ? (
         <p className="notice notice--error" role="alert">
           <Icon name="alert-circle" />
           <span>{error}</span>
         </p>
       ) : null}
-      <div className="action-buttons">
-        <button
-          className="btn"
-          disabled={disabled || answer !== null || signedIn}
-          onClick={() => respond("decline")}
-          type="button"
-        >
-          {answer === "decline" ? "Declining…" : "Don’t allow"}
-        </button>
-        <button
-          className="btn btn--primary"
-          disabled={disabled || answer !== null || signedIn || allowSource === null}
-          onClick={() => respond("allow", allowSource)}
-          type="button"
-        >
-          {answer === "allow" ? <span aria-hidden className="spinner" /> : <Icon name="key" />}
-          {answer === "allow" ? "Signing in…" : pinned ? "Try again" : "Allow"}
-        </button>
-      </div>
+      {reconnecting ? (
+        <div className="sign-in-card__tray">
+          <ConnectChrome
+            client={client}
+            compact
+            environment={environment}
+            intro={`Reconnect ${reconnecting.name} to use its ${domain} sign-in.`}
+            onConnected={(source) => reconnectedTo(source.id)}
+            replaceSourceId={reconnecting.sourceId}
+            requireUpdate={reconnecting.reconnectReason === "update-required"}
+            targetName={reconnecting.name}
+          />
+          <div className="sign-in-card__tray-actions">
+            {supportsSkip ? anotherWay(false, true) : null}
+            <button
+              className="btn btn--small btn--ghost"
+              onClick={() => setReconnecting(null)}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : signedIn ? null : (
+        <div className="sign-in-card__foot">
+          {decline}
+          {actions ? <div className="sign-in-card__answers">{actions}</div> : null}
+        </div>
+      )}
     </div>
   );
 }
 
-function SignInProblem({ detail, message }: { readonly detail: string; readonly message: string }) {
+/**
+ * Every Chrome that could give this sign-in: those signed in to the site now,
+ * then those that would be once reconnected, so a Chrome that went away never
+ * hides another one that is right here.
+ */
+function signInChoices(
+  inspection: BrowserSourceInspection,
+  availability: ChromeSignInAvailability,
+): readonly ChromeSignInChoice[] {
+  if (availability.kind !== "choices") return [];
+  const listed = new Set(availability.choices.map(({ sourceId }) => sourceId));
+  const offline = inspection.candidates
+    .filter(({ sourceId, status }) => status === "offline" && !listed.has(sourceId))
+    .map((candidate) => ({
+      lastSeenAt: candidate.lastSeenAt ?? null,
+      name: candidate.name,
+      online: false,
+      reconnectReason: candidate.reconnectReason ?? null,
+      sourceId: candidate.sourceId,
+    }));
+  return [...availability.choices, ...offline];
+}
+
+/** The agent's own words, when they say more than the site the card names. */
+function agentReason(reason: string, domain: string): string | null {
+  const words = reason.trim();
+  const plain = words.toLowerCase().replace(/[.!]+$/u, "");
+  const site = domain.toLowerCase();
+  if (!plain || plain === site || plain === `sign in to ${site}`) return null;
+  return words;
+}
+
+function SignInHead({
+  domain,
+  favicon,
+}: {
+  readonly domain: string;
+  readonly favicon: BrowserFavicon;
+}) {
+  return (
+    <div className="sign-in-card__head">
+      <SiteMark favicon={favicon} />
+      <span className="sign-in-card__title">Sign in to {domain}</span>
+    </div>
+  );
+}
+
+function SettledLine({
+  domain,
+  request,
+}: {
+  readonly domain: string;
+  readonly request: RequestView;
+}) {
+  const response = BrowserSignInRequestResponseSchema.safeParse(
+    request.response?.kind === "external" ? request.response.value : null,
+  );
+  const outcome = response.success ? response.data.outcome : null;
+  const signedIn = request.status !== "declined" && outcome === "applied";
+  const words =
+    request.status === "declined"
+      ? "Not allowed."
+      : outcome === "applied"
+        ? `Signed in to ${domain}.`
+        : outcome === "chrome-unreachable"
+          ? "Skipped Chrome sign-in · your agent will sign in another way."
+          : outcome === "not-signed-in"
+            ? `${domain} isn’t signed in there · your agent will help you sign in another way.`
+            : outcome === "unconfirmed"
+              ? `The ${domain} sign-in may have been applied; check the page.`
+              : "Answered.";
+  return (
+    <p className={`sign-in-card__status${signedIn ? " sign-in-card__status--ok" : ""}`}>
+      {signedIn ? <Icon name="check-circle" /> : null}
+      {words}
+    </p>
+  );
+}
+
+/** One Chrome, said in one line: where the sign-in comes from, or what keeps it. */
+function ChoiceStatus({
+  choice,
+  profileName,
+}: {
+  readonly choice: ChromeSignInChoice;
+  readonly profileName: string | null;
+}) {
+  const { meta, ok, text } = choiceWords(choice, profileName, "line");
+  return (
+    <p className="sign-in-card__status">
+      <span aria-hidden className={`status-dot ${ok ? "status-dot--ok" : "status-dot--warn"}`} />
+      <span>
+        {text}
+        {meta ? <span className="sign-in-card__meta"> · {meta}</span> : null}
+      </span>
+    </p>
+  );
+}
+
+function choiceWords(
+  choice: ChromeSignInChoice,
+  profileName: string | null,
+  form: "line" | "row",
+): { readonly meta: string | null; readonly ok: boolean; readonly text: string } {
+  const savesTo = profileName ? `saves to ${profileName}` : null;
+  if (choice.online) {
+    return {
+      meta: savesTo,
+      ok: true,
+      text: form === "line" ? `Using your ${choice.name} sign-in` : "Signed in",
+    };
+  }
+  if (choice.reconnectReason) {
+    return {
+      meta: browserSourceReconnectReasonText(choice.reconnectReason),
+      ok: false,
+      text: form === "line" ? `${choice.name} needs to reconnect` : "Needs to reconnect",
+    };
+  }
+  return {
+    meta: browserSourceLastSeenText(choice.lastSeenAt),
+    ok: false,
+    text: form === "line" ? `${choice.name} isn’t connected` : "Not connected",
+  };
+}
+
+function SignInProblem({
+  children,
+  detail,
+  message,
+}: {
+  readonly children?: ReactNode;
+  readonly detail: string;
+  readonly message: string;
+}) {
   return (
     <div className="sign-in-card__problem">
       <Icon name="alert-circle" />
       <p>
         {message} <span className="sign-in-card__problem-detail">{detail}</span>
+        {children ? <> {children}</> : null}
       </p>
     </div>
   );
@@ -351,35 +636,44 @@ function SignInProblem({ detail, message }: { readonly detail: string; readonly 
 function ChromeChoice({
   choices,
   chosenId,
+  disabled,
   name,
   onChoose,
+  profileName,
 }: {
   readonly choices: readonly ChromeSignInChoice[];
   readonly chosenId: string | null;
+  readonly disabled: boolean;
   readonly name: string;
   readonly onChoose: (sourceId: BrowserSourceId) => void;
+  readonly profileName: string | null;
 }) {
   return (
-    <fieldset className="browser-choice sign-in-card__choice">
-      <legend>More than one Chrome can sign in. Use the sign-in from</legend>
-      {choices.map((choice) => (
-        <label className="browser-choice__option" key={choice.sourceId}>
-          <input
-            checked={choice.sourceId === chosenId}
-            name={name}
-            onChange={() => onChoose(choice.sourceId)}
-            type="radio"
-          />
-          <span className="browser-choice__text">
-            <span className="browser-choice__label">{choice.name}</span>
-            {choice.online ? null : (
-              <span className="browser-choice__detail">
-                Offline · finishes when this Chrome opens
+    <fieldset className="browser-choice sign-in-card__choice" disabled={disabled}>
+      <legend>Use the sign-in from</legend>
+      {choices.map((choice) => {
+        const { meta, ok, text } = choiceWords(choice, profileName, "row");
+        return (
+          <label className="browser-choice__option" key={choice.sourceId}>
+            <input
+              checked={choice.sourceId === chosenId}
+              name={name}
+              onChange={() => onChoose(choice.sourceId)}
+              type="radio"
+            />
+            <span className="browser-choice__text">
+              <span className="browser-choice__label">{choice.name}</span>
+              <span className="browser-choice__detail sign-in-card__row-status">
+                <span
+                  aria-hidden
+                  className={`status-dot ${ok ? "status-dot--ok" : "status-dot--warn"}`}
+                />
+                {meta ? `${text} · ${meta}` : text}
               </span>
-            )}
-          </span>
-        </label>
-      ))}
+            </span>
+          </label>
+        );
+      })}
     </fieldset>
   );
 }

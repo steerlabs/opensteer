@@ -5,10 +5,13 @@ import { copyText } from "@opensteer/shared/clipboard";
 export function CopyBlock({
   className,
   label,
+  onCopy,
   value,
 }: {
   readonly className?: string;
   readonly label: string;
+  /** Runs inside the press, before the value is copied. */
+  readonly onCopy?: () => void;
   readonly value: string;
 }) {
   const [copied, setCopied] = useState(false);
@@ -19,9 +22,10 @@ export function CopyBlock({
         <strong>{label}</strong>
         <button
           className="btn btn--ghost btn--small"
-          onClick={() =>
-            void copyText(value).then((success) => (success ? setCopied(true) : setFailed(true)))
-          }
+          onClick={() => {
+            onCopy?.();
+            void copyText(value).then((success) => (success ? setCopied(true) : setFailed(true)));
+          }}
           type="button"
         >
           {copied ? "Copied" : "Copy"}

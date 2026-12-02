@@ -9,7 +9,6 @@ import { SettingsPageLayout } from "./settings-page-layout.js";
 import { SignInsSettingsForm } from "./settings-sign-ins-form.js";
 import { useSettingsHost } from "./use-settings-host.js";
 export function SignInsSettingsController(): ReactNode {
-  const page = "sign-ins";
   const navigation = useNavigation();
   const { rows, selection } = useMobileState();
   const [passwordsShown, setPasswordsShown] = useState(false);
@@ -23,6 +22,8 @@ export function SignInsSettingsController(): ReactNode {
             deploymentName:
               selectedRow?.name ?? snapshot.identityConfig?.deployment.name ?? "your Mac",
             machines: snapshot.machines,
+            homeKind: snapshot.identityConfig?.homeKind,
+            exposure: snapshot.identityConfig?.exposure,
           }),
     [selectedRow?.name, snapshot],
   );
@@ -34,8 +35,6 @@ export function SignInsSettingsController(): ReactNode {
         : {
             onBrowserProfiles: () => navigation.navigate("BrowserProfiles", { deploymentId }),
             onChrome: () => navigation.navigate("Chrome", { deploymentId }),
-            onConnectedApps: () => navigation.navigate("ConnectedApps", { deploymentId }),
-            onPlugins: () => navigation.navigate("Plugins", { deploymentId }),
           },
     [deploymentId, navigation, selection.hostClient],
   );
@@ -43,7 +42,6 @@ export function SignInsSettingsController(): ReactNode {
     <>
       <SettingsPageLayout>
         <SignInsSettingsForm
-          page={page}
           onPasswordsAction={() => setPasswordsShown(true)}
           passwords={passwords}
           signIns={signIns}

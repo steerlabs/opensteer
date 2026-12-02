@@ -12,6 +12,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   createId,
+  runTerminationUnprovenCode,
   utf8Prefix,
   MessageContentSchema,
   messageContentMaxSerializedBytes,
@@ -22,7 +23,10 @@ import {
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
-import { endAttempt } from "./run-attempts.js";
+import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
+import { isMemoryPassWake } from "./memory-pass-store.js";
+import { moveTranscriptMessageToTail } from "./message-visibility.js";
+import { endAttempt, type RunAttemptRow } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
 import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
@@ -32,9 +36,9 @@ import {
   jsonValue,
   lockThreadRow,
   systemPrincipalId,
-  threadExecutionIsAvailableToUser,
   type ChannelLinks,
 } from "./store-primitives.js";
+import { lineageExecutionStanding } from "./execution-authority.js";
 import { messageFromRow } from "./thread-row-mappers.js";
 
 export async function recoverLostRunTransaction(
@@ -111,7 +115,21 @@ export async function recoverLostRunTransaction(
   ) {
     return fail("interrupted");
   }
-  if (!(await threadExecutionIsAvailableToUser(transaction, run.threadId, run.requestedBy))) {
+  const standing = await lineageExecutionStanding(transaction, {
+    threadId: run.threadId,
+    userId: run.requestedBy,
+    agentConnectionId: run.connectionId ?? thread.originConnectionId,
+  });
+  if (standing.kind === "held") {
+    return fail("failed", {
+      code: runTerminationUnprovenCode,
+      message:
+        "Stopping could not be confirmed. Something from the previous Run may still be running on that device.",
+      retryable: false,
+      status: "failed",
+    });
+  }
+  if (standing.kind !== "admitted") {
     return fail("failed", {
       code: "task_access_revoked",
       message: "Task execution authority ended before the Run reached a terminal event",
@@ -294,6 +312,7 @@ export async function recoverLostRunTransaction(
     const receipt = await transaction
       .insertInto("threadInputs")
       .values({
+        ...(run.connectionId ? { connectionId: run.connectionId } : {}),
         actorPrincipalId: systemPrincipalId,
         assignmentId: run.assignmentId,
         authoritySource: jsonValue({
@@ -426,6 +445,48 @@ export async function completeRunReplacement(
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
   await endAttempt(tx, replaced.id, "interrupted");
+  if (mode === "steer") {
+    // If the superseded attempt flushed durable items (e.g., reasoning or partial
+    // prose) while winding down after the steered message was already placed, move
+    // the restart batch behind them so Attempt 1's trace stays above the steer.
+    const latestReplaced = await tx
+      .selectFrom("transcriptItems")
+      .select(sql<string | null>`max(position)::text`.as("maxPosition"))
+      .where("threadId", "=", run.threadId)
+      .where("runId", "=", run.id)
+      .where("attemptId", "=", replaced.id)
+      .where("visible", "=", true)
+      .executeTakeFirst();
+    if (latestReplaced?.maxPosition) {
+      const restartBatch = await tx
+        .selectFrom("threadInputs")
+        .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
+        .innerJoin("messages", "messages.id", "threadInputs.messageId")
+        .leftJoin("transcriptItems", "transcriptItems.id", "threadInputs.messageId")
+        .select([
+          "threadInputs.messageId",
+          "transcriptItems.visible",
+          sql<string | null>`transcript_items.position::text`.as("position"),
+        ])
+        .where("threadInputs.runId", "=", run.id)
+        .where("threadInputs.state", "=", "claimed")
+        .where("commands.type", "=", "run.restart")
+        .orderBy("messages.sequence", "asc")
+        .execute();
+      const maxPosition = BigInt(latestReplaced.maxPosition);
+      // Move every batch message from the first displaced one onward so later
+      // steers that landed after Attempt 1's final item keep their sequence order.
+      const firstDisplaced = restartBatch.findIndex(
+        (item) =>
+          item.visible === true && item.position !== null && BigInt(item.position) < maxPosition,
+      );
+      if (firstDisplaced >= 0) {
+        for (const { messageId } of restartBatch.slice(firstDisplaced)) {
+          await moveTranscriptMessageToTail(tx, run.threadId, messageId, run.id);
+        }
+      }
+    }
+  }
   let successorId = current.id;
   if (mode === "recovery") {
     if (current.id !== replaced.id) await endAttempt(tx, current.id, "cancelled");
@@ -486,4 +547,245 @@ export async function completeRunReplacement(
     transition: "restarted",
   });
   await assignmentActivityEventsForRun(tx, run.id);
+}
+
+/**
+ * Transparent same-turn recovery when an attempt fails BEFORE start (`status === "starting"`,
+ * `startedAt === null`) with `harness_session_broken` while trying to resume an existing
+ * native provider session (for example, a missing Codex rollout or vanished ACP session).
+ *
+ * Same-turn resume fallback:
+ *  - Retires the dead native session and creates a fresh active `provider_sessions` row
+ *    whose `bindingGeneration` starts at `run.bindingGeneration` so Attempt 2 gets a strictly
+ *    higher generation with zero receipt/attempt collisions.
+ *  - Computes portable `initialContext` for the fresh session so the agent receives prior
+ *    Thread history.
+ *  - Re-queues the exact same Run on Attempt 2 without cancelling the user's input or
+ *    surfacing `"Not sent: run ended before start"`.
+ *  - Strictly capped at one recovery per Run and skipped if the Run was stopped, had no
+ *    prior native reference, or lost execution standing.
+ */
+export async function recoverPreStartBrokenSessionTransaction(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  input: {
+    readonly attempt: RunAttemptRow;
+    readonly bindingGeneration: number;
+    readonly failure: RunFailure;
+    readonly now: Date;
+    readonly run: RunRow;
+  },
+): Promise<boolean> {
+  const { attempt, now, run } = input;
+  if (
+    run.status !== "starting" ||
+    run.startedAt !== null ||
+    run.finishIntent ||
+    run.voiceSessionId ||
+    run.maintenance ||
+    run.providerSessionId === null
+  ) {
+    return false;
+  }
+  if (await runWasStopped(tx, run.id)) return false;
+
+  const thread = await tx
+    .selectFrom("threads")
+    .select(["originConnectionId"])
+    .where("id", "=", run.threadId)
+    .executeTakeFirstOrThrow();
+
+  const session = await lockThreadProviderSession(tx, run.threadId, run.providerSessionId);
+  if (!session || !session.active || session.providerSessionReference === null) return false;
+
+  const standing = await lineageExecutionStanding(tx, {
+    threadId: run.threadId,
+    userId: run.requestedBy,
+    agentConnectionId: run.connectionId ?? thread.originConnectionId,
+  });
+  if (standing.kind !== "admitted") return false;
+
+  const priorRecovery = await tx
+    .selectFrom("runAttempts")
+    .select("id")
+    .where("runId", "=", run.id)
+    .where(sql<boolean>`reason = 'recovery'`)
+    .limit(1)
+    .executeTakeFirst();
+  if (priorRecovery) return false;
+
+  const current = await tx
+    .selectFrom("runAttempts")
+    .selectAll()
+    .where("runId", "=", run.id)
+    .where("status", "=", "current")
+    .limit(1)
+    .executeTakeFirst();
+  if (!current || current.id !== attempt.id) return false;
+
+  const children = await readFinishChildren(tx, run.id, undefined, { runnerProvenExecute: true });
+  if (children.hasMore) return false;
+
+  const seed = await tx
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .select([
+      "threadInputs.authoritySource",
+      "threadInputs.freshContext",
+      "messages.sequence as seedSequence",
+    ])
+    .where("threadInputs.messageId", "=", run.seedInputId)
+    .executeTakeFirst();
+  if (!seed) return false;
+
+  const initialContext =
+    !seed.freshContext && !(await isMemoryPassWake(tx, run.threadId, seed.authoritySource))
+      ? await computeFreshSessionInitialContext(tx, {
+          threadId: run.threadId,
+          seedSequence: seed.seedSequence,
+          boundary: await freshContextBoundary(tx, run),
+        })
+      : null;
+
+  await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
+
+  // Retire the unreachable native session and create its fresh replacement.
+  // Start `bindingGeneration` at the Run's current generation so Attempt 2's
+  // `acquireExecutionBinding` increments to a strictly higher generation.
+  await tx
+    .updateTable("providerSessions")
+    .set({
+      active: false,
+      bindingGeneration: sql<number>`binding_generation + 1`,
+      leaseExpiresAt: null,
+      leaseTokenHash: null,
+      runnerBootId: null,
+      runnerId: null,
+      status: "broken",
+      updatedAt: now,
+    })
+    .where("id", "=", session.id)
+    .where("active", "=", true)
+    .executeTakeFirstOrThrow();
+
+  const replacementSessionId = createId("providerSession");
+  await tx
+    .insertInto("providerSessions")
+    .values({
+      active: true,
+      bindingGeneration: Math.max(0, run.bindingGeneration ?? input.bindingGeneration),
+      continuationIdentity:
+        session.continuationIdentity === null ? null : jsonValue(session.continuationIdentity),
+      createdAt: now,
+      harnessInstanceId: session.harnessInstanceId,
+      id: replacementSessionId,
+      leaseExpiresAt: null,
+      leaseTokenHash: null,
+      personLineage: session.personLineage,
+      personalContext: session.personalContext,
+      providerSessionReference: null,
+      runnerBootId: null,
+      runnerId: null,
+      stateLayout: "session",
+      status: "starting",
+      threadId: run.threadId,
+      updatedAt: now,
+    })
+    .executeTakeFirstOrThrow();
+
+  await tx
+    .updateTable("runs")
+    .set({
+      bindingGeneration: null,
+      initialContext: initialContext ? jsonValue(initialContext) : null,
+      providerRetry: null,
+      providerSessionId: replacementSessionId,
+      status: "queued",
+    })
+    .where("id", "=", run.id)
+    .executeTakeFirstOrThrow();
+
+  await settleFinishChildren(
+    tx,
+    mutation,
+    run.id,
+    {
+      completedAt: now,
+      failure: input.failure,
+      source: "runner",
+    },
+    children,
+    true,
+  );
+
+  await endAttempt(tx, attempt.id, "failed");
+  await tx
+    .updateTable("runAttempts")
+    .set({ status: "superseded", supersededAt: now })
+    .where("id", "=", current.id)
+    .execute();
+  const successorId = createId("runAttempt");
+  await tx
+    .insertInto("runAttempts")
+    .values({
+      id: successorId,
+      ordinal: current.ordinal + 1,
+      reason: "recovery",
+      runId: run.id,
+      status: "current",
+    })
+    .execute();
+  await tx
+    .updateTable("runAttempts")
+    .set({ supersededBy: successorId })
+    .where("id", "=", current.id)
+    .execute();
+
+  const execute = await tx
+    .selectFrom("commands")
+    .selectAll()
+    .where("runId", "=", run.id)
+    .where("type", "=", "run.execute")
+    .orderBy("createdAt")
+    .orderBy("id")
+    .limit(1)
+    .executeTakeFirstOrThrow();
+  await tx
+    .insertInto("commands")
+    .values({
+      actorPrincipalId: execute.actorPrincipalId,
+      authoritySource: jsonValue(execute.authoritySource),
+      dispatcherId: null,
+      environmentId: execute.environmentId,
+      id: createId("command"),
+      idempotencyKey: `session-recovery:${successorId}`,
+      lastError: null,
+      payload: jsonValue(execute.payload),
+      requestedBy: execute.requestedBy,
+      runId: run.id,
+      status: "pending",
+      threadId: run.threadId,
+      type: "run.execute",
+    })
+    .execute();
+
+  await refreshExecuteClaimProof(tx, run.id);
+  await updateExecutionThread(tx, run.threadId, now);
+  await recordExecutionRunChange(tx, mutation, {
+    runId: run.id,
+    threadId: run.threadId,
+    transition: "restarted",
+  });
+  await assignmentActivityEventsForRun(tx, run.id);
+  mutation.react({ type: "executionCommandsChanged" });
+  mutation.react({
+    type: "runFinished",
+    attemptOnly: true,
+    runId: run.id,
+    threadId: run.threadId,
+    attemptId: attempt.id,
+    bindingGeneration: input.bindingGeneration,
+    outcome: "failed",
+  });
+  return true;
 }

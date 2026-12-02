@@ -7,7 +7,7 @@ import { isQuestionRequest } from "./question-answers.js";
  *
  * Idle, it is the message composer. When the agent asks for something, the
  * focused pending Request docks into the same surface above it. A question
- * turns the text field into its answer, as T3 Code does: options dock above,
+ * turns the text field into its answer: options dock above,
  * and what is typed is the person's own answer to that question, never a
  * message. Every other Request is answered only with its own controls: the
  * field stays an ordinary message beside it, and is hidden only while a form
@@ -50,13 +50,16 @@ export function deriveSurface(
       ? ("requester" as const)
       : null;
 
-  const textRole: SurfaceTextRole = denied
-    ? "message"
-    : isQuestionRequest(request)
-      ? "answer"
-      : request.mode === "live" && request.presentation.kind === "form"
-        ? "hidden"
-        : "message";
+  // A command an agent proposed is answered only by its card's buttons: whatever is typed below it
+  // is a message, never an answer (an answer to it would decline it).
+  const textRole: SurfaceTextRole =
+    denied || request.command
+      ? "message"
+      : isQuestionRequest(request)
+        ? "answer"
+        : request.mode === "live" && request.presentation.kind === "form"
+          ? "hidden"
+          : "message";
 
   const waiting = pending.filter((candidate) => candidate.id !== request.id);
   return {

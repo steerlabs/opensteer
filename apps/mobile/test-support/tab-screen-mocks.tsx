@@ -20,12 +20,16 @@ type Listing<T> = {
   readonly renderItem: (info: { readonly item: T; readonly index: number }) => ReactNode;
   readonly ListEmptyComponent?: ReactNode;
   readonly ListHeaderComponent?: ReactNode;
+  readonly stickyHeaderIndices?: readonly number[];
 };
 
 export const reactNative = {
   ActivityIndicator: () => <i role="progressbar" />,
+  // The window as a phone at the default text size reports it.
+  useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
+  // A list, its header first, and which of its children stay put (`data-sticky`).
   FlatList: <T,>(props: Listing<T>) => (
-    <div>
+    <div data-list="" data-sticky={props.stickyHeaderIndices?.join(",")}>
       {props.ListHeaderComponent}
       {props.data.length === 0
         ? props.ListEmptyComponent
@@ -34,6 +38,8 @@ export const reactNative = {
           ))}
     </div>
   ),
+  // A picture, as its presence alone: a journey reads whether a card drew one.
+  Image: () => <i data-picture="" />,
   Platform: { OS: "ios", Version: "18.0", select: (choices: { ios?: unknown }) => choices.ios },
   Pressable: (props: Pressing) => (
     <button
@@ -60,6 +66,7 @@ export const theme = {
 
 export const primitives = {
   AppText: ({ children }: Children) => <span>{children}</span>,
+  DisplayTitle: ({ children }: Children) => <span>{children}</span>,
   Field: (props: {
     readonly label: string;
     readonly input: {

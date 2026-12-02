@@ -68,6 +68,7 @@ export const color = {
   blue: "#84b5e0",
 
   greenWash: "rgba(113, 198, 165, 0.09)",
+  greenLine: "rgba(113, 198, 165, 0.30)",
   redWash: "rgba(231, 126, 118, 0.09)",
   redLine: "rgba(231, 126, 118, 0.34)",
   amberWash: "rgba(223, 179, 107, 0.07)",
@@ -75,6 +76,10 @@ export const color = {
   /** People only: a channel agents can't be woken in, read or search. */
   blueWash: "rgba(132, 181, 224, 0.09)",
   blueLine: "rgba(132, 181, 224, 0.32)",
+
+  /** Grounds that must read over any photo: a remove badge, an upload's veil. */
+  scrimBadge: "rgba(8, 8, 8, 0.72)",
+  scrimMedia: "rgba(8, 8, 8, 0.46)",
 } as const;
 
 /** The web's even 2px rhythm through 24px, then 4px steps. */
@@ -111,8 +116,40 @@ export const radius = {
   full: 999,
 } as const;
 
-/** Omitting fontFamily lets iOS and Android use their own system typefaces. */
+/**
+ * The product's one display face, as the web sets its titles: Fraunces at 500, embedded at
+ * prebuild by `expo-font` (`app.config.ts`). A build without it draws the system face instead.
+ */
+const displayFace = "Fraunces";
+
+/**
+ * Omitting fontFamily lets iOS and Android use their own system typefaces. Only Home's question
+ * (`hero`) is set in the display face; it has three sizes, chosen by the stage it stands on.
+ */
 export const type = {
+  hero: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 31,
+    lineHeight: 36,
+    letterSpacing: -0.4,
+  },
+  /** A short stage: a small phone, a long Needs-you card, or a large text size. */
+  heroCompact: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 28,
+    lineHeight: 33,
+    letterSpacing: -0.3,
+  },
+  /** A column floating in a wide pane, centred, as the web's hero is. */
+  heroWide: {
+    fontFamily: displayFace,
+    fontWeight: "500",
+    fontSize: 34,
+    lineHeight: 40,
+    letterSpacing: -0.5,
+  },
   displayLarge: { fontWeight: "700", fontSize: 28, lineHeight: 34 },
   displaySmall: { fontWeight: "600", fontSize: 22, lineHeight: 28 },
   title: { fontWeight: "600", fontSize: 17, lineHeight: 23 },
@@ -122,10 +159,13 @@ export const type = {
   secondaryMedium: { fontWeight: "500", fontSize: 15, lineHeight: 21 },
   caption: { fontWeight: "400", fontSize: 13, lineHeight: 18 },
   action: { fontWeight: "600", fontSize: 17, lineHeight: 24 },
-  /** Long Markdown in a task's column: iOS's own body measure. */
-  reading: { fontWeight: "400", fontSize: 17, lineHeight: 22 },
-  /** Words in a chat bubble, set as Messages sets them. */
-  bubble: { fontWeight: "400", fontSize: 17, lineHeight: 20 },
+  /**
+   * Long Markdown in a task's column: a reading measure a point under iOS body
+   * with a looser line, so a reply reads as prose rather than as a dense block.
+   */
+  reading: { fontWeight: "400", fontSize: 16, lineHeight: 23 },
+  /** Words in a chat bubble: the reading size, on the tighter line a bubble wants. */
+  bubble: { fontWeight: "400", fontSize: 16, lineHeight: 21 },
 } as const;
 
 /** The smallest a control may be, in points, whatever it contains. */
@@ -147,6 +187,32 @@ export const barHeight = 44;
  * not, through `hitSlop` rather than through padding that would swell the bar.
  */
 export const pillHeight = 32;
+
+/**
+ * The composer bar's corner: half its 48-point capsule, and the send circle's
+ * radius plus the glass around it, so the bar grows without its corners changing.
+ */
+export const barRadius = 24;
+
+/**
+ * The composer's shelf: what a message carries beside its words, one row inside
+ * the bar. Every corner is concentric with the bar's — a piece's radius is the
+ * bar's minus the inset, a well's is the piece's minus the well's own inset.
+ * With places alone a piece is a 32-point line (a pill, given its hit area by
+ * `hitSlop`); with any photo or file every piece is a 56-point tile.
+ */
+export const shelf = {
+  inset: space[8],
+  gap: space[8],
+  tile: 56,
+  line: pillHeight,
+  well: 40,
+  radius: barRadius - space[8],
+  wellRadius: 8,
+  badge: 20,
+  cardMinWidth: 136,
+  cardMaxWidth: 216,
+} as const;
 
 /** The width of a control's edge: see `color.lineControl`. */
 export const controlBorderWidth = 1;
@@ -228,6 +294,36 @@ export const material = {
     ...(!insetLight && { borderTopColor: alpha(light, 0.4) }),
   },
   selected: { ...plate, backgroundColor: plateHover, borderColor: color.lineStrong },
+  /**
+   * A control standing on a raised surface — a sheet's chips: a step lighter than the sheet, lit
+   * from above with a soft rim, as the system's glass buttons beside it are. Filled, not
+   * outlined: on a sheet an outline reads as a drawing of a button.
+   */
+  raised: surface(
+    mix(color.surfaceElevated, light, 0.075),
+    alpha(light, 0.06),
+    alpha(light, 0.12),
+    alpha(light, 0.05),
+  ),
+  raisedPressed: {
+    backgroundColor: mix(color.surfaceElevated, light, 0.13),
+    boxShadow: [],
+    transform: [{ scale: 0.97 }],
+  },
+  /** Somewhere to type on a raised surface: a filled well with no rim, as the system's own. */
+  well: { backgroundColor: mix(color.surfaceElevated, light, 0.07) },
+  /**
+   * The one choice that is on in a row of choices — a filter chip, an agent being browsed: a
+   * light, raised key, lit from above and set down on the surface by a short shadow. Never the
+   * accent, which belongs to the choice in force.
+   */
+  chosen: {
+    ...surface(color.text, alpha(shade, 0.28), alpha(light, 0.9), alpha(light, 0.7)),
+    boxShadow: [
+      ...topLight(alpha(light, 0.9)),
+      { offsetX: 0, offsetY: 1, blurRadius: 3, color: alpha(shade, 0.5) },
+    ],
+  },
   float: {
     ...plate,
     backgroundColor: color.surfaceElevated,
@@ -309,6 +405,39 @@ export const material = {
  * control would clip it. Body text carries no cap at all.
  */
 export const controlFontScaleLimit = 1.6;
+
+/**
+ * How far a display heading may grow. iOS grows its own large titles far less than body text
+ * at the largest sizes; uncapped, a 28-point heading at the largest size runs past the
+ * composer at the foot of the screen. Body text carries no cap at all.
+ */
+export const displayFontScaleLimit = 2;
+
+/**
+ * How far Home's question in the display face may grow: iOS's own large titles barely grow, and
+ * the question is a title, not a sentence to read. Past this it would push the stage off a phone.
+ */
+export const heroFontScaleLimit = 1.35;
+
+/**
+ * The same limit for a SwiftUI title (`dynamicTypeSize({ max })`): the Dynamic Type size whose
+ * text is about twice the default, as `displayFontScaleLimit` is.
+ */
+export const displayDynamicTypeLimit = "accessibility2";
+
+/**
+ * How far a one-word status may grow beside a row's mark: as large as the narrowest phone's
+ * text column (320 points) still holds whole, so it moves to its own line rather than breaking
+ * inside the word. Body text carries no cap at all.
+ */
+export const statusFontScaleLimit = 3;
+
+/**
+ * The text size from which a row stacks: its marks and controls on a line of their own, its
+ * words the full width under them. Beside a mark and two controls, a column at an accessibility
+ * text size is narrower than one long word, which would then break inside itself.
+ */
+export const stackedFontScale = 2;
 
 /**
  * The same limit for the navigation bar, which is tighter still.

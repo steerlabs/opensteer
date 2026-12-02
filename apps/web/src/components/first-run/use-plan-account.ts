@@ -11,8 +11,9 @@ import { planSignInMethod, type SetupPlan } from "./setup-ai.js";
 export function usePlanAccount(input: {
   readonly addHarnessAccount: ((account: AddHarnessAccount) => void) | null;
   readonly harnesses: readonly HarnessSummary[];
+  readonly preferBrowser?: boolean;
 }) {
-  const { addHarnessAccount, harnesses } = input;
+  const { addHarnessAccount, harnesses, preferBrowser = false } = input;
   return useCallback(
     (candidate: SetupPlan, environmentId: string, whereLabel: string) => {
       const taken = harnesses
@@ -31,11 +32,11 @@ export function usePlanAccount(input: {
           stateKind: "isolated",
           type: "harness.create",
         },
-        selectMethod: planSignInMethod,
+        selectMethod: (methods) => planSignInMethod(methods, { preferBrowser }),
         title: `Add ${candidate.name} account`,
         whereLabel,
       });
     },
-    [addHarnessAccount, harnesses],
+    [addHarnessAccount, harnesses, preferBrowser],
   );
 }

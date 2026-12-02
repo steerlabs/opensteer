@@ -19,6 +19,7 @@ import { ConnectionDetails, type ConnectionDetailsSession } from "../ui/connecti
 import { shellIssue } from "../ui/connection-live.js";
 import { useShellGate } from "../ui/shell-gate.js";
 import { shellAction, useShellSessions, type ShellSession } from "../ui/connection-shell.js";
+import { SheetBar } from "../ui/sheet-bar.js";
 
 export type ConnectionSheetScreenProps = StaticScreenProps<{ readonly session: string }>;
 
@@ -68,6 +69,7 @@ function SessionDetails(props: {
   const action = shellAction(issue, session);
   return (
     <ConnectionDetails
+      bar={<SheetBar onClose={() => navigation.goBack()} title="Connection" />}
       action={
         action === null
           ? null

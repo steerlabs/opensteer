@@ -306,7 +306,18 @@ function acceptSocket(origin, client) {
     if (host.wire === 4) BrowserSourceClientMessageV4Schema.parse(message);
     log.messages.push(message.type);
     if (message.type === "source.hello") {
-      assert.deepEqual(Object.keys(message).sort(), ["sourceId", "token", "type", "version"]);
+      if (host.wire === 4) {
+        assert.deepEqual(Object.keys(message).sort(), ["sourceId", "token", "type", "version"]);
+      } else {
+        assert.deepEqual(
+          Object.keys(message)
+            .filter((key) => key !== "extensionVersion" && key !== "installType")
+            .sort(),
+          ["sourceId", "token", "type", "version"],
+        );
+        assert.equal(typeof message.extensionVersion, "string");
+        assert.ok(message.extensionVersion.length > 0);
+      }
       assert.equal(message.version, host.wire === 4 ? 4 : host.wire);
     }
     if (message.type === "source.challenge") {

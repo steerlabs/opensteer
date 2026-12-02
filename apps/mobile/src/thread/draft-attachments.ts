@@ -47,8 +47,9 @@ export interface DraftAttachments {
   readonly items: readonly ComposerAttachment[];
   /** Out of reach: files not yet uploaded wait, and go by themselves once it is back. */
   readonly waiting: boolean;
-  /** Why a file was not added, until the next pick. */
+  /** Why a file was not added, until the next pick or until it is dismissed. */
   readonly notice: string | null;
+  dismissNotice(): void;
   pick(kind: "file" | "photo"): Promise<void>;
   /** Adds images pasted into the message field, as temporary files the paste wrote. */
   paste(pasted: PastedImages): Promise<void>;
@@ -623,6 +624,7 @@ export function useDraftAttachments(options: {
   };
 
   return {
+    dismissNotice: () => setNotice(null),
     items,
     notice,
     paste,
