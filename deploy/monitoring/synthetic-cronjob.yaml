@@ -3,7 +3,7 @@
 # policies/page-synthetic-failed-twice.yaml can count them. Point it at a STAGING account service
 # that sells in Stripe test mode, never at production. It pays on Stripe's hosted Checkout page in
 # a headless Chromium, so it runs in Playwright's own image (the one deploy/container pins), with
-# playwright-core 1.62.1 installed beside the script when the job starts.
+# the SHA-256 verified playwright-core 1.62.1 tarball unpacked beside the script when the job starts.
 #
 # The account service needs the synthetic purchase's own sign-in, never App Review's:
 #   OPENSTEER_SYNTHETIC_SIGN_IN_EMAIL and OPENSTEER_SYNTHETIC_SIGN_IN_PASSWORD (24+ characters).
@@ -54,8 +54,13 @@ spec:
                 - -ec
                 - |
                   cp /script/synthetic-cloud-computer.mjs /run/synthetic/
-                  cd /run/synthetic
-                  HOME=/tmp npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+                  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+                    https://registry.npmjs.org/playwright-core/-/playwright-core-1.62.1.tgz \
+                    -o /tmp/playwright-core.tgz
+                  echo '954be1e183d0ddb9748fe0d2d08b0b66a9210c74dd75c397aeb70303b9f08a00  /tmp/playwright-core.tgz' | sha256sum -c -
+                  mkdir -p /run/synthetic/node_modules/playwright-core
+                  tar -xzf /tmp/playwright-core.tgz --strip-components=1 -C /run/synthetic/node_modules/playwright-core
+                  rm -f /tmp/playwright-core.tgz
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true

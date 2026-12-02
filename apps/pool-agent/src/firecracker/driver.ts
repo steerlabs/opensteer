@@ -949,6 +949,7 @@ export class FirecrackerDriver implements HypervisorDriver {
           () => false,
         ),
       15_000,
+      signal,
     );
     if (signal.aborted) throw new Error("The guest start ran out of time.");
   }

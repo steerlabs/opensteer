@@ -13,8 +13,8 @@ const manifest = readFileSync(path.join(root, "deploy/account/account.yaml"), "u
 const template = JSON.parse(
   readFileSync(path.join(root, "deploy/account/oauth-providers.json"), "utf8"),
 );
-const [, project, version] =
-  /projects\/([a-z0-9-]+)\/secrets\/opensteer-account-runtime\/versions\/([0-9]+)"/u.exec(manifest);
+const project = "example-account-project";
+const version = "12";
 
 // Made-up values: the keys the Account init container requires, plus the managed provider registry.
 const runtime = {
@@ -81,7 +81,12 @@ esac
   const file = (name) =>
     existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name), "utf8") : "";
   const run = (...args) => {
-    const result = spawnSync(tsx, [script, ...args], {
+    const finalArgs = args.some(
+      (arg) => arg.startsWith("--project=") || arg.startsWith("--manifest="),
+    )
+      ? args
+      : [`--project=${project}`, `--version=${version}`, ...args];
+    const result = spawnSync(tsx, [script, ...finalArgs], {
       cwd: dir,
       encoding: "utf8",
       env: { ...process.env, FAKE_DIR: dir, PATH: `${bin}:${process.env.PATH}` },

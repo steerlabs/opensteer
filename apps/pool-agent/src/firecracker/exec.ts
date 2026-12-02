@@ -78,13 +78,19 @@ export function run(
 /**
  * Starts a child and resolves once it exited cleanly or `ready` holds, whichever is first; a
  * failed exit rejects with the start of its error output (the jailer's, never a guest's).
+ * On timeout or step abort, the child is terminated (SIGTERM, then SIGKILL) and awaited until
+ * it exits so a late starter cannot outlive a failed boot step.
  */
 export function runUntil(
   file: string,
   args: readonly string[],
   ready: () => Promise<boolean>,
   timeoutMs: number,
+  signal: AbortSignal | undefined = currentStepSignal(),
 ): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error(`${file} was not started: its step was given up on.`));
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       stdio: ["ignore", "ignore", "pipe"],
@@ -92,32 +98,73 @@ export function runUntil(
     });
     let errors = "";
     let settled = false;
+    let exited = false;
+    let pendingReject: Error | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearInterval(poll);
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener("abort", onAbort);
+      child.stderr?.destroy();
+    };
+
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      clearInterval(poll);
-      child.stderr?.destroy();
+      cleanup();
       if (error) reject(error);
       else resolve();
     };
+
+    const terminateAndReject = (error: Error) => {
+      if (settled || pendingReject) return;
+      clearTimeout(timer);
+      clearInterval(poll);
+      signal?.removeEventListener("abort", onAbort);
+      if (exited || child.pid === undefined) {
+        finish(error);
+        return;
+      }
+      pendingReject = error;
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        if (!exited) child.kill("SIGKILL");
+      }, 2_000);
+      killTimer.unref?.();
+    };
+
+    const onAbort = () => terminateAndReject(new Error(`${file} was aborted before it started.`));
+    signal?.addEventListener("abort", onAbort, { once: true });
+
     child.stderr?.on("data", (chunk: Buffer) => {
       if (errors.length < 4096) errors += chunk.toString("utf8");
     });
     const timer = setTimeout(
-      () => finish(new Error(`${file} did not start within ${timeoutMs} ms.`)),
+      () => terminateAndReject(new Error(`${file} did not start within ${timeoutMs} ms.`)),
       timeoutMs,
     );
     const poll = setInterval(() => {
+      if (settled || pendingReject) return;
       void ready().then(
-        (done) => done && finish(),
+        (done) => done && !pendingReject && finish(),
         () => undefined,
       );
     }, 5);
-    child.once("error", (error) => finish(error));
-    child.once("exit", (code) => {
-      if (code === 0) finish();
-      else finish(new Error(`${file} exited with ${code}: ${errors.trim().slice(0, 1000)}`));
+    child.once("error", (error) => {
+      exited = true;
+      finish(pendingReject ?? error);
+    });
+    child.once("close", (code) => {
+      exited = true;
+      if (pendingReject) {
+        finish(pendingReject);
+      } else if (code === 0) {
+        finish();
+      } else {
+        finish(new Error(`${file} exited with ${code}: ${errors.trim().slice(0, 1000)}`));
+      }
     });
   });
 }

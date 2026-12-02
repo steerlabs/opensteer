@@ -51,3 +51,18 @@ apps/mobile/modules/*/android/build/
 
 # CocoaPods equivalent of SwiftPM embedInCode.
 /packages/apple-data/Sources/OpensteerAppleData/PackageResources.generated.swift
+
+# Private keys, certificates, keystores, IaC state, and mobile service configs
+*.key
+*.pem
+!scripts/fixtures/agent-phone-release-certificate.pem
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+*.tfstate
+*.tfstate.*
+.terraform/
+google-services.json
+GoogleService-Info.plist

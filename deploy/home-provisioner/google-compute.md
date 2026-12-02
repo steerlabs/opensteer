@@ -1,7 +1,20 @@
 # Google Compute Engine for Opensteer Cloud Computers
 
-Use a dedicated Compute project and VPC. A provisioner deployment manages one
-Compute zone.
+Use a dedicated Compute project and VPC per cell (never share a staging, admin, or multi-purpose
+project). Sizing each production cell as its own project bounds the blast radius of a single
+provisioner identity to that cell rather than the entire fleet. A provisioner deployment manages
+one Compute zone.
+
+### Security & operator-trust boundary
+
+Cloud Computers provide strong **tenant-to-tenant** and **external-attacker** isolation: each
+person gets their own Shielded Compute Engine Home VM (no attached GCP service account, project SSH
+keys blocked, metadata/private-range/SMTP egress blocked) plus an isolated Firecracker micro-VM in
+the browser pool, and backups are encrypted with Restic using key-first cryptographic erasure.
+Under the standard hosted deployment model, Google Cloud encrypts disks at rest with Google-managed
+keys and Opensteer cloud project administrators retain technical infrastructure access (controlled
+by IAM, break-glass procedures, and Cloud Audit Logs). Keep production projects separate from
+staging and enable Data Access audit logging before onboarding users.
 
 Keep the configured zone fixed while the project has managed VMs. Every pass
 also lists the project's instances in all zones. A managed VM outside the
@@ -46,10 +59,10 @@ cluster.
 
    [GKE workload identity instructions](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
 
-2. Create a custom-mode VPC with no additional ingress rules and a subnet with
-   a CIDR sized for your fleet. Use either the IPv4 command or the dual-stack
-   command. The provisioner installs TCP 80 and 443 ingress on its instance
-   tag. SSH stays closed from the internet.
+2. Create a custom-mode VPC with no additional ingress rules, a subnet with a CIDR sized for your
+   fleet, and the static VPC firewall rules once from IaC/project setup (so the runtime provisioner
+   identity does not need `compute.firewalls.create` or `compute.networks.updatePolicy`). Use either
+   the IPv4 subnet command or the dual-stack subnet command. SSH stays closed from the internet.
 
    ```sh
    gcloud compute networks create "$NETWORK" --project="$PROJECT" \
@@ -60,6 +73,20 @@ cluster.
    gcloud compute networks subnets create "$SUBNET" --project="$PROJECT" \
      --network="$NETWORK" --region="$REGION" --range=10.40.0.0/20 \
      --stack-type=IPV4_IPV6 --ipv6-access-type=EXTERNAL
+
+   # Pre-provision the static Home ingress firewall rules so the runtime provisioner
+   # only needs compute.firewalls.get to verify them against drift.
+   gcloud compute firewall-rules create opensteer-cloud-computers-v4 --project="$PROJECT" \
+     --network="$NETWORK" --direction=INGRESS --priority=1000 --action=ALLOW \
+     --rules=tcp:80,tcp:443 --source-ranges=0.0.0.0/0 \
+     --target-tags=opensteer-cloud-computers \
+     --description="Managed by the Opensteer Home provisioner"
+   # Dual-stack subnet only:
+   gcloud compute firewall-rules create opensteer-cloud-computers-v6 --project="$PROJECT" \
+     --network="$NETWORK" --direction=INGRESS --priority=1000 --action=ALLOW \
+     --rules=tcp:80,tcp:443 --source-ranges=::/0 \
+     --target-tags=opensteer-cloud-computers \
+     --description="Managed by the Opensteer Home provisioner"
    ```
 
    List every ingress rule in the VPC, including disabled rules. The only
@@ -120,8 +147,10 @@ cluster.
 
    [External IP organization policy](https://cloud.google.com/compute/docs/ip-addresses/configure-static-external-ip-address)
 
-5. Grant only the permissions used by the adapter. Save this as
-   `home-provisioner-role.yaml`.
+5. Grant only the runtime permissions used by the adapter. Static VPC firewall rules are created
+   once during project setup above (not at runtime), so the runtime role keeps `compute.firewalls.get`
+   for drift verification and omits `compute.firewalls.create` and `compute.networks.updatePolicy`.
+   Save this as `home-provisioner-role.yaml`.
 
    ```yaml
    title: Opensteer Home Provisioner
@@ -134,7 +163,11 @@ cluster.
      - compute.addresses.setLabels
      - compute.addresses.use
      - compute.disks.create
-     - compute.firewalls.create
+     - compute.disks.delete
+     - compute.disks.get
+     - compute.disks.list
+     - compute.disks.setLabels
+     - compute.disks.use
      - compute.firewalls.get
      - compute.globalOperations.get
      - compute.images.useReadOnly
@@ -147,7 +180,6 @@ cluster.
      - compute.instances.setTags
      - compute.instances.start
      - compute.instances.stop
-     - compute.networks.updatePolicy
      - compute.regionOperations.get
      - compute.subnetworks.get
      - compute.subnetworks.use
@@ -170,8 +202,8 @@ cluster.
    | `addresses.get`                              | `compute.addresses.get`                                                                                                                                                                                                                                                |
    | `addresses.list`                             | `compute.addresses.list`                                                                                                                                                                                                                                               |
    | `addresses.delete`                           | `compute.addresses.delete`                                                                                                                                                                                                                                             |
-   | `firewalls.insert`                           | `compute.firewalls.create`, `compute.networks.updatePolicy`                                                                                                                                                                                                            |
-   | `firewalls.get`                              | `compute.firewalls.get`                                                                                                                                                                                                                                                |
+   | `disks.insert` / `get` / `list` / `delete`   | `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.setLabels`, `compute.disks.use`                                                                                                                              |
+   | `firewalls.get` (drift check)                | `compute.firewalls.get` (static rules are pre-created in setup; `compute.firewalls.create` and `compute.networks.updatePolicy` are intentionally omitted from the runtime role)                                                                                        |
    | `globalOperations.get`                       | `compute.globalOperations.get`                                                                                                                                                                                                                                         |
    | `instances.insert`                           | `compute.instances.create`, `compute.disks.create`, `compute.images.useReadOnly`, `compute.subnetworks.use`, `compute.subnetworks.useExternalIp`, `compute.addresses.use`, `compute.instances.setLabels`, `compute.instances.setMetadata`, `compute.instances.setTags` |
    | `instances.get`                              | `compute.instances.get`                                                                                                                                                                                                                                                |
@@ -250,16 +282,31 @@ still warn if the provisioner holding the lease reported no pool key.
    (`OPENSTEER_POOL_ADMIN_PORT`, default `7311`, HTTP over VPC) directly on the host's internal
    IPv4 address. Run the provisioner inside the same VPC (or peered/VPC-native GKE cluster) and set
    `OPENSTEER_POOL_PROVISIONER_CIDR` to the narrow CIDR of the provisioner's pods/nodes.
-4. **VPC firewall rules:** In addition to `opensteer-cloud-computers-v4`/`v6`, the provisioner
-   verifies or creates:
+4. **VPC firewall rules (pre-provisioned in setup):** In addition to `opensteer-cloud-computers-v4`/`v6`,
+   create these two pool rules once so `home-provisioner` verifies them with `compute.firewalls.get`
+   without needing runtime firewall-mutation permissions:
    - `opensteer-pool-hosts-home`: TCP `agentPort` (default `7310`) and `relayPort` (default
      `7312`) from tag `opensteer-cloud-computers` to tag `opensteer-pool-hosts`.
    - `opensteer-pool-hosts-admin`: TCP `OPENSTEER_POOL_ADMIN_PORT` (default `7311`) from
      `OPENSTEER_POOL_PROVISIONER_CIDR` to tag `opensteer-pool-hosts`.
-5. **Additional IAM permissions:** Add `compute.disks.create`, `compute.disks.get`,
-   `compute.disks.list`, `compute.disks.delete`, `compute.disks.setLabels`, and
-   `compute.disks.use` to `opensteerHomeProvisioner` so the provisioner can manage durable profile
-   disks.
+   ```sh
+   gcloud compute firewall-rules create opensteer-pool-hosts-home --project="$PROJECT" \
+     --network="$NETWORK" --direction=INGRESS --priority=1000 --action=ALLOW \
+     --rules="tcp:${AGENT_PORT:-7310},tcp:${RELAY_PORT:-7312}" \
+     --source-tags=opensteer-cloud-computers --target-tags=opensteer-pool-hosts \
+     --description="Managed by the Opensteer Home provisioner (browser pool Home ingress)"
+   gcloud compute firewall-rules create opensteer-pool-hosts-admin --project="$PROJECT" \
+     --network="$NETWORK" --direction=INGRESS --priority=1000 --action=ALLOW \
+     --rules="tcp:${OPENSTEER_POOL_ADMIN_PORT:-7311}" \
+     --source-ranges="$OPENSTEER_POOL_PROVISIONER_CIDR" --target-tags=opensteer-pool-hosts \
+     --description="Managed by the Opensteer Home provisioner (browser pool admin ingress)"
+   ```
+5. **Hardened Kubernetes deployment & network policy:** Deploy `home-provisioner` using the
+   hardened [deployment.yaml](./deployment.yaml) (digest-pinned image, non-root `10001:10001`,
+   read-only root filesystem, dropped capabilities, CSI-mounted `_FILE` secrets instead of raw
+   `envFrom` secrets) together with [networkpolicy.yaml](./networkpolicy.yaml) (default-deny
+   ingress and restricted egress). Durable profile disk permissions (`compute.disks.*`) are
+   already included in `opensteerHomeProvisioner` above.
 
 ### Pool variables and capacity sizing
 
@@ -308,12 +355,16 @@ the durable profile disk fits every assigned slot with at least 10% ext4 filesys
 - **Effect of `pool-host-replace`:** Replacing a pool host hard-stops every running browser on that
   host so the durable profile disk can detach cleanly and reattach to the new instance. Every
   browser on the host starts cold on the replacement instance with its saved profile intact.
-- **Durable profile disks are never swept:** The orphan sweep deletes abandoned pool VMs after the
-  grace period, but never deletes durable profile disks. Untracked pool-labelled disks are logged
-  (`home-provisioner.pool.untracked-profile-disk`) and left for an operator. A profile disk is
-  deleted only through `pool-host-delete <host-id>` once zero slots remain in Account and either
-  the running host's agent `list` confirms zero slots or the instance is observed off or absent
-  (an unreachable running host waits).
+- **Durable profile disks are never swept automatically:** The orphan sweep deletes abandoned pool
+  VMs after the grace period, but never deletes durable profile disks. Untracked pool-labelled disks
+  are logged (`home-provisioner.pool.untracked-profile-disk`) and fire the
+  `digest-untracked-profile-disk` monitoring alert for operator verification and removal within the
+  7-day quarantine deadline (see `docs/cloud-computer-operations.md`, "Untracked browser pool
+  profile disk"). A profile disk is deleted only through `pool-host-delete <host-id>` once zero
+  slots remain in Account and either the running host's agent `list` confirms zero slots or the
+  instance is observed off or absent (an unreachable running host waits). On slot deletion with
+  `eraseProfile: true`, `pool-agent` overwrites allocated non-zero profile blocks with zeros in
+  place and syncs before unlinking the file.
 - **Failed slot recovery:** A slot refused with a definite agent error (such as a full profile
   disk) is retried automatically no more often than every 10 minutes, reset immediately when its
   host is replaced, or retried at once with `pool-slot-retry <slot-id>`. Its `lastError` remains

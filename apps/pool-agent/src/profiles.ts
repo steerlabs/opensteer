@@ -10,12 +10,14 @@
  * so a failed make leaves nothing under the slot's name.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 import { link, lstat, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 
 const mib = 1024 * 1024;
 const makingPrefix = ".making-";
+const wipeChunkBytes = mib;
 
 export function profileFileName(slotId: string): string {
   return `slot-${createHash("sha256").update(slotId).digest("hex")}.ext4`;
@@ -87,12 +89,60 @@ export async function ensureProfile(
   return { path, made: true };
 }
 
-/** Removes the profile at `path`, which must be directly under `root`; resolves once it is gone. */
+/**
+ * Overwrites every non-zero chunk of a regular file in place with zeros and flushes it to storage
+ * before unlink, without expanding unallocated holes in sparse profile images. Symlinks and missing
+ * files are skipped (`O_NOFOLLOW` / `ENOENT`) so nothing outside the target root is ever followed.
+ */
+async function wipeAllocatedBlocks(path: string): Promise<void> {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDWR | constants.O_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP" || code === "EISDIR") return;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0) return;
+    // Large sparse files with zero allocated blocks hold no data to overwrite.
+    if (info.size > wipeChunkBytes && info.blocks === 0) return;
+    const chunkSize = Math.min(info.size, wipeChunkBytes);
+    const readBuffer = Buffer.allocUnsafe(chunkSize);
+    const zeros = Buffer.alloc(chunkSize);
+    let wrote = false;
+    for (let offset = 0; offset < info.size;) {
+      const want = Math.min(chunkSize, info.size - offset);
+      const { bytesRead } = await handle.read(readBuffer, 0, want, offset);
+      if (bytesRead === 0) break;
+      if (!readBuffer.subarray(0, bytesRead).equals(zeros.subarray(0, bytesRead))) {
+        let written = 0;
+        while (written < bytesRead) {
+          const step = await handle.write(zeros, written, bytesRead - written, offset + written);
+          if (step.bytesWritten === 0) throw new Error(`Short write while wiping ${path}.`);
+          written += step.bytesWritten;
+        }
+        wrote = true;
+      }
+      offset += bytesRead;
+    }
+    if (wrote) await handle.datasync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Removes the profile at `path`, which must be directly under `root`; wipes allocated non-zero
+ * blocks in place before unlink so deleted profile data does not linger on the shared durable disk.
+ */
 export async function eraseProfile(root: string, path: string): Promise<void> {
   // Round I, U6: compared as resolved paths (a root named with a trailing slash is the same).
   if (resolve(dirname(path)) !== resolve(root))
     throw new Error(`${path} is not a profile under ${root}.`);
   // A link is removed as a link: nothing outside the root is followed.
+  await wipeAllocatedBlocks(path);
   await rm(path, { force: true });
   await syncDirectory(resolve(root));
   if (await present(path)) throw new Error(`The profile ${path} is still there.`);
@@ -124,6 +174,7 @@ export async function eraseFilesUnder(root: string, files: readonly string[]): P
       !`${directory}${sep}`.startsWith(`${base}${sep}`)
     )
       throw new Error(`${file} is not a plain file under ${root}.`);
+    await wipeAllocatedBlocks(file);
     await rm(file, { force: true });
     await syncDirectory(directory);
     if (await present(file)) throw new Error(`${file} is still there.`);

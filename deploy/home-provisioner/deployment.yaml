@@ -1,27 +1,90 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: home-provisioner
+  namespace: opensteer-system
+  annotations:
+    iam.gke.io/gcp-service-account: "@PROVISIONER_GCP_SERVICE_ACCOUNT@"
+---
+# Rename this class whenever its secret list changes: new pods keep receiving the
+# old file set under a reused name, and the rollout fails on the missing file.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: "@PROVISIONER_SECRET_PROVIDER_CLASS@"
+  namespace: opensteer-system
+spec:
+  provider: gke
+  parameters:
+    secrets: |
+      - resourceName: "projects/@PROVISIONER_SECRET_PROJECT@/secrets/opensteer-home-cloudflare-token/versions/@PROVISIONER_CLOUDFLARE_TOKEN_VERSION@"
+        path: "OPENSTEER_HOME_CLOUDFLARE_TOKEN"
+      - resourceName: "projects/@PROVISIONER_SECRET_PROJECT@/secrets/opensteer-pool-provisioner-key/versions/@PROVISIONER_POOL_KEY_VERSION@"
+        path: "OPENSTEER_POOL_PROVISIONER_KEY"
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: home-provisioner
   namespace: opensteer-system
+  annotations:
+    opensteer.dev/source-revision: "@SOURCE_REVISION@"
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app: home-provisioner
+      app.kubernetes.io/name: home-provisioner
   template:
     metadata:
       labels:
         app: home-provisioner
+        app.kubernetes.io/name: home-provisioner
     spec:
       serviceAccountName: home-provisioner
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: home-provisioner
-          image: home-provisioner
+          image: "@HOME_PROVISIONER_IMAGE@"
+          envFrom:
+            - configMapRef:
+                name: home-provisioner-env
           env:
             - name: OPENSTEER_HOME_PROVISIONER_REPLICAS
               value: "1"
-          envFrom:
-            - secretRef:
-                name: home-provisioner-env
+            - name: OPENSTEER_HOME_CLOUDFLARE_TOKEN_FILE
+              value: /var/run/opensteer-provisioner/secrets/OPENSTEER_HOME_CLOUDFLARE_TOKEN
+            - name: OPENSTEER_POOL_PROVISIONER_KEY_FILE
+              value: /var/run/opensteer-provisioner/secrets/OPENSTEER_POOL_PROVISIONER_KEY
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: provisioner-secrets
+              mountPath: /var/run/opensteer-provisioner/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: provisioner-secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: "@PROVISIONER_SECRET_PROVIDER_CLASS@"
+        - name: tmp
+          emptyDir: {}

@@ -9,7 +9,7 @@ const script = new URL("./deploy-account.sh", import.meta.url).pathname;
 const image = `registry.example/control-plane@sha256:${"a".repeat(64)}`;
 
 // A real git history and a fake kubectl that records what the deploy did.
-function fixture({ rollout = 0 } = {}) {
+function fixture({ rollout = 0, kustomizeOutput } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "deploy-account-"));
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -29,6 +29,10 @@ function fixture({ rollout = 0 } = {}) {
   mkdirSync(bin);
   const kubectl = path.join(bin, "kubectl");
   writeFileSync(
+    path.join(root, "kustomize-out"),
+    kustomizeOutput ?? 'image: "@ACCOUNT_IMAGE@"\nrevision: "@SOURCE_REVISION@"\n',
+  );
+  writeFileSync(
     kubectl,
     `#!/usr/bin/env bash
 set -eu
@@ -37,31 +41,32 @@ case "$*" in
   *"get deployment account -o json"*) echo '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"account","namespace":"opensteer-system","labels":{},"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"stale","deployment.kubernetes.io/revision":"7","kept":"yes"},"uid":"u"},"spec":{"replicas":2},"status":{}}' ;;
   *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
   *"get deployment account"*) cat "$FAKE_DIR/live" 2>/dev/null || true ;;
-  kustomize*) printf 'image: "@ACCOUNT_IMAGE@"\\nrevision: "@SOURCE_REVISION@"\\n' ;;
+  kustomize*) cat "$FAKE_DIR/kustomize-out" ;;
   "apply -f -") cat > "$FAKE_DIR/applied" ;;
   *"rollout status"*) exit ${rollout} ;;
 esac
 `,
     { mode: 0o755 },
   );
-  const run = (source, { live, ref = image } = {}) => {
+  const run = (source, { live, ref = image, env = {} } = {}) => {
     if (live) writeFileSync(path.join(root, "live"), live);
     const result = spawnSync("bash", [script, ref, source], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, FAKE_DIR: root, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, ...env, FAKE_DIR: root, PATH: `${bin}:${process.env.PATH}` },
     });
     const file = (name) =>
       existsSync(path.join(root, name)) ? readFileSync(path.join(root, name), "utf8") : "";
     return {
       status: result.status,
       stdout: result.stdout,
+      stderr: result.stderr,
       applied: file("applied"),
       recorded: file("recorded"),
       calls: file("calls"),
     };
   };
-  return { older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("rolls a descendant of the live source out with the pinned image and its revision", () => {
@@ -119,6 +124,40 @@ test("refuses unpinned images and live sources it cannot compare", () => {
     const unknown = f.run(f.newer, { live: "b".repeat(40) });
     assert.equal(unknown.status, 1);
     assert.doesNotMatch(unknown.calls, /apply/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("substitutes environment placeholders, honors ACCOUNT_DEPLOY_DIR, and fails closed if any placeholder is missing", () => {
+  const f = fixture({
+    kustomizeOutput:
+      'image: "@ACCOUNT_IMAGE@"\nproject: "@ACCOUNT_GCP_PROJECT@"\ndb: "@ACCOUNT_DATABASE_URL@"\n',
+  });
+  try {
+    const missing = f.run(f.newer);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /ACCOUNT_DATABASE_URL, ACCOUNT_GCP_PROJECT/);
+    assert.doesNotMatch(missing.calls, /apply -f -/);
+
+    const overlay = path.join(f.root, "private-overlay");
+    mkdirSync(overlay, { recursive: true });
+    const ok = f.run(f.newer, {
+      env: {
+        ACCOUNT_DEPLOY_DIR: overlay,
+        ACCOUNT_GCP_PROJECT: "example-prod-project",
+        ACCOUNT_DATABASE_URL: "postgresql://user@127.0.0.1:5432/db?sslmode=verify-full&a=1",
+      },
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(
+      ok.calls,
+      new RegExp(`kustomize ${overlay.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    );
+    assert.equal(
+      ok.applied,
+      `image: "${image}"\nproject: "example-prod-project"\ndb: "postgresql://user@127.0.0.1:5432/db?sslmode=verify-full&a=1"\n`,
+    );
   } finally {
     f.cleanup();
   }

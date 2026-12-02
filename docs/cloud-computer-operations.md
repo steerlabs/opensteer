@@ -103,7 +103,7 @@ Set `OPENSTEER_CLOUD_COMPUTER_BACKUP_KEY_PROJECT` to a dedicated Google Cloud pr
 
 ### Home reconciler environment
 
-Run `apps/home-provisioner` with `deploy/home-provisioner/deployment.yaml` (`replicas: 1`, `strategy.type: Recreate`). The pod authenticates to Account with a Google workload identity token fetched from `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity` for the Account origin audience. The same identity's access token authorizes its Compute Engine calls. `OPENSTEER_HOME_CLOUDFLARE_TOKEN` accepts a `_FILE` variant. [deploy/home-provisioner/google-compute.md](../deploy/home-provisioner/google-compute.md) sets up the project, the network and the provisioner's permissions.
+Run `apps/home-provisioner` with `deploy/home-provisioner/deployment.yaml` (`replicas: 1`, `strategy.type: Recreate`, non-root `10001:10001`, read-only root filesystem, dropped capabilities, digest-pinned image) and `deploy/home-provisioner/networkpolicy.yaml` (default-deny ingress and restricted egress). The pod authenticates to Account with a Google workload identity token fetched from `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity` for the Account origin audience. The same identity's access token authorizes its Compute Engine calls. Mount `OPENSTEER_HOME_CLOUDFLARE_TOKEN` and `OPENSTEER_POOL_PROVISIONER_KEY` as read-only secret files via their `_FILE` variables rather than passing raw secret values in pod environment variables. [deploy/home-provisioner/google-compute.md](../deploy/home-provisioner/google-compute.md) sets up the project, the pre-provisioned VPC firewall rules, cell boundaries, and the provisioner's runtime permissions.
 
 | Env var                                           | Meaning                                                                                                                                                                                                           | Required | Default                       | Secret source                 |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------- | ----------------------------- |
@@ -503,6 +503,15 @@ Each failure below is logged as one stable event, `jsonPayload.event` in Cloud L
 3. A reconciler that crashed, or was killed without a clean stop, keeps its lease until it runs out: up to ten minutes with nothing provisioning a purchase or observing an outage. The `Recreate` strategy already stops the old pod before it starts the new one; keep that order when upgrading by hand.
 
 A lease refused for any other reason (the admin port is one the Homes use: HTTP 400) stops the new reconciler with its error; fix its settings and start it again.
+
+### Untracked browser pool profile disk
+
+- **How to recognise it**: Reconciler logs emit `{"event":"home-provisioner.pool.untracked-profile-disk",...}` and the `digest-untracked-profile-disk` alert fires.
+- **What the system does**: The reconciler never deletes durable profile disks automatically so a bookkeeping error cannot wipe live user browser profiles. It logs the disk name and host label on every sweep until an operator resolves it.
+- **What the operator does (within 7 days of first alert)**:
+  1. Check `pool-host-list` and `pool-host-show <host-id>` in Account to confirm whether the disk belongs to a live or recovering pool host.
+  2. Check Compute Engine (`gcloud compute disks describe <disk> --project="$PROJECT" --zone="$ZONE"`) to see whether the disk is attached to any running VM and inspect its `opensteer-pool-host` label and creation timestamp.
+  3. If the disk belongs to a deleted host with zero slots remaining in Account, delete it explicitly (`gcloud compute disks delete <disk> --project="$PROJECT" --zone="$ZONE"`) and record the deletion in the ops log. Never leave abandoned profile disks past the 7-day quarantine deadline.
 
 ### Second reconciler started by mistake
 

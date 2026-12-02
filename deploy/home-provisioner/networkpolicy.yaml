@@ -1,0 +1,51 @@
+# Default-deny ingress and restricted egress for home-provisioner.
+# The provisioner listens on no ports; it only dials DNS, GKE Workload Identity
+# metadata, HTTPS APIs (Account, Google Compute Engine, Cloudflare, optional
+# heartbeat), and the VPC pool-host admin port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: home-provisioner
+  namespace: opensteer-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: home-provisioner
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    # Cluster DNS resolution
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # GKE Workload Identity metadata server (access tokens and Account ID tokens)
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - protocol: TCP
+          port: 80
+    # HTTPS to Account, Google APIs, Cloudflare API, and optional heartbeat
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+    # Signed HTTP admin calls to browser pool hosts on the VPC subnet
+    - to:
+        - ipBlock:
+            cidr: "@POOL_HOME_CIDR@"
+      ports:
+        - protocol: TCP
+          port: 7311

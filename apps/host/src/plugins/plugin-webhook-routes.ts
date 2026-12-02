@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
+import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
 import { PluginServiceError, pluginComputerStoppedReason } from "./engine-protocol.js";
 import type { PluginService } from "./plugin-service.js";
 
@@ -32,7 +33,7 @@ export function registerPluginWebhookRoutes(
         bodyLimit: pluginWebhookBodyLimit,
         logLevel: "silent",
         onRequest: async (request, reply) => {
-          if (!(await options.admit(request.ip)))
+          if (!(await options.admit(anonymousClientAddress(request))))
             return reply.header("retry-after", "60").code(429).send();
         },
       },

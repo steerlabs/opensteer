@@ -31,7 +31,7 @@ const { values } = parseArgs({
     site: { type: "string" },
     previous: { type: "string" },
     first: { type: "boolean", default: false },
-    project: { type: "string", default: "opensteer-staging" },
+    project: { type: "string" },
     "site-url": { type: "string" },
     "ignore-interval": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },

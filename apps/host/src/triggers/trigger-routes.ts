@@ -13,6 +13,7 @@ import {
 } from "@opensteer/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { TriggerService } from "./trigger-service.js";
+import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import type { PersonActor } from "../commands/actor.js";
 import { WebhookRateLimiter } from "./webhook-rate-limiter.js";
@@ -254,7 +255,7 @@ export function registerTriggerRoutes(
       handler: async (request, reply) => {
         const routeKey = request.params.routeKey;
         // Pre-DB in-memory rate limit (T7 / Y3): flooded or unknown hits never touch PostgreSQL.
-        const admitted = rateLimiter.consume(request.ip, routeKey);
+        const admitted = rateLimiter.consume(anonymousClientAddress(request), routeKey);
         if (!admitted.allowed) {
           return reply
             .header("retry-after", String(admitted.retryAfterSeconds))

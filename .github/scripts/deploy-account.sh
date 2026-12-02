@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Rolls the hosted Account service to one image built from a main commit.
 # Usage: deploy-account.sh <registry/control-plane@sha256:digest> <source-sha>
+#
+# By default, renders deploy/account and substitutes every @PLACEHOLDER@ from
+# environment variables (plus @ACCOUNT_IMAGE@ and @SOURCE_REVISION@ from args).
+# Set ACCOUNT_DEPLOY_DIR to render a private Kustomize overlay (e.g., from
+# opensteer-infra) instead of the public deploy/account template.
 set -euo pipefail
 
 image=$1
@@ -34,9 +39,26 @@ if [[ -n $live ]]; then
 fi
 
 root=$(git rev-parse --show-toplevel)
-kubectl kustomize "$root/deploy/account" |
-  sed -e "s|@ACCOUNT_IMAGE@|$image|g" -e "s|@SOURCE_REVISION@|$source|g" |
-  kubectl apply -f -
+deploy_dir=${ACCOUNT_DEPLOY_DIR:-"$root/deploy/account"}
+rendered=$(mktemp)
+trap 'rm -f -- "$rendered"' EXIT
+kubectl kustomize "$deploy_dir" | ACCOUNT_IMAGE=$image SOURCE_REVISION=$source node -e '
+  const fs = require("node:fs");
+  const input = fs.readFileSync(0, "utf8");
+  const missing = new Set();
+  const output = input.replace(/@([A-Z][A-Z0-9_]*)@/g, (match, name) => {
+    const value = process.env[name];
+    if (typeof value === "string" && value.length > 0) return value;
+    missing.add(name);
+    return match;
+  });
+  if (missing.size > 0) {
+    console.error(`Missing Account deploy template values: ${[...missing].sort().join(", ")}`);
+    process.exit(1);
+  }
+  process.stdout.write(output);
+' > "$rendered"
+kubectl apply -f - < "$rendered"
 
 if ! kubectl -n "$namespace" rollout status deployment/account --timeout=10m; then
   # The previous release is still serving; put its pods back and report the failure.

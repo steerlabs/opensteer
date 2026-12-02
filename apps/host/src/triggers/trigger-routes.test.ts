@@ -109,6 +109,33 @@ describe("Trigger HTTP routes (T7 / Y3 / Y11)", () => {
     });
     expect(malformed.statusCode).toBe(404);
     expect(acceptWebhook).toHaveBeenCalledTimes(2);
+
+    // Behind a loopback Cloudflare tunnel, distinct cf-connecting-ip callers get isolated buckets.
+    const fromA1 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromA2 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromA3 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromB = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.11" },
+      method: "POST",
+      url: `/hooks/v1/${routeKey}`,
+    });
+    expect(fromA1.statusCode).toBe(404);
+    expect(fromA2.statusCode).toBe(404);
+    expect(fromA3.statusCode).toBe(429);
+    expect(fromB.statusCode).toBe(404);
+    expect(acceptWebhook).toHaveBeenCalledTimes(3);
   });
 
   it("returns 413 for bodies larger than 256 KiB and 429 when the 100-item pending queue is full", async () => {
