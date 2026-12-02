@@ -1342,6 +1342,8 @@ class AcpHarnessSession implements HarnessSession {
           callId: merged.id,
           ...(nodeId ? { nodeId } : {}),
           isError: merged.status === "failed",
+          // A cancelled call never returned: what it did is unknown.
+          ...(merged.status === "cancelled" ? { outcome: "cancelled" as const } : {}),
           output: toolOutputWithImages(
             merged.rawOutput ?? merged.content,
             this.#context.imageStore,

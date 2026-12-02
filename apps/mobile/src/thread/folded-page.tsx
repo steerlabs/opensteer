@@ -6,7 +6,7 @@ import { Pressable, StyleSheet } from "react-native";
 import Animated from "react-native-reanimated";
 import { agentWorkingLabel } from "../browser/acting-dot.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
-import { space, touchTarget } from "../theme.js";
+import { space } from "../theme.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { appear } from "../ui/motion.js";
 import {
@@ -18,9 +18,9 @@ import {
   usePainted,
 } from "./live-place.js";
 
-/** Small enough to sit in the bar, so it asks for a small picture. */
-const size = { height: 24, width: 38 } as const;
-const inset = space[4];
+/** Small enough to sit inside a 34pt dock capsule, so it asks for a small picture. */
+const size = { height: 22, width: 34 } as const;
+const inset = space[2];
 
 /** What the folded page takes in the bar. */
 export const foldedPageWidth = size.width + 2 * inset;
@@ -70,6 +70,7 @@ function FoldedPicture(props: {
       accessibilityLabel={`${title}${siteLabel && siteLabel !== title ? `, ${siteLabel}` : ""}${acting ? `, ${agentWorkingLabel}` : ""}${pictureWords(picture)}`}
       accessibilityRole="button"
       disabled={!props.room && destination === null}
+      hitSlop={6}
       onPress={() => {
         if (props.room) props.onUnfold();
         else if (destination) props.onOpen(destination);
@@ -96,7 +97,7 @@ const styles = StyleSheet.create({
   button: {
     alignItems: "center",
     justifyContent: "center",
-    minHeight: touchTarget,
+    minHeight: 30,
     paddingHorizontal: inset,
   },
   pressed: { opacity: 0.6 },

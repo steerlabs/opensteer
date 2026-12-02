@@ -1,30 +1,25 @@
-import { useRunPageView } from "@opensteer/client/react";
-import {
-  listedRowThreadId,
-  runPageOpened,
-  type HostClient,
-  type TabDestination,
-} from "@opensteer/client/host";
+import { listedRowThreadId, type HostClient } from "@opensteer/client/host";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useCallback, useLayoutEffect, useState, type ReactElement, type ReactNode } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { headerFontScaleLimit, space } from "../theme.js";
-import { FoldedPage, foldedPageWidth } from "../thread/folded-page.js";
-import { useOpenPlace } from "../tabs/viewer-open.js";
 import { sameThreadHeader, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { TaskStateIndicator } from "../thread/task-status.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { openTopLevel } from "../top-level.js";
-import { ThreadMenu } from "../thread/thread-menu.js";
+import { ThreadMenu, ThreadMenuChevron } from "../thread/thread-menu.js";
 import { useAssignmentStopLine } from "../thread/reviewed-stop.js";
 import { ThreadName, ThreadSubtitle } from "../thread/thread-subtitle.js";
 import { AppText } from "../ui/primitives.js";
 import { BarControl } from "../ui/bar-control.js";
-import { barGlassInset, useBarTitleWidth } from "../ui/bar-title.js";
+import { useBarTitleWidth } from "../ui/bar-title.js";
 import { barOverContentOptions } from "../ui/bar-over-content.js";
+import { retryConnection } from "../ui/connection-live.js";
+import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { GlassSurface, useLiquidGlass } from "../ui/glass.js";
 import { useHostUserId } from "../ui/mobile-client-context.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 
 interface ScopedHeader {
   readonly header: ThreadHeaderState;
@@ -170,7 +165,7 @@ function trailingOptions(control: ReactElement | null): NativeStackNavigationOpt
   };
 }
 
-/** The standalone screen's title: the pill, and the folded Run page beside it in the bar. */
+/** The standalone screen's title: clean borderless native title with full bar width. */
 function ThreadTitle(
   props: ThreadHeaderState & {
     readonly deploymentId: string;
@@ -180,37 +175,13 @@ function ThreadTitle(
   },
 ): ReactNode {
   const navigation = useNavigation();
-  const [page, updatePage] = useRunPageView(props.hostClient, props.threadId);
-  const foldedRunId = page.shown === "folded" ? page.runId : null;
-  const room = page.room;
-  const glass = useLiquidGlass();
-  // The title takes what a folded page leaves it.
-  const maxWidth = useBarTitleWidth(
-    foldedRunId === null ? 0 : foldedPageWidth + (glass ? 2 * barGlassInset : 0),
-  );
+  // Live folded pages live in the thumb-zone FloatingWorkingControl above the composer,
+  // giving the navigation bar its full width for the thread title on narrow & Duo screens.
+  const maxWidth = useBarTitleWidth(0);
   const { deploymentId, hostClient, threadId } = props;
-  const openPlace = useOpenPlace(deploymentId, threadId);
   useLayoutEffect(() => {
-    navigation.setOptions(
-      trailingOptions(
-        foldedRunId === null ? null : (
-          <FoldedPage
-            hostClient={hostClient}
-            onOpen={(destination: TabDestination) => openPlace(destination)}
-            onUnfold={() =>
-              updatePage((value) => ({
-                ...value,
-                memory: runPageOpened(foldedRunId, value.memory),
-              }))
-            }
-            room={room}
-            runId={foldedRunId}
-            threadId={threadId}
-          />
-        ),
-      ),
-    );
-  }, [foldedRunId, hostClient, navigation, openPlace, room, threadId, updatePage]);
+    navigation.setOptions(trailingOptions(null));
+  }, [navigation]);
   // Done on the task in view moves on to the next one, while it is still in view.
   const onMarkedDone = (next: string | null) => {
     const state = navigation.getState();
@@ -241,11 +212,10 @@ function ThreadTitle(
 /**
  * The conversation's mark and name, where it stands, and its menu.
  *
- * Liquid Glass draws them as one capsule beside the bar's others: the state
- * shrinks to its mark, and its word and place move to the menu's heading.
- * Elsewhere the two lines stay, and Android's menu has no heading to move to.
- * A pill floating over a transcript with no bar under it, as beside a page,
- * is always the capsule: where there is no glass, it wears the opaque float.
+ * Inside a native transparent navigation bar (`floating !== true`), the title sits
+ * borderless over UIKit's automatic scroll-edge blur so it never competes with scrolled
+ * content as a heavy floating pill. Only a title floating directly over a full-bleed
+ * page with no bar (`floating === true`) wears the Liquid Glass capsule.
  */
 export function ThreadTitlePill(
   props: ThreadHeaderState & {
@@ -263,6 +233,13 @@ export function ThreadTitlePill(
 ): ReactNode {
   const glass = useLiquidGlass();
   const { deploymentId, threadId } = props;
+  // The Home still trying to reach the computer is said here, under the title
+  // ("Reconnecting…"): the pill leaves it to this bar instead of floating over the words.
+  const { connection } = props.hostClient;
+  const reaching = useBarConnectionStatus(connection);
+  useConnectionInBar(connection);
+  const connectionLabel = reaching?.label ?? props.connectionLabel;
+  const connectionKeepsEnd = reaching === null ? props.connectionKeepsEnd : undefined;
   // Stop asked from the menu says how it went where the task's state is.
   const stopLine = useAssignmentStopLine(
     props.hostClient,
@@ -271,6 +248,8 @@ export function ThreadTitlePill(
       : { assignmentId: props.task.assignmentId, open: props.task.open, title: props.title },
   );
   const width = props.maxWidth;
+  // The chevron (and on Liquid Glass the task's state) rides the name's own line, so a
+  // second line under it, such as "Can't reach Mac mini", never pulls them off the name.
   const name = (
     <ThreadName
       maxFontSizeMultiplier={headerFontScaleLimit}
@@ -279,11 +258,20 @@ export function ThreadTitlePill(
       icon={props.icon}
       color={props.color}
       isVoice={props.isVoice}
+      trailing={
+        <>
+          {(glass || props.floating === true) && props.task !== null ? (
+            <TaskStateIndicator moving={props.task.moving} tone={props.task.tone} />
+          ) : null}
+          <ThreadMenuChevron />
+        </>
+      }
     />
   );
   const menu = (children: ReactNode, maxWidth: number) => (
     <ThreadMenu
-      connectionLabel={props.connectionLabel}
+      chevronInChildren
+      connectionLabel={connectionLabel}
       deploymentId={deploymentId}
       extraActions={props.extraActions ?? []}
       hostClient={props.hostClient}
@@ -291,6 +279,9 @@ export function ThreadTitlePill(
       onFind={props.onFind}
       {...(props.onMarkedDone ? { onMarkedDone: props.onMarkedDone } : {})}
       onOpenThread={props.onOpenThread}
+      {...(reaching?.retry === true
+        ? { onRetryConnection: () => retryConnection(connection) }
+        : {})}
       task={props.task}
       threadId={threadId}
       title={props.title}
@@ -298,32 +289,35 @@ export function ThreadTitlePill(
       {children}
     </ThreadMenu>
   );
-  if (glass || props.floating === true)
+  const compactHeaderContent = (
+    <View style={[styles.words, styles.wordsLeading]}>
+      {name}
+      {/* The one state worth a second line: nothing will answer until it is back. */}
+      {connectionLabel === null && stopLine === null ? null : (
+        <ThreadSubtitle
+          connectionLabel={connectionLabel}
+          {...(connectionKeepsEnd === undefined ? {} : { connectionKeepsEnd })}
+          line={stopLine}
+          task={null}
+        />
+      )}
+    </View>
+  );
+  if (props.floating === true)
     return (
       <GlassSurface interactive shape="capsule" style={[styles.capsule, { maxWidth: width }]}>
-        {menu(
-          <>
-            <View style={styles.words}>
-              {name}
-              {/* The one state worth a second line: nothing will answer until it is back. */}
-              {props.connectionLabel === null && stopLine === null ? null : (
-                <ThreadSubtitle
-                  connectionLabel={props.connectionLabel}
-                  {...(props.connectionKeepsEnd === undefined
-                    ? {}
-                    : { connectionKeepsEnd: props.connectionKeepsEnd })}
-                  line={stopLine}
-                  task={null}
-                />
-              )}
-            </View>
-            {props.task === null ? null : (
-              <TaskStateIndicator moving={props.task.moving} tone={props.task.tone} />
-            )}
-          </>,
-          width - 2 * capsuleInset,
-        )}
+        {menu(compactHeaderContent, width - 2 * capsuleInset)}
       </GlassSurface>
+    );
+  // On Liquid Glass the title leads, beside the bar's Menu or Back, as an
+  // editor-style bar does: the view takes the bar's whole room and starts its words
+  // at the leading edge, so the bar reads as one compact row rather than a short
+  // title floating in the middle of an empty band.
+  if (glass)
+    return (
+      <View style={[styles.title, styles.leading, { width }]}>
+        {menu(compactHeaderContent, width)}
+      </View>
     );
   return (
     <View style={[styles.title, { maxWidth: width }]}>
@@ -331,10 +325,8 @@ export function ThreadTitlePill(
         <View style={styles.words}>
           {name}
           <ThreadSubtitle
-            connectionLabel={props.connectionLabel}
-            {...(props.connectionKeepsEnd === undefined
-              ? {}
-              : { connectionKeepsEnd: props.connectionKeepsEnd })}
+            connectionLabel={connectionLabel}
+            {...(connectionKeepsEnd === undefined ? {} : { connectionKeepsEnd })}
             line={stopLine}
             // iOS says "Completed" in the menu's heading and its accessible
             // name, so the bar keeps one line for the title. Android's menu
@@ -353,6 +345,9 @@ const capsuleInset = space[12];
 const styles = StyleSheet.create({
   capsule: { paddingHorizontal: capsuleInset },
   title: { alignItems: "center", flexDirection: "row", gap: space[4] },
+  leading: { justifyContent: "flex-start" },
   // Material's title leads; iOS centres it in the bar.
   words: { alignItems: Platform.OS === "android" ? "flex-start" : "center", flexShrink: 1 },
+  // A leading title's second line starts under its first.
+  wordsLeading: { alignItems: "flex-start" },
 });

@@ -32,6 +32,7 @@ import {
   type ComputerUseView,
   type PhoneUseView,
 } from "./computer-use.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 const mac = "rnr_11111111-1111-4111-8111-111111111111";
 const pixel = "rnr_22222222-2222-4222-8222-222222222222";
@@ -273,8 +274,11 @@ describe("Agent Phone identity", () => {
 });
 
 describe("a live Computer use line", () => {
-  function step(kind: "app" | "phone", overrides: Partial<ToolEntry> = {}): ToolEntry {
-    return {
+  function step(
+    kind: "app" | "phone",
+    overrides: Partial<Omit<ToolEntry, "step">> = {},
+  ): ToolEntry {
+    return withToolStep({
       arguments: { arguments: { actions: [{ type: kind === "phone" ? "tap" : "type" }] } },
       callId: "call-now",
       completedAt: null,
@@ -306,7 +310,7 @@ describe("a live Computer use line", () => {
       streamText: "",
       tool: { name: "plugin_call", namespace: "opensteer.integrations" },
       ...overrides,
-    };
+    });
   }
   function groups(steps: ToolEntry[]) {
     const entries: TranscriptEntry[] = [

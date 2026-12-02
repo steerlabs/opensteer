@@ -77,7 +77,6 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewProps,
 } from "react-native";
-import Animated from "react-native-reanimated";
 import { canRespondToRequests } from "@opensteer/client/host";
 import type { ThreadDraftQuote } from "../client/thread-drafts.js";
 import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
@@ -86,7 +85,6 @@ import { color, material, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { enter, exit } from "../ui/motion.js";
 import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { useContentInsets, usePaneInView } from "../ui/pane.js";
@@ -119,8 +117,10 @@ import { ComposerDockLayout, DockScrollView, OverDock } from "./composer-dock.js
 import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
+import { DockStatusRow, FloatingJumpControl } from "./floating-working-control.js";
 import { RunPageSlot } from "./run-page.js";
 import { SurfaceStrip } from "./surface-strip.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { useWaitingEdit } from "./waiting-edit.js";
 import { WaitingEditBar } from "./waiting-dock.js";
@@ -1452,97 +1452,100 @@ function ThreadPaneForUser(
   const transcript = (clearance: number): ReactNode => (
     <View style={styles.body}>
       <MessageDeliveryContext value={deliveryControls}>
-        <FlatList
-          automaticallyAdjustsScrollIndicatorInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          contentContainerStyle={[
-            column,
-            {
-              ...sides,
-              paddingBottom: clearance + space[16],
-              paddingTop:
-                headerClearance +
-                pageInset +
-                stripInset +
-                space[8] +
-                (companion === null ? pillRowClearance : 0),
-            },
-          ]}
-          data={items}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          keyExtractor={(item) => item.key}
-          ListFooterComponent={listFooter}
-          // Beside a page, before anything has been said, the page is the subject;
-          // a task holding only waiting words is not empty.
-          ListEmptyComponent={
-            companion === null && (snapshot.lookup === "loading" || !waiting?.length) ? (
-              <EmptyThread loading={snapshot.lookup === "loading"} voice={voiceThread} />
-            ) : undefined
-          }
-          ListHeaderComponent={
-            <ThreadHeader
-              earlier={canLoadEarlier}
-              loadingEarlier={loadingEarlier}
-              onLoadEarlier={loadEarlier}
-              onOpenRequester={openSource}
-              requester={requester}
-            />
-          }
-          // Paging upward inserts entries above what is being read; this is
-          // what keeps the reader's place instead of jumping them to the top.
-          maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-          onContentSizeChange={(_width, height) => {
-            extent.current.content = height;
-            keepPinned();
-          }}
-          onLayout={(event) => {
-            extent.current.viewport = event.nativeEvent.layout.height;
-            keepPinned();
-          }}
-          onMomentumScrollBegin={() => {
-            flinging.current = true;
-          }}
-          onMomentumScrollEnd={() => {
-            flinging.current = false;
-          }}
-          onScroll={handleScroll}
-          onViewableItemsChanged={onVisibleItems}
-          onScrollBeginDrag={() => {
-            dragging.current = true;
-            gesture.current = null;
-          }}
-          onScrollEndDrag={() => {
-            dragging.current = false;
-          }}
-          // `scrollToIndex` needs somewhere to go before the row it names has
-          // been measured. FlatList hands back its own estimate for exactly
-          // this, and one more layout pass then lands on the row.
-          onScrollToIndexFailed={({ averageItemLength, index }) => {
-            listRef.current?.scrollToOffset({
-              animated: false,
-              offset: averageItemLength * index,
-            });
-            if (scrollAttempts.current < 3) {
-              scrollAttempts.current += 1;
-              if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
-              scrollRetry.current = setTimeout(
-                () => listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 }),
-                150,
-              );
+        <ScrollEdgeSurface enabled={companion === null}>
+          <FlatList
+            automaticallyAdjustsScrollIndicatorInsets={false}
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={[
+              column,
+              {
+                ...sides,
+                paddingBottom: clearance + space[16],
+                paddingTop:
+                  headerClearance +
+                  pageInset +
+                  stripInset +
+                  space[12] +
+                  (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0),
+              },
+            ]}
+            data={items}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            keyExtractor={(item) => item.key}
+            ListFooterComponent={listFooter}
+            // Beside a page, before anything has been said, the page is the subject;
+            // a task holding only waiting words is not empty.
+            ListEmptyComponent={
+              companion === null && (snapshot.lookup === "loading" || !waiting?.length) ? (
+                <EmptyThread loading={snapshot.lookup === "loading"} voice={voiceThread} />
+              ) : undefined
             }
-          }}
-          ref={listRef}
-          renderItem={renderItem}
-          renderScrollComponent={renderScroll}
-          // The pill and the load-earlier trigger both read scroll position, so
-          // the list reports it every frame rather than every fourth one.
-          scrollEventThrottle={16}
-          scrollIndicatorInsets={{
-            bottom: clearance,
-            top: headerClearance + pageInset + stripInset,
-          }}
-        />
+            ListHeaderComponent={
+              <ThreadHeader
+                earlier={canLoadEarlier}
+                loadingEarlier={loadingEarlier}
+                onLoadEarlier={loadEarlier}
+                onOpenRequester={openSource}
+                requester={requester}
+              />
+            }
+            // Paging upward inserts entries above what is being read; this is
+            // what keeps the reader's place instead of jumping them to the top.
+            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+            onContentSizeChange={(_width, height) => {
+              extent.current.content = height;
+              keepPinned();
+            }}
+            onLayout={(event) => {
+              extent.current.viewport = event.nativeEvent.layout.height;
+              keepPinned();
+            }}
+            onMomentumScrollBegin={() => {
+              flinging.current = true;
+            }}
+            onMomentumScrollEnd={() => {
+              flinging.current = false;
+            }}
+            onScroll={handleScroll}
+            onViewableItemsChanged={onVisibleItems}
+            onScrollBeginDrag={() => {
+              dragging.current = true;
+              gesture.current = null;
+            }}
+            onScrollEndDrag={() => {
+              dragging.current = false;
+            }}
+            // `scrollToIndex` needs somewhere to go before the row it names has
+            // been measured. FlatList hands back its own estimate for exactly
+            // this, and one more layout pass then lands on the row.
+            onScrollToIndexFailed={({ averageItemLength, index }) => {
+              listRef.current?.scrollToOffset({
+                animated: false,
+                offset: averageItemLength * index,
+              });
+              if (scrollAttempts.current < 3) {
+                scrollAttempts.current += 1;
+                if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
+                scrollRetry.current = setTimeout(
+                  () =>
+                    listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 }),
+                  150,
+                );
+              }
+            }}
+            ref={listRef}
+            renderItem={renderItem}
+            renderScrollComponent={renderScroll}
+            // The pill and the load-earlier trigger both read scroll position, so
+            // the list reports it every frame rather than every fourth one.
+            scrollEventThrottle={16}
+            scrollIndicatorInsets={{
+              bottom: clearance,
+              top: headerClearance + pageInset + stripInset,
+            }}
+          />
+        </ScrollEdgeSurface>
       </MessageDeliveryContext>
       {snapshot.user === null ? null : (
         <RunPageSlot
@@ -1571,43 +1574,20 @@ function ThreadPaneForUser(
         />
       )}
       <OverDock>
-        {atTail ? null : (
-          <Animated.View
-            entering={enter}
-            exiting={exit}
-            style={[styles.jumpHome, { bottom: clearance + space[12] }]}
-          >
-            {/* An opaque capsule, not glass: it floats over whatever the
-              reader scrolled to, their own ember messages included, and its
-              words have to read over all of it. */}
-            <Pressable
-              accessibilityHint={jumpToMac === null ? undefined : "Jumps to the newest activity"}
-              accessibilityLabel={
-                jumpToMac ?? (pendingMessages > 0 ? "Jump to new messages" : "Jump to latest")
-              }
-              accessibilityRole="button"
-              onPress={() => {
-                releasePlace();
-                anchored.current = null;
-                anchorShown.current = null;
-                props.onAnchorReleased?.();
-                follow(true);
-                scrollToLatest(true);
-              }}
-              style={({ pressed }) => [styles.jump, pressed && styles.jumpPressed]}
-            >
-              <AppText numberOfLines={1} role="secondaryMedium" tone="ember">
-                {jumpToMac ??
-                  (pendingMessages > 0
-                    ? pendingMessages === 1
-                      ? "New message"
-                      : `${pendingMessages} new messages`
-                    : "Jump to latest")}
-              </AppText>
-              <Symbol name="chevron.down" size={14} tint={color.ember} />
-            </Pressable>
-          </Animated.View>
-        )}
+        <FloatingJumpControl
+          atTail={atTail}
+          clearance={clearance}
+          jumpToMac={jumpToMac}
+          onJumpToLatest={() => {
+            releasePlace();
+            anchored.current = null;
+            anchorShown.current = null;
+            props.onAnchorReleased?.();
+            follow(true);
+            scrollToLatest(true);
+          }}
+          pendingMessages={pendingMessages}
+        />
       </OverDock>
     </View>
   );
@@ -1615,14 +1595,34 @@ function ThreadPaneForUser(
   // with the keyboard up on a small phone, anything else docked here leaves
   // no room for the words being edited. It all returns on Save or Cancel.
   const editingInPlace = editing.edit !== null;
+  // One request card above the composer at a time, docked like one pending
+  // approval: this Thread's own, which its composer docks, comes first, and a task's
+  // question waits behind it. The running capsule still says that one needs the reader,
+  // and the card's waiting menu reaches it.
+  const composerAsks =
+    !voiceThread &&
+    !thread.endedOrigin &&
+    !editingReply &&
+    dockableRequests.some(({ status }) => status === "pending");
   const dock = (
     <>
-      {snapshot.user === null || voiceThread || editingInPlace ? null : (
-        <RunningNowCapsule
+      {snapshot.user === null || editingInPlace ? null : (
+        <DockStatusRow
+          companion={companion !== null}
           hostClient={hostClient}
-          observed={showing}
-          onOpen={openRunningNow}
-          reachable={live}
+          onOpenPlace={openSurface}
+          runningCapsule={
+            voiceThread ? null : (
+              <RunningNowCapsule
+                hostClient={hostClient}
+                observed={showing}
+                onOpen={openRunningNow}
+                reachable={live}
+                threadId={threadId}
+              />
+            )
+          }
+          showFoldedPage={!voiceThread}
           threadId={threadId}
         />
       )}
@@ -1647,7 +1647,7 @@ function ThreadPaneForUser(
           {(voiceThread && onCall) || editingInPlace ? null : (
             <ThreadServerApprovals hostClient={hostClient} threadId={thread.id} />
           )}
-          {(voiceThread && onCall) || editingInPlace ? null : (
+          {(voiceThread && onCall) || editingInPlace || composerAsks ? null : (
             <WaitingQuestions
               canRespond={canRespond}
               deploymentId={props.deploymentId}
@@ -2047,22 +2047,6 @@ const styles = StyleSheet.create({
   },
   requesterPressed: { ...material.quiet },
   requesterTitle: { flexShrink: 1 },
-  jump: {
-    ...material.float,
-    alignItems: "center",
-    borderRadius: radius.full,
-    flexDirection: "row",
-    gap: space[8],
-    justifyContent: "center",
-    minHeight: touchTarget,
-    paddingHorizontal: space[16] - (1 - StyleSheet.hairlineWidth),
-    // Lifted off the transcript it floats over.
-    zIndex: 6,
-  },
-  // Clear of the composer beneath it: the pill is an offer, and an offer that
-  // touches the thing it sits on reads as part of it.
-  jumpHome: { alignItems: "center", left: 0, position: "absolute", right: 0 },
-  jumpPressed: { ...material.floatPressed },
   passwords: { marginTop: space[10] },
   hidden: { display: "none" },
 });

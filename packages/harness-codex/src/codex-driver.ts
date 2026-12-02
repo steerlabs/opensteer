@@ -1714,6 +1714,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         data: {
           callId,
           isError: true,
+          outcome: "cancelled",
           output: normalizeToolOutput("The turn ended before this finished."),
         },
         type: "tool.completed",
@@ -3052,6 +3053,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
             data: {
               callId: descriptor.callId,
               isError: toolItemFailed(item),
+              ...toolItemOutcome(item),
               nodeId,
               output:
                 item.type === "mcpToolCall"
@@ -3421,6 +3423,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         data: {
           callId,
           isError: toolItemFailed(item),
+          ...toolItemOutcome(item),
           output: codexImageOutput(item),
           nodeId,
         },
@@ -3436,6 +3439,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       data: {
         callId: descriptor.callId,
         isError: toolItemFailed(item),
+        ...toolItemOutcome(item),
         output:
           item.type === "mcpToolCall"
             ? toolOutputWithImages(codexToolOutput(item), this.#context.imageStore)
@@ -3551,6 +3555,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         data: {
           callId,
           isError: true,
+          outcome: "cancelled",
           output: createToolOutput("Image generation cancelled"),
           nodeId,
         },
@@ -5793,6 +5798,16 @@ function codexUserMessageText(item: JsonObject): string | null {
 function stringArray(value: unknown): readonly string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is string => typeof entry === "string");
+}
+
+/** What Codex says beyond failure: the person declined the call, or it was cancelled unfinished. */
+function toolItemOutcome(item: JsonObject): { outcome?: "declined" | "cancelled" } {
+  const status = optionalString(item.status);
+  return status === "declined"
+    ? { outcome: "declined" }
+    : status === "cancelled" || status === "interrupted"
+      ? { outcome: "cancelled" }
+      : {};
 }
 
 function toolItemFailed(item: JsonObject): boolean {

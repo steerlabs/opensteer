@@ -1,5 +1,6 @@
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { space, touchTarget } from "../theme.js";
+import { useNativeLayoutMetrics } from "./native-layout.js";
 import { useContentInsets } from "./pane.js";
 
 /** One bar button: Back, Menu or Ask. */
@@ -22,16 +23,18 @@ export function useBarTitleWidth(trailing: number): number {
 export function useBarTitleRoom(): number {
   const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
-  return barTitleRoom(width - insets.left - insets.right);
+  const metrics = useNativeLayoutMetrics();
+  const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
+  return barTitleRoom(width - insets.left - insets.right, !verticalBar);
 }
 
 /**
- * The room in a bar `width` wide once its edges and its one leading button
- * (the Menu, or Back) are taken, with the gaps around the title. With no
- * button, its place is still kept, as beside iPhone Duo's vertical bar.
+ * The room in a bar `width` wide once its edges and (on horizontal-bar devices)
+ * its one leading button (the Menu, or Back) are taken, with the gaps around the
+ * title. On iPhone Duo the vertical bar holds Back/Menu, leaving the full row.
  */
-export function barTitleRoom(width: number): number {
-  return width - 2 * barEdge - barItemWidth - 2 * barGap;
+export function barTitleRoom(width: number, hasLeadingButton = true): number {
+  return hasLeadingButton ? width - 2 * barEdge - barItemWidth - 2 * barGap : width - 2 * barEdge;
 }
 
 export function barTitleWidth(room: number, trailing: number): number {

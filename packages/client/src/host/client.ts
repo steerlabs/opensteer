@@ -457,16 +457,16 @@ export interface ToolEntry {
   readonly itemId?: string;
   readonly itemRevision?: string;
   readonly deferredWork?: import("@opensteer/protocol/transcript").TranscriptDeferredWork;
+  /** The call's arguments, once its body is read; a row never needs them. */
   arguments: unknown;
   callId: string;
   completedAt?: string | null | undefined;
   createdAt: string;
   id: string;
   /**
-   * What an integration gateway call addressed, as the Host resolved it when
-   * it recorded the call. Null for every other tool, and for a call whose
-   * reference resolved to nothing or that was recorded before the Host named
-   * its subject.
+   * What an integration gateway or computer call addressed, as the Home
+   * resolved it when it recorded the call. Null for every other tool, and for
+   * a call whose reference resolved to nothing.
    */
   integration: IntegrationCallSubject | null;
   isError: boolean;
@@ -478,10 +478,14 @@ export interface ToolEntry {
   outputPreview?: { bytes: number; cut: boolean; digest: string } | undefined;
   runId: string | null;
   /**
-   * `failed` is the tool's own report of an error. `stopped` is a call the Run
-   * ended before it returned — the person stopped the Run, or the Run failed.
+   * `failed` is the tool's own report of an error. `declined` is a call the
+   * person said no to, so nothing it asked for was done. `stopped` is a call
+   * that never returned (the Run ended, or the engine gave up on it), so what
+   * it did is unknown.
    */
-  state: "done" | "failed" | "running" | "stopped";
+  state: "declined" | "done" | "failed" | "running" | "stopped";
+  /** What the call was, as the Home recorded it: everything its row reads. */
+  step: import("@opensteer/protocol").ToolStep;
   /** Accumulated streamed output (stdout chunks, partial arguments) for live display. */
   streamText: string;
   /** Null only when an older page starts after this call's tool.started event. */

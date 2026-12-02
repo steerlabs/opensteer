@@ -863,6 +863,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:1",
       position: "1",
       toolCallId: "call-1",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
       deferredWork: { itemCount: 2, startedAt: time, endedAt: time },
     };
@@ -872,6 +873,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:2",
       position: "2",
       toolCallId: "call-2",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
     };
     const hidden3: TranscriptItem = {
@@ -880,6 +882,7 @@ describe("backward history extension and deferred work", () => {
       id: "tool:3",
       position: "3",
       toolCallId: "call-3",
+      step: { kind: "other", effect: "write" } as const,
       view: { status: "done" },
     };
     const reply: TranscriptItem = { ...item, id: "reply", position: "4" };
@@ -1538,6 +1541,7 @@ test.each(["message", "reasoning"] as const)(
       kind: "tool" as const,
       id: "search",
       toolCallId: "search",
+      step: { kind: "other", effect: "write" } as const,
       position: "2",
       revision: "2",
       view: { status: "done" },
@@ -1711,6 +1715,7 @@ test("refuses raw tool text in a feed preview while keeping the stable tool iden
     id: "tool:1",
     kind: "tool" as const,
     toolCallId: "1",
+    step: { kind: "other", effect: "write" } as const,
     view: { status: "done", preview: "synthetic-private-marker" },
   };
   const { messageId: _messageId, ...toolOnly } = tool;
@@ -2574,6 +2579,7 @@ test("a whole Run arrives as values: no resubscribe after attach and no connecti
       kind: "tool",
       id: "tool-1",
       toolCallId: "call-1",
+      step: { kind: "other", effect: "write" } as const,
       position: "2",
       revision: String(revision),
       messageId: undefined,
@@ -4649,6 +4655,7 @@ describe("reads that race a repair", () => {
       kind: "tool",
       id,
       toolCallId: id,
+      step: { kind: "other", effect: "write" } as const,
       messageId: undefined,
       view: { status: "running" },
     });

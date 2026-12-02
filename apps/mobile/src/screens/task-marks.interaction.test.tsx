@@ -105,6 +105,7 @@ vi.mock("react-native-reanimated", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {},
+  useIsFocused: () => true,
   useFocusEffect: (effect: () => void | (() => void)) =>
     useEffect(() => {
       harness.focusEffects.set(effect, effect() ?? undefined);
@@ -355,6 +356,57 @@ describe("mobile task mark review journeys", () => {
       }
     },
   );
+
+  it("says the Home still trying under the title, and offers to try now from its menu", async () => {
+    const host = await client();
+    const thread = host.getSnapshot().threads.find(({ purpose }) => purpose === "task")!;
+    const retry = vi.fn();
+    const state = {
+      ...host.connection.getSnapshot(),
+      issue: { code: "connection" as const, reason: "unreachable" },
+      name: "Studio Mac",
+      phase: "recovering" as const,
+      showInterruption: true,
+      trying: false,
+    };
+    Object.defineProperty(host, "connection", {
+      configurable: true,
+      value: { getSnapshot: () => state, retry, subscribe: () => () => undefined },
+    });
+    const header: ThreadHeaderState = {
+      // The Home's own trying says more than an environment it can no longer see.
+      connectionLabel: "Studio Mac offline",
+      task: null,
+      title: "Tokyo flights",
+      icon: "plane",
+      color: "teal",
+      isVoice: false,
+    };
+    function Header() {
+      useThreadHeader({
+        deploymentId: "deployment",
+        fallbackTitle: "Task",
+        header,
+        hostClient: host,
+        threadId: thread.id,
+      });
+      return null;
+    }
+    render(<Header />);
+    const options = harness.setOptions.mock.calls.at(-1)?.[0] as {
+      headerTitle: () => ReactNode;
+    };
+    const container = render(options.headerTitle());
+    expect(container.textContent).toContain("Can't reach Studio Mac");
+    expect(container.textContent).not.toContain("Studio Mac offline");
+    expect(container.querySelector('[aria-label$="Actions"]')?.getAttribute("aria-label")).toBe(
+      "Tokyo flights, Can't reach Studio Mac. Actions",
+    );
+    await press(container, "Try connecting now");
+    expect(retry).toHaveBeenCalledOnce();
+    // The client's own connection again, for its disposal.
+    Reflect.deleteProperty(host, "connection");
+  });
 
   // Ways the header hierarchy can fail: a finished task with a menu still spends
   // a second bar line repeating the menu's state; dropping that line also

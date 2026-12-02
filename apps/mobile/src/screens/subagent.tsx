@@ -51,6 +51,7 @@ import {
 } from "../theme.js";
 import { samePlain } from "../thread/agent-select.js";
 import { barOverContentOptions } from "../ui/bar-over-content.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { AnswerPill } from "../thread/answer-pill.js";
 import { ComposerDockLayout, DockScrollView } from "../thread/composer-dock.js";
 import { useNodeWatch } from "../thread/node-watch.js";
@@ -400,18 +401,20 @@ function AttachedSubagent(props: {
                 }
               >
                 {(clearance) => (
-                  <Body
-                    agentScope={agentScope}
-                    clearance={clearance}
-                    detail={detail}
-                    live={live}
-                    onLoadEarlier={() => void watched.watch?.loadOlder()}
-                    onOpenAncestor={openAncestor}
-                    onOpenStep={openStep}
-                    onRetry={() => watched.watch?.retry()}
-                    rootTitle={threadTitle ?? detail?.parent.title ?? "Conversation"}
-                    state={state}
-                  />
+                  <ScrollEdgeSurface>
+                    <Body
+                      agentScope={agentScope}
+                      clearance={clearance}
+                      detail={detail}
+                      live={live}
+                      onLoadEarlier={() => void watched.watch?.loadOlder()}
+                      onOpenAncestor={openAncestor}
+                      onOpenStep={openStep}
+                      onRetry={() => watched.watch?.retry()}
+                      rootTitle={threadTitle ?? detail?.parent.title ?? "Conversation"}
+                      state={state}
+                    />
+                  </ScrollEdgeSurface>
                 )}
               </ComposerDockLayout>
             </Screen>
@@ -566,7 +569,7 @@ function Body(props: {
           paddingBottom: props.clearance + space[16],
           paddingLeft: gutter + insets.left,
           paddingRight: gutter + insets.right,
-          paddingTop: headerHeight + space[8],
+          paddingTop: headerHeight + space[4],
         },
       ]}
       contentInsetAdjustmentBehavior="never"

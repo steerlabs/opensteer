@@ -159,10 +159,13 @@ export const type = {
   secondaryMedium: { fontWeight: "500", fontSize: 15, lineHeight: 21 },
   caption: { fontWeight: "400", fontSize: 13, lineHeight: 18 },
   action: { fontWeight: "600", fontSize: 17, lineHeight: 24 },
-  /** Long Markdown in a task's column: iOS's own body measure. */
-  reading: { fontWeight: "400", fontSize: 17, lineHeight: 22 },
-  /** Words in a chat bubble, set as Messages sets them. */
-  bubble: { fontWeight: "400", fontSize: 17, lineHeight: 20 },
+  /**
+   * Long Markdown in a task's column: a reading measure a point under iOS body
+   * with a looser line, so a reply reads as prose rather than as a dense block.
+   */
+  reading: { fontWeight: "400", fontSize: 16, lineHeight: 23 },
+  /** Words in a chat bubble: the reading size, on the tighter line a bubble wants. */
+  bubble: { fontWeight: "400", fontSize: 16, lineHeight: 21 },
 } as const;
 
 /** The smallest a control may be, in points, whatever it contains. */

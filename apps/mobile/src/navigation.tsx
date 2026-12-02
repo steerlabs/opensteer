@@ -140,7 +140,7 @@ type SheetHeight = "partial" | "fit" | "full";
 
 function sheetDetents(height: SheetHeight): number[] | "fitToContents" {
   if (height === "fit") return "fitToContents";
-  return height === "full" ? [0.95] : [0.6, 0.95];
+  return height === "full" ? [1] : [0.62, 1];
 }
 
 function sheet(
@@ -156,6 +156,7 @@ function sheet(
     headerShown: false,
     presentation: screenPresentations[name],
     sheetAllowedDetents: sheetDetents(height),
+    ...(Platform.OS === "android" ? { sheetCornerRadius: 28 } : {}),
     sheetGrabberVisible: true,
     title,
   };

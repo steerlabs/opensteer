@@ -1,5 +1,4 @@
-import { z } from "zod";
-import { toolOutputRecord, type Request } from "@opensteer/core";
+import type { Request } from "@opensteer/core";
 import { PasswordSignInRequestResponseSchema, type CardChoice } from "@opensteer/protocol";
 import { browserSiteLabel } from "./browser-sign-in.js";
 import { requestSettlementLabel } from "./request-settlement.js";
@@ -55,20 +54,4 @@ export function cardUseOutcome(request: Request): { signedIn: boolean; text: str
     signedIn: response.success && response.data.outcome === "authorized",
     text: text + (settlement ? ` · ${settlement}` : ""),
   };
-}
-export function readCardUseResult(text: string) {
-  const result = z
-    .discriminatedUnion("status", [
-      z
-        .object({
-          status: z.enum(["ready", "pending", "resolved", "declined", "needs-approval"]),
-          site: z.url(),
-        })
-        .passthrough(),
-      z
-        .object({ status: z.literal("unavailable"), site: z.url(), reason: z.string() })
-        .passthrough(),
-    ])
-    .safeParse(toolOutputRecord(text));
-  return result.success ? result.data : null;
 }

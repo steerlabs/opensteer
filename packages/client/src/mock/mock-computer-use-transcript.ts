@@ -1,6 +1,7 @@
 import { DeviceIdSchema, type IntegrationCallSubject } from "@opensteer/core";
 import { formatComputerUseResultHead } from "@opensteer/protocol";
 import type { MessageEntry, ToolEntry, TranscriptEntry } from "../host/client.js";
+import { withToolStep } from "./mock-tool-step.js";
 
 const runnerId = DeviceIdSchema.parse("rnr_35a353b8-9b64-4600-9eb1-e25db7c052a3");
 
@@ -109,7 +110,7 @@ export function mockComputerUseTurn(options: {
     },
   ): ToolEntry => {
     calls += 1;
-    return {
+    return withToolStep({
       arguments: fields.arguments,
       callId: `call_cu_${calls}`,
       completedAt: at(completed),
@@ -123,7 +124,7 @@ export function mockComputerUseTurn(options: {
       state: fields.error === true ? "failed" : "done",
       streamText: "",
       tool: fields.tool,
-    };
+    });
   };
   const search = { name: "computer_apps", namespace: "opensteer" };
   const integrationCall = { name: "computer.observe", namespace: "opensteer.integrations" };

@@ -410,6 +410,8 @@ export function itemView(row: Item): TranscriptItem {
     version,
     completedAt,
     tool,
+    step,
+    integration,
     requestKind,
     waitedSince,
     endedAt,
@@ -502,7 +504,14 @@ export function itemView(row: Item): TranscriptItem {
         usage,
       });
     case "tool":
-      return TranscriptItemSchema.parse({ ...base, toolCallId: row.toolCallId, tool, completedAt });
+      return TranscriptItemSchema.parse({
+        ...base,
+        toolCallId: row.toolCallId,
+        tool,
+        step,
+        ...(integration ? { integration } : {}),
+        completedAt,
+      });
     case "request": {
       const question = row.question ? answeredQuestion(row.question) : null;
       return TranscriptItemSchema.parse({

@@ -58,7 +58,7 @@ import type { DatabaseSchema } from "../../packages/database/src/schema.js";
 import {
   describeTranscriptMessage,
   toolCallId,
-  transcriptPreview,
+  toolCardView,
 } from "../../packages/database/src/transcript-store.js";
 
 export const benchmarkToolOutput =
@@ -326,6 +326,7 @@ export async function seedPersonal(
           };
           const callId = toolCallId(key);
           const tool = { name: "shell", namespace: "functions" };
+          const step = { kind: "command", effect: "write", target: "tail deployment.log" } as const;
           const itemPosition = String(++position);
           calls.push({
             ...key,
@@ -342,6 +343,7 @@ export async function seedPersonal(
             isError: false,
             output: jsonValue({ text: benchmarkToolOutput }),
             integration: null,
+            step: jsonValue(step),
           });
           items.push({
             id: `tool:${callId}`,
@@ -356,12 +358,13 @@ export async function seedPersonal(
             visible: true,
             isTurnStart: false,
             view: jsonValue(
-              transcriptPreview({
+              toolCardView({
                 tool,
-                title: tool.name,
-                preview: benchmarkToolOutput,
+                integration: null,
+                step,
                 status: "completed",
-                completedAt: createdAt.toISOString(),
+                isError: false,
+                completedAt: createdAt,
               }),
             ),
           });

@@ -155,6 +155,7 @@ test("deferred work pages splice in place, clear deferredWork when finished, and
     isTurnStart: false,
     createdAt,
     toolCallId: "call_1",
+    step: { kind: "other", effect: "write" } as const,
     view: { status: "completed", title: "Step 1" },
     deferredWork: {
       itemCount: 3,
@@ -185,6 +186,7 @@ test("deferred work pages splice in place, clear deferredWork when finished, and
     isTurnStart: false,
     createdAt,
     toolCallId: `call_${pos}`,
+    step: { kind: "other", effect: "write" } as const,
     view: { status: "completed", title: `Step ${pos}` },
   }));
 

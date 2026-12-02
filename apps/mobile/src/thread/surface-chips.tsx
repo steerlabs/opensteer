@@ -167,16 +167,32 @@ function IncludedPlaces(props: {
  */
 type SurfaceTurn = Pick<Turn, "runId" | "work">;
 
+/**
+ * How a reply's places are drawn: as pills where they stand on their own, or as
+ * quiet links where they trail the reply's actions and must weigh what a bare
+ * glyph beside them weighs.
+ */
+export type SurfaceLook = "pill" | "link";
+
 export function ReplySurfaces(props: {
+  readonly look?: SurfaceLook;
   readonly turn: SurfaceTurn;
   readonly turnKey?: string | null;
 }): ReactNode {
   const surfaces = useContext(TranscriptSurfacesContext);
   if (surfaces === null || props.turn.runId === null) return null;
-  return <RunSurfaces turn={props.turn} turnKey={props.turnKey ?? null} surfaces={surfaces} />;
+  return (
+    <RunSurfaces
+      look={props.look ?? "pill"}
+      turn={props.turn}
+      turnKey={props.turnKey ?? null}
+      surfaces={surfaces}
+    />
+  );
 }
 
 function RunSurfaces(props: {
+  readonly look: SurfaceLook;
   readonly turn: SurfaceTurn;
   readonly turnKey: string | null;
   readonly surfaces: TranscriptSurfaces;
@@ -227,8 +243,9 @@ function RunSurfaces(props: {
   if (chips.length === 0) return null;
   const shown = open ? chips : chips.slice(0, shownChips);
   const folded = chips.length - shown.length;
+  const link = props.look === "link";
   return (
-    <View style={styles.reply}>
+    <View style={link ? styles.replyLinks : styles.reply}>
       {shown.map((chip) => (
         <SurfaceChip
           acting={chip.acting}
@@ -236,6 +253,7 @@ function RunSurfaces(props: {
           favicon={chip.favicon}
           glyph={chip.glyph}
           key={chip.key}
+          look={props.look}
           onPress={() => {
             if (chip.destination) surfaces.open(chip.destination);
           }}
@@ -247,8 +265,13 @@ function RunSurfaces(props: {
         <Pressable
           accessibilityLabel={`${folded} more`}
           accessibilityRole="button"
+          hitSlop={link ? linkSlop : undefined}
           onPress={() => setOpen(true)}
-          style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
+          style={({ pressed }) =>
+            link
+              ? [styles.link, pressed && styles.linkPressed]
+              : [styles.chip, pressed && styles.pressed]
+          }
         >
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
@@ -326,6 +349,7 @@ function PlaceStop(props: {
       accessibilityRole="button"
       accessibilityState={{ disabled: page.ended }}
       disabled={page.ended}
+      hitSlop={stopSlop}
       onPress={() => surfaces.open(page.destination)}
       style={({ pressed }) => [
         styles.stop,
@@ -392,6 +416,7 @@ export function SurfaceChip(props: {
   readonly ended: boolean;
   readonly favicon: string | null;
   readonly glyph: SurfaceGlyph;
+  readonly look?: SurfaceLook;
   /** Cap width where the chip sits inside an unbounded horizontal scroller. */
   readonly maxWidth?: number;
   /** Null for a chip that only names what it was. */
@@ -429,15 +454,19 @@ export function SurfaceChip(props: {
       accessibilityRole={props.onPress === null ? "text" : "button"}
       accessibilityState={{ disabled: props.ended }}
       disabled={props.ended || props.onPress === null}
-      hitSlop={chipSlop}
+      hitSlop={props.look === "link" ? linkSlop : chipSlop}
       onPress={props.onPress ?? undefined}
-      style={({ pressed }) => [
-        styles.chip,
-        props.maxWidth === undefined ? null : { maxWidth: props.maxWidth },
-        props.acting === true && !props.ended && styles.acting,
-        pressed && styles.pressed,
-        props.ended && styles.ended,
-      ]}
+      style={({ pressed }) =>
+        props.look === "link"
+          ? [styles.link, pressed && styles.linkPressed, props.ended && styles.linkEnded]
+          : [
+              styles.chip,
+              props.maxWidth === undefined ? null : { maxWidth: props.maxWidth },
+              props.acting === true && !props.ended && styles.acting,
+              pressed && styles.pressed,
+              props.ended && styles.ended,
+            ]
+      }
     >
       {props.favicon !== null ? (
         <Image
@@ -446,14 +475,18 @@ export function SurfaceChip(props: {
           style={styles.favicon}
         />
       ) : (
-        <Symbol name={props.glyph} size={12} tint={props.ended ? color.muted : color.textSoft} />
+        <Symbol
+          name={props.glyph}
+          size={12}
+          tint={props.ended || props.look === "link" ? color.muted : color.textSoft}
+        />
       )}
       <AppText
         maxFontSizeMultiplier={controlFontScaleLimit}
         numberOfLines={1}
         role="caption"
         style={styles.title}
-        tone={props.ended ? "muted" : "default"}
+        tone={props.ended ? "muted" : props.look === "link" ? "soft" : "default"}
       >
         {props.title}
       </AppText>
@@ -484,6 +517,15 @@ export function SurfaceChip(props: {
 
 /** A chip is drawn slimmer than a finger: its target reaches the touch minimum. */
 const chipSlop = { bottom: (touchTarget - pillHeight) / 2, top: (touchTarget - pillHeight) / 2 };
+/** A link is one line of caption: its target reaches the touch minimum the same way. */
+const linkHeight = 28;
+const linkSlop = {
+  bottom: (touchTarget - linkHeight) / 2,
+  left: space[6],
+  right: space[6],
+  top: (touchTarget - linkHeight) / 2,
+};
+const stopSlop = { bottom: 6, top: 6 } as const;
 
 /** The Mac apps a Run is holding now, one per app per Mac. */
 const selectBrowserUses = (snapshot: HostSnapshot) => snapshot.browserUses;
@@ -507,26 +549,37 @@ const styles = StyleSheet.create({
     paddingVertical: space[4],
   },
   ended: { opacity: 0.55 },
+  /** A place trailing a reply's actions: its glyph and name, in the actions' ink. */
+  link: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexShrink: 1,
+    gap: space[6],
+    maxWidth: "100%",
+    minHeight: linkHeight,
+  },
+  linkEnded: { opacity: 0.8 },
+  linkPressed: { opacity: 0.6 },
   /** A stop sits in the step icons' column, on a hairline that fades both ways. */
   stop: {
     alignItems: "center",
     alignSelf: "flex-start",
-    borderRadius: radius.sm,
+    borderRadius: radius.xs,
     flexDirection: "row",
-    gap: space[8],
-    marginHorizontal: -space[8],
+    gap: space[6],
     maxWidth: "100%",
-    minHeight: 36,
-    paddingHorizontal: space[8],
+    minHeight: 28,
+    paddingHorizontal: space[2],
+    paddingVertical: 2,
   },
   stopLine: {
     backgroundColor: color.lineStrong,
     flex: 1,
     width: StyleSheet.hairlineWidth,
   },
-  stopLineAbove: { marginBottom: space[4], opacity: 0.6 },
-  stopLineBelow: { marginTop: space[4], opacity: 0.6 },
-  stopMark: { alignItems: "center", alignSelf: "stretch", width: space[20] },
+  stopLineAbove: { marginBottom: 3, opacity: 0.6 },
+  stopLineBelow: { marginTop: 3, opacity: 0.6 },
+  stopMark: { alignItems: "center", alignSelf: "stretch", width: 24 },
   stopPressed: { ...material.platePressed },
   // The message's column places these, so a person's own page stands at the end with their bubble.
   pages: {
@@ -538,6 +591,13 @@ const styles = StyleSheet.create({
   },
   pressed: { ...material.platePressed },
   reply: { flexDirection: "row", flexWrap: "wrap", gap: space[6], maxWidth: "100%" },
+  replyLinks: {
+    alignItems: "center",
+    columnGap: space[16],
+    flexDirection: "row",
+    flexWrap: "wrap",
+    maxWidth: "100%",
+  },
   // Both shrink proportionally to their width so a long title never crushes the host to a sliver.
   site: { flexShrink: 1, minWidth: 0 },
   title: { flexShrink: 1, minWidth: 0 },

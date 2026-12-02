@@ -1625,6 +1625,7 @@ class ClaudeHarnessSession implements HarnessSession {
               callId,
               nodeId,
               isError: true,
+              outcome: "cancelled",
               output: normalizeToolOutput("Claude subagent ended before this tool returned"),
             },
             type: "tool.completed",

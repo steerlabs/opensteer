@@ -45,6 +45,7 @@ vi.mock("../ui/pane.js", () => ({
 }));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
 vi.mock("../ui/composer-editor.js", () => ({ dismissKeyboard: () => undefined }));
+vi.mock("../ui/connection-title.js", () => ({ ConnectionTitle: () => null }));
 vi.mock("../ui/connection-gate.js", () => ({
   Gated: (props: { children: unknown; gate: unknown }) => props.gate ?? props.children,
 }));
@@ -136,13 +137,17 @@ describe("Home", () => {
   it("keeps its row under the Menu and clears nothing the stack already cleared", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 62 });
     expect(home()).toBe("waiting on dep_1: composer");
-    expect(harness.options.at(-1)).toEqual({ headerTransparent: false });
+    // Its row says the connection's own trying where a title would stand.
+    expect(harness.options.at(-1)).toEqual({
+      headerTitle: expect.any(Function),
+      headerTransparent: false,
+    });
   });
 
   it("has no row beside the vertical bar, and clears only the status bar", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
     harness.verticalBar = true;
     expect(home()).toBe("waiting on dep_1: composer below 24");
-    expect(harness.options.at(-1)).toEqual({ headerTransparent: true });
+    expect(harness.options.at(-1)).toEqual({ headerTitle: "", headerTransparent: true });
   });
 });

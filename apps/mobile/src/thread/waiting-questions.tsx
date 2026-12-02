@@ -69,10 +69,11 @@ export function WaitingQuestions(props: {
           style={styles.source}
         >
           <TaskMark mark={threadMark(source.id, snapshot)} size={16} />
-          <AppText numberOfLines={1} role="caption" style={styles.sourceTitle}>
+          {/* Which task is asking, in the quiet ink: the card under it is the call to act. */}
+          <AppText numberOfLines={1} role="caption" style={styles.sourceTitle} tone="muted">
             {source.title}
           </AppText>
-          <Symbol name="chevron.right" size={11} tint={color.amber} />
+          <Symbol name="chevron.right" size={11} tint={color.muted} />
         </Pressable>
       )}
       <QuestionCard
@@ -156,5 +157,5 @@ const styles = StyleSheet.create({
     gap: space[4],
     paddingHorizontal: space[4],
   },
-  sourceTitle: { color: color.amber, flexShrink: 1 },
+  sourceTitle: { flexShrink: 1 },
 });

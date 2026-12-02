@@ -14,6 +14,7 @@ import {
   utf8Prefix,
 } from "@opensteer/core";
 import type { Insertable } from "kysely";
+import { toolCardStatus } from "@opensteer/protocol";
 import {
   TranscriptMessageRefsSchema,
   fitsInlineTranscriptText,
@@ -26,6 +27,25 @@ import type {
   ToolOutputImageTable,
   TranscriptPreview,
 } from "./personal-state-schema.js";
+
+/**
+ * A tool card's view as the Home writes it, from its call alone: what every app draws the
+ * step's row from. The call's arguments and output stay with the call.
+ */
+export function toolCardView(
+  call: Pick<ToolCallTable, "tool" | "integration" | "step" | "status" | "isError"> & {
+    readonly completedAt: Date | null;
+  },
+): TranscriptPreview {
+  return transcriptPreview({
+    title: call.tool?.name,
+    status: toolCardStatus(call),
+    tool: call.tool,
+    step: call.step,
+    ...(call.integration ? { integration: call.integration } : {}),
+    ...(call.completedAt ? { completedAt: call.completedAt.toISOString() } : {}),
+  });
+}
 
 export function transcriptIdentity(kind: string, ...parts: readonly (string | number | null)[]) {
   const key = createHash("sha256").update(JSON.stringify(parts)).digest("hex");

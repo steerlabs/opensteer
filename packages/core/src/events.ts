@@ -402,6 +402,12 @@ const eventDataSchemas = {
     isError: z.boolean(),
     nodeId: ExecutionNodeIdSchema.optional(),
     output: ToolOutputSchema,
+    /**
+     * How the engine says the call ended, when it says more than `isError`:
+     * `declined` when the person said no, so nothing ran; `cancelled` when the
+     * engine gave up on it before it returned, so its effect is unknown.
+     */
+    outcome: z.enum(["declined", "cancelled"]).optional(),
   }),
   "tool.started": toolStartedRunnerData.extend({
     integration: IntegrationCallSubjectSchema.optional(),

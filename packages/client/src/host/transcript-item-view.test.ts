@@ -57,6 +57,7 @@ function tool(status: string) {
     kind: "tool" as const,
     id: "tool:check",
     toolCallId: "check",
+    step: { kind: "command", effect: "write" } as const,
     tool: { name: "Bash", namespace: "claude" },
     view: { status },
   } satisfies TranscriptItem;

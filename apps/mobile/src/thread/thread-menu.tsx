@@ -21,6 +21,8 @@ import type { TaskHeading } from "./task-status.js";
 
 interface ThreadMenuProps {
   readonly children: ReactNode;
+  /** The children already set `ThreadMenuChevron` beside the title's first line. */
+  readonly chevronInChildren?: boolean;
   readonly connectionLabel?: string | null;
   readonly deploymentId: string;
   /** What the place drawing the title adds, after everything the conversation offers. */
@@ -32,6 +34,8 @@ interface ThreadMenuProps {
   /** Hears the task after this one once it is marked Done here. */
   readonly onMarkedDone?: (next: string | null) => void;
   readonly onOpenThread: (threadId: string) => void;
+  /** The computer can't be reached: asks again now, where the pill's Retry was. */
+  readonly onRetryConnection?: () => void;
   readonly task: TaskHeading | null;
   readonly threadId: string;
   readonly title: string;
@@ -177,6 +181,16 @@ function Menu(
         accessibilityHint="Shows what you can do with this conversation"
         accessibilityLabel={`${label}. Actions`}
         options={[
+          props.onRetryConnection === undefined
+            ? []
+            : [
+                {
+                  icon: "arrow.clockwise",
+                  id: "retry-connection",
+                  label: "Try connecting now",
+                  onPress: props.onRetryConnection,
+                },
+              ],
           taskActions,
           [
             ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
@@ -202,10 +216,15 @@ function Menu(
         triggerStyle={[styles.trigger, { maxWidth: props.maxWidth }]}
       >
         {props.children}
-        <Symbol name="chevron.down" size={11} tint={color.muted} weight="bold" />
+        {props.chevronInChildren === true ? null : <ThreadMenuChevron />}
       </NativeMenu>
     </>
   );
+}
+
+/** The mark that says a title opens a menu. */
+export function ThreadMenuChevron(): ReactNode {
+  return <Symbol name="chevron.down" size={10} tint={color.muted} weight="semibold" />;
 }
 
 /** Where the bar shortens things: the whole name or who asked, and any blocker. */
@@ -222,6 +241,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: space[4],
     flexShrink: 1,
-    minHeight: Platform.OS === "android" ? 48 : 44,
+    minHeight: Platform.OS === "android" ? 48 : 32,
   },
 });

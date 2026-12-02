@@ -14,6 +14,7 @@ import type {
   ToolEntry,
   TranscriptEntry,
 } from "../host/client.js";
+import { withToolStep } from "./mock-tool-step.js";
 
 /** The subagent states a person can meet, one conversation each, for mock mode and captures. */
 export const mockSubagentScenes = [
@@ -507,7 +508,7 @@ export function seedMockSubagentScene<Snapshot extends TranscriptFixtureSnapshot
       : step.read
         ? [{ namespace: "functions", name: "read_file" }, { path: step.read }, "Read the file."]
         : [{ namespace: "codex", name: "shell" }, { command: step.command ?? "" }, "ok"];
-    return {
+    return withToolStep({
       arguments: args,
       callId,
       completedAt: at,
@@ -522,7 +523,7 @@ export function seedMockSubagentScene<Snapshot extends TranscriptFixtureSnapshot
       state: "done",
       streamText: "",
       tool: identity,
-    };
+    });
   };
   const nodeOf = (
     spec: Spec,

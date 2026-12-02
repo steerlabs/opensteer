@@ -5,13 +5,14 @@ import {
   type ClientIssue,
 } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
-import { useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { Linking } from "react-native";
 import type { MobileClient } from "../client/mobile-client.js";
 import { navigationRef } from "../navigation-ref.js";
 import { runDeploymentRecovery } from "../screens/deployment-recovery.js";
 import { deploymentMark, type DeploymentMark } from "../threads/deployment-identity.js";
 import { ConnectionPillView, type ConnectionPillNotice } from "./connection-pill.js";
+import { saysInBar } from "./connection-status.js";
 import { useMobileClient, useMobileState } from "./mobile-client-context.js";
 import {
   connectionIssueKey,
@@ -19,12 +20,16 @@ import {
   retryConnection,
   shellIssue,
 } from "./connection-live.js";
-import { gated, subscribeGates } from "./shell-gate.js";
+import { gated, saidInBar, subscribeBars, subscribeGates } from "./shell-gate.js";
 
 /**
  * The shell's one voice for each connection the person is using: the pill,
- * the details sheet and the app's gates read a session's connection here and
- * nowhere else, and only ask it to recover. Screens never do.
+ * the bar's status, the details sheet and the app's gates read a session's
+ * connection here and nowhere else, and only ask it to recover. The connection's
+ * own trying is said quietly in the focused screen's bar where that bar has room
+ * for it (`ConnectionTitle`, a thread's title), and the pill
+ * floats only for the rest: what waits on the person, or a screen whose bar
+ * cannot say it.
  */
 
 /** The connection the shell speaks for: the open computer. */
@@ -104,6 +109,8 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
   const { session } = props;
   const state = useClientConnection(session.connection);
   const issue = shellIssue(state, session.connection);
+  const readInBar = useCallback(() => saidInBar(session.connection), [session.connection]);
+  const barSays = useSyncExternalStore(subscribeBars, readInBar, readInBar);
   const key = issue === null ? null : connectionIssueKey(issue);
   const words = issue === null ? null : presentClientIssue(issue);
   const label = words?.title ?? null;
@@ -121,13 +128,14 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
       trying,
     };
   }, [actionKind, amber, key, label, session, trying]);
-  const sessionKey = useRef(session.key);
-  sessionKey.current = session.key;
-  const openDetails = useCallback(() => {
-    if (navigationRef.isReady())
-      navigationRef.navigate("ConnectionDetails", { session: sessionKey.current });
-  }, []);
-  return <ConnectionPillView gated={props.gated} notice={notice} onOpenDetails={openDetails} />;
+  return (
+    <ConnectionPillView
+      gated={props.gated}
+      inBar={barSays && issue !== null && saysInBar(issue)}
+      notice={notice}
+      onOpenDetails={openConnectionDetails}
+    />
+  );
 }
 
 function pillAction(
@@ -146,4 +154,9 @@ function pillAction(
       onPress: () => void session.signIn().catch(() => undefined),
     };
   return { label: clientIssueActions.update, onPress: () => void Linking.openURL(downloadPage) };
+}
+
+/** The open computer's connection details, with what can be done about it. */
+export function openConnectionDetails(): void {
+  if (navigationRef.isReady()) navigationRef.navigate("ConnectionDetails", { session: "tasks" });
 }

@@ -419,6 +419,7 @@ import {
   type MockPlacesWorld,
 } from "./mock-places.js";
 import { mockGeneratedTaskIcon, seedMockTaskMarks } from "./mock-task-marks.js";
+import { withToolStep } from "./mock-tool-step.js";
 
 async function* binaryChunks(body: Blob, signal?: AbortSignal): AsyncIterable<Uint8Array> {
   const reader = body.stream().getReader();
@@ -8707,7 +8708,7 @@ class MockHostState {
           runId,
           status: "completed",
         },
-        {
+        withToolStep({
           arguments: { command: `git log --oneline -n ${turn + 1}` },
           callId: `call_long_${turn}`,
           completedAt: at(turn * 3 + 1),
@@ -8721,7 +8722,7 @@ class MockHostState {
           state: "done",
           streamText: "",
           tool: { name: "shell", namespace: "codex" },
-        },
+        }),
         {
           author: mockAgentAuthor(runId, threadId),
           body:
@@ -14392,7 +14393,7 @@ class MockHostState {
     this.upsertEntry(thread.id, { ...reasoning, state: "done" });
 
     // A shell tool call streams stdout lines, then completes with canonical output.
-    let shell: ToolEntry = {
+    let shell: ToolEntry = withToolStep({
       arguments: { command: "rg --files src | head -n 3" },
       callId: "call-shell-1",
       createdAt: this.now().toISOString(),
@@ -14405,7 +14406,7 @@ class MockHostState {
       state: "running",
       streamText: "",
       tool: { name: "shell", namespace: "codex" },
-    };
+    });
     this.upsertEntry(thread.id, shell);
     const stdoutLines = ["src/app.tsx\n", "src/host/client.ts\n", "src/host/transcript.ts\n"];
     for (const line of stdoutLines) {
@@ -14425,7 +14426,7 @@ class MockHostState {
     // A second, edit-shaped tool call with a diff-ish payload.
     await delay(this.latencyMs / 2);
     if (!this.isRunCurrent(thread.id, run)) return false;
-    const edit: ToolEntry = {
+    const edit: ToolEntry = withToolStep({
       arguments: {
         patch: "@@ -1,2 +1,3 @@\n # Notes\n+\n+- Recorded this run in the Thread.\n",
         path: "docs/notes.md",
@@ -14441,7 +14442,7 @@ class MockHostState {
       state: "running",
       streamText: "",
       tool: { name: "apply_patch", namespace: "codex" },
-    };
+    });
     this.upsertEntry(thread.id, edit);
     await delay(this.latencyMs / 2);
     if (!this.isRunCurrent(thread.id, run)) return false;
@@ -14945,21 +14946,25 @@ function mockComputerUseThreadTranscript(
       state,
     }),
   ];
-  entries.splice(2, 0, {
-    kind: "tool",
-    id: `tool:${runId}:computer-code`,
-    callId: "computer-code",
-    runId,
-    createdAt: "2026-08-06T23:28:10.500Z",
-    completedAt: state === "settled" ? "2026-08-06T23:29:32.200Z" : null,
-    tool: { name: "computer_use", namespace: "opensteer" },
-    arguments: { code: "const slack = await app('Slack'); await slack.window().observe();" },
-    integration: null,
-    isError: false,
-    state: state === "settled" ? "done" : "running",
-    streamText: "",
-    output: state === "settled" ? { text: "" } : undefined,
-  });
+  entries.splice(
+    2,
+    0,
+    withToolStep({
+      kind: "tool",
+      id: `tool:${runId}:computer-code`,
+      callId: "computer-code",
+      runId,
+      createdAt: "2026-08-06T23:28:10.500Z",
+      completedAt: state === "settled" ? "2026-08-06T23:29:32.200Z" : null,
+      tool: { name: "computer_use", namespace: "opensteer" },
+      arguments: { code: "const slack = await app('Slack'); await slack.window().observe();" },
+      integration: null,
+      isError: false,
+      state: state === "settled" ? "done" : "running",
+      streamText: "",
+      output: state === "settled" ? { text: "" } : undefined,
+    }),
+  );
   if (state === "settled") return completeMockRun(entries, runId);
 
   const latest = entries.at(-1);
@@ -15101,7 +15106,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         state: "done",
         text: "Folder access is an explicit deployment capability, so local binding and storage authority contracts both need review before protocol work continues.",
       },
-      {
+      withToolStep({
         arguments: { path: "docs/architecture.md" },
         callId: "call-read-1",
         createdAt: "2026-08-09T16:35:00.000Z",
@@ -15114,8 +15119,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         state: "done",
         streamText: "",
         tool: { name: "read_file", namespace: "mock" },
-      },
-      {
+      }),
+      withToolStep({
         arguments: { command: "pnpm typecheck && pnpm test" },
         callId: "call-shell-1",
         createdAt: "2026-08-09T16:37:00.000Z",
@@ -15128,7 +15133,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         state: "done",
         streamText: "protocol packages: 42 passed\n",
         tool: { name: "shell", namespace: "codex" },
-      },
+      }),
       {
         author: mockCrossThreadAuthor(),
         body: "Launch brief is drafted. The positioning section still cites the old storage copy — flagging it here since the architecture thread owns the source of truth.",
@@ -15283,7 +15288,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         runId: "run_00000000-0000-4000-8000-000000000004",
         title: "More information needed",
       },
-      {
+      withToolStep({
         arguments: { command: "pnpm finance:reconcile --month 2026-08 --verbose" },
         callId: "call-long-output-1",
         createdAt: "2026-08-07T19:14:00.000Z",
@@ -15296,7 +15301,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         state: "done",
         streamText: mockLongToolOutput,
         tool: { name: "shell", namespace: "codex" },
-      },
+      }),
       {
         author: mockAgentAuthor(
           "run_00000000-0000-4000-8000-000000000004",

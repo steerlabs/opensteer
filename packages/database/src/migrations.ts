@@ -54,6 +54,7 @@ import {
   applyDeviceFactsAndSetup,
   deviceFactsAndSetupMigrationName,
 } from "./device-facts-and-setup-migration.js";
+import { applyToolSteps, toolStepsMigrationName } from "./tool-steps-migration.js";
 import { agentSessionsMigrationName, applyAgentSessions } from "./agent-sessions-migration.js";
 import {
   agentDirectoryMigrationName,
@@ -1218,6 +1219,7 @@ export function migrationProvider(options?: {
               [connectedAgentModesMigrationName]: { up: applyConnectedAgentModes },
               [deviceFactsAndSetupMigrationName]: { up: applyDeviceFactsAndSetup },
               [runAttemptWorkingMigrationName]: { up: applyRunAttemptWorking },
+              [toolStepsMigrationName]: { up: applyToolSteps },
             }
           : {}),
       };

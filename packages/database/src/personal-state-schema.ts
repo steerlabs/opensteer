@@ -34,6 +34,7 @@ export type {
 } from "@opensteer/protocol/resources";
 import type { PersonalChange } from "@opensteer/protocol/personal-sync";
 import type { TranscriptMessageRefs } from "@opensteer/protocol/transcript";
+import type { ToolStep } from "@opensteer/protocol";
 import { sql, type Generated, type Kysely } from "kysely";
 import type { DatabaseSchema, Timestamp } from "./schema.js";
 
@@ -111,6 +112,8 @@ export interface ToolCallTable {
   origin: "runner" | "host-harness" | "host-computer";
   tool: ToolIdentity | null;
   integration: IntegrationCallSubject | null;
+  /** What the call was (`classifyToolCall`), settled (`settleToolStep`) when it returned. */
+  step: ToolStep;
   arguments: unknown;
   argumentDigest: Buffer | null;
   provisional: Generated<boolean>;
@@ -134,6 +137,9 @@ export interface TranscriptPreview {
   readonly assignment?: AssignmentSummary;
   readonly completedAt?: string;
   readonly tool?: ToolIdentity | null;
+  /** A tool card's step and its call's integration subject, which ride beside the view. */
+  readonly step?: ToolStep;
+  readonly integration?: IntegrationCallSubject | null;
   readonly requestKind?: Request["kind"];
   readonly waitedSince?: string;
   readonly endedAt?: string;

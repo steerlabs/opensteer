@@ -1,19 +1,14 @@
 import { cardUseOutcome } from "./cards.js";
 import { requestSettlementLabel } from "./request-settlement.js";
-import { toolOutputRecord, type Request } from "@opensteer/core";
+import type { Request } from "@opensteer/core";
 import {
   PasswordSignInRequestResponseSchema,
-  SavedLoginResultSchema,
   type PasswordsNeed,
   type PasswordSignInRequestResponse,
-  type SavedLoginResult,
   type SavedLoginUnavailableReason,
 } from "@opensteer/protocol";
-import {
-  ChromeCookiesResultSchema,
-  type ChromeCookiesResult,
-  type ChromeCookiesUnavailableReason,
-} from "@opensteer/protocol/browser-sources";
+import type { ChromeCookiesUnavailableReason } from "@opensteer/protocol/browser-sources";
+import type { ChromeAccessResult, LoginAccessResult } from "@opensteer/protocol";
 import type { DesktopPasswordsStatus } from "@opensteer/protocol/desktop";
 import type { PasswordsBrokerAccount } from "@opensteer/protocol/passwords-broker";
 import { browserSignInProblemCopy, browserSiteLabel } from "./browser-sign-in.js";
@@ -241,18 +236,6 @@ export function passwordSignInReceipt(request: Request): string {
  * Sign-in steps in the transcript
  * ------------------------------------------------------------------------- */
 
-/** What `saved_login_request` returned, read from the text every engine records, or null. */
-export function readSavedLoginResult(text: string): SavedLoginResult | null {
-  const parsed = SavedLoginResultSchema.safeParse(toolOutputRecord(text));
-  return parsed.success ? parsed.data : null;
-}
-
-/** What `chrome_cookies_request` returned, read from the text every engine records, or null. */
-export function readChromeCookiesResult(text: string): ChromeCookiesResult | null {
-  const parsed = ChromeCookiesResultSchema.safeParse(toolOutputRecord(text));
-  return parsed.success ? parsed.data : null;
-}
-
 export interface SignInStep {
   readonly hint: string;
   /** The hint as it was made (`said.ts`): an account or a site in it is an address. */
@@ -287,7 +270,7 @@ function wordsOnly(text: string): readonly SentencePart[] {
 const notAllowed: SignInStep = signInStep(sentence`Not allowed`, wordsOnly(""), false);
 
 /** What one `saved_login_request` call came to, in the words its Request card uses. */
-export function savedLoginStep(result: SavedLoginResult): SignInStep {
+export function savedLoginStep(result: LoginAccessResult): SignInStep {
   const domain = browserSiteLabel(result.site);
   switch (result.status) {
     case "ready":
@@ -314,7 +297,7 @@ export function savedLoginStep(result: SavedLoginResult): SignInStep {
 }
 
 /** What one `chrome_cookies_request` call came to. */
-export function chromeCookiesStep(result: ChromeCookiesResult): SignInStep {
+export function chromeCookiesStep(result: ChromeAccessResult): SignInStep {
   const domain = browserSiteLabel(result.site);
   switch (result.status) {
     case "copied":

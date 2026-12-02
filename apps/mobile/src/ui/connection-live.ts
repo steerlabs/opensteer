@@ -11,7 +11,8 @@ import { useCallback, useSyncExternalStore } from "react";
 /**
  * How screens and the shell ask a connection for something: try now, refresh
  * now, whether live marks may move, and that a gate is explaining. None of it
- * says anything about the connection; only the shell's pill and gates do.
+ * says anything about the connection; only the shell's pill, the bars' status
+ * (`connection-status.ts`) and gates do.
  */
 
 /** Where a person gets a newer Opensteer. */

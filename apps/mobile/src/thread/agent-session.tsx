@@ -38,6 +38,7 @@ import { ComposerAction } from "../ui/composer-action.js";
 import { useHostValue, useMobileClient } from "../ui/mobile-client-context.js";
 import { AddressSentence } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import {
   operationRequestsOf,
@@ -107,43 +108,45 @@ export function AgentSessionPane(props: {
   const activity = view.activity;
   return (
     <View style={styles.pane} testID="agent-session">
-      <ScrollView
-        automaticallyAdjustsScrollIndicatorInsets={false}
-        contentContainerStyle={[styles.content, sides, { paddingTop: top + space[12] }]}
-        contentInsetAdjustmentBehavior="never"
-        scrollIndicatorInsets={{ right: insets.right, top }}
-      >
-        {/* Who works this task, its whole origin: the floating title names only its host. */}
-        <AddressSentence parts={source.whole} role="caption" tone="muted" />
-        {place === null || view.stop === null ? null : (
-          <PlaceLink
-            label={workWords("work.openPlace", { place: place.title })}
-            onPress={() => showTab(place.tabId)}
-            title={workWords(view.state === "working" ? "work.usingNow" : "work.lastUsed")}
-          />
-        )}
-        {questions.map((request) => (
-          <SessionQuestionCard
-            key={request.id}
-            hostClient={hostClient}
-            deploymentId={props.deploymentId}
-            request={request}
-          />
-        ))}
-        <AppText role="secondaryMedium" tone="muted">
-          {workWords("work.activity")}
-        </AppText>
-        {activity.kind === "unavailable" ? (
-          <AppText tone="muted">{workWords("work.activityUnavailable")}</AppText>
-        ) : activity.rows.length === 0 ? (
-          <AppText tone="muted">{workWords("work.activityEmpty")}</AppText>
-        ) : (
-          activity.rows.map((row) => <OperationRowView key={row.id} row={row} />)
-        )}
-        {requests.map((item) => (
-          <OperationRequestCard hostClient={hostClient} item={item} key={item.request.id} />
-        ))}
-      </ScrollView>
+      <ScrollEdgeSurface enabled={props.headerClearance === undefined}>
+        <ScrollView
+          automaticallyAdjustsScrollIndicatorInsets={false}
+          contentContainerStyle={[styles.content, sides, { paddingTop: top + space[8] }]}
+          contentInsetAdjustmentBehavior="never"
+          scrollIndicatorInsets={{ right: insets.right, top }}
+        >
+          {/* Who works this task, its whole origin: the floating title names only its host. */}
+          <AddressSentence parts={source.whole} role="caption" tone="muted" />
+          {place === null || view.stop === null ? null : (
+            <PlaceLink
+              label={workWords("work.openPlace", { place: place.title })}
+              onPress={() => showTab(place.tabId)}
+              title={workWords(view.state === "working" ? "work.usingNow" : "work.lastUsed")}
+            />
+          )}
+          {questions.map((request) => (
+            <SessionQuestionCard
+              key={request.id}
+              hostClient={hostClient}
+              deploymentId={props.deploymentId}
+              request={request}
+            />
+          ))}
+          <AppText role="secondaryMedium" tone="muted">
+            {workWords("work.activity")}
+          </AppText>
+          {activity.kind === "unavailable" ? (
+            <AppText tone="muted">{workWords("work.activityUnavailable")}</AppText>
+          ) : activity.rows.length === 0 ? (
+            <AppText tone="muted">{workWords("work.activityEmpty")}</AppText>
+          ) : (
+            activity.rows.map((row) => <OperationRowView key={row.id} row={row} />)
+          )}
+          {requests.map((item) => (
+            <OperationRequestCard hostClient={hostClient} item={item} key={item.request.id} />
+          ))}
+        </ScrollView>
+      </ScrollEdgeSurface>
       <View
         style={[styles.bar, sides, { paddingBottom: space[12] + insets.bottom }]}
         testID="agent-session-footer"

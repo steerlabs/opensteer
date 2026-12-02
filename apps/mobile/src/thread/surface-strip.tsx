@@ -19,7 +19,8 @@ import { paramsTabId } from "../browser/surface-route.js";
 import { layoutRoute } from "../navigation-presentations.js";
 import { color, space } from "../theme.js";
 import { descend, exit } from "../ui/motion.js";
-import { useLayout } from "../ui/screen.js";
+import { useContentInsets } from "../ui/pane.js";
+import { useGutter, useLayout } from "../ui/screen.js";
 import { SurfaceChip } from "./surface-chips.js";
 
 /**
@@ -220,7 +221,9 @@ function Strip(
     ],
     [acting, listed],
   );
-  const column = useLayout().readingWidth + 2 * space[16];
+  const insets = useContentInsets();
+  const gutter = useGutter();
+  const column = useLayout().readingWidth + 2 * gutter;
   const shown = places.length > 0;
   useEffect(() => {
     if (!shown) onInset(0);
@@ -235,12 +238,19 @@ function Strip(
       entering={descend}
       exiting={exit}
       onLayout={measure}
-      style={[styles.strip, { top: props.top }]}
+      style={[
+        styles.strip,
+        {
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          top: props.top,
+        },
+      ]}
       testID="surface-strip"
     >
       <ScrollView
         accessibilityLabel="Open places"
-        contentContainerStyle={styles.row}
+        contentContainerStyle={[styles.row, { paddingHorizontal: gutter }]}
         horizontal
         showsHorizontalScrollIndicator={false}
         style={[styles.scroll, { maxWidth: column }]}
@@ -324,12 +334,11 @@ const styles = StyleSheet.create({
     right: 0,
   },
   scroll: { alignSelf: "center", flexGrow: 0, width: "100%" },
-  // The chips sit on the transcript's own gutters.
+  // The chips sit on the transcript's own gutters; 6pt vertical padding gives a full 44pt touch row.
   row: {
     alignItems: "center",
     flexDirection: "row",
     gap: space[6],
-    paddingHorizontal: space[16],
     paddingVertical: space[6],
   },
 });

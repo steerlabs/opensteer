@@ -772,7 +772,12 @@ async function applyEventProjection(
         await completePersonalToolCall(
           transaction,
           mutation,
-          { ...key, output: event.data.output, isError: event.data.isError },
+          {
+            ...key,
+            output: event.data.output,
+            isError: event.data.isError,
+            outcome: event.data.outcome,
+          },
           run,
         );
       }

@@ -4293,6 +4293,7 @@ describe("Claude subagent transcripts", () => {
               callId: "member-tool",
               nodeId: member,
               isError: true,
+              outcome: "cancelled",
               output: normalizeToolOutput("Claude subagent ended before this tool returned"),
             },
           });

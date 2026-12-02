@@ -22,8 +22,9 @@ import {
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
-import { space } from "../theme.js";
+import { color, space } from "../theme.js";
 import { move } from "../ui/motion.js";
+import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useReadingColumn } from "../ui/screen.js";
 
@@ -68,13 +69,14 @@ export function ComposerDockLayout(props: {
   readonly dock: ReactNode;
 }): ReactNode {
   const insets = useContentInsets();
+  const duoBottomBarInset = useDuoBottomBarInset();
   const column = useReadingColumn();
   const [height, setHeight] = useState(firstGuess);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.height;
     setHeight((current) => (current === next ? current : next));
   }, []);
-  const bottom = Math.max(insets.bottom, space[8]);
+  const bottom = deriveComposerBottomInset(insets.bottom, duoBottomBarInset);
   const clearance = height + bottom;
   const keyboard = useMemo(
     () => ({ follow: props.avoidKeyboard, settle: bottom - space[8] }),
@@ -86,6 +88,7 @@ export function ComposerDockLayout(props: {
         {props.children(clearance)}
         <OverDock>
           <Animated.View layout={move} pointerEvents="box-none" style={styles.dock}>
+            <View pointerEvents="none" style={[styles.scrim, dockScrimStyle]} />
             <View
               pointerEvents="box-none"
               style={[
@@ -198,8 +201,13 @@ export function DockScrollView(
   );
 }
 
+const dockScrimStyle = {
+  backgroundImage: `linear-gradient(to bottom, rgba(8, 8, 8, 0) 0%, rgba(8, 8, 8, 0.88) 28%, ${color.background} 62%, ${color.background} 100%)`,
+};
+
 const styles = StyleSheet.create({
   dock: { alignItems: "center", bottom: 0, left: 0, position: "absolute", right: 0 },
   fill: { flex: 1 },
+  scrim: { bottom: 0, left: 0, position: "absolute", right: 0, top: -space[12] },
   stack: { gap: space[8], paddingTop: space[8] },
 });

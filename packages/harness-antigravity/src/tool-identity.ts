@@ -1,4 +1,4 @@
-import type { ToolIdentity } from "@opensteer/core";
+import { stripOpensteerToolPrefix, type ToolIdentity } from "@opensteer/core";
 import { opensteerToolIdentity, type HarnessSessionContext } from "@opensteer/harness";
 import { acpMcpTool, validToolIdentity, type AcpToolCall } from "@opensteer/harness-acp";
 
@@ -14,8 +14,10 @@ const antigravityToolTitle = /^Run(?:ning)? (?<name>[^\s?]+)\??$/u;
 
 /**
  * Names a call the way Antigravity does. agy 1.4 reports an MCP call it
- * unwrapped before running by the bare tool name, with no server, so a name
- * this Run's Opensteer tools include is that Opensteer tool.
+ * unwrapped before running either by the bare tool name or prefixed as
+ * `mcp_opensteer_<tool>` / `mcp__opensteer__<tool>`, with no server metadata,
+ * so any prefixed Opensteer name or listed Opensteer tool resolves to the
+ * canonical `opensteer` namespace.
  */
 export function antigravityToolIdentity(
   call: AcpToolCall,
@@ -25,6 +27,10 @@ export function antigravityToolIdentity(
   if (call.kind === "execute") return { name: "run_command", namespace: antigravityToolNamespace };
   const name = call.title?.match(antigravityToolTitle)?.groups?.name;
   if (!name) return undefined;
+  const stripped = stripOpensteerToolPrefix(name);
+  if (stripped !== null) {
+    return validToolIdentity(opensteerToolIdentity("opensteer", stripped));
+  }
   return validToolIdentity(
     context.agentTools.tools.includes(name)
       ? opensteerToolIdentity("opensteer", name)

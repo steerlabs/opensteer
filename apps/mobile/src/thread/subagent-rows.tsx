@@ -458,7 +458,7 @@ function Members(props: {
         <Pressable
           accessibilityRole="button"
           onPress={() => setAll(true)}
-          style={({ pressed }) => [trace.step, trace.stepCompact, pressed && trace.pressed]}
+          style={({ pressed }) => [trace.step, pressed && trace.pressed]}
         >
           <View style={trace.icon} />
           <AppText role="caption" tone="muted">
@@ -494,7 +494,7 @@ export const WorkflowRow = memo(function WorkflowRow(props: {
         <Pressable
           accessibilityRole="button"
           onPress={() => scope.onOpen(card)}
-          style={({ pressed }) => [trace.step, trace.stepCompact, pressed && trace.pressed]}
+          style={({ pressed }) => [trace.step, pressed && trace.pressed]}
         >
           <View style={trace.icon} />
           <AppText role="caption" tone="muted">
@@ -536,11 +536,7 @@ function PhaseRow(props: {
   );
   if (phase.members.length === 0)
     return (
-      <View
-        accessibilityLabel={agentPhaseLabel(phase, position)}
-        accessible
-        style={[trace.step, trace.stepCompact]}
-      >
+      <View accessibilityLabel={agentPhaseLabel(phase, position)} accessible style={trace.step}>
         <View style={trace.icon}>{number}</View>
         <View style={trace.stepText}>
           <AppText numberOfLines={1} role="caption" tone="muted">

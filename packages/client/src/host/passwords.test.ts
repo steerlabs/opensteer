@@ -1,11 +1,10 @@
-import { createId, normalizeToolOutput, RunnerIdSchema, type Request } from "@opensteer/core";
+import { createId, RunnerIdSchema, type Request } from "@opensteer/core";
 import type { PasswordSignInRequestResponse } from "@opensteer/protocol";
 import type { DesktopPasswordsStatus } from "@opensteer/protocol/desktop";
 import { describe, expect, it } from "vitest";
 import {
   chromeCookiesStep,
   passwordsOfferLine,
-  readSavedLoginResult,
   savedLoginStep,
   passwordsOfferNeedHere,
   passwordSignInAccountList,
@@ -44,18 +43,6 @@ import { requestReceipt } from "./transcript.js";
 
 const site = "https://example.com";
 const runnerId = RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
-
-it("reads a held sign-in result with its outcome prose after it", () => {
-  const requestId = createId("request");
-  const { text } = normalizeToolOutput({
-    content: [
-      { type: "text", text: JSON.stringify({ requestId, site, status: "declined" }) },
-      { type: "text", text: "The person declined this sign-in." },
-    ],
-  });
-  expect(readSavedLoginResult(text)).toEqual({ requestId, site, status: "declined" });
-  expect(readSavedLoginResult("The person declined this sign-in.")).toBeNull();
-});
 
 describe("passwordSignInOutcome", () => {
   const cases: readonly [PasswordSignInRequestResponse, string, boolean][] = [

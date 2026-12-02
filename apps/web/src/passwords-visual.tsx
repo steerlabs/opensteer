@@ -15,7 +15,7 @@ import {
   type ToolEntry,
   type TranscriptEntry,
 } from "@opensteer/client/host";
-import { MockHostClient, mockPasswordSignInRequest } from "@opensteer/client/mock";
+import { MockHostClient, mockPasswordSignInRequest, withToolStep } from "@opensteer/client/mock";
 import { createId, emptyExecutionPreferences, type Request } from "@opensteer/core";
 import type { PasswordSignInRequestResponse } from "@opensteer/protocol";
 import type { SavedLoginResult } from "@opensteer/protocol";
@@ -268,7 +268,7 @@ const autonomous: readonly (
 
 function signInStep({ tool, result }: (typeof autonomous)[number], index: number): ToolEntry {
   const createdAt = new Date(Date.UTC(2026, 9, 11, 9, 0, index * 2)).toISOString();
-  return {
+  return withToolStep({
     arguments: {
       reason: "Download the October statement",
       tabId: "tab-preview",
@@ -286,7 +286,7 @@ function signInStep({ tool, result }: (typeof autonomous)[number], index: number
     state: "done",
     streamText: "",
     tool: { name: tool, namespace: "opensteer" },
-  };
+  });
 }
 
 function fulfilled(response: PasswordSignInRequestResponse, index: number): Request {

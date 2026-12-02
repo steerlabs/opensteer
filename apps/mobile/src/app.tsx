@@ -105,6 +105,7 @@ import { iphoneNotTold, opensteerOn } from "./iphone-apps/model.js";
 import { createShownApprovalsFile } from "./iphone-apps/shown-approvals-file.js";
 import { iphoneApps } from "./platform/iphone-apps.js";
 import { AppLinksProvider, type AppLinks } from "./ui/app-links-context.js";
+import { NativeLayoutProvider } from "./ui/native-layout.js";
 import { MobileClientProvider, useMobileState } from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
 import { Notice } from "./ui/primitives.js";
@@ -694,37 +695,42 @@ export function App(): ReactNode {
                 <IphoneAppsProvider controller={iphone}>
                   <MobileNotificationsProvider notifications={notifications}>
                     <SafeAreaProvider>
-                      <StatusBar style="light" />
-                      <IphoneAppsNotice controller={iphone} />
-                      {linkFailure === null ? null : (
-                        <LinkFailure detail={linkFailure} onDismiss={() => setLinkFailure(null)} />
-                      )}
-                      {integrationNotice === null ? null : (
-                        <IntegrationNotice
-                          detail={integrationNotice.detail}
-                          onDismiss={() => setIntegrationNotice(null)}
-                          title={integrationNotice.title}
-                        />
-                      )}
-                      <AppLinksProvider value={appLinks}>
-                        <Navigation
-                          initialState={initialNavigationState}
-                          onReady={() => {
-                            destinations.ready();
-                            recordNavigation();
-                          }}
-                          onStateChange={recordNavigation}
-                          ref={navigationRef}
-                          theme={navigationTheme}
-                        />
-                        <ConnectionPill />
-                      </AppLinksProvider>
-                      <OpenComputer />
-                      {/* Outside the navigator: a Request card on the bar still navigates. */}
-                      <NavigationContainerRefContext value={navigationRef}>
-                        <VoiceOverlay />
-                      </NavigationContainerRefContext>
-                      <IphoneAppsPrompt controller={iphone} />
+                      <NativeLayoutProvider>
+                        <StatusBar style="light" />
+                        <IphoneAppsNotice controller={iphone} />
+                        {linkFailure === null ? null : (
+                          <LinkFailure
+                            detail={linkFailure}
+                            onDismiss={() => setLinkFailure(null)}
+                          />
+                        )}
+                        {integrationNotice === null ? null : (
+                          <IntegrationNotice
+                            detail={integrationNotice.detail}
+                            onDismiss={() => setIntegrationNotice(null)}
+                            title={integrationNotice.title}
+                          />
+                        )}
+                        <AppLinksProvider value={appLinks}>
+                          <Navigation
+                            initialState={initialNavigationState}
+                            onReady={() => {
+                              destinations.ready();
+                              recordNavigation();
+                            }}
+                            onStateChange={recordNavigation}
+                            ref={navigationRef}
+                            theme={navigationTheme}
+                          />
+                          <ConnectionPill />
+                        </AppLinksProvider>
+                        <OpenComputer />
+                        {/* Outside the navigator: a Request card on the bar still navigates. */}
+                        <NavigationContainerRefContext value={navigationRef}>
+                          <VoiceOverlay />
+                        </NavigationContainerRefContext>
+                        <IphoneAppsPrompt controller={iphone} />
+                      </NativeLayoutProvider>
                     </SafeAreaProvider>
                   </MobileNotificationsProvider>
                 </IphoneAppsProvider>

@@ -11,10 +11,12 @@ export function barOverContentOptions(glass: boolean): NativeStackNavigationOpti
   if (glass)
     return {
       headerStyle: { backgroundColor: "transparent" },
-      // iOS 26's own answer, and it must not be combined with a blur: the two
-      // effects stack and the bar doubles its own haze. The bottom edge is the
-      // composer's or the content's own, so the system draws none there.
-      scrollEdgeEffects: { bottom: "hidden", left: "automatic", right: "automatic", top: "soft" },
+      // iOS 26/27 automatic scroll-edge blur keeps transparent bar chrome legible
+      // over scrolling transcripts and reaches under iPhone Duo's vertical bar
+      // via `ScrollEdgeSurface`. `soft`: iOS 27 resolves `automatic` here to a
+      // hard edge, a band and separator line that make the bar read as a block.
+      // Bottom/side edges stay hidden so custom docks never double-haze.
+      scrollEdgeEffects: { bottom: "hidden", left: "hidden", right: "hidden", top: "soft" },
     };
   return Platform.OS === "ios"
     ? {

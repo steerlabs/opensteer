@@ -20,3 +20,4 @@ export * from "./chat-parity.js";
 export * from "./mock-cloud-computers.js";
 export * from "./mock-agent-work.js";
 export * from "./browser-sleep-fixtures.js";
+export * from "./mock-tool-step.js";

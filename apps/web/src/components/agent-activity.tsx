@@ -92,7 +92,9 @@ import {
   toolBody,
   turnComputer,
   turnState,
+  turnTraceItems,
   workRows,
+  type WorkTraceGroup,
   traceWindow,
   workSummary,
   folderMonogram,
@@ -1954,6 +1956,15 @@ function TurnContent({
   );
   const agents = useTurnAgents(turn, folded);
   const trace = traceWindow(rows, { showAll: folded || showAll, keep: reveal });
+  const groupedItems = useMemo(
+    () =>
+      turnTraceItems(trace.rows, {
+        active,
+        folded,
+        hasTurnStatus: summary !== null,
+      }),
+    [active, folded, summary, trace.rows],
+  );
   const lastWord = active ? null : trace.rows.findLast(({ kind }) => kind === "note");
   const drawn = new Set<string>();
   return (
@@ -1980,7 +1991,20 @@ function TurnContent({
           Show {trace.hidden} earlier {trace.hidden === 1 ? "step" : "steps"}
         </button>
       ) : null}
-      {trace.rows.map((row) => {
+      {groupedItems.map((item) => {
+        if (item.kind === "work-group") {
+          return (
+            <WorkGroupSection
+              active={active}
+              group={item.group}
+              key={item.key}
+              live={live}
+              reveal={reveal}
+              turn={turn}
+            />
+          );
+        }
+        const { row } = item;
         if (row.kind === "subagent") {
           // A helper stands where it started, with the helpers that started beside it.
           const place = agents?.placed.get(`node:${row.entry.nodeId}`);
@@ -2003,6 +2027,119 @@ function TurnContent({
           />
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * Collapsible work stretch folding interleaved reasoning, tools, and page visits
+ * into one compact 24px header row with a bounded 256px scrollable detail list.
+ */
+function WorkGroupSection({
+  active,
+  group,
+  live,
+  reveal,
+  turn,
+}: {
+  readonly active: boolean;
+  readonly group: WorkTraceGroup;
+  readonly live: boolean;
+  readonly reveal: string | null;
+  readonly turn: Turn;
+}) {
+  const revealsInner =
+    reveal !== null &&
+    group.rows.some((row) =>
+      row.kind === "steps"
+        ? row.entries.some((entry) => entry.id === reveal)
+        : row.entry.id === reveal,
+    );
+  const [open, setOpen] = usePersistentDisclosure(`work-group:${group.key}`, revealsInner);
+  useEffect(() => {
+    if (revealsInner) setOpen(true);
+  }, [revealsInner, setOpen]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [fades, setFades] = useState({ bottom: false, top: false });
+
+  const updateFades = useCallback(() => {
+    const element = listRef.current;
+    if (!element) return;
+    const top = element.scrollTop > 1;
+    const bottom = element.scrollHeight - element.clientHeight - element.scrollTop > 1;
+    setFades((current) =>
+      current.top === top && current.bottom === bottom ? current : { bottom, top },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateFades();
+  }, [group.rows.length, open, updateFades]);
+
+  const moving = live && group.live;
+  const label = moving ? group.liveLabel : group.settledLabel;
+  const tone = !live && group.tone === "running" ? "neutral" : group.tone;
+
+  return (
+    <div className={open ? "work-group work-group--open" : "work-group"}>
+      {moving && group.liveThought && !open ? (
+        <button className="work-group__thought-preview" onClick={() => setOpen(true)} type="button">
+          <span aria-hidden className="trace-step__icon">
+            <Icon name="asterisk" />
+          </span>
+          <span className="work-group__thought-text">{group.liveThought}</span>
+        </button>
+      ) : null}
+      <div className="trace-step__row">
+        <button
+          aria-expanded={open}
+          className="trace-step__head work-group__head"
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          <span
+            className={`trace-step__icon trace-step__icon--${tone}`}
+            style={
+              group.places.length > 0
+                ? { display: "inline-flex", width: "auto", gap: 2 }
+                : undefined
+            }
+          >
+            {group.places.length > 0 ? (
+              group.places.map((place) => (
+                <TracePlace entry={place} key={place.id} markOnly turn={turn} />
+              ))
+            ) : (
+              <Icon name={group.icon} />
+            )}
+          </span>
+          <span
+            className={moving ? "work-group__label work-group__label--live" : "work-group__label"}
+          >
+            {label}
+          </span>
+          <span className="trace-step__spacer" />
+          {group.errors > 0 ? <ErrorCount count={group.errors} /> : null}
+          {group.duration ? <span className="trace-step__duration">{group.duration}</span> : null}
+          <span aria-hidden className="trace-step__chevron">
+            <Icon name="chevron-right" />
+          </span>
+        </button>
+      </div>
+      {open ? (
+        <div
+          className="work-group__list"
+          data-fade-bottom={fades.bottom || undefined}
+          data-fade-top={fades.top || undefined}
+          onScroll={updateFades}
+          ref={listRef}
+        >
+          {group.rows.map((row) => (
+            <WorkRowView active={active} key={row.key} live={live} row={row} turn={turn} />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2439,10 +2576,9 @@ function Reasoning({
   active: boolean;
   scope?: TranscriptTextScope | undefined;
 }) {
-  const [open, setOpen] = usePersistentDisclosure(
-    `reasoning:${entry.id}`,
-    active || entry.state === "streaming",
-  );
+  // Always start collapsed so long raw CoT (Claude, Pi 250KB, OpenCode) never floods the viewport;
+  // when opened, StepHead drops its preview so the first sentence is never duplicated.
+  const [open, setOpen] = usePersistentDisclosure(`reasoning:${entry.id}`, false);
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
   const content = useTranscriptText({
@@ -2455,11 +2591,47 @@ function Reasoning({
     preview: entry.text,
   });
   const text = content.text;
+  const streaming = active && entry.state === "streaming";
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followingRef = useRef(true);
+  const [fades, setFades] = useState({ bottom: false, top: false });
+
+  const updateFades = useCallback(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    const distanceFromBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
+    followingRef.current = distanceFromBottom <= 8;
+    const top = element.scrollTop > 1;
+    const bottom = distanceFromBottom > 1;
+    setFades((current) =>
+      current.top === top && current.bottom === bottom ? current : { bottom, top },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = bodyRef.current;
+    if (!open || !element) return;
+    if (streaming && followingRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+    updateFades();
+  }, [open, streaming, text, updateFades]);
+
   return (
-    <div className="trace-thought">
-      <StepHead head={activityStepHead(entry)} onToggle={() => setOpen(!open)} open={open} />
+    <div className={open ? "trace-thought trace-thought--open" : "trace-thought"}>
+      <StepHead
+        head={activityStepHead(entry, { active })}
+        onToggle={() => setOpen(!open)}
+        open={open}
+      />
       {open ? (
-        <div className="trace-step__thought">
+        <div
+          className="trace-step__thought"
+          data-fade-bottom={fades.bottom || undefined}
+          data-fade-top={fades.top || undefined}
+          onScroll={updateFades}
+          ref={bodyRef}
+        >
           <Suspense fallback={<p className="md-prose md-prose--plain">{readableMarkdown(text)}</p>}>
             <Markdown streaming={content.streaming} text={text} />
           </Suspense>

@@ -27,6 +27,7 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText } from "../ui/primitives.js";
 import { Screen, useListContentInsets } from "../ui/screen.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { ConnectedAgentLine } from "../thread/connected-agent-line.js";
@@ -102,75 +103,77 @@ function NeedsYouList({ client, deploymentId }: { client: HostClient; deployment
   };
   return (
     <Screen edgeToEdge>
-      <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          {
-            // Rows carry their own inset, so the gutter is where their mark column begins.
-            paddingBottom: insets.paddingBottom,
-            paddingLeft: Math.max(0, insets.paddingLeft - space[12]),
-            paddingRight: Math.max(0, insets.paddingRight - space[12]),
-          },
-        ]}
-        contentInsetAdjustmentBehavior="automatic"
-      >
-        {page == null && count === undefined ? (
-          <View style={styles.loading}>
-            <PlaceholderRows />
-          </View>
-        ) : null}
-        {count === 0 || page?.entries.length === 0 ? (
-          <AppText role="secondary" style={styles.empty} tone="muted">
-            Nothing needs you.
-          </AppText>
-        ) : null}
-        {page == null &&
-          summaries?.map((entry) => (
-            <View key={entry.id} style={styles.summary}>
-              <AppText numberOfLines={1} role="secondary">
-                {entry.title}
-              </AppText>
-              {entry.preview ? (
-                <AppText numberOfLines={1} role="caption" style={styles.ask}>
-                  {entry.preview}
-                </AppText>
-              ) : null}
+      <ScrollEdgeSurface>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            {
+              // Rows carry their own inset, so the gutter is where their mark column begins.
+              paddingBottom: insets.paddingBottom,
+              paddingLeft: Math.max(0, insets.paddingLeft - space[12]),
+              paddingRight: Math.max(0, insets.paddingRight - space[12]),
+            },
+          ]}
+          contentInsetAdjustmentBehavior="automatic"
+        >
+          {page == null && count === undefined ? (
+            <View style={styles.loading}>
+              <PlaceholderRows />
             </View>
+          ) : null}
+          {count === 0 || page?.entries.length === 0 ? (
+            <AppText role="secondary" style={styles.empty} tone="muted">
+              Nothing needs you.
+            </AppText>
+          ) : null}
+          {page == null &&
+            summaries?.map((entry) => (
+              <View key={entry.id} style={styles.summary}>
+                <AppText numberOfLines={1} role="secondary">
+                  {entry.title}
+                </AppText>
+                {entry.preview ? (
+                  <AppText numberOfLines={1} role="caption" style={styles.ask}>
+                    {entry.preview}
+                  </AppText>
+                ) : null}
+              </View>
+            ))}
+          {page?.entries.map((entry) => (
+            <NeedsYouRow
+              client={client}
+              entry={entry}
+              key={needsYouEntryKey(entry)}
+              listed={listed.get(entry.navigationThreadId)}
+              onOpen={open}
+              onSetDone={moveTask}
+            />
           ))}
-        {page?.entries.map((entry) => (
-          <NeedsYouRow
-            client={client}
-            entry={entry}
-            key={needsYouEntryKey(entry)}
-            listed={listed.get(entry.navigationThreadId)}
-            onOpen={open}
-            onSetDone={moveTask}
-          />
-        ))}
-        {earlier ? (
-          <View style={styles.earlier}>
-            <ActionLine line={earlier} />
-          </View>
-        ) : null}
-        {page?.window.hasMore ? (
-          <Pressable
-            accessibilityHint="Lists the requests from before these"
-            accessibilityRole="button"
-            accessibilityState={{ busy: loading }}
-            disabled={loading}
-            onPress={() => void loadMore()}
-            style={({ pressed }) => [styles.more, pressed && styles.morePressed]}
-          >
-            {loading ? (
-              <ActivityIndicator color={color.muted} size="small" />
-            ) : (
-              <AppText role="secondaryMedium" tone="muted">
-                Earlier requests
-              </AppText>
-            )}
-          </Pressable>
-        ) : null}
-      </ScrollView>
+          {earlier ? (
+            <View style={styles.earlier}>
+              <ActionLine line={earlier} />
+            </View>
+          ) : null}
+          {page?.window.hasMore ? (
+            <Pressable
+              accessibilityHint="Lists the requests from before these"
+              accessibilityRole="button"
+              accessibilityState={{ busy: loading }}
+              disabled={loading}
+              onPress={() => void loadMore()}
+              style={({ pressed }) => [styles.more, pressed && styles.morePressed]}
+            >
+              {loading ? (
+                <ActivityIndicator color={color.muted} size="small" />
+              ) : (
+                <AppText role="secondaryMedium" tone="muted">
+                  Earlier requests
+                </AppText>
+              )}
+            </Pressable>
+          ) : null}
+        </ScrollView>
+      </ScrollEdgeSurface>
     </Screen>
   );
 }

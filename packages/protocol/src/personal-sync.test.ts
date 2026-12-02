@@ -65,6 +65,7 @@ test("rejects a change addressed to a sibling node or a different item ID", () =
     kind: "tool",
     id: "tool:scope",
     toolCallId: "scope",
+    step: { kind: "other", effect: "write" },
     revision: "2",
     position: "1",
     runId: createId("run"),

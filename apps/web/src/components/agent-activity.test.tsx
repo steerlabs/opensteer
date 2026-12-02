@@ -4,9 +4,10 @@ import { describe, expect, it } from "vitest";
 import { createId, runTerminationUnprovenCode } from "@opensteer/core";
 import type { MessageEntry, RunEntry, ToolEntry } from "@opensteer/client/host";
 import { AgentTranscript } from "./agent-activity.js";
+import { withToolStep } from "@opensteer/client/mock";
 
-function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
-  return {
+function tool(overrides: Partial<Omit<ToolEntry, "step">> = {}): ToolEntry {
+  return withToolStep({
     arguments: { command: "pnpm test" },
     callId: "call-1",
     completedAt: "2026-08-16T10:00:04.000Z",
@@ -21,7 +22,7 @@ function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
     ...overrides,
-  };
+  });
 }
 
 describe("AgentTranscript", () => {

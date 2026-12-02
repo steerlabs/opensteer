@@ -10,7 +10,7 @@ import type {
   ToolEntry,
   TranscriptEntry,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, withToolStep } from "@opensteer/client/mock";
 import {
   scopedTranscriptFixture,
   tabFixture,
@@ -229,7 +229,7 @@ function ran(runId: string, change: Partial<RunEntry> = {}): RunEntry {
   };
 }
 function command(runId: string, line: string, running = false): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { command: line },
     callId: `call-${line}`,
     completedAt: running ? null : at,
@@ -243,7 +243,7 @@ function command(runId: string, line: string, running = false): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
-  };
+  });
 }
 
 const runA = createId("run");

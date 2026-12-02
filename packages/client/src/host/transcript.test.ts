@@ -16,6 +16,7 @@ import {
   visibleTranscript,
   withEditedMessage,
 } from "./transcript.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 const now = "2026-08-09T20:00:00.000Z";
 const environmentId = createId("environment");
@@ -237,7 +238,7 @@ describe("visibleTranscript", () => {
   it("keeps the waiting slot separate from a message that joined the running Run", () => {
     const pending = entries.find((entry) => entry.id === queuedId);
     if (pending?.kind !== "message") throw new Error("Missing waiting message");
-    const tool: TranscriptEntry = {
+    const tool: TranscriptEntry = withToolStep({
       id: "calendar",
       kind: "tool",
       callId: "calendar",
@@ -250,7 +251,7 @@ describe("visibleTranscript", () => {
       arguments: {},
       integration: null,
       isError: false,
-    };
+    });
     const joined = { ...pending, runId };
     const groups = groupTranscriptEntries(
       visibleTranscript([entries[0]!, entries[1]!, tool, joined], queue([]), {

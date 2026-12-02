@@ -1620,10 +1620,10 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
       [tcClean, cleanKeep],
     ] as const) {
       await sql`
-        insert into tool_calls (id, thread_id, run_id, call_id, origin, tool, integration,
+        insert into tool_calls (id, thread_id, run_id, call_id, origin, tool, step, integration,
           arguments, status, started_at)
         values (${id}, ${runFixture.threadId}, ${runFixture.run.id}, ${`call-${id}`}, 'host-computer',
-          '{"name":"computer"}'::jsonb,
+          '{"name":"computer"}'::jsonb, '{"kind":"other","effect":"write"}'::jsonb,
           ${JSON.stringify({ kind: "computer-app", connectionId: connAppDirty, computerApp: { app: appName, bundleId: "com.example.App" } })}::jsonb,
           '{}'::jsonb, 'open', now())
       `.execute(database);

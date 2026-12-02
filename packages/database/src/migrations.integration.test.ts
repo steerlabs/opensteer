@@ -35,6 +35,7 @@ import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { TriggerStore } from "./trigger-store.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
+import { toolStepsMigrationName } from "./tool-steps-migration.js";
 import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
 import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
@@ -1793,4 +1794,162 @@ it("applies 0113_automations_contract in one migration from pre-script state and
   await sql`drop schema public cascade;create schema public`.execute(database);
   await migrateToLatest(database);
   expect(await catalog()).toEqual(upgraded);
+});
+
+it("gives every recorded tool call its step and writes its card again (0136)", async () => {
+  await migrateToLatest(database, migrationsBefore(toolStepsMigrationName));
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-tool-steps-migration");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  await sql`insert into causal_chains(id,max_delegations,max_autonomous_runs,used_delegations,used_autonomous_runs)
+    values('chain',100,100,0,0)`.execute(database);
+  await sql`insert into threads(id,lineage_root_thread_id,purpose,listed,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id)
+    values('thr_steps','thr_steps','task',true,'Steps','provisional','blue',${person.environmentId},'harness','{}',${person.userId},${principal.id})`.execute(
+    database,
+  );
+  await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content)
+    values('msg_steps','thr_steps',1,'assistant',${principal.id},'{"kind":"agent"}','[{"type":"text","text":"Done"}]')`.execute(
+    database,
+  );
+  await sql`insert into runs(id,thread_id,environment_id,harness_instance_id,model_selection,requested_by,actor_principal_id,authority_source,run_ordinal,seed_input_id,activation_input_id,causal_chain_id,access_mode,status,completed_at)
+    values('run_steps','thr_steps',${person.environmentId},'harness','{}',${person.userId},${principal.id},'{}',0,'msg_steps','msg_steps','chain','full-access','completed',now())`.execute(
+    database,
+  );
+  const site = "https://brex.com";
+  const at = new Date("2026-11-30T10:00:00.000Z");
+  const calls = [
+    {
+      id: "call_read",
+      tool: { namespace: "codex", name: "shell" },
+      integration: null,
+      arguments: {
+        command: "/bin/zsh -lc 'cat docs/a.md'",
+        commandActions: [
+          { type: "read", command: "cat docs/a.md", name: "a.md", path: "docs/a.md" },
+        ],
+      },
+      outcome: { output: { text: "# A" }, isError: false },
+    },
+    {
+      id: "call_login",
+      tool: { namespace: "opensteer", name: "saved_login_request" },
+      integration: null,
+      arguments: { site },
+      outcome: {
+        output: {
+          text: JSON.stringify({
+            status: "ready",
+            site,
+            account: "ops@brex.com",
+            loginRef: "lgr_never-on-a-card",
+          }),
+        },
+        isError: false,
+      },
+    },
+    {
+      id: "call_open",
+      tool: { namespace: "claude", name: "Bash" },
+      integration: null,
+      arguments: { command: "pnpm test", description: "Run the tests" },
+      outcome: null,
+    },
+    {
+      // An earlier Home's shapes: an identity without its namespace, a subject without its effect.
+      id: "call_legacy",
+      tool: { name: "computer" },
+      integration: {
+        kind: "computer-app",
+        computerApp: { app: "Notes", bundleId: "com.apple.Notes" },
+      },
+      arguments: {},
+      outcome: null,
+    },
+  ];
+  for (const [index, call] of calls.entries()) {
+    await sql`insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,integration,arguments,status,output,is_error,started_at,completed_at,completion_order)
+      values(${call.id},'thr_steps','run_steps',${call.id},'host-harness',${JSON.stringify(call.tool)}::jsonb,
+        ${call.integration === null ? null : JSON.stringify(call.integration)}::jsonb,${JSON.stringify(call.arguments)}::jsonb,
+        ${call.outcome ? "completed" : "open"},${call.outcome ? JSON.stringify(call.outcome.output) : null}::jsonb,
+        ${call.outcome?.isError ?? null},${at},${call.outcome ? at : null},${call.outcome ? index + 1 : null})`.execute(
+      database,
+    );
+    await sql`insert into transcript_items(id,thread_id,run_id,kind,position,visible,is_turn_start,created_at,tool_call_id,view)
+      values(${`tool:${call.id}`},'thr_steps','run_steps','tool',${index + 2},true,false,${at},${call.id},
+        ${JSON.stringify({ title: call.tool.name, status: call.outcome ? "done" : "running", tool: call.tool })}::jsonb)`.execute(
+      database,
+    );
+  }
+  const epoch = async () =>
+    (await sql<{ epoch: string }>`select epoch::text from client_sync_state`.execute(database))
+      .rows;
+  const before = await epoch();
+  expect(before.length).toBeGreaterThan(0);
+
+  await migrateToLatest(database);
+
+  const steps = Object.fromEntries(
+    (await database.selectFrom("toolCalls").select(["id", "step"]).execute()).map((row) => [
+      row.id,
+      row.step,
+    ]),
+  );
+  expect(steps).toEqual({
+    call_read: {
+      kind: "read",
+      effect: "read",
+      action: "command",
+      paths: ["docs/a.md"],
+      target: "cat docs/a.md",
+      subject: "a.md",
+    },
+    call_login: {
+      kind: "home",
+      effect: "write",
+      name: "saved_login_request",
+      subject: site,
+      result: {
+        access: { credential: "login", result: { status: "ready", site, account: "ops@brex.com" } },
+      },
+    },
+    call_open: {
+      kind: "command",
+      effect: "write",
+      target: "pnpm test",
+      description: "Run the tests",
+    },
+    call_legacy: { kind: "other", effect: "write" },
+  });
+  const views = Object.fromEntries(
+    (
+      await database
+        .selectFrom("transcriptItems")
+        .select(["toolCallId", "view"])
+        .where("kind", "=", "tool")
+        .execute()
+    ).map((row) => [row.toolCallId, row.view]),
+  );
+  for (const call of calls) expect(views[call.id]?.step, call.id).toEqual(steps[call.id]);
+  expect(views.call_read).toMatchObject({ status: "done", tool: { name: "shell" } });
+  expect(views.call_open).toMatchObject({ status: "running" });
+  // A shape no Home writes any more is not drawn.
+  expect(views.call_legacy).not.toHaveProperty("integration");
+  expect(views.call_legacy).toMatchObject({ tool: null });
+  expect(JSON.stringify(views)).not.toContain("lgr_never-on-a-card");
+  expect(
+    (
+      await sql<{ notNull: boolean }>`select attnotnull as "notNull" from pg_attribute
+        where attrelid = 'tool_calls'::regclass and attname = 'step'`.execute(database)
+    ).rows[0]?.notNull,
+  ).toBe(true);
+  const after = await epoch();
+  expect(after).toHaveLength(before.length);
+  for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
 });

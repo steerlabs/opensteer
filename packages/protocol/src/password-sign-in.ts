@@ -1,3 +1,4 @@
+import type { LoginAccessResult } from "./tool-step.js";
 import {
   BrowserSiteSchema,
   RequestIdSchema,
@@ -143,7 +144,9 @@ export const PasswordsNeedSchema = z.enum(["no-login", "not-set-up", "off"]);
 export type PasswordsNeed = z.infer<typeof PasswordsNeedSchema>;
 
 /** What the person could fix in Passwords for this result, or null when nothing would help. */
-export function savedLoginPasswordsNeed(result: SavedLoginResult): PasswordsNeed | null {
+export function savedLoginPasswordsNeed(
+  result: SavedLoginResult | LoginAccessResult,
+): PasswordsNeed | null {
   if (result.status !== "unavailable") return null;
   switch (result.reason) {
     case "no-saved-login":

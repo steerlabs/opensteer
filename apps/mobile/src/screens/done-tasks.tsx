@@ -14,12 +14,13 @@ import {
 } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useEffect, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet } from "react-native";
 import type { RootParamList } from "../navigation.js";
 import { TasksPane } from "../threads/tasks-pane.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { Gated } from "../ui/connection-gate.js";
 import { Screen } from "../ui/screen.js";
+import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type DoneTasksScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -42,7 +43,7 @@ export function DoneTasksScreen(props: DoneTasksScreenProps): ReactNode {
       {hostClient === null ? null : (
         <Screen edgeToEdge>
           <SeeQuietMoves hostClient={hostClient} />
-          <View style={styles.list}>
+          <ScrollEdgeSurface style={styles.list}>
             <TasksPane
               deploymentId={deploymentId}
               done
@@ -50,7 +51,7 @@ export function DoneTasksScreen(props: DoneTasksScreenProps): ReactNode {
               onOpenTask={openTask}
               query=""
             />
-          </View>
+          </ScrollEdgeSurface>
         </Screen>
       )}
     </Gated>

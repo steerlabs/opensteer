@@ -215,6 +215,7 @@ it("requires exact persisted output provenance for both tool-card paths and fina
           origin: "host-computer",
           tool: null,
           integration: null,
+          step: { kind: "other", effect: "write" },
           arguments: null,
           argumentDigest: null,
           status: "completed",

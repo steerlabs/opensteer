@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { taskMark, type ThreadSummary } from "@opensteer/client/host";
 import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
@@ -16,12 +17,14 @@ export function ThreadName(props: {
   readonly icon: ThreadSummary["icon"];
   readonly color: ThreadSummary["color"];
   readonly isVoice?: boolean;
+  /** What follows the name on its own line, such as the menu's chevron: a second line never moves it. */
+  readonly trailing?: ReactNode;
 }) {
   const mark =
     props.isVoice === true ? (
-      <Symbol name="waveform" size={20} tint={color.ember} weight="semibold" />
+      <Symbol name="waveform" size={18} tint={color.ember} weight="semibold" />
     ) : (
-      <TaskMark mark={taskMark(props)} size={22} />
+      <TaskMark mark={taskMark(props)} size={20} />
     );
   return (
     <View style={styles.row}>
@@ -36,6 +39,7 @@ export function ThreadName(props: {
       >
         {props.title}
       </AppText>
+      {props.trailing}
     </View>
   );
 }
@@ -84,7 +88,7 @@ export function ThreadSubtitle(props: {
 }
 
 const styles = StyleSheet.create({
-  nameText: { flexShrink: 1 },
+  nameText: { flexShrink: 1, fontSize: 16, letterSpacing: -0.2, lineHeight: 21 },
   row: { alignItems: "center", flexDirection: "row", flexShrink: 1, gap: space[6] },
   workspace: { flexShrink: 1 },
   retry: { minHeight: touchTarget, minWidth: 48, alignItems: "center", justifyContent: "center" },

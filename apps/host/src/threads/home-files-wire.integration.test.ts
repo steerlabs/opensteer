@@ -707,6 +707,7 @@ it("serves Agent home files, published output images, folder plugins, static app
           completionOrder: "99",
           id: legacyToolCallId,
           integration: null,
+          step: { kind: "other", effect: "write" },
           isError: false,
           nodeId: null,
           origin: "host-computer",

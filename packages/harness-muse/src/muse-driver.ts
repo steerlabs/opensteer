@@ -12,6 +12,7 @@ import {
   harnessCatalogEntry,
   harnessUsageLimitFailureCode,
   normalizeToolOutput,
+  stripOpensteerToolPrefix,
   type HarnessInstanceId,
   type PendingRequest,
   type RequestId,
@@ -1971,17 +1972,14 @@ async function waitForDeviceCode(
   }
 }
 
-const opensteerMusePrefixes = ["mcp__opensteer__", "opensteer__", "opensteer:", "opensteer/"];
-
 /**
  * Normalizes Muse Code tool names so Opensteer MCP calls share the canonical `opensteer`
  * namespace while Muse's own tools stay under `muse`.
  */
 export function museToolIdentity(name: string, opensteerTools: readonly string[]): ToolIdentity {
-  for (const prefix of opensteerMusePrefixes) {
-    if (name.startsWith(prefix) && name.length > prefix.length) {
-      return opensteerToolIdentity("opensteer", name.slice(prefix.length));
-    }
+  const stripped = stripOpensteerToolPrefix(name);
+  if (stripped !== null) {
+    return opensteerToolIdentity("opensteer", stripped);
   }
   if (opensteerTools.includes(name)) {
     return opensteerToolIdentity("opensteer", name);

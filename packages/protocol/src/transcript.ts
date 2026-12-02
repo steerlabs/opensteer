@@ -33,6 +33,7 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import { TranscriptImageRefSchema } from "./assets.js";
+import { ToolStepViewSchema } from "./tool-step.js";
 import { PersonalRevisionSchema } from "./resources.js";
 
 export const TranscriptItemIdSchema = z.string().min(1).max(600);
@@ -162,6 +163,10 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     kind: z.literal("tool"),
     toolCallId: z.string().min(1).max(160),
     tool: ToolIdentityViewSchema.nullable().optional(),
+    /** What the call was, as the Home read it: enough to draw its row without its body. */
+    step: ToolStepViewSchema,
+    /** What an integration gateway or computer call addressed, as the Home resolved it. */
+    integration: IntegrationCallSubjectViewSchema.nullable().optional(),
     completedAt: z.iso.datetime().optional(),
     deferredWork: TranscriptDeferredWorkSchema.optional(),
     view: TranscriptItemPreviewSchema.refine((value) => value.preview === undefined),

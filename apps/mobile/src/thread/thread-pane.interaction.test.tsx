@@ -1,5 +1,5 @@
 import type { HostSnapshot } from "@opensteer/client/host";
-import { mockInputQueue } from "@opensteer/client/mock";
+import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
@@ -958,7 +958,7 @@ function thought(runId: string, text: string): ReasoningEntry {
   };
 }
 function command(runId: string, line: string, running = false): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { command: line },
     callId: `call-${line}`,
     completedAt: running ? null : at,
@@ -972,7 +972,7 @@ function command(runId: string, line: string, running = false): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "shell", namespace: "codex" },
-  };
+  });
 }
 
 /** An approval the person already answered, where the transcript records it. */
@@ -1025,7 +1025,7 @@ if (macMini?.computerUse === null || macMini?.computerUse === undefined) {
   throw new Error("The mock Host has no Mac mini with computer use.");
 }
 function clickingInNotes(runId: string, running: boolean): ToolEntry {
-  return {
+  return withToolStep({
     arguments: { arguments: {}, toolRef: "igr_x.itl_y.z" },
     callId: `call-notes-${runId}`,
     completedAt: running ? null : at,
@@ -1050,7 +1050,7 @@ function clickingInNotes(runId: string, running: boolean): ToolEntry {
     state: running ? "running" : "done",
     streamText: "",
     tool: { name: "computer.click", namespace: "opensteer.integrations" },
-  } as ToolEntry;
+  } as Omit<ToolEntry, "step">);
 }
 function notesSession(runId: string): ComputerUseSessionSummary {
   return {
@@ -5604,6 +5604,38 @@ function askedHere(title: string): Request {
   return { ...approval(createId("run"), title), originatingThreadId: workId } as Request;
 }
 
+it("docks one request at a time: this task's own first, a task's question behind it", async () => {
+  const own = askedHere("Use Numbers on Mac mini?");
+  const asked = approval(createId("run"), "Confirm the reservation?");
+  const fromTask = {
+    ...waitingOn(asked),
+    presentation: { threadId: workId, workerThread: { id: conversationId, title: "Book a table" } },
+  } as unknown as TranscriptFixtureSnapshot["waitingRequests"][number];
+  const cards = (container: HTMLElement) =>
+    container.querySelectorAll('[aria-label="Docked request"]');
+
+  const both = await mount(
+    fakeHost({
+      ...snapshotFor({ entries: [], requests: [own], run: null, threadId: workId }),
+      waitingRequests: [waitingOn(own), fromTask],
+    }),
+    workId,
+  );
+  expect(cards(both.container)).toHaveLength(1);
+  expect(text(both.container)).toContain("Use Numbers on Mac mini?");
+  expect(text(both.container)).not.toContain("Confirm the reservation?");
+
+  const taskOnly = await mount(
+    fakeHost({
+      ...snapshotFor({ entries: [], requests: [], run: null, threadId: workId }),
+      waitingRequests: [fromTask],
+    }),
+    workId,
+  );
+  expect(cards(taskOnly.container)).toHaveLength(1);
+  expect(text(taskOnly.container)).toContain("Confirm the reservation?");
+});
+
 function drawVoice(voice: ReturnType<typeof voiceController>, pane: ReactNode): ReactNode {
   return (
     <VoiceContext value={voice.controller}>
@@ -6615,10 +6647,12 @@ describe("the Run's page above the conversation", () => {
       });
       const { container } = await mount(host, conversationId, { header: true });
       await layOut();
-      // Unresolved, the bar names the place and nothing draws it.
+      // Unresolved, the thumb-zone control names the place and nothing draws it.
       expect(card(container)).toBeNull();
       expect(
-        container.querySelector('header button[aria-label="Native place, Agent working"]'),
+        container.querySelector(
+          '[data-testid="floating-working-control"] button[aria-label="Native place, Agent working"]',
+        ),
       ).not.toBeNull();
       expect(container.querySelector("[data-native-preview]")).toBeNull();
       const session = {
@@ -6636,7 +6670,9 @@ describe("the Run's page above the conversation", () => {
         sessionId: session.sessionId,
         ...(kind === "window" ? { appKey: "com.apple.notes" } : {}),
       };
-      const folded = container.querySelector("header [data-native-preview]");
+      const folded = container.querySelector(
+        '[data-testid="floating-working-control"] [data-native-preview]',
+      );
       expect(JSON.parse(folded!.getAttribute("data-source")!)).toEqual(source);
       expect(card(container)).toBeNull();
       await act(() => harness.displayReport?.({ kind: "drawn", width: 300, height: 600 }));
@@ -6694,8 +6730,10 @@ describe("the Run's page above the conversation", () => {
     expect(size?.height).toBeGreaterThan(0);
     await press(container, "Fold page");
     expect(card(container)).toBeNull();
-    // Folded, the bar draws the picture the page held, from the same watch.
-    expect(container.querySelector("header img[src]")).not.toBeNull();
+    // Folded, the thumb-zone control draws the picture the page held, from the same watch.
+    expect(
+      container.querySelector('[data-testid="floating-working-control"] img[src]'),
+    ).not.toBeNull();
     await press(container, "Live page 1, example.com");
     expect(card(container)!.querySelector("img[src]")).not.toBeNull();
     expect(pageSize(container)).toEqual(size);
@@ -6868,4 +6906,19 @@ it("hides the composer and shows the ended notice on the phone when the task's c
     expect(container.querySelector('[aria-label="Send message"]')).toBeNull();
     expect(text(container)).toContain(expected);
   }
+});
+
+it("reserves pillRowClearance above the transcript only while the connection is interrupted", async () => {
+  const connected = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+  await mount(connected, workId);
+  const connectedTop = flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+  expect(connectedTop).toBe(12);
+
+  const interrupted = fakeHost({
+    ...snapshotFor({ entries: [], run: null, threadId: workId }),
+    connectionInterrupted: true,
+  });
+  await mount(interrupted, workId);
+  const interruptedTop = flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
+  expect(interruptedTop).toBeGreaterThan(connectedTop + 30);
 });

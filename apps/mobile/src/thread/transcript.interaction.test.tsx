@@ -27,7 +27,7 @@ import {
   type ToolEntry,
   type TranscriptEntry,
 } from "@opensteer/client/host";
-import { mockComputerUseToolRefs, mockComputerUseTurn } from "@opensteer/client/mock";
+import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { ThreadIdSchema } from "@opensteer/core";
@@ -210,7 +210,7 @@ vi.mock("./message-hold.js", () => ({
       {props.onActivity ? <button onClick={props.onActivity}>Run details</button> : null}
     </>
   ),
-  MessageMore: () => null,
+  MessageMore: (props: { reportId: string }) => <i data-message-more={props.reportId} />,
 }));
 vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
 vi.mock("./attachment-views.js", async () => ({
@@ -258,7 +258,7 @@ const note: MessageEntry = {
   author: { kind: "platform", cause: "test" },
   body: "Checking the result.",
 };
-const command: ToolEntry = {
+const command: ToolEntry = withToolStep({
   id: "tool:a:1",
   kind: "tool",
   runId: "a",
@@ -272,7 +272,7 @@ const command: ToolEntry = {
   integration: null,
   isError: false,
   streamText: "",
-};
+});
 
 // The recorded Run that showed only these counters under its reply.
 const runUsage = {
@@ -345,19 +345,45 @@ function press(container: HTMLElement, text: string): void {
   act(() => button.click());
 }
 
-describe("a step the Home refused because its Device is asleep", () => {
-  const refused = (code: string): ToolEntry => ({
-    ...command,
-    id: `tool:a:${code}`,
-    callId: `call-${code}`,
+/** A copy of a call as another call, with the step the Home would record for that one. */
+function recall(
+  { step: _step, ...entry }: ToolEntry,
+  changes: Partial<Omit<ToolEntry, "step">>,
+): ToolEntry {
+  return withToolStep({ ...entry, ...changes });
+}
+
+it("marks a failed step by its glyph's tint and its read-out, never a word in the line", () => {
+  const failedCommand = recall(command, {
+    id: "tool:a:2",
+    callId: "call-2",
     state: "failed",
     isError: true,
-    arguments: { computerId: "rnr_air", url: "https://example.com" },
-    output: {
-      text: JSON.stringify({ error: { code, message: "MacBook Air is asleep.", next: null } }),
-    },
-    tool: { namespace: "opensteer", name: "browser_use" },
+    arguments: { command: "second-command" },
+    output: { text: "exit 1" },
   });
+  const { container, render } = setup(false);
+  render([run, command, failedCommand]);
+  expect(container.textContent).not.toMatch(/\bfailed\b/u);
+  const labels = [...container.querySelectorAll("[aria-label]")].map((item) =>
+    item.getAttribute("aria-label"),
+  );
+  expect(labels.some((label) => label?.endsWith("1 failed"))).toBe(true);
+});
+
+describe("a step the Home refused because its Device is asleep", () => {
+  const refused = (code: string): ToolEntry =>
+    recall(command, {
+      id: `tool:a:${code}`,
+      callId: `call-${code}`,
+      state: "failed",
+      isError: true,
+      arguments: { computerId: "rnr_air", url: "https://example.com" },
+      output: {
+        text: JSON.stringify({ error: { code, message: "MacBook Air is asleep.", next: null } }),
+      },
+      tool: { namespace: "opensteer", name: "browser_use" },
+    });
 
   it("says it couldn't reach the Device, under the step, from the Home's own code", () => {
     const { container, render } = setup(false);
@@ -587,6 +613,25 @@ describe("native transcript prose", () => {
     expect(container.textContent).toContain(note.body);
     press(container, "Ran a command");
     expect(onOpenStep).toHaveBeenCalledWith(command.id);
+  });
+
+  // Failure mode: every narration line in an open trace carries its own "•••",
+  // so stray glyphs stand in the middle of the work instead of under the reply.
+  it("puts message actions under the finished turn's last word only", () => {
+    const { container, render } = setup();
+    const answer = { ...note, id: "answer", body: "The final answer." };
+    const actions = () =>
+      [...container.querySelectorAll("[data-message-more]")].map((node) =>
+        node.getAttribute("data-message-more"),
+      );
+    render([run, note, command, answer]);
+    expect(container.textContent).toContain(note.body);
+    expect(actions()).toEqual([]);
+    render([{ ...run, status: "completed" }, note, command, answer]);
+    expect(actions()).toEqual([answer.id]);
+    act(() => statusLine(container).click());
+    expect(container.textContent).toContain(note.body);
+    expect(actions()).toEqual([answer.id]);
   });
 
   it.each([true, false])(
@@ -1077,6 +1122,29 @@ describe("native page rail", () => {
       f.client.dispose();
     }
   });
+  // Failure mode: the pages a reply used land under its actions, so the turn ends
+  // on a second row of controls instead of on the reply's own copy and menu.
+  it("ends a finished reply in one row: its actions, then what it used", () => {
+    const f = fixture();
+    try {
+      const view = setup(false, f.surfaces);
+      view.render([{ ...run, status: "completed", replyMessageId: note.id }, command, note]);
+      const chip = view.container.querySelector(`button[aria-label^="${f.tab.title}"]`)!;
+      const actions = view.container.querySelector(`[data-message-more="${note.id}"]`)!;
+      expect(chip).not.toBeNull();
+      expect(view.container.textContent).toContain(note.body);
+      expect(actions.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      // The same row holds both, apart from the words: the chip's line is the actions' line.
+      let row = actions.parentElement!;
+      while (!row.contains(chip)) row = row.parentElement!;
+      expect(row.textContent).not.toContain(note.body);
+    } finally {
+      f.client.dispose();
+    }
+  });
+
   it.each([false, true])(
     "keeps chips out of working replies until settled (Chat: %s)",
     (conversation) => {
@@ -1438,6 +1506,79 @@ it("shows Check again on an unproven stop and calls recheckThreadStop without an
   expect(recheck).toHaveBeenCalledWith(threadId);
   expect(container.textContent).toContain("Still couldn’t confirm this stopped");
   client.dispose();
+});
+
+describe("mobile compact trace and work-group disclosures", () => {
+  it("starts active reasoning collapsed and drops its preview sentence when opened so it never duplicates", () => {
+    const { container, render } = setup();
+    const firstSentence = "Tab list reveals an open session with a Cal.com subject.";
+    const fullText = `${firstSentence} Work Gmail requires inspection next.`;
+    render([
+      run,
+      {
+        ...thought,
+        state: "streaming",
+        completedAt: null,
+        text: fullText,
+      },
+    ]);
+    // Starts collapsed showing the 1-line preview only, not the full paragraph.
+    expect(container.textContent).toContain(firstSentence);
+    expect(container.textContent).not.toContain("Work Gmail requires inspection next.");
+    const toggle = [...container.querySelectorAll("button")].find((node) =>
+      node.textContent?.includes(firstSentence),
+    );
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => toggle!.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    // Preview sentence is dropped from the header when open so it appears exactly once in the body.
+    expect(container.textContent?.split(firstSentence).length).toBe(2);
+    expect(container.textContent).toContain("Work Gmail requires inspection next.");
+  });
+
+  it("folds multi-step stretches after prose into a collapsible WorkGroupRow with normalized tool labels", () => {
+    const { container, render } = setup();
+    const antigravityRead = recall(command, {
+      id: "tool:a:read",
+      callId: "call-read",
+      tool: { namespace: "antigravity", name: "read_file" },
+      arguments: { path: "notes/calendar.md" },
+    });
+    const antigravityPlugin = recall(command, {
+      id: "tool:a:plugin",
+      callId: "call-plugin",
+      tool: { namespace: "antigravity", name: "mcp_opensteer_plugin_call" },
+      arguments: { calls: { path: "gmail.messages_list" } },
+    });
+    render([
+      run,
+      note,
+      antigravityRead,
+      antigravityPlugin,
+      {
+        ...thought,
+        id: "reasoning:a:mid",
+        state: "streaming",
+        completedAt: null,
+        text: "Cross-referencing invite attendees.",
+      },
+    ]);
+    // Collapsed group surfaces live thought preview before expansion.
+    expect(container.textContent).toContain("Cross-referencing invite attendees.");
+    expect(container.textContent).not.toContain("notes/calendar.md");
+
+    const groupToggle = [...container.querySelectorAll("button")].find(
+      (node) => node.getAttribute("aria-expanded") === "false",
+    );
+    expect(groupToggle).toBeDefined();
+    act(() => groupToggle!.click());
+    expect(groupToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Read a file");
+    expect(container.textContent).toContain("notes/calendar.md");
+    expect(container.textContent).toContain("Called gmail.messages_list");
+    expect(container.textContent).not.toContain("Mcp opensteer plugin call");
+  });
 });
 
 vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));

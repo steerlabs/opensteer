@@ -29,7 +29,7 @@ import {
   transcriptMessageRefLimits,
   type TranscriptItem,
 } from "@opensteer/protocol/transcript";
-import { type PersonalInputQueue } from "@opensteer/protocol";
+import { toolCallStep, toolCardStatus, type PersonalInputQueue } from "@opensteer/protocol";
 import type { TranscriptFixtureSnapshot, ThreadSummary, TranscriptEntry } from "../host/client.js";
 import { messageBody } from "../host/transcript.js";
 
@@ -249,6 +249,8 @@ function mockScopedItem(
         kind: entry.kind,
         toolCallId: entry.callId,
         tool: entry.tool,
+        step: entry.step,
+        ...(entry.integration ? { integration: entry.integration } : {}),
         nodeId: entry.nodeId ?? null,
         view: { title: entry.tool?.name, status: entry.state, truncated: !!entry.output },
       });
@@ -622,19 +624,39 @@ function mockScopedNodeItems(
             candidate.data.nodeId === nodeId &&
             candidate.data.callId === callId,
         );
+        const completion = complete?.type === "tool.completed" ? complete.data : undefined;
+        // The card the Home writes for this call (`toolCardView`).
+        const step = toolCallStep({
+          tool: event.data.tool,
+          arguments: event.data.arguments,
+          integration: event.data.integration ?? null,
+          ...(completion
+            ? {
+                output: completion.output,
+                isError: completion.isError,
+                ...(completion.outcome === "declined" ? { declined: true } : {}),
+              }
+            : {}),
+        });
+        const status = !completion
+          ? "open"
+          : completion.outcome === "cancelled"
+            ? "interrupted"
+            : "completed";
         items.push(
           TranscriptItemSchema.parse({
             ...base,
             kind: "tool",
             toolCallId: event.data.callId,
             tool: event.data.tool,
+            step,
+            ...(event.data.integration ? { integration: event.data.integration } : {}),
             view: {
-              status:
-                complete?.type === "tool.completed"
-                  ? complete.data.isError
-                    ? "failed"
-                    : "done"
-                  : "running",
+              status: toolCardStatus({
+                status,
+                isError: status === "completed" ? (completion?.isError ?? null) : null,
+                step,
+              }),
               truncated: true,
             },
           }),

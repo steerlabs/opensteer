@@ -1346,6 +1346,8 @@ class OpencodeHarnessSession implements HarnessSession {
             callId: job.callId,
             nodeId: active.imageCalls.get(job.callId),
             isError: metadata.state !== "completed",
+            // Cancelled midway, the image may or may not have been made.
+            ...(metadata.state === "cancelled" ? { outcome: "cancelled" as const } : {}),
             output: createToolOutput(
               text,
               metadata.state === "completed" && saved?.startsWith(job.path + ".")
@@ -2270,6 +2272,7 @@ class OpencodeHarnessSession implements HarnessSession {
         data: {
           callId,
           isError: true,
+          outcome: "cancelled",
           output: createToolOutput("Image generation cancelled"),
           nodeId,
         },

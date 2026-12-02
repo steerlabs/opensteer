@@ -627,9 +627,10 @@ it("retries a failed Host-owned finish without blocking another intent or bypass
     for (const { threadId, runId } of taskRuns) {
       const prefix = runId === failing.runId ? "poison-finish-" : "healthy-finish-";
       await sql`
-        insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,arguments,status,started_at)
+        insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,step,arguments,status,started_at)
         select ${prefix}||n,${threadId},${runId},'fixture-call-'||n,'host-harness',
-          '{"name":"read","namespace":"harness"}','{}','open',clock_timestamp()
+          '{"name":"read","namespace":"harness"}','{"kind":"other","effect":"write","name":"read"}',
+          '{}','open',clock_timestamp()
         from generate_series(1,130) n
       `.execute(db);
     }

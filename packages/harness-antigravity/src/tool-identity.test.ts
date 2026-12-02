@@ -25,6 +25,14 @@ describe("Antigravity tool identity", () => {
       name: "opensteer_task_read",
       namespace: "opensteer",
     });
+    expect(name({ id: "4b", kind: "other", title: "Running mcp_opensteer_plugin_call" })).toEqual({
+      name: "plugin_call",
+      namespace: "opensteer",
+    });
+    expect(name({ id: "4c", kind: "other", title: "Run mcp__opensteer__browser_use?" })).toEqual({
+      name: "browser_use",
+      namespace: "opensteer",
+    });
     // Structured MCP fields and unknown titles fall through to the ACP identity.
     expect(
       name({ id: "5", meta: { mcp: { server: "opensteer", tool: "x" } }, title: "opensteer_x" }),

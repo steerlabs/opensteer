@@ -106,6 +106,7 @@ function fixture(grant?: AgentGrant) {
         argumentDigest: null,
         provisional: false,
         integration: null,
+        step: { kind: "home", effect: "write", name },
         startedAt: new Date(),
         completedAt: null,
         completionOrder: null,

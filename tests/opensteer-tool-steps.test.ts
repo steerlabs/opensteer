@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { mcpPresentationTool } from "../packages/client/src/test-support/mcp-presentation-scenarios.js";
+import { withToolStep } from "../packages/client/src/mock/mock-tool-step.js";
 import { expect, it } from "vitest";
 import { agentTools } from "../packages/agent-tools/src/tools/index.js";
 import {
@@ -12,21 +13,23 @@ import {
 it("reads every Opensteer product tool as what it did, never by its name", () => {
   const names = agentTools.map(({ name }) => name);
   for (const name of names) {
-    const presentation = toolPresentation({
-      arguments: {},
-      callId: `call-${name}`,
-      completedAt: null,
-      createdAt: "2026-10-30T15:47:00.000Z",
-      id: `tool:run:${name}`,
-      integration: null,
-      isError: false,
-      kind: "tool",
-      output: undefined,
-      runId: "run",
-      state: "running",
-      streamText: "",
-      tool: { name, namespace: "opensteer" },
-    });
+    const presentation = toolPresentation(
+      withToolStep({
+        arguments: {},
+        callId: `call-${name}`,
+        completedAt: null,
+        createdAt: "2026-10-30T15:47:00.000Z",
+        id: `tool:run:${name}`,
+        integration: null,
+        isError: false,
+        kind: "tool",
+        output: undefined,
+        runId: "run",
+        state: "running",
+        streamText: "",
+        tool: { name, namespace: "opensteer" },
+      }),
+    );
     expect(presentation.label, name).not.toBe(humanizeToolName(name));
     expect(presentation.activeLabel, name).not.toBe(humanizeToolName(name));
   }

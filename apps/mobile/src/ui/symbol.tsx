@@ -128,6 +128,7 @@ export type SFSymbolName =
   | "tv"
   | "waveform"
   | "waveform.path.ecg"
+  | "wifi.slash"
   | "xmark";
 
 export type SymbolWeightName = "regular" | "medium" | "semibold" | "bold";
@@ -353,6 +354,7 @@ const glyph: Record<SFSymbolName, string> = {
   tv: "⊡",
   waveform: "⦀",
   "waveform.path.ecg": "∿",
+  "wifi.slash": "⊘",
   xmark: "✕",
 };
 

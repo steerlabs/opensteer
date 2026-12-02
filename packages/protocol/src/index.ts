@@ -17,6 +17,7 @@ export * from "./android-phone.js";
 export * from "./computer-apps.js";
 export * from "./computer-use.js";
 export * from "./computer-use-result-text.js";
+export * from "./tool-step.js";
 export * from "./deployment-status.js";
 export * from "./desktop.js";
 export * from "./display-stream.js";

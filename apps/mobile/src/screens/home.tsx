@@ -3,6 +3,7 @@ import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
+import { ConnectionTitle } from "../ui/connection-title.js";
 import { useHostValue, useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
@@ -31,18 +32,28 @@ export type HomeScreenProps = StaticScreenProps<{
  * as it does on the web. Over a saved view the composer stays, under the pill.
  *
  * Its bar carries no title: the question below already says what this is.
+ * While the Home is still trying to reach the computer, the bar says so where a
+ * title would stand (`ConnectionTitle`), rather than a
+ * capsule floating over the question.
  * Beside iOS's vertical bar, where UIKit stands the Menu in that bar, Home has
  * no row at all, as a page has none there (`page-header.tsx`), and the row's
  * height goes back to the question. Elsewhere the bar keeps its opaque row for
  * the Menu, and the stack lays Home out below it: nothing here clears it again.
  */
+/** Drawn as an element: the bar calls its title as a function, and the title has hooks. */
+const connectionTitle = () => <ConnectionTitle />;
+
 export function HomeScreen(props: HomeScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const navigation = useNavigation();
   const insets = useContentInsets();
   const noRow = useVerticalBar();
   useLayoutEffect(() => {
-    navigation.setOptions({ headerTransparent: noRow });
+    navigation.setOptions({
+      headerTransparent: noRow,
+      // With no row there is nowhere in the bar to say it: the pill does.
+      headerTitle: noRow ? "" : connectionTitle,
+    });
   }, [navigation, noRow]);
   // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
   const topInset = noRow ? insets.top : 0;

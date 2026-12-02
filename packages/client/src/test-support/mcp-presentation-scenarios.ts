@@ -1,4 +1,5 @@
 import type { ToolEntry } from "../host/client.js";
+import { withToolStep } from "../mock/mock-tool-step.js";
 
 /** Shared expectations for the rows people see on web, desktop and phones. */
 export const mcpPresentationScenarios = [
@@ -34,7 +35,7 @@ export const mcpPresentationScenarios = [
 ] as const;
 
 export function mcpPresentationTool(name: string, args: unknown, running: boolean): ToolEntry {
-  return {
+  return withToolStep({
     arguments: args,
     callId: `call-${name}`,
     completedAt: running ? null : "2026-11-03T10:00:04.000Z",
@@ -48,5 +49,5 @@ export function mcpPresentationTool(name: string, args: unknown, running: boolea
     state: running ? "running" : "done",
     streamText: "",
     tool: { name, namespace: "opensteer" },
-  };
+  });
 }

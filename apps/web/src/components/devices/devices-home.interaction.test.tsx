@@ -6,6 +6,7 @@ import {
   MockCloudComputerAccount,
   MockHostClient,
   mockCloudComputerDeploymentId,
+  withToolStep,
 } from "@opensteer/client/mock";
 import type { MachineSummary } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
@@ -362,7 +363,7 @@ describe("the asleep moment on the gate", () => {
 
 describe("the asleep line in a task's activity", () => {
   const asleepTool = (computerId: string): ToolEntry =>
-    ({
+    withToolStep({
       arguments: { computerId },
       callId: "call_1",
       createdAt: "2026-11-20T12:00:00.000Z",

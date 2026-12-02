@@ -44,7 +44,10 @@ export function transcriptCard(
     case "tool": {
       const detail = body?.kind === "tool" ? body : undefined;
       const state =
-        view.status === "running" || view.status === "failed" || view.status === "stopped"
+        view.status === "running" ||
+        view.status === "failed" ||
+        view.status === "stopped" ||
+        view.status === "declined"
           ? view.status
           : "done";
       return {
@@ -54,8 +57,9 @@ export function transcriptCard(
         itemRevision: item.revision,
         callId: item.toolCallId,
         arguments: detail?.arguments,
-        integration: detail?.integration ?? null,
+        integration: item.integration ?? null,
         isError: state === "failed",
+        step: item.step,
         ...(item.nodeId ? { nodeId: item.nodeId } : {}),
         output: detail?.output,
         state,

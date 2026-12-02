@@ -15,7 +15,7 @@ import type {
   TranscriptFixtureSnapshot,
   TranscriptEntry,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, withToolStep } from "@opensteer/client/mock";
 import { AppShell } from "./app-shell.js";
 import { HomeRoute } from "./home/home-route.js";
 import { ThreadRoute } from "./thread-view.js";
@@ -218,20 +218,21 @@ describe("a task's row in the conversation that handed it out", () => {
   });
 
   it("names the step a working task is taking while its own transcript is held", async () => {
-    const step = (task: AssignmentSummary): TranscriptEntry => ({
-      arguments: { command: "pnpm test --filter payments" },
-      callId: "call-1",
-      createdAt: "2026-10-25T10:01:00Z",
-      id: "tool:call-1",
-      integration: null,
-      isError: false,
-      kind: "tool",
-      output: undefined,
-      runId: task.currentRunId!,
-      state: "running",
-      streamText: "",
-      tool: { name: "shell", namespace: "codex" },
-    });
+    const step = (task: AssignmentSummary): TranscriptEntry =>
+      withToolStep({
+        arguments: { command: "pnpm test --filter payments" },
+        callId: "call-1",
+        createdAt: "2026-10-25T10:01:00Z",
+        id: "tool:call-1",
+        integration: null,
+        isError: false,
+        kind: "tool",
+        output: undefined,
+        runId: task.currentRunId!,
+        state: "running",
+        streamText: "",
+        tool: { name: "shell", namespace: "codex" },
+      });
     const { node } = await chatWith(
       (seeded) => [
         variant(seeded, 0, { currentRunId: createId("run"), currentRunStatus: "running" }),
