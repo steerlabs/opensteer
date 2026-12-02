@@ -55,20 +55,24 @@ const agent = (run: number) => ({
   runId: id("run", run),
   threadId,
 });
-const tool = (run: number, call: number, minute: number, state = "done") => ({
-  arguments: { cmd: `curl -s https://www.apple.com/shop/fulfillment-messages?store=${call}` },
-  callId: `call-${run}-${call}`,
-  createdAt: at(minute),
-  id: `tool:${id("run", run)}:call-${run}-${call}`,
-  integration: null,
-  isError: false,
-  kind: "tool",
-  output: state === "running" ? undefined : { text: `{"store":${call},"pickup":false}\n` },
-  runId: id("run", run),
-  state,
-  streamText: "",
-  tool: { name: "exec_command", namespace: "functions" },
-});
+const tool = (run: number, call: number, minute: number, state = "done") => {
+  const command = `curl -s https://www.apple.com/shop/fulfillment-messages?store=${call}`;
+  return {
+    arguments: { cmd: command },
+    callId: `call-${run}-${call}`,
+    createdAt: at(minute),
+    id: `tool:${id("run", run)}:call-${run}-${call}`,
+    integration: null,
+    isError: false,
+    kind: "tool",
+    output: state === "running" ? undefined : { text: `{"store":${call},"pickup":false}\n` },
+    runId: id("run", run),
+    state,
+    step: { kind: "command", effect: "write", target: command },
+    streamText: "",
+    tool: { name: "exec_command", namespace: "functions" },
+  };
+};
 const reasoning = (run: number, minute: number) => ({
   createdAt: at(minute),
   id: `reasoning:${id("run", run)}:block-1`,
