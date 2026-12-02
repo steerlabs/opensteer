@@ -455,7 +455,12 @@ async function run(): Promise<void> {
       "Notification permission inconsistent",
     );
 
-    // 6. Split-pane outerWidth === innerWidth parity via PageStage!
+    // 6. Split-pane outerWidth === innerWidth parity via PageStage, non-user-resizable
+    //    yet programmatically resizable when Opensteer's pane layout changes!
+    assert.equal(stage.window.isResizable(), false, "PageStage must not be user-resizable");
+    if (process.platform === "darwin" || process.platform === "win32") {
+      assert.equal(stage.window.isMovable(), false, "PageStage must not be user-movable");
+    }
     assert.equal(
       report.window.zeroOuter,
       false,
@@ -476,6 +481,21 @@ async function run(): Promise<void> {
       [0, 0],
       `Expected outerMinusInner [0,0], got ${JSON.stringify(report.window.outerMinusInner)}`,
     );
+
+    // Programmatic pane resize updates both PageStage and the page's outer/inner dimensions.
+    presentation.setStage({ x: 260, y: 60, width: 720, height: 650 }, true);
+    await waitFor(
+      () => stage.window.getBounds().width === 720 && presentation.view.getBounds().width === 720,
+      "PageStage programmatic resize",
+    );
+    await waitFor(async () => {
+      const dims = (await wc.executeJavaScript(
+        "[window.innerWidth, window.innerHeight, window.outerWidth, window.outerHeight]",
+      )) as number[];
+      return dims[0] === 720 && dims[1] === 650 && dims[2] === 720 && dims[3] === 650;
+    }, "page inner/outer parity after PageStage resize");
+    assert.equal(stage.window.isResizable(), false, "PageStage became resizable after setBounds");
+    assert.equal(wc.debugger.isAttached(), false, "Debugger attached during PageStage resize");
 
     // 7. Agent attach WITHOUT Runtime.enable + auto-detach on close!
     const agent = await binding.page.agentCdp();

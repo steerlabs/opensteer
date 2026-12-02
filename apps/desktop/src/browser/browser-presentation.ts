@@ -1171,6 +1171,11 @@ export class DesktopBrowserPresentationManager {
   }
   #placed(presentation: Presentation, page: PageSlot): void {
     if (!page.placement || !this.#valid(presentation)) return;
+    // Keep the stage window in lockstep with the view's native bounds even
+    // before the queued ledger follow commits the matching geometry revision.
+    if (presentation.owner.current === presentation) {
+      presentation.owner.stage?.update(page.placement.bounds, !presentation.owner.overlays.size);
+    }
     const applied = page.surface.geometry();
     if (!applied) return;
     const viewport = pageViewport(applied.geometry);
@@ -1204,9 +1209,6 @@ export class DesktopBrowserPresentationManager {
       glass: this.#supportsGlass(),
       stage: css(this.#dips(presentation)),
     });
-    if (presentation.owner.current === presentation) {
-      presentation.owner.stage?.update(page.placement.bounds, !presentation.owner.overlays.size);
-    }
     this.#glass(presentation.owner);
     this.#autofill(presentation.owner);
   }

@@ -1193,3 +1193,54 @@ it("tears down presentations on window close but waits for webContents destroyed
   expect(f.closeSocketsForOwner).toHaveBeenCalledOnce();
   expect(f.closeSocketsForOwner).toHaveBeenCalledWith(f.contents.id);
 });
+
+it("updates PageStage bounds immediately when a focused pane resizes ahead of ledger follow", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  let geometry = {
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+  };
+  let surfaceListener:
+    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  f.surface.geometry = () => geometry;
+  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
+    (listener) => {
+      surfaceListener = listener;
+      return () => {
+        surfaceListener = null;
+      };
+    };
+  let deliverPlacement: ((placement: NativePlacement) => void) | null = null;
+  f.native.mount.mockImplementation((_window, _stage, placed) => {
+    deliverPlacement = placed;
+    placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+  });
+  f.native.waitForPaint = () => Promise.resolve();
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  const stage = stages.at(-1)!;
+
+  const resized = { ...rect, width: rect.width - 120 };
+  await f.manager.update(f.sender, { ...target, rect: resized });
+  stage.update.mockClear();
+  f.contents.send.mockClear();
+  deliverPlacement!({ bounds: resized, crop: { right: false, bottom: false }, emulation: null });
+
+  // PageStage follows the new native bounds immediately without waiting on ledger follow,
+  // while the renderer "placed" event still waits for the matching geometry revision.
+  expect(stage.update).toHaveBeenLastCalledWith(resized, true);
+  expect(
+    f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
+  ).toEqual([]);
+
+  geometry = {
+    geometry: { person: { width: resized.width, height: resized.height }, agent: null },
+    geometryRevision: 2,
+  };
+  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  expect(
+    f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
+  ).toEqual([expect.objectContaining({ type: "placed", geometryRevision: 2, bounds: resized })]);
+});
