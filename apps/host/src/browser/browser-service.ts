@@ -13282,7 +13282,6 @@ export class HostedBrowserBroker {
         const generation = await this.#personTabGeneration(
           BrowserSurfaceIdSchema.parse(requestedSurface),
         );
-        if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
         if (
           generation === null ||
           (outlet.surfaceId === requestedSurface &&
@@ -13294,6 +13293,7 @@ export class HostedBrowserBroker {
             outlet.mode === "control" &&
             message.subscriptionRevision !== undefined
           ) {
+            if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
             reconciledAfterDetach = true;
             await rejectRetarget(requestedSurface, message.subscriptionRevision);
             return Promise.resolve();
@@ -13303,6 +13303,7 @@ export class HostedBrowserBroker {
             message: "This tab has closed or its viewer was replaced.",
           });
         }
+        if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
         if (message.type === "stream.subscribe") subscribedTabGeneration = generation;
       }
       if (

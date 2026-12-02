@@ -1613,6 +1613,7 @@ function editingObserverSource(
 ): string {
   return `(() => {
   if (globalThis.editingOwner) return;
+  const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
   const owner = (${installEditingObserver.toString()})(
     (payload) => globalThis[${JSON.stringify(binding)}](payload),
     ${JSON.stringify({ personFill, personSave, initialRemote })},

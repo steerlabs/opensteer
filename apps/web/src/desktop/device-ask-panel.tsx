@@ -79,8 +79,8 @@ export function DeviceAskPanel({
           `Open System Settings → Privacy & Security → ${devicePermissionLabel(permission)}.`,
         );
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open System Settings.");
+    } catch {
+      setError("Could not open System Settings.");
     } finally {
       setBusyKey(null);
     }
@@ -92,8 +92,8 @@ export function DeviceAskPanel({
     setError(null);
     try {
       await bridge.relaunchApp?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not restart Opensteer.");
+    } catch {
+      setError("Could not restart Opensteer.");
       setBusyKey(null);
     }
   }

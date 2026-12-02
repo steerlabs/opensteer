@@ -137,8 +137,8 @@ export function UnifiedRequestAction({
       } else {
         setError("Quit and reopen Opensteer on this Mac to apply the permission.");
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not restart Opensteer.");
+    } catch {
+      setError("Could not restart Opensteer.");
     } finally {
       setBusyKey(null);
     }
@@ -165,8 +165,8 @@ export function UnifiedRequestAction({
           `Open System Settings → Privacy & Security → ${devicePermissionLabel(permission)}.`,
         );
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open System Settings.");
+    } catch {
+      setError("Could not open System Settings.");
     } finally {
       setBusyKey(null);
     }

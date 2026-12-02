@@ -154,7 +154,8 @@ export function describeTranscriptMessage(input: {
     visible &&
     input.kind === "input" &&
     input.policy !== "report" &&
-    (input.author.kind === "human" || !input.assigned || input.seedInRun);
+    (input.author.kind === "human" ||
+      (input.policy !== "steer" && (!input.assigned || input.seedInRun)));
   const text = utf8Prefix(content.text, transcriptMessageTextBytes);
   const preview = stripRefs(text).trim();
   const refs = transcriptMessageRefs(content.richParts);

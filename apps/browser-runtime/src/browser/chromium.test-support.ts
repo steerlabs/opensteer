@@ -313,10 +313,14 @@ async function startFollowSession(
         return popup !== undefined;
       });
       await waitForAsync(async () => {
+        const surface = ledger.snapshot().find((candidate) => candidate.id === popup);
+        if (!surface || (surface.geometryRevision ?? 0) < 1) return false;
         const state = asRecord(
-          await read(popup!, "({ ready: document.readyState })").catch(() => ({})),
+          await read(popup!, "({ ready: document.readyState, href: location.href })").catch(
+            () => ({}),
+          ),
         );
-        return state.ready === "complete";
+        return state.ready === "complete" && String(state.href).startsWith(origin);
       });
       return popup!;
     },

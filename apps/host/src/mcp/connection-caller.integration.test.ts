@@ -1772,7 +1772,7 @@ describeStore("connection grants and lineage", (it) => {
         ownerUserId: f.userId,
         subject: { kind: "binding", bindingId: `run:${run.id}` },
       }),
-    ).rejects.toThrow("may no longer ask");
+    ).rejects.toThrow("may no longer start tasks");
     // A task mutation under the connection's own fence is refused for the same reason.
     await expect(
       storeFixture.store.createThread({
@@ -1789,7 +1789,7 @@ describeStore("connection grants and lineage", (it) => {
           accessMode: "full-access",
         },
       }),
-    ).rejects.toThrow("may no longer ask");
+    ).rejects.toThrow("may no longer start tasks");
   });
 
   it("disconnects one agent's lineage and leaves the person's and a second agent's work running", async ({

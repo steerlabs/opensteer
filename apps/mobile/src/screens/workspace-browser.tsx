@@ -427,7 +427,8 @@ function ViewedTab(
         )}
       </Screen>
     );
-  return <Focused {...rest} onReactivate={reactivate} reconnect={reconnect} viewer={viewer} />;
+  // Keep the last page viewer mounted across in-place reactivation so the beside companion stays.
+  return <Focused {...rest} onReactivate={retry} reconnect={reconnect} viewer={viewer} />;
 }
 
 /** What is beside the page: a Thread, or Home's new task being started from it. */

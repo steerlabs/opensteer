@@ -25,32 +25,11 @@ const steps = [
       text.includes("onSkip={onNext}") &&
       source("first-run/setup-frame.tsx").includes(`skipLabel = "${move}"`),
   },
-  {
-    id: "permissions",
-    file: "devices/home-setup-step.tsx",
-    title: "Your agent on this Mac",
-    // The move is this step's own action: the button of the frame whose title this is.
-    draws: (move: string, text: string) =>
-      frameOf(text, "Your agent on this Mac").includes(`"${move}"`),
-  },
-  {
-    id: "permissions",
-    file: "devices/home-setup-step.tsx",
-    title: "Let macOS allow it",
-    draws: (move: string, text: string) => text.includes(`skipLabel="${move}"`),
-  },
 ] as const;
 
-/** The `<SetupFrame …>` element whose title is `title`: from its opening tag to that title. */
-function frameOf(text: string, title: string): string {
-  const end = text.indexOf(`title="${title}"`);
-  const start = text.lastIndexOf("<SetupFrame", end);
-  return end < 0 || start < 0 ? "" : text.slice(start, end);
-}
-
 describe("the first-run journey's walk through setup", () => {
-  it("knows every step before the phone, in a Mac's order, and ends at the phone", () => {
-    expect(setupSteps({ mac: true, onThisComputer: true })).toEqual(["ai", "permissions", "phone"]);
+  it("knows every step before Home, in a Mac's order", () => {
+    expect(setupSteps({ mac: true, onThisComputer: true })).toEqual(["ai"]);
     expect(Object.keys(setupMoves)).toEqual(steps.map(({ title }) => title));
     expect(source("first-run/setup-phone-step.tsx")).toContain(`title="${phoneStepTitle}"`);
   });

@@ -437,6 +437,7 @@ export class PageFavicon {
 
 // Serialized into a private world from the single compiled implementation in favicon-dom.ts.
 const pageScript = `(binding, limit) => {
+  const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
   globalThis.iconOwner?.stop();
   globalThis.iconOwner = (${installFaviconObserver.toString()})(
     (event) => globalThis[binding](event),

@@ -111,6 +111,24 @@ test("a claimed non-report input is visible immediately in the transcript before
   expect(describeTranscriptMessage({ ...base, policy: "steer", state: "claimed" })).toMatchObject({
     published: false,
     visible: true,
+    isTurnStart: true,
+  });
+  expect(
+    describeTranscriptMessage({
+      ...base,
+      author: {
+        kind: "agent",
+        displayName: "Agent",
+        runId: createId("run"),
+        threadId: createId("thread"),
+      },
+      policy: "steer",
+      state: "claimed",
+    }),
+  ).toMatchObject({
+    published: false,
+    visible: true,
+    isTurnStart: false,
   });
   expect(describeTranscriptMessage({ ...base, policy: "queue", state: "delivered" })).toMatchObject(
     { published: true, visible: true },

@@ -25,6 +25,14 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { homeKind: 1 },
     reason: "A Device page chooses its server address display from the projected Home kind.",
   },
+  "apps/mobile/src/screens/settings-setup.tsx": {
+    counts: { kind: 1 },
+    reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
+  },
+  "apps/web/src/components/settings/sections/setup-opensteer.tsx": {
+    counts: { kind: 1 },
+    reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
+  },
   "apps/mobile/src/screens/apps.tsx": {
     counts: { "app.kind": 1 },
     reason:

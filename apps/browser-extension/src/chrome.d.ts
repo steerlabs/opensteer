@@ -109,7 +109,7 @@ interface ChromeApi {
   management?: {
     getSelf(): Promise<{ installType?: string }>;
   };
-  notifications: {
+  notifications?: {
     clear(id: string): Promise<boolean>;
     create(id: string, options: ChromeNotificationOptions): Promise<string>;
     getAll?(): Promise<Record<string, unknown>>;

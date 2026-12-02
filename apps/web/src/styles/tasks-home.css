@@ -49,13 +49,13 @@
 }
 
 .tasks-home .hero__suggestion--featured {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-  background: color-mix(in srgb, var(--accent) 9%, var(--fill-plate));
+  border-color: color-mix(in srgb, var(--ember) 42%, var(--line));
+  background: color-mix(in srgb, var(--ember) 9%, var(--fill-plate));
 }
 
 .tasks-home .hero__suggestion--featured:hover {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
-  background: color-mix(in srgb, var(--accent) 14%, var(--fill-plate));
+  border-color: color-mix(in srgb, var(--ember) 62%, var(--line));
+  background: color-mix(in srgb, var(--ember) 14%, var(--fill-plate));
 }
 
 .tasks-home .hero__suggestion--featured .hero__suggestion-title {

@@ -141,12 +141,12 @@ function reconcileAlerts(options?: {
   const run = async () => {
     const connections = await loadConnections();
     const byId = new Map<string, Connection>(connections.map((item) => [item.sourceId, item]));
-    if (options?.clearSourceId) {
+    if (options?.clearSourceId && chrome.notifications) {
       await chrome.notifications
         .clear(`${heldNotificationPrefix}${options.clearSourceId}`)
         .catch(() => undefined);
     }
-    if (options?.pruneOrphans && chrome.notifications.getAll) {
+    if (options?.pruneOrphans && chrome.notifications?.getAll) {
       try {
         const active = await chrome.notifications.getAll();
         for (const id of Object.keys(active)) {
@@ -162,7 +162,7 @@ function reconcileAlerts(options?: {
         // Notification inspection is best-effort.
       }
     }
-    if (options?.notifySourceId) {
+    if (options?.notifySourceId && chrome.notifications) {
       const connection = byId.get(options.notifySourceId);
       const state = connection ? persistedState(connection) : null;
       const copy =
@@ -812,6 +812,7 @@ function siteHost(site: string): string {
 }
 
 async function notifyFirstShare(connection: Connection, site: string): Promise<void> {
+  if (!chrome.notifications) return;
   await chrome.notifications.create(`${shareNotificationPrefix}${connection.sourceId}\n${site}`, {
     buttons: [{ title: "Stop sharing" }],
     iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
@@ -829,14 +830,14 @@ function parseShareNotification(id: string): { site: string; sourceId: string } 
 }
 
 if (!OPENSTEER_LIVE_TABS)
-  chrome.notifications.onButtonClicked.addListener((id, buttonIndex) => {
+  chrome.notifications?.onButtonClicked.addListener((id, buttonIndex) => {
     const target = parseShareNotification(id);
     if (!target || buttonIndex !== 0) return;
     void (async () => {
       const connection = await setSiteStopped(target.sourceId, target.site, true);
-      await chrome.notifications.clear(id);
+      await chrome.notifications?.clear(id);
       if (!connection) return;
-      await chrome.notifications.create(`stopped\n${target.sourceId}\n${target.site}`, {
+      await chrome.notifications?.create(`stopped\n${target.sourceId}\n${target.site}`, {
         iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
         message: `Share it again from the Opensteer button in Chrome's toolbar.`,
         priority: 0,

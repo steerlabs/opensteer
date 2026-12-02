@@ -7,9 +7,6 @@
 export const setupMoves: Readonly<Record<string, string>> = {
   // `setup-ai-step.tsx`: Skip, the setup footer's own word.
   "Your AI": "Skip",
-  // `devices/home-setup-step.tsx`: only Continue, which leads to "Let macOS allow it".
-  "Your agent on this Mac": "Continue",
-  "Let macOS allow it": "Do this later",
 };
 
 /** Where the walk ends: the phone step. */

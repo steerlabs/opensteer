@@ -292,6 +292,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0131_retire_pre_overhaul_stripped_personal_sessions",
       "0132_agent_connection_tokens_contract",
       "0133_connected_agent_modes",
+      "0134_device_facts_and_setup_asks",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

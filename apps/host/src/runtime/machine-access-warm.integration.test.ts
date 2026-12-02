@@ -585,13 +585,29 @@ integration("Warm engines with machine access", () => {
       expect(inFlightExit.stdout).not.toContain("in-flight");
 
       const second = await active.heldRun("Second question");
-      expect(second.enginePid).toBe(first.enginePid);
+      await waitFor(
+        async () => (await engineStart(active.stack, second.runId)) !== null,
+        "the second attempt's recorded engine start",
+      );
+      const secondStart = await engineStart(active.stack, second.runId);
+      const current = required(second.launch, "the second Run's launch directory");
+      if (secondStart === "warm") {
+        expect(second.enginePid).toBe(first.enginePid);
+        expect(active.probes).toHaveLength(1);
+        expect(current.launchDirectory).toBe(launch.launchDirectory);
+      } else {
+        expect(secondStart).toBe("cold");
+        expect(active.probes).toHaveLength(2);
+        expect(current.launchDirectory).not.toBe(launch.launchDirectory);
+        await expect(stat(launch.launchDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(stat(relaySocket)).rejects.toMatchObject({ code: "ENOENT" });
+      }
       active.hop.release();
       partial.finish();
       expect(active.hop.counts()).toEqual({ closedBeforeRelease: 1, forwarded: 0, held: 1 });
       expect(await active.sessions()).toHaveLength(sessionsBefore);
 
-      expect(await runShim(launch, "ssh", ["example-mac", "echo second"])).toMatchObject({
+      expect(await runShim(current, "ssh", ["example-mac", "echo second"])).toMatchObject({
         code: 0,
         stdout: "second\n",
       });
@@ -602,7 +618,11 @@ integration("Warm engines with machine access", () => {
       await active.finish(second);
       journeys.push(
         await active.record("accept, suspend, bind race", {
-          notes: { hop: active.hop.counts(), inFlightStderr: inFlightExit.stderr.trim() },
+          notes: {
+            engineKeptForNextRun: secondStart === "warm",
+            hop: active.hop.counts(),
+            inFlightStderr: inFlightExit.stderr.trim(),
+          },
         }),
       );
     },
