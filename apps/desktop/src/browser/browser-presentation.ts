@@ -1243,10 +1243,7 @@ export class DesktopBrowserPresentationManager {
     // Keep the stage window in lockstep with the view's native bounds even
     // before the queued ledger follow commits the matching geometry revision.
     if (presentation.owner.current === presentation) {
-      presentation.owner.stage?.update(
-        page.placement.bounds,
-        this.#stageMode(presentation.owner),
-      );
+      presentation.owner.stage?.update(page.placement.bounds, this.#stageMode(presentation.owner));
     }
     const applied = page.surface.geometry();
     if (!applied) return;
@@ -1305,10 +1302,7 @@ export class DesktopBrowserPresentationManager {
           ? [owner.current.page.native.view]
           : [];
       owner.stage.orderViews(views);
-      owner.stage.update(
-        owner.current?.page?.placement?.bounds ?? null,
-        this.#stageMode(owner),
-      );
+      owner.stage.update(owner.current?.page?.placement?.bounds ?? null, this.#stageMode(owner));
     } else {
       const inWindow = new Set(owner.window.contentView.children);
       const views =

@@ -380,14 +380,19 @@ export function nativeBrowserPresented(
 
 /** Called by native presentation event listener when a pointer press hits the live page during an ambient overlay. */
 export function notifyNativeBrowserOutsidePointer() {
-  for (const overlay of [...overlays]) {
+  for (const overlay of Array.from(overlays)) {
     if (overlay.open && overlay.mode === "ambient") overlay.onOutsidePointer?.();
   }
 }
 
 /** Whether a CSS-pixel viewport rectangle intersects the active native browser pane (including optional shadow margin). */
 export function intersectsNativeBrowser(
-  rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+  rect: {
+    readonly left: number;
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+  },
   margin = 0,
 ): boolean {
   if (!state.live && pendingPresentations === 0) return false;
@@ -442,9 +447,7 @@ export function useNativeBrowserOverlay(
   onOutsidePointerRef.current = onOutsidePointer;
 
   const [ready, setReady] = useState(
-    () =>
-      !desktopBridge()?.browserPresentation ||
-      (open && requestedMode === "ambient"),
+    () => !desktopBridge()?.browserPresentation || (open && requestedMode === "ambient"),
   );
   const held = useRef<Overlay | null>(null);
   const release = (overlay: Overlay, animations: readonly Animation[] = []) => {

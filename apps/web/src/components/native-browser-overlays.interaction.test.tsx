@@ -123,23 +123,25 @@ it("keeps ambient overlays instant without capturing backing, and captures/paint
   // 2. Upgrading same overlay to "cover" captures backing BEFORE calling acquireOverlay("cover").
   await act(async () => {
     root!.render(createElement(Probe, { mode: "cover" }));
-    await new Promise((r) => setTimeout(r, 10));
   });
-  expect(calls).toEqual(["acquire:ambient", "capture", "acquire:cover"]);
-  expect(observedBacking).not.toBeNull();
-  expect(observedLayer).toMatchObject({ live: true, raised: true, overlayOpen: true });
+  await vi.waitFor(() => {
+    expect(calls).toEqual(["acquire:ambient", "capture", "acquire:cover"]);
+    expect(observedBacking).not.toBeNull();
+    expect(observedLayer).toMatchObject({ live: true, raised: true, overlayOpen: true });
+  });
   expect(acquired[0]?.overlayId).toBe(acquired[1]?.overlayId);
 
   // 3. Unmounting releases overlay in main BEFORE clearing & closing the backing bitmap.
   await act(async () => {
     root!.unmount();
-    await new Promise((r) => setTimeout(r, 10));
   });
   root = undefined;
-  expect(calls).toEqual(["acquire:ambient", "capture", "acquire:cover", "release"]);
+  await vi.waitFor(() => {
+    expect(calls).toEqual(["acquire:ambient", "capture", "acquire:cover", "release"]);
+    expect(closedBitmaps).toEqual([1]);
+  });
   expect(released).toHaveLength(1);
   expect(released[0]?.overlayId).toBe(acquired[0]?.overlayId);
-  expect(closedBitmaps).toEqual([1]);
 });
 
 it("Popover uses ambient mode when outside the browser pane and cover mode with backing when overlapping", async () => {
@@ -235,12 +237,13 @@ it("Popover uses ambient mode when outside the browser pane and cover mode with 
           <button type="button">Model A</button>
         </Popover>,
       );
-      await new Promise((r) => setTimeout(r, 10));
     });
 
-    const panel = document.body.querySelector<HTMLElement>(".popover");
-    expect(panel?.style.visibility).toBe("visible");
-    expect(calls).toEqual(["acquire:ambient"]);
+    await vi.waitFor(() => {
+      const panel = document.body.querySelector<HTMLElement>(".popover");
+      expect(panel?.style.visibility).toBe("visible");
+      expect(calls).toEqual(["acquire:ambient"]);
+    });
 
     // Clicking on the live PageStage dismisses the ambient popover cleanly!
     notifyNativeBrowserOutsidePointer();
@@ -248,10 +251,11 @@ it("Popover uses ambient mode when outside the browser pane and cover mode with 
 
     await act(async () => {
       root!.unmount();
-      await new Promise((r) => setTimeout(r, 10));
     });
     root = undefined;
-    expect(calls).toEqual(["acquire:ambient", "release"]);
+    await vi.waitFor(() => {
+      expect(calls).toEqual(["acquire:ambient", "release"]);
+    });
 
     // 2. Anchor in browser toolbar (x: 1000..1032, y: 20..52, below=true) -> drops down over x >= 420, y >= 60!
     calls.length = 0;
@@ -281,12 +285,13 @@ it("Popover uses ambient mode when outside the browser pane and cover mode with 
           <button type="button">Downloads</button>
         </Popover>,
       );
-      await new Promise((r) => setTimeout(r, 10));
     });
 
-    const browserPanel = document.body.querySelector<HTMLElement>(".popover");
-    expect(browserPanel?.style.visibility).toBe("visible");
-    expect(calls).toEqual(["capture", "acquire:cover"]);
+    await vi.waitFor(() => {
+      const browserPanel = document.body.querySelector<HTMLElement>(".popover");
+      expect(browserPanel?.style.visibility).toBe("visible");
+      expect(calls).toEqual(["capture", "acquire:cover"]);
+    });
   } finally {
     HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect;
   }
