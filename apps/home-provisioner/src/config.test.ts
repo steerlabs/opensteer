@@ -1,4 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { loadConfig } from "./config.js";
 
@@ -147,4 +150,54 @@ it("enforces PSL site isolation and private-suffix/trial rules on optional apps 
       OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID: retiringZoneId,
     }),
   ).toThrow("OPENSTEER_HOME_RETIRING_APPS_DOMAIN");
+});
+
+it("loads optional heartbeat URL from env or _FILE and validates HTTPS", () => {
+  expect(loadConfig({ ...google, ...pool }).heartbeatUrl).toBeUndefined();
+  expect(
+    loadConfig({ ...google, ...pool, OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL: "  " }).heartbeatUrl,
+  ).toBeUndefined();
+
+  const url = "https://hc.example.test/ping/provisioner-check";
+  expect(
+    loadConfig({
+      ...google,
+      ...pool,
+      OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL: url,
+    }).heartbeatUrl?.href,
+  ).toBe(url);
+
+  const dir = mkdtempSync(join(tmpdir(), "home-provisioner-config-"));
+  try {
+    const file = join(dir, "heartbeat-url");
+    writeFileSync(file, `${url}\n`);
+    expect(
+      loadConfig({
+        ...google,
+        ...pool,
+        OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL_FILE: file,
+      }).heartbeatUrl?.href,
+    ).toBe(url);
+
+    expect(() =>
+      loadConfig({
+        ...google,
+        ...pool,
+        OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL: url,
+        OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL_FILE: file,
+      }),
+    ).toThrow("Configure exactly one of OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  for (const invalid of ["http://hc.example.test/ping", "https://user:pass@hc.example.test/ping"]) {
+    expect(() =>
+      loadConfig({
+        ...google,
+        ...pool,
+        OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL: invalid,
+      }),
+    ).toThrow("Invalid OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL");
+  }
 });

@@ -188,7 +188,7 @@ function sharedConfig(parsed: z.infer<typeof envSchema>, env: NodeJS.ProcessEnv)
       env.OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL === undefined &&
       env.OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL_FILE === undefined
         ? undefined
-        : provisionerHeartbeatUrl(readSecret(env, "OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL")),
+        : provisionerHeartbeatUrl(readRawSecret(env, "OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL")),
   };
 }
 
@@ -200,7 +200,7 @@ function provisionerHeartbeatUrl(value: string): URL | undefined {
   }
 }
 
-function readSecret(env: NodeJS.ProcessEnv, name: string): string {
+function readRawSecret(env: NodeJS.ProcessEnv, name: string): string {
   const file = env[`${name}_FILE`];
   const value = env[name];
   if (file !== undefined && value !== undefined) {
@@ -221,10 +221,15 @@ function readSecret(env: NodeJS.ProcessEnv, name: string): string {
       throw refused("bad_request", `Could not read ${name}_FILE as a regular secret file`);
     }
   }
-  if (!/^[A-Za-z0-9_-]{20,2048}$/u.test(secret?.trim() ?? "")) {
+  return secret?.trim() ?? "";
+}
+
+function readSecret(env: NodeJS.ProcessEnv, name: string): string {
+  const secret = readRawSecret(env, name);
+  if (!/^[A-Za-z0-9_-]{20,2048}$/u.test(secret)) {
     throw refused("bad_request", `Missing or invalid ${name} or ${name}_FILE`);
   }
-  return secret!.trim();
+  return secret;
 }
 
 /** Every Cloud Computer's browser runs in the browser pool: this provisioner always serves it. */
@@ -254,27 +259,7 @@ function loadPoolConfig(env: NodeJS.ProcessEnv): PoolProvisionerConfig {
 }
 
 function readKeySecret(env: NodeJS.ProcessEnv, name: string): string {
-  const file = env[`${name}_FILE`];
-  const value = env[name];
-  if (file !== undefined && value !== undefined) {
-    throw refused("bad_request", `Configure exactly one of ${name} or ${name}_FILE`);
-  }
-  let secret = value;
-  if (file !== undefined) {
-    try {
-      const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
-      try {
-        const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.size > 4096) throw refused("bad_request", "Invalid secret file");
-        secret = readFileSync(fd, "utf8");
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      throw refused("bad_request", `Could not read ${name}_FILE as a regular secret file`);
-    }
-  }
-  const trimmed = secret?.trim() ?? "";
+  const trimmed = readRawSecret(env, name);
   if (!trimmed) throw refused("bad_request", `Missing or invalid ${name} or ${name}_FILE`);
   return trimmed;
 }
