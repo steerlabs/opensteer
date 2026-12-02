@@ -991,6 +991,21 @@ integration("retired pre-baseline cloud_computers table (0026_cloud_computers)",
     `.execute(database);
     expect(legacy.rows).toEqual([{ id: "legacy-1", hostname: "legacy.example.test" }]);
 
+    const attachments = await sql<{ id: string; computerId: string }>`
+      select id, computer_id as "computerId" from public.cloud_computer_attachments
+    `.execute(database);
+    expect(attachments.rows).toEqual([{ id: "att-1", computerId: "legacy-1" }]);
+    await sql`
+      insert into public.cloud_computer_attachments (id, computer_id)
+        values ('att-2', 'legacy-1')
+    `.execute(database);
+    await expect(
+      sql`
+        insert into public.cloud_computer_attachments (id, computer_id)
+          values ('att-bad', 'missing-computer')
+      `.execute(database),
+    ).rejects.toThrow(/foreign key/iu);
+
     const newColumns = await sql<{ columnName: string }>`
       select column_name as "columnName"
       from information_schema.columns
