@@ -4094,7 +4094,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     await f.adapter.close();
 
     const completedReasoning = observed.events.filter(
-      (event): event is Extract<(typeof observed.events)[number], { type: "reasoning.completed" }> =>
+      (
+        event,
+      ): event is Extract<(typeof observed.events)[number], { type: "reasoning.completed" }> =>
         event.type === "reasoning.completed",
     );
     expect(completedReasoning.map((event) => event.data.text)).toEqual([

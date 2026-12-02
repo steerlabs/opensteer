@@ -456,7 +456,12 @@ describeStore("Broken provider session recovery", (it) => {
       environmentId,
       runnerId,
       runnerBootId: "prestart-boot-1",
-      event: pendingEvent({ ...base1, ordinal: 0, type: "run.started", data: { status: "running" } }),
+      event: pendingEvent({
+        ...base1,
+        ordinal: 0,
+        type: "run.started",
+        data: { status: "running" },
+      }),
     });
     await store.commitRunnerEvent({
       environmentId,
@@ -466,14 +471,22 @@ describeStore("Broken provider session recovery", (it) => {
         ...base1,
         ordinal: 1,
         type: "assistant.message",
-        data: { content: [{ text: "Monitor looks healthy.", type: "text" }], messageId: createId("message") },
+        data: {
+          content: [{ text: "Monitor looks healthy.", type: "text" }],
+          messageId: createId("message"),
+        },
       }),
     });
     await store.commitRunnerEvent({
       environmentId,
       runnerId,
       runnerBootId: "prestart-boot-1",
-      event: pendingEvent({ ...base1, ordinal: 2, type: "run.completed", data: { status: "completed" } }),
+      event: pendingEvent({
+        ...base1,
+        ordinal: 2,
+        type: "run.completed",
+        data: { status: "completed" },
+      }),
     });
 
     // Turn 2 tries to resume the old session, but fails BEFORE run.started with harness_session_broken.
@@ -681,7 +694,12 @@ describeStore("Broken provider session recovery", (it) => {
         environmentId: fixture.environmentId,
         runnerId: fixture.runnerId,
         runnerBootId: "mig-boot-1",
-        event: pendingEvent({ ...base, ordinal: 0, type: "run.started", data: { status: "running" } }),
+        event: pendingEvent({
+          ...base,
+          ordinal: 0,
+          type: "run.started",
+          data: { status: "running" },
+        }),
       });
       await store.commitRunnerEvent({
         environmentId: fixture.environmentId,
@@ -725,7 +743,14 @@ describeStore("Broken provider session recovery", (it) => {
 
     const preSessions = await database
       .selectFrom("providerSessions")
-      .select(["id", "active", "status", "providerSessionReference", "personalContext", "personLineage"])
+      .select([
+        "id",
+        "active",
+        "status",
+        "providerSessionReference",
+        "personalContext",
+        "personLineage",
+      ])
       .where("threadId", "=", preOverhaul.thread.id)
       .orderBy("createdAt", "asc")
       .execute();

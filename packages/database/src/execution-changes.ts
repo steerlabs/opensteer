@@ -20,34 +20,32 @@ export async function updateExecutionThread(
 }
 
 export function transcriptRuns(database: Kysely<DatabaseSchema>) {
-  return database
-    .selectFrom("runs")
-    .select([
-      "id",
-      "threadId",
-      "status",
-      "createdAt",
-      "completedAt",
-      "terminalReplyMessageId",
-      "failure",
-      "interruptedCause",
-      "stopConfirmedAt",
-      "providerRetry",
-      "maintenance",
-      "phase",
-      "finishIntent",
-      "inputTokens",
-      "outputTokens",
-      "cachedInputTokens",
-      "cacheWriteTokens",
-      "reasoningTokens",
-      "costUsd",
-      sql<number | null>`(
+  return database.selectFrom("runs").select([
+    "id",
+    "threadId",
+    "status",
+    "createdAt",
+    "completedAt",
+    "terminalReplyMessageId",
+    "failure",
+    "interruptedCause",
+    "stopConfirmedAt",
+    "providerRetry",
+    "maintenance",
+    "phase",
+    "finishIntent",
+    "inputTokens",
+    "outputTokens",
+    "cachedInputTokens",
+    "cacheWriteTokens",
+    "reasoningTokens",
+    "costUsd",
+    sql<number | null>`(
         select ordinal from run_attempts
         where run_id = runs.id and status = 'current'
         limit 1
       )`.as("attempt"),
-    ]);
+  ]);
 }
 
 export function describeTranscriptRun(

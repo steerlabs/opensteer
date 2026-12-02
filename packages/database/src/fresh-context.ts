@@ -48,7 +48,9 @@ export async function computeFreshSessionInitialContext(
     .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
     .where("messages.threadId", "=", input.threadId)
     .where("messages.sequence", "<", input.seedSequence)
-    .$if(input.boundary !== null, (query) => query.where("messages.sequence", ">=", input.boundary!))
+    .$if(input.boundary !== null, (query) =>
+      query.where("messages.sequence", ">=", input.boundary!),
+    )
     .where((expression) =>
       expression.or([
         expression("threadInputs.messageId", "is", null),

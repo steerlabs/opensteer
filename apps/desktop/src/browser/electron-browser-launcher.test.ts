@@ -25,7 +25,9 @@ type MockViewWebContents = {
   destroy: ReturnType<typeof vi.fn>;
   forcefullyCrashRenderer: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
-  executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn>;
+  executeJavaScriptInIsolatedWorld: ReturnType<
+    typeof vi.fn<(...args: unknown[]) => Promise<unknown>>
+  >;
   getURL: ReturnType<typeof vi.fn<() => string>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   beginFrameSubscription: ReturnType<typeof vi.fn>;

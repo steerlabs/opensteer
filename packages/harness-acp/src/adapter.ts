@@ -1371,7 +1371,10 @@ class AcpHarnessSession implements HarnessSession {
     if (!segment?.text) return;
     active.flushedReasoningIds.add(segment.blockId);
     if (segment.sourceMessageId) active.flushedReasoningIds.add(segment.sourceMessageId);
-    this.#publish({ data: { blockId: segment.blockId, text: segment.text }, type: "reasoning.completed" });
+    this.#publish({
+      data: { blockId: segment.blockId, text: segment.text },
+      type: "reasoning.completed",
+    });
   }
 
   /**

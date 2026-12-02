@@ -525,7 +525,8 @@ export function FirstMessageComposer(props: {
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
   const actionable = written && !held && !sending && (blocker === null || blocker.choose);
-  const canSend = actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
+  const canSend =
+    actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
 
   // Only the outcome of the picker opened by this Send may finish it. A later
@@ -812,7 +813,11 @@ export function FirstMessageComposer(props: {
               userId={props.usageScope.userId}
             />
           )}
-          <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
+          <DictationStatus
+            controller={speech.controller}
+            snapshot={speech.snapshot}
+            owner={owner}
+          />
           <VoiceDock />
           {dockStarters.length === 0 ? null : (
             <StarterChips centered={stage.centered} onPick={pickStarter} starters={dockStarters} />

@@ -145,32 +145,36 @@ export class PluginExecutions {
         const operationId = AgentOperationIdSchema.safeParse(
           row.caller.slice(row.caller.lastIndexOf(":") + 1),
         ).data;
-        const operation =
+        // Settling a direct operation updates its session's activity time and publishes its task
+        // when this mutation commits: in the Home's lock order, session -> operation -> task ->
+        // plugin execution, so each row is taken in that order first.
+        const session =
           row.agentSessionId && row.connectionId && operationId
+            ? await tx
+                .selectFrom("agentSessions")
+                .select(["id", "threadId"])
+                .where("id", "=", row.agentSessionId)
+                .forNoKeyUpdate()
+                .executeTakeFirst()
+            : undefined;
+        const operation =
+          session && row.connectionId && operationId
             ? await tx
                 .selectFrom("agentOperations")
                 .select("id")
                 .where("id", "=", operationId)
-                .where("sessionId", "=", row.agentSessionId)
+                .where("sessionId", "=", session.id)
                 .where("connectionId", "=", row.connectionId)
                 .where("tool", "in", ["plugin_call", "plugin_execute"])
                 .where("state", "=", "handed-off")
                 .forNoKeyUpdate()
                 .executeTakeFirst()
             : undefined;
-        // Ending the operation publishes its task when this mutation commits, which writes the
-        // task's row: in the Home's lock order the task comes before the plugin's execution, so
-        // its row is taken first.
-        if (operation && row.agentSessionId)
+        if (operation && session?.threadId)
           await tx
             .selectFrom("threads")
             .select("threads.id")
-            .where("threads.id", "=", (eb) =>
-              eb
-                .selectFrom("agentSessions")
-                .select("agentSessions.threadId")
-                .where("agentSessions.id", "=", row.agentSessionId!),
-            )
+            .where("threads.id", "=", session.threadId)
             .forNoKeyUpdate()
             .executeTakeFirst();
         const now = new Date();
@@ -947,6 +951,7 @@ export class PluginExecutions {
     }
   }
   async cancelPlugin(owner: UserId, plugin: string) {
+    await this.#reports;
     const ids = new Set(this.options.authority.executionsFor(plugin));
     const requests = await this.options.store.database
       .selectFrom("requests")
@@ -969,6 +974,7 @@ export class PluginExecutions {
             "plugin-interrupted",
             `Plugin authority changed. ${pluginInterruptedReason}`,
           );
+    await this.#reports;
   }
   async stopAgentWork(): Promise<boolean> {
     // A submission still in its database handoff must not send to the engine.

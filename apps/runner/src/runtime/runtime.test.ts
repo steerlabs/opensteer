@@ -7264,9 +7264,7 @@ describe("harness process environment", () => {
     expect(failure.data).toMatchObject({
       code: "forbidden",
       message: "This engine is not available for this task.",
-      ownerMessage: expect.stringContaining(
-        "so it cannot run in chats where anyone can write.",
-      ),
+      ownerMessage: expect.stringContaining("so it cannot run in chats where anyone can write."),
     });
     expect(execute).not.toHaveBeenCalled();
   });

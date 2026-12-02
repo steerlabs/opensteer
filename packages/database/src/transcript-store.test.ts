@@ -100,16 +100,19 @@ test("a claimed non-report input is visible immediately in the transcript before
     seedInRun: false,
     assigned: false,
   };
-  expect(
-    describeTranscriptMessage({ ...base, policy: "queue", state: "pending" }),
-  ).toMatchObject({ published: false, visible: false });
-  expect(
-    describeTranscriptMessage({ ...base, policy: "queue", state: "claimed" }),
-  ).toMatchObject({ published: false, visible: true });
-  expect(
-    describeTranscriptMessage({ ...base, policy: "steer", state: "claimed" }),
-  ).toMatchObject({ published: false, visible: true });
-  expect(
-    describeTranscriptMessage({ ...base, policy: "queue", state: "delivered" }),
-  ).toMatchObject({ published: true, visible: true });
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "pending" })).toMatchObject({
+    published: false,
+    visible: false,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "claimed" })).toMatchObject({
+    published: false,
+    visible: true,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "steer", state: "claimed" })).toMatchObject({
+    published: false,
+    visible: true,
+  });
+  expect(describeTranscriptMessage({ ...base, policy: "queue", state: "delivered" })).toMatchObject(
+    { published: true, visible: true },
+  );
 });

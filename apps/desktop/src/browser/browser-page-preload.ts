@@ -386,7 +386,7 @@ if (process.isMainFrame) {
 
   ipcRenderer.on(
     "opensteer:page-rpc",
-    async (
+    (
       _event,
       request: {
         readonly requestId: number;
@@ -395,69 +395,71 @@ if (process.isMainFrame) {
       },
     ) => {
       const { requestId, method, args = [] } = request;
-      try {
-        let value: unknown = null;
-        switch (method) {
-          case "layoutFence":
-            void document.documentElement?.getBoundingClientRect();
-            value = true;
-            break;
-          case "readTitle":
-            value = { href: location.href, title: document.title };
-            break;
-          case "readSessionStorage": {
-            if (location.origin === "null") {
-              value = null;
+      void (async () => {
+        try {
+          let value: unknown = null;
+          switch (method) {
+            case "layoutFence":
+              void document.documentElement?.getBoundingClientRect();
+              value = true;
+              break;
+            case "readTitle":
+              value = { href: location.href, title: document.title };
+              break;
+            case "readSessionStorage": {
+              if (location.origin === "null") {
+                value = null;
+                break;
+              }
+              const items: [string, string | null][] = [];
+              let bytes = 0;
+              const encoder = new TextEncoder();
+              for (let i = 0; i < sessionStorage.length; i++) {
+                const key = sessionStorage.key(i);
+                if (key === null) continue;
+                const entryValue = sessionStorage.getItem(key);
+                bytes += encoder.encode(JSON.stringify([key, entryValue])).length;
+                if (bytes > sessionStorageByteLimit)
+                  throw new Error("Session storage exceeds restore limit");
+                items.push([key, entryValue]);
+              }
+              value = { origin: location.origin, items };
               break;
             }
-            const items: [string, string | null][] = [];
-            let bytes = 0;
-            const encoder = new TextEncoder();
-            for (let i = 0; i < sessionStorage.length; i++) {
-              const key = sessionStorage.key(i);
-              if (key === null) continue;
-              const entryValue = sessionStorage.getItem(key);
-              bytes += encoder.encode(JSON.stringify([key, entryValue])).length;
-              if (bytes > sessionStorageByteLimit)
-                throw new Error("Session storage exceeds restore limit");
-              items.push([key, entryValue]);
-            }
-            value = { origin: location.origin, items };
-            break;
+            case "exitFullscreen":
+              if (document.fullscreenElement) await document.exitFullscreen();
+              value = true;
+              break;
+            case "faviconPlan":
+              value = ensureFavicon().plan();
+              break;
+            case "faviconRead":
+              value = await ensureFavicon().read(args[0] as number);
+              break;
+            case "faviconNormalize":
+              value = await normalizeFaviconInIsolatedWorld(args[0] as string);
+              break;
+            case "faviconAbort":
+              faviconOwner?.abort();
+              value = true;
+              break;
+            case "faviconStop":
+              faviconOwner?.stop();
+              faviconOwner = null;
+              value = true;
+              break;
+            default:
+              throw new Error(`Unknown page RPC method: ${method}`);
           }
-          case "exitFullscreen":
-            if (document.fullscreenElement) await document.exitFullscreen();
-            value = true;
-            break;
-          case "faviconPlan":
-            value = ensureFavicon().plan();
-            break;
-          case "faviconRead":
-            value = await ensureFavicon().read(args[0] as number);
-            break;
-          case "faviconNormalize":
-            value = await normalizeFaviconInIsolatedWorld(args[0] as string);
-            break;
-          case "faviconAbort":
-            faviconOwner?.abort();
-            value = true;
-            break;
-          case "faviconStop":
-            faviconOwner?.stop();
-            faviconOwner = null;
-            value = true;
-            break;
-          default:
-            throw new Error(`Unknown page RPC method: ${method}`);
+          ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value });
+        } catch (error) {
+          ipcRenderer.send("opensteer:rpc-result", {
+            requestId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-        ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value });
-      } catch (error) {
-        ipcRenderer.send("opensteer:rpc-result", {
-          requestId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      })();
     },
   );
 }
