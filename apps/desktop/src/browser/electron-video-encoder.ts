@@ -150,6 +150,10 @@ const encoderScript = `"use strict";
     s.keyframeTimer = null;
     safeCloseFrame(s.retained);
     s.retained = null;
+    s.stillCanvas = null;
+    s.stillCtx = null;
+    s.scaleCanvas = null;
+    s.scaleCtx = null;
     try { s.reader?.cancel().catch(() => {}); } catch {}
     try {
       if (s.track) {
@@ -174,23 +178,29 @@ const encoderScript = `"use strict";
   async function emitStill(s) {
     if (s.closed || s.stillInFlight || !s.retained) return;
     s.stillInFlight = true;
+    const capturedSeq = s.encodedSeq;
     let clone = null;
     try {
       clone = s.retained.clone();
-      const targetW = Math.max(2, (s.configuredWidth || clone.displayWidth) & ~1);
-      const targetH = Math.max(2, (s.configuredHeight || clone.displayHeight) & ~1);
+      const rawW = clone.displayWidth;
+      const rawH = clone.displayHeight;
+      const targetW = Math.max(2, (s.configuredWidth || rawW) & ~1);
+      const targetH = Math.max(2, (s.configuredHeight || rawH) & ~1);
       if (!s.stillCanvas || s.stillCanvas.width !== targetW || s.stillCanvas.height !== targetH) {
         s.stillCanvas = new OffscreenCanvas(targetW, targetH);
         s.stillCtx = s.stillCanvas.getContext("2d");
       }
       if (!s.stillCtx) return;
-      const srcW = Math.min(clone.displayWidth, targetW);
-      const srcH = Math.min(clone.displayHeight, targetH);
+      // Reserve cropping strictly for 1 px odd-dimension alignment; downscale full source otherwise.
+      const oddTrimOnly =
+        rawW >= targetW && rawH >= targetH && rawW - targetW <= 1 && rawH - targetH <= 1;
+      const srcW = oddTrimOnly ? targetW : rawW;
+      const srcH = oddTrimOnly ? targetH : rawH;
       s.stillCtx.drawImage(clone, 0, 0, srcW, srcH, 0, 0, targetW, targetH);
       const blob = await s.stillCanvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
-      if (s.closed) return;
+      if (s.closed || s.encodedSeq !== capturedSeq) return;
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (s.closed || bytes.byteLength < 2) return;
+      if (s.closed || s.encodedSeq !== capturedSeq || bytes.byteLength < 2) return;
       s.lastStillAt = performance.now();
       bridge.sendEvent({
         type: "still",
@@ -223,16 +233,30 @@ const encoderScript = `"use strict";
     let frameToEncode = null;
     try {
       const pts = nextPts();
-      if (sourceFrame.displayWidth === targetW && sourceFrame.displayHeight === targetH) {
+      const srcW = sourceFrame.displayWidth;
+      const srcH = sourceFrame.displayHeight;
+      if (srcW === targetW && srcH === targetH) {
         frameToEncode = new VideoFrame(sourceFrame, { timestamp: pts });
-      } else {
-        const cropW = Math.min(sourceFrame.displayWidth, targetW) & ~1;
-        const cropH = Math.min(sourceFrame.displayHeight, targetH) & ~1;
-        if (cropW < 2 || cropH < 2) return false;
+      } else if (
+        srcW >= targetW &&
+        srcH >= targetH &&
+        srcW - targetW <= 1 &&
+        srcH - targetH <= 1
+      ) {
+        // Reserve visibleRect cropping strictly for 1 px odd-dimension H.264 alignment.
         frameToEncode = new VideoFrame(sourceFrame, {
           timestamp: pts,
-          visibleRect: { x: 0, y: 0, width: cropW, height: cropH },
+          visibleRect: { x: 0, y: 0, width: targetW, height: targetH },
         });
+      } else {
+        // Scale full source frame to targetW x targetH so >4K captures keep all page edges.
+        if (!s.scaleCanvas || s.scaleCanvas.width !== targetW || s.scaleCanvas.height !== targetH) {
+          s.scaleCanvas = new OffscreenCanvas(targetW, targetH);
+          s.scaleCtx = s.scaleCanvas.getContext("2d");
+        }
+        if (!s.scaleCtx) return false;
+        s.scaleCtx.drawImage(sourceFrame, 0, 0, srcW, srcH, 0, 0, targetW, targetH);
+        frameToEncode = new VideoFrame(s.scaleCanvas, { timestamp: pts });
       }
       // Snapshot codec/generation/dimensions at encode time so chunks flushed across
       // a reconfigure always carry the exact parameters they were encoded with.
@@ -244,11 +268,12 @@ const encoderScript = `"use strict";
         height: targetH,
       });
       s.encoder.encode(frameToEncode, { keyFrame: forceKey });
+      s.encodedSeq += 1;
       s.lastEncodedAt = performance.now();
       return true;
-    } catch (err) {
+    } catch {
       s.metaQueue.pop();
-      failSession(s, "VideoEncoder.encode failed: " + (err && err.message ? err.message : String(err)));
+      failSession(s, "VideoEncoder.encode failed.");
       return false;
     } finally {
       safeCloseFrame(frameToEncode);
@@ -345,8 +370,8 @@ const encoderScript = `"use strict";
             data: bytes,
           });
         },
-        error: (err) => {
-          failSession(s, "VideoEncoder error: " + (err && err.message ? err.message : String(err)));
+        error: () => {
+          failSession(s, "VideoEncoder error.");
         },
       });
     }
@@ -360,8 +385,8 @@ const encoderScript = `"use strict";
       s.forceKeyFrame = true;
       s.encoder.configure(cfg);
       return true;
-    } catch (err) {
-      failSession(s, "VideoEncoder.configure failed: " + (err && err.message ? err.message : String(err)));
+    } catch {
+      failSession(s, "VideoEncoder.configure failed.");
       return false;
     }
   }
@@ -394,12 +419,15 @@ const encoderScript = `"use strict";
       retained: null,
       configTail: Promise.resolve(),
       metaQueue: [],
+      encodedSeq: 0,
       lastEncodedAt: 0,
       lastStillAt: 0,
       firstStillSent: false,
       stillInFlight: false,
       stillCanvas: null,
       stillCtx: null,
+      scaleCanvas: null,
+      scaleCtx: null,
       settleTimer: null,
       periodicTimer: null,
       keyframeTimer: null,
@@ -442,13 +470,13 @@ const encoderScript = `"use strict";
       }, PERIODIC_STILL_MS);
       bridge.sendEvent({ type: "started", sessionId, ok: true });
       void readLoop(s);
-    } catch (err) {
+    } catch {
       closeSession(sessionId, false);
       bridge.sendEvent({
         type: "started",
         sessionId,
         ok: false,
-        error: err && err.message ? err.message : String(err),
+        error: "Video capture start failed.",
       });
     }
   }
@@ -491,9 +519,9 @@ const encoderScript = `"use strict";
           safeCloseFrame(frame);
         }
       }
-    } catch (err) {
+    } catch {
       if (!s.closed) {
-        failSession(s, "Video capture read failed: " + (err && err.message ? err.message : String(err)));
+        failSession(s, "Video capture read failed.");
       }
     }
   }
@@ -1008,12 +1036,10 @@ export class ElectronVideoEncoderHost {
       if (active.restarts < 1) {
         active.restarts += 1;
         active.lastRestartAt = performance.now();
-        void this.#startCapture(active).catch((error) => {
+        void this.#startCapture(active).catch(() => {
           if (active.closed) return;
           this.#retireSession(active, false);
-          active.callbacks.onFatal(
-            error instanceof Error ? error.message : "Video capture restart failed.",
-          );
+          active.callbacks.onFatal("Video capture restart failed.");
         });
         return;
       }

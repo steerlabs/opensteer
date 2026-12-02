@@ -18,6 +18,8 @@ import { browserPictureFence } from "./native-browser-picture.js";
 
 const keyframeRetryDelayMs = 750;
 const maxKeyframeRetries = 2;
+/** Sustained error-free playback required after rendered output before resetting error count. */
+const healthyPlaybackResetMs = 500;
 
 export function browserVideoMetadata(frame: BrowserFrameView, epoch: number): BrowserVideoMetadata {
   const { header } = frame;
@@ -83,6 +85,7 @@ export function useNativeBrowserVideo(input: {
   const keyframeRetries = useRef(0);
   const viewHidden = useRef(false);
   const keyframeRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const healthyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [drawn, setDrawn] = useState<BrowserFrameView | null>(null);
   const drawnRef = useRef<BrowserFrameView | null>(null);
   drawnRef.current = drawn;
@@ -94,6 +97,13 @@ export function useNativeBrowserVideo(input: {
     if (keyframeRetryTimer.current !== null) {
       clearTimeout(keyframeRetryTimer.current);
       keyframeRetryTimer.current = null;
+    }
+  }, []);
+
+  const clearHealthyReset = useCallback(() => {
+    if (healthyResetTimer.current !== null) {
+      clearTimeout(healthyResetTimer.current);
+      healthyResetTimer.current = null;
     }
   }, []);
 
@@ -118,6 +128,7 @@ export function useNativeBrowserVideo(input: {
       keyframeRetries.current = 0;
       viewHidden.current = false;
       clearKeyframeRetry();
+      clearHealthyReset();
       void browserVideoFunctions(view.current)
         ?.clearBrowserVideo(next)
         .catch(() => undefined);
@@ -127,7 +138,7 @@ export function useNativeBrowserVideo(input: {
     };
     clear();
     return clear;
-  }, [clearKeyframeRetry, enabled, frames, identity, invalidation, visible]);
+  }, [clearHealthyReset, clearKeyframeRetry, enabled, frames, identity, invalidation, visible]);
 
   // Subscribe to ordered H.264 deliveries whenever enabled & visible.
   useLayoutEffect(() => {
@@ -197,7 +208,9 @@ export function useNativeBrowserVideo(input: {
               return;
             }
             if (accepted) {
-              consecutiveErrors.current = 0;
+              // Do not reset consecutiveErrors on input acceptance: Android MediaCodec accepts input
+              // asynchronously before decode output, and iOS can fail asynchronously after enqueue.
+              // Only sustained error-free playback after native frameEnqueued clears consecutiveErrors.
               needsKeyframe.current = false;
               keyframeRetries.current = 0;
               viewHidden.current = false;
@@ -254,7 +267,15 @@ export function useNativeBrowserVideo(input: {
   const frameEnqueued = useCallback(
     (event: { nativeEvent: { epoch: number; seq: number; width: number; height: number } }) => {
       if (event.nativeEvent.epoch > 0 && event.nativeEvent.epoch < epoch.current) return;
-      consecutiveErrors.current = 0;
+      if (consecutiveErrors.current > 0 && healthyResetTimer.current === null) {
+        const currentEpoch = epoch.current;
+        healthyResetTimer.current = setTimeout(() => {
+          healthyResetTimer.current = null;
+          if (epoch.current === currentEpoch) {
+            consecutiveErrors.current = 0;
+          }
+        }, healthyPlaybackResetMs);
+      }
     },
     [],
   );
@@ -265,6 +286,7 @@ export function useNativeBrowserVideo(input: {
       clearVersion.current++;
       keyframeRetries.current = 0;
       clearKeyframeRetry();
+      clearHealthyReset();
       drawnRef.current = null;
       latestFrameIdRef.current = -1;
       setDrawn(null);
@@ -284,7 +306,7 @@ export function useNativeBrowserVideo(input: {
         frames.requestKeyframe?.(sessionId, tabId);
       }
     },
-    [clearKeyframeRetry, frames, sessionId, tabId],
+    [clearHealthyReset, clearKeyframeRetry, frames, sessionId, tabId],
   );
 
   const cleared = useCallback(
@@ -294,11 +316,12 @@ export function useNativeBrowserVideo(input: {
       viewHidden.current = true;
       keyframeRetries.current = 0;
       clearKeyframeRetry();
+      clearHealthyReset();
       drawnRef.current = null;
       latestFrameIdRef.current = -1;
       setDrawn(null);
     },
-    [clearKeyframeRetry],
+    [clearHealthyReset, clearKeyframeRetry],
   );
 
   const shownAgain = useCallback(

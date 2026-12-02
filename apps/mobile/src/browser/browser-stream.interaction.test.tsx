@@ -2130,13 +2130,20 @@ describe("hardware H.264 browser video surface", () => {
     expect(h.fallbackVideoToJpeg).not.toHaveBeenCalled();
     expect(native.videoResets.at(-1)?.epoch).toBe(initialEpoch + 1);
 
-    // Recovery frame uses the bumped epoch!
+    // Recovery frame uses the bumped epoch and is accepted into the decoder input queue
+    // (as Android MediaCodec does before async decode failure, or iOS before async layer failure).
+    // Input acceptance or immediate enqueue MUST NOT erase consecutiveErrors before sustained output.
     h.emitH264(2, "tok-2", { key: true, generation: 2, seq: 1 });
     const recovery = native.videoDecoded.shift()!;
     expect(recovery.metadata.epoch).toBe(initialEpoch + 1);
-    await act(async () => recovery.settle(false));
+    await act(async () => recovery.settle(true));
+    act(() => {
+      native.videoHandlers?.onFrameEnqueued?.({
+        nativeEvent: { epoch: initialEpoch + 1, seq: 1, width: 800, height: 600 },
+      });
+    });
 
-    // 2nd consecutive decode error triggers sticky fallback to JPEG.
+    // 2nd consecutive decode error still triggers sticky fallback to JPEG!
     act(() => {
       native.videoHandlers?.onDecodeError?.({
         nativeEvent: { epoch: initialEpoch + 1, reason: "decoder-failed" },
