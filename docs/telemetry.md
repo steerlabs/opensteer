@@ -20,7 +20,7 @@ You can disable telemetry at any time in three ways:
    - `OPENSTEER_TELEMETRY=0` (or `false` / `off` / `no`)
    - `OPENSTEER_TELEMETRY_ENABLED=0` (or `false` / `off` / `no`)
 
-Opensteer waits for its macOS login-shell environment check before writing `telemetry.json` or sending any telemetry requests; if that probe fails or times out, Opensteer **fails closed** (telemetry stays off for that session). When telemetry is off (or unavailable), Opensteer **does not instantiate the telemetry sender or flush timer**, and makes **zero outbound telemetry network requests**. If `telemetry.json` is unreadable or corrupted, Opensteer **fails closed** (telemetry disabled).
+Opensteer waits for its macOS login-shell environment check before persisting an `installSeed` or sending any telemetry requests; if that probe fails or times out, or if `telemetry.json` cannot be persisted, Opensteer **fails closed** (telemetry stays off for that session). On brand-new installs still on Step 1, Opensteer persists a seedless `{ noticeAcknowledged: false }` record so relaunches never skip Step 1 without creating an install identifier. When telemetry is off (or unavailable), Opensteer **does not instantiate the telemetry sender or flush timer**, and makes **zero outbound telemetry network requests**. If `telemetry.json` is unreadable or corrupted, Opensteer **fails closed** (telemetry disabled).
 
 ## What we never collect
 

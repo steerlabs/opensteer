@@ -20,6 +20,12 @@ const TelemetryPreferenceFileSchema = z.strictObject({
   schemaVersion: z.literal(1),
 });
 
+const PendingNoticeFileSchema = z.strictObject({
+  enabled: z.boolean(),
+  noticeAcknowledged: z.literal(false),
+  schemaVersion: z.literal(1),
+});
+
 /**
  * Tolerant reader schema so future releases adding fields (or older v1 files
  * with `firstLaunchSent`) never lose an existing opt-out on downgrade.
@@ -40,11 +46,19 @@ export interface DesktopTelemetryPreferenceStore {
   read(): TelemetryPreferenceRecord;
   /** True when `telemetry.json` did not exist on disk when this launch loaded. */
   createdThisLaunch(): boolean;
+  /** True once `installSeed` is durably persisted on disk. */
+  isPersisted(): boolean;
   /**
-   * Persists the initial record to disk if it has not been written yet so
-   * `installSeed` remains stable even if the first telemetry flush fails.
+   * Persists the initial record (including `installSeed`) to disk if it has
+   * not been written yet so `installId` stays stable across restarts.
    */
   ensurePersisted(): Promise<void>;
+  /**
+   * Persists an unacknowledged Step 1 notice without writing an `installSeed`,
+   * so relaunching a brand-new install (even after an env-disabled or aborted
+   * first launch) still holds telemetry behind Step 1 without creating an ID.
+   */
+  persistPendingNotice(): Promise<void>;
   /**
    * Serialized read-modify-write so concurrent state changes (e.g. toggling
    * opt-out vs. acknowledging setup notice) can never overwrite each other.
@@ -75,11 +89,13 @@ export async function loadDesktopTelemetryStore(
   const file = path.join(dataDirectory, "telemetry.json");
   const defaultNoticeAcknowledged = options.defaultNoticeAcknowledged ?? true;
   let created = false;
+  let fileExists = false;
   let persisted = false;
   let current: TelemetryPreferenceRecord;
 
   try {
     const raw = await readFile(file, "utf8");
+    fileExists = true;
     const parsed = StoredTelemetryPreferenceSchema.safeParse(JSON.parse(raw));
     if (parsed.success) {
       const hasInstallSeed = parsed.data.installSeed !== undefined;
@@ -91,8 +107,8 @@ export async function loadDesktopTelemetryStore(
           parsed.data.noticeAcknowledged ??
           (parsed.data.firstLaunchSent === true ? true : defaultNoticeAcknowledged),
       };
-      // If an older or hand-edited file omitted installSeed, allow ensurePersisted()
-      // to persist the generated seed once so installId stays stable across launches.
+      // If an older or seedless notice-only file omitted installSeed, allow
+      // ensurePersisted() to persist the generated seed before sending.
       persisted = hasInstallSeed;
     } else {
       // Fail closed on an invalid preference file so a corrupt file can never
@@ -109,6 +125,7 @@ export async function loadDesktopTelemetryStore(
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
       created = true;
+      fileExists = false;
       persisted = false;
       current = {
         schemaVersion: 1,
@@ -127,6 +144,7 @@ export async function loadDesktopTelemetryStore(
         installSeed: randomUUID(),
         noticeAcknowledged: true,
       };
+      fileExists = true;
       persisted = true;
     }
   }
@@ -149,6 +167,7 @@ export async function loadDesktopTelemetryStore(
     await securePrivateDirectory(dataDirectory);
     await replacePrivateFileAtomically(file, `${JSON.stringify(validated)}\n`);
     current = validated;
+    fileExists = true;
     persisted = true;
     return validated;
   };
@@ -156,10 +175,23 @@ export async function loadDesktopTelemetryStore(
   return {
     read: () => current,
     createdThisLaunch: () => created,
+    isPersisted: () => persisted,
     ensurePersisted: () =>
       serializeWrite(async () => {
         if (persisted) return;
         await writeRecord(current);
+      }),
+    persistPendingNotice: () =>
+      serializeWrite(async () => {
+        if (fileExists || persisted || current.noticeAcknowledged) return;
+        const validated = PendingNoticeFileSchema.parse({
+          schemaVersion: 1,
+          enabled: current.enabled,
+          noticeAcknowledged: false,
+        });
+        await securePrivateDirectory(dataDirectory);
+        await replacePrivateFileAtomically(file, `${JSON.stringify(validated)}\n`);
+        fileExists = true;
       }),
     update: (mutator) =>
       serializeWrite(async () => {

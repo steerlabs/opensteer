@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import {
   TelemetryAppVersionSchema,
   TelemetryBatchRequestSchema,
@@ -57,12 +58,16 @@ export interface DesktopTelemetryServiceOptions {
   readonly testGuest?: boolean;
 }
 
+const IsoTimestampSchema = z.iso.datetime({ offset: true });
+
 interface QueuedTelemetryItem {
+  readonly appVersion?: string;
   readonly event: TelemetryEvent;
   attempts: number;
 }
 
 interface PendingBufferedEvent {
+  readonly appVersion?: string;
   readonly event: TelemetryEvent;
   readonly immediate: boolean;
 }
@@ -115,12 +120,16 @@ class TelemetrySender {
     }
   }
 
-  enqueue(event: TelemetryEvent, immediate = false): void {
+  enqueue(event: TelemetryEvent, immediate = false, appVersion?: string): void {
     if (this.#discarded) return;
     if (this.#queue.length >= this.#options.maxQueueSize) {
       this.#queue.shift();
     }
-    this.#queue.push({ event, attempts: 0 });
+    this.#queue.push({
+      event,
+      ...(appVersion !== undefined ? { appVersion } : {}),
+      attempts: 0,
+    });
     if (immediate || this.#queue.length >= this.#options.maxBatchSize) {
       void this.flush().catch(() => undefined);
     }
@@ -158,12 +167,21 @@ class TelemetrySender {
 
   async #drain(signal?: AbortSignal): Promise<void> {
     while (!this.#discarded && !signal?.aborted && this.#queue.length > 0) {
-      const slice = this.#queue.splice(0, this.#options.maxBatchSize);
+      const batchAppVersion = this.#queue[0]!.appVersion ?? this.#options.appVersion;
+      let take = 1;
+      while (
+        take < this.#queue.length &&
+        take < this.#options.maxBatchSize &&
+        (this.#queue[take]!.appVersion ?? this.#options.appVersion) === batchAppVersion
+      ) {
+        take += 1;
+      }
+      const slice = this.#queue.splice(0, take);
       for (const item of slice) item.attempts += 1;
       const parsedBatch = TelemetryBatchRequestSchema.safeParse({
         schemaVersion: 1,
         installId: this.#options.installId,
-        appVersion: this.#options.appVersion,
+        appVersion: batchAppVersion,
         releaseChannel: this.#options.getReleaseChannel(),
         platform: this.#options.platform,
         arch: this.#options.arch,
@@ -260,11 +278,15 @@ export class DesktopTelemetryService {
   #policy: DesktopTelemetryPolicy;
   #environmentPending: boolean;
   #environmentProbeFailed = false;
+  #persistenceFailed = false;
   #preferenceEnabled: boolean;
   #preferenceEpoch = 0;
+  #transportEpoch = 0;
   #noticeAcknowledged: boolean;
   #releaseChannel: TelemetryReleaseChannel;
   #sender: TelemetrySender | null = null;
+  #activationPromise: Promise<void> | null = null;
+  #stopping = false;
   #stopped = false;
   #currentUtcDay: string | null = null;
   #lastImmediateFlushAtMs: number | null = null;
@@ -300,6 +322,7 @@ export class DesktopTelemetryService {
       this.#policy.available &&
       this.#policy.envDisabledBy === null &&
       !this.#environmentProbeFailed &&
+      !this.#persistenceFailed &&
       this.#preferenceEnabled;
     return {
       available: this.#policy.available,
@@ -365,16 +388,14 @@ export class DesktopTelemetryService {
     const previous = this.state();
     this.#environmentPending = false;
     this.#environmentProbeFailed = true;
+    this.#transportEpoch += 1;
+    this.#activationPromise = null;
     this.#discardAll();
-    // On a fresh install that has not yet acknowledged Step 1, persist
-    // `noticeAcknowledged: false` so a subsequent relaunch still holds sends
-    // even if `personal-deployment.v1.json` was created during boot.
-    if (
-      !this.#noticeAcknowledged &&
-      this.#policy.available &&
-      this.#policy.envDisabledBy === null
-    ) {
-      void this.#options.store.ensurePersisted().catch(() => undefined);
+    // On a fresh install that has not yet acknowledged Step 1, persist a
+    // seedless `noticeAcknowledged: false` record so a subsequent relaunch
+    // still holds sends even if `personal-deployment.v1.json` was created.
+    if (!this.#noticeAcknowledged && this.#policy.available) {
+      void this.#options.store.persistPendingNotice().catch(() => undefined);
     }
     const next = this.state();
     if (next.enabled !== previous.enabled) {
@@ -393,6 +414,8 @@ export class DesktopTelemetryService {
       // leave telemetry sending during this session.
       this.#preferenceEnabled = false;
       this.#noticeAcknowledged = true;
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
       this.#discardAll();
       this.#notify(this.state());
       await this.#options.store.update((current) => ({
@@ -411,6 +434,7 @@ export class DesktopTelemetryService {
       noticeAcknowledged: true,
     }));
     if (epoch !== this.#preferenceEpoch) return this.state();
+    this.#persistenceFailed = false;
     this.#preferenceEnabled = true;
     this.#noticeAcknowledged = true;
     this.#syncTransport();
@@ -425,13 +449,19 @@ export class DesktopTelemetryService {
    * flush — if the person opted out during Step 1, nothing is ever sent.
    */
   async acknowledgeNotice(): Promise<DesktopTelemetryState> {
-    if (!this.#policy.available || this.#noticeAcknowledged || this.#environmentProbeFailed) {
+    if (
+      !this.#policy.available ||
+      this.#noticeAcknowledged ||
+      this.#environmentProbeFailed ||
+      this.#policy.envDisabledBy !== null
+    ) {
       return this.state();
     }
     const persisted = await this.#options.store.update((current) => ({
       ...current,
       noticeAcknowledged: true,
     }));
+    this.#persistenceFailed = false;
     this.#noticeAcknowledged = persisted.noticeAcknowledged;
     this.#syncTransport();
     const next = this.state();
@@ -456,7 +486,14 @@ export class DesktopTelemetryService {
     });
   }
 
-  record(payload: TelemetryEventPayload, options: { readonly immediate?: boolean } = {}): void {
+  record(
+    payload: TelemetryEventPayload,
+    options: {
+      readonly appVersion?: string;
+      readonly immediate?: boolean;
+      readonly occurredAt?: string;
+    } = {},
+  ): void {
     if (!this.#acceptsEvents()) return;
     const parsed = TelemetryEventPayloadSchema.safeParse(payload);
     if (!parsed.success) return;
@@ -465,10 +502,23 @@ export class DesktopTelemetryService {
       if (this.#recordedFeatures.has(parsed.data.properties.feature)) return;
       this.#recordedFeatures.add(parsed.data.properties.feature);
     }
-    this.#enqueueValidated(parsed.data, options.immediate);
+    const parsedAppVersion =
+      options.appVersion !== undefined
+        ? TelemetryAppVersionSchema.safeParse(options.appVersion.trim())
+        : null;
+    const parsedOccurredAt =
+      options.occurredAt !== undefined ? IsoTimestampSchema.safeParse(options.occurredAt) : null;
+    this.#enqueueValidated(parsed.data, {
+      ...(parsedAppVersion?.success ? { appVersion: parsedAppVersion.data } : {}),
+      ...(options.immediate !== undefined ? { immediate: options.immediate } : {}),
+      ...(parsedOccurredAt?.success ? { occurredAt: parsedOccurredAt.data } : {}),
+    });
   }
 
   async flush(): Promise<void> {
+    if (this.#activationPromise) {
+      await this.#activationPromise;
+    }
     await this.#sender?.flush();
   }
 
@@ -478,20 +528,37 @@ export class DesktopTelemetryService {
    * slow or offline telemetry endpoint can never mark app quit as failed.
    */
   async stop(signal?: AbortSignal, maxWaitMs = defaultTelemetryShutdownFlushMs): Promise<void> {
-    if (this.#stopped) return;
-    this.#stopped = true;
-    this.#pendingEvents.length = 0;
-    // If quitting on a fresh install before the login-shell probe resolved,
-    // persist `noticeAcknowledged: false` so a relaunch never bypasses Step 1.
-    if (
-      !this.#noticeAcknowledged &&
-      this.#policy.available &&
-      this.#policy.envDisabledBy === null
-    ) {
-      await this.#options.store.ensurePersisted().catch(() => undefined);
+    if (this.#stopped || this.#stopping) return;
+    this.#stopping = true;
+
+    // If quitting on a fresh install before Step 1 was left (including when the
+    // login-shell probe has not resolved or an env opt-out was active), persist
+    // a seedless `noticeAcknowledged: false` record so relaunching stays gated.
+    if (!this.#noticeAcknowledged && this.#policy.available) {
+      this.#pendingEvents.length = 0;
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
+      this.#discardSenderOnly();
+      await this.#options.store.persistPendingNotice().catch(() => undefined);
+      this.#stopped = true;
+      return;
     }
-    const sender = this.#sender;
-    if (!sender) return;
+
+    if (
+      this.#environmentPending ||
+      this.#environmentProbeFailed ||
+      this.#persistenceFailed ||
+      this.#policy.envDisabledBy !== null ||
+      !this.#preferenceEnabled ||
+      (!this.#sender && !this.#activationPromise)
+    ) {
+      this.#pendingEvents.length = 0;
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
+      this.#discardSenderOnly();
+      this.#stopped = true;
+      return;
+    }
 
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
@@ -503,8 +570,15 @@ export class DesktopTelemetryService {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       if (!controller.signal.aborted) {
+        const flushWork = (async () => {
+          if (this.#activationPromise) {
+            await this.#activationPromise;
+          }
+          if (controller.signal.aborted) return;
+          await this.#sender?.flush(controller.signal);
+        })();
         await Promise.race([
-          sender.flush(controller.signal),
+          flushWork,
           new Promise<void>((resolve) => {
             const onAbort = () => resolve();
             controller.signal.addEventListener("abort", onAbort, { once: true });
@@ -524,32 +598,43 @@ export class DesktopTelemetryService {
     } finally {
       if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onExternalAbort);
-      sender.discard();
-      this.#sender = null;
+      this.#stopped = true;
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
+      this.#discardAll();
     }
   }
 
   #acceptsEvents(): boolean {
     return (
       !this.#stopped &&
+      !this.#stopping &&
       this.#endpoint !== null &&
       this.#policy.available &&
       this.#policy.envDisabledBy === null &&
       !this.#environmentProbeFailed &&
+      !this.#persistenceFailed &&
       this.#preferenceEnabled
     );
   }
 
-  #enqueueValidated(payload: TelemetryEventPayload, immediateOverride?: boolean): void {
+  #enqueueValidated(
+    payload: TelemetryEventPayload,
+    options: {
+      readonly appVersion?: string;
+      readonly immediate?: boolean;
+      readonly occurredAt?: string;
+    } = {},
+  ): void {
     const now = this.#now();
     const event: TelemetryEvent = {
       ...payload,
       eventId: randomUUID(),
-      occurredAt: now.toISOString(),
+      occurredAt: options.occurredAt ?? now.toISOString(),
     };
-    let immediate = immediateOverride ?? false;
+    let immediate = options.immediate ?? false;
     if (
-      immediateOverride === undefined &&
+      options.immediate === undefined &&
       payload.name === "personal_boot" &&
       payload.properties.outcome !== "ready"
     ) {
@@ -564,16 +649,20 @@ export class DesktopTelemetryService {
     }
 
     if (this.#sender) {
-      this.#sender.enqueue(event, immediate);
+      this.#sender.enqueue(event, immediate, options.appVersion);
       return;
     }
 
-    // Held awaiting first-run notice acknowledgement or login-shell probe.
+    // Held awaiting first-run notice acknowledgement, login-shell probe, or initial seed persist.
     const maxQueue = this.#options.maxQueueSize ?? defaultTelemetryMaxQueueSize;
     if (this.#pendingEvents.length >= maxQueue) {
       this.#pendingEvents.shift();
     }
-    this.#pendingEvents.push({ event, immediate });
+    this.#pendingEvents.push({
+      event,
+      ...(options.appVersion !== undefined ? { appVersion: options.appVersion } : {}),
+      immediate,
+    });
   }
 
   #checkUtcDayRollover(): void {
@@ -602,34 +691,77 @@ export class DesktopTelemetryService {
   }
 
   #syncTransport(): void {
+    // Persist seedless `noticeAcknowledged: false` on brand-new packaged Mac
+    // installs once env is known (even if env-disabled) so a relaunch after
+    // `personal-deployment.v1.json` is written can never skip Step 1.
+    if (
+      !this.#noticeAcknowledged &&
+      !this.#environmentPending &&
+      this.#policy.available &&
+      !this.#stopped
+    ) {
+      void this.#options.store.persistPendingNotice().catch(() => undefined);
+    }
+
     if (!this.#acceptsEvents()) {
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
       this.#discardAll();
       return;
     }
-    if (this.#environmentPending) {
-      this.#discardSenderOnly();
-      return;
-    }
-
-    // Once eligible and env-allowed, persist telemetry.json immediately (even
-    // while `noticeAcknowledged` is false) so:
-    // 1. Relaunching on Step 1 still honors `noticeAcknowledged: false`, and
-    // 2. `installSeed` stays stable across restarts even if launch 1 is offline.
-    void this.#options.store.ensurePersisted().catch(() => undefined);
-
-    if (!this.#noticeAcknowledged) {
+    if (this.#environmentPending || !this.#noticeAcknowledged) {
+      this.#transportEpoch += 1;
+      this.#activationPromise = null;
       this.#discardSenderOnly();
       return;
     }
 
     if (this.#sender) return;
+    if (this.#options.store.isPersisted()) {
+      this.#activateSender();
+      return;
+    }
+    if (this.#activationPromise) return;
+    const epoch = ++this.#transportEpoch;
+    this.#activationPromise = this.#persistAndActivate(epoch);
+  }
+
+  async #persistAndActivate(epoch: number): Promise<void> {
+    try {
+      await this.#options.store.ensurePersisted();
+    } catch {
+      if (epoch !== this.#transportEpoch) return;
+      this.#activationPromise = null;
+      this.#persistenceFailed = true;
+      this.#discardAll();
+      this.#notify(this.state());
+      return;
+    }
+    if (epoch !== this.#transportEpoch) return;
+    this.#activationPromise = null;
+    if (
+      this.#stopped ||
+      this.#environmentPending ||
+      this.#environmentProbeFailed ||
+      this.#persistenceFailed ||
+      this.#policy.envDisabledBy !== null ||
+      !this.#preferenceEnabled ||
+      !this.#noticeAcknowledged
+    ) {
+      return;
+    }
+    this.#activateSender();
+  }
+
+  #activateSender(): void {
+    if (this.#sender || !this.#endpoint) return;
     const record = this.#options.store.read();
     const sender = new TelemetrySender({
       appVersion: normalizedAppVersion(this.#options.appVersion),
       arch: normalizedArch(this.#options.arch),
       dailyCheckIntervalMs:
         this.#options.dailyCheckIntervalMs ?? defaultTelemetryDailyCheckIntervalMs,
-      endpoint: this.#endpoint!,
+      endpoint: this.#endpoint,
       fetch: this.#options.fetch,
       flushIntervalMs: this.#options.flushIntervalMs ?? defaultTelemetryFlushIntervalMs,
       getReleaseChannel: () => this.#releaseChannel,
@@ -648,7 +780,7 @@ export class DesktopTelemetryService {
       let triggerImmediate = false;
       for (const item of drained) {
         triggerImmediate ||= item.immediate;
-        sender.enqueue(item.event, false);
+        sender.enqueue(item.event, false, item.appVersion);
       }
       if (triggerImmediate) void sender.flush().catch(() => undefined);
     }

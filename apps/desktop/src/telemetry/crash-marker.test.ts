@@ -17,13 +17,29 @@ describe("telemetry crash marker", () => {
     return dir;
   }
 
-  it("writes a coarse code synchronously and removes the file once consumed", async () => {
+  it("writes coarse code, appVersion, and occurredAt synchronously and removes the file once consumed", async () => {
     const dir = await tempDir();
     expect(await consumeCrashMarker(dir)).toBeNull();
 
-    writeCrashMarkerSync(dir, "uncaught_exception");
-    expect(await consumeCrashMarker(dir)).toBe("uncaught_exception");
+    const crashedAt = new Date("2026-12-02T19:45:00.000Z");
+    writeCrashMarkerSync(dir, "uncaught_exception", {
+      appVersion: "0.1.740-insider",
+      occurredAt: crashedAt,
+    });
+    expect(await consumeCrashMarker(dir)).toEqual({
+      code: "uncaught_exception",
+      appVersion: "0.1.740-insider",
+      occurredAt: "2026-12-02T19:45:00.000Z",
+    });
     expect(await consumeCrashMarker(dir)).toBeNull();
+
+    // Backward-compatible with legacy code-only marker files.
+    await writeFile(
+      path.join(dir, "telemetry-crash-marker.json"),
+      JSON.stringify({ code: "startup_failed" }),
+      "utf8",
+    );
+    expect(await consumeCrashMarker(dir)).toEqual({ code: "startup_failed" });
   });
 
   it("deletes and ignores corrupt or unknown crash markers", async () => {

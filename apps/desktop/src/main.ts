@@ -297,7 +297,9 @@ let unhandledRejectionReported = false;
 if (app.isPackaged && process.platform === "darwin") {
   process.on("uncaughtExceptionMonitor", () => {
     if (telemetryAllowsCrashMarker && telemetryCrashDataDirectory) {
-      writeCrashMarkerSync(telemetryCrashDataDirectory, "uncaught_exception");
+      writeCrashMarkerSync(telemetryCrashDataDirectory, "uncaught_exception", {
+        appVersion: app.getVersion(),
+      });
     }
   });
   process.on("unhandledRejection", (reason: unknown) => {
@@ -374,7 +376,9 @@ if (acceptLaunch()) {
   void startDesktop().catch((error: unknown) => {
     if (shutdown.requested) return;
     if (telemetryAllowsCrashMarker && telemetryCrashDataDirectory) {
-      writeCrashMarkerSync(telemetryCrashDataDirectory, "startup_failed");
+      writeCrashMarkerSync(telemetryCrashDataDirectory, "startup_failed", {
+        appVersion: app.getVersion(),
+      });
     }
     reportFatal(error);
     shutdown.request("startup-failed");
@@ -561,10 +565,16 @@ async function runDesktop(
   });
   const previousCrash = await consumeCrashMarker(loaded.config.dataDirectory);
   if (previousCrash) {
-    telemetry.record({
-      name: "runtime_error",
-      properties: { component: "desktop", code: previousCrash },
-    });
+    telemetry.record(
+      {
+        name: "runtime_error",
+        properties: { component: "desktop", code: previousCrash.code },
+      },
+      {
+        ...(previousCrash.appVersion !== undefined ? { appVersion: previousCrash.appVersion } : {}),
+        ...(previousCrash.occurredAt !== undefined ? { occurredAt: previousCrash.occurredAt } : {}),
+      },
+    );
   }
   const updateTelemetry = attachDesktopUpdateTelemetry({
     initialState: updater.state(),

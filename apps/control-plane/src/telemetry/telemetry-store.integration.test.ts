@@ -202,12 +202,6 @@ integration("ControlPlaneTelemetryStore", () => {
           },
           {
             eventId: randomUUID(),
-            occurredAt: at(8_000),
-            name: "onboarding_step",
-            properties: { step: "permissions_choose", action: "completed" },
-          },
-          {
-            eventId: randomUUID(),
             occurredAt: at(10_000),
             name: "onboarding_finished",
             properties: {
@@ -298,7 +292,6 @@ integration("ControlPlaneTelemetryStore", () => {
         bootReady: "1",
         aiViewed: "1",
         aiCompleted: "1",
-        permissionsChosen: "1",
         onboardingFinished: "1",
         phonePaired: "1",
         firstCompletedRun: "1",

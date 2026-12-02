@@ -29,10 +29,23 @@ describe("loadDesktopTelemetryStore", () => {
       noticeAcknowledged: false,
     });
     // Nothing written to disk until ensurePersisted or update runs.
+    expect(store.isPersisted()).toBe(false);
     await expect(readFile(path.join(dir, "telemetry.json"), "utf8")).rejects.toThrow();
 
+    // persistPendingNotice records noticeAcknowledged: false without writing an installSeed.
+    await store.persistPendingNotice();
+    expect(store.isPersisted()).toBe(false);
+    const pendingJson = JSON.parse(await readFile(path.join(dir, "telemetry.json"), "utf8"));
+    expect(pendingJson).toEqual({
+      schemaVersion: 1,
+      enabled: true,
+      noticeAcknowledged: false,
+    });
+
     await store.ensurePersisted();
+    expect(store.isPersisted()).toBe(true);
     const reloaded = await loadDesktopTelemetryStore(dir, log);
+    expect(reloaded.isPersisted()).toBe(true);
     expect(reloaded.createdThisLaunch()).toBe(false);
     expect(reloaded.read().installSeed).toBe(store.read().installSeed);
 

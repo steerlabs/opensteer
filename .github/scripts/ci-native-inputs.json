@@ -235,6 +235,7 @@
     "apps/host/src/access/personal-remote-access-service.ts",
     "apps/host/src/access/personal-remote-administration-routes.ts",
     "apps/host/src/access/personal-remote-administration.ts",
+    "apps/host/src/access/personal-telemetry.ts",
     "apps/host/src/access/session-exchange-routes.ts",
     "apps/host/src/administration/administration-service.ts",
     "apps/host/src/administration/authority.ts",

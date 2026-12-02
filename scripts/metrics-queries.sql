@@ -94,19 +94,6 @@ with
       and e.occurred_at >= v.ai_viewed_at
     group by v.install_id
   ),
-  step_permissions_chosen as (
-    select
-      a.install_id,
-      min(e.occurred_at) as permissions_chosen_at
-    from step_ai_completed a
-    join public.telemetry_events e
-      on e.install_id = a.install_id
-      and e.event_name = 'onboarding_step'
-      and e.properties ->> 'step' = 'permissions_choose'
-      and e.properties ->> 'action' = 'completed'
-      and e.occurred_at >= a.ai_completed_at
-    group by a.install_id
-  ),
   step_onboarding_finished as (
     select
       b.install_id,
@@ -136,7 +123,6 @@ select
   (select count(*) from step_boot_ready) as boot_ready,
   (select count(*) from step_ai_viewed) as ai_viewed,
   (select count(*) from step_ai_completed) as ai_completed,
-  (select count(*) from step_permissions_chosen) as permissions_chosen,
   (select count(*) from step_onboarding_finished) as onboarding_finished,
   (select count(*) from step_onboarding_finished where phone_paired) as phone_paired,
   (select count(*) from step_first_completed_run) as first_completed_run;

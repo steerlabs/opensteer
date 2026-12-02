@@ -237,7 +237,9 @@ describe("DesktopTelemetryService", () => {
     const delayedStore: DesktopTelemetryPreferenceStore = {
       read: () => record,
       createdThisLaunch: () => false,
+      isPersisted: () => true,
       ensurePersisted: async () => undefined,
+      persistPendingNotice: async () => undefined,
       update: (mutator) => {
         const next = chain.then(async () => {
           writeCount += 1;
@@ -433,7 +435,9 @@ describe("DesktopTelemetryService", () => {
         noticeAcknowledged: true,
       }),
       createdThisLaunch: () => false,
+      isPersisted: () => true,
       ensurePersisted: async () => undefined,
+      persistPendingNotice: async () => undefined,
       update: async () => {
         throw new Error("EACCES");
       },
@@ -519,9 +523,10 @@ describe("DesktopTelemetryService", () => {
   });
 
   it("resolves cleanly during shutdown even if the telemetry endpoint hangs forever", async () => {
-    vi.useFakeTimers();
     const dir = await tempDir();
     const store = await loadDesktopTelemetryStore(dir, vi.fn());
+    await store.ensurePersisted();
+    vi.useFakeTimers();
     let seenSignal: AbortSignal | undefined;
     const hungFetch = vi.fn(
       (_url: URL | RequestInfo, init?: RequestInit) =>
@@ -599,6 +604,170 @@ describe("DesktopTelemetryService", () => {
     await service.flush();
     expect(sent).toHaveLength(2);
 
+    await service.stop();
+  });
+
+  it("keeps Step 1 notice gated across restarts after an env-disabled first launch without writing an installSeed", async () => {
+    const dir = await tempDir();
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ accepted: 1 }), { status: 202 }),
+    );
+
+    // Launch 1: brand-new install with DO_NOT_TRACK=1 quits on Step 1.
+    const store1 = await loadDesktopTelemetryStore(dir, vi.fn(), {
+      defaultNoticeAcknowledged: false,
+    });
+    const launch1 = new DesktopTelemetryService({
+      accountUrl: new URL("https://accounts.opensteer.test"),
+      appVersion: "0.1.219",
+      arch: "arm64",
+      environment: { DO_NOT_TRACK: "1" },
+      fetch: fetchMock,
+      flushIntervalMs: 0,
+      osVersion: "15.2.1",
+      packaged: true,
+      platform: "darwin",
+      store: store1,
+    });
+    launch1.recordAppStarted({ openedAtLogin: false });
+    await launch1.stop();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Persisted file records pending notice only — no installSeed generated on disk.
+    const storedAfterLaunch1 = JSON.parse(await readFile(path.join(dir, "telemetry.json"), "utf8"));
+    expect(storedAfterLaunch1).toEqual({
+      schemaVersion: 1,
+      enabled: true,
+      noticeAcknowledged: false,
+    });
+
+    // Launch 2: DO_NOT_TRACK removed and personal-deployment.v1.json exists (defaultNoticeAcknowledged: true).
+    // Telemetry must still hold packets until Step 1 notice is acknowledged.
+    const store2 = await loadDesktopTelemetryStore(dir, vi.fn(), {
+      defaultNoticeAcknowledged: true,
+    });
+    expect(store2.read().noticeAcknowledged).toBe(false);
+    expect(store2.isPersisted()).toBe(false);
+    const launch2 = new DesktopTelemetryService({
+      accountUrl: new URL("https://accounts.opensteer.test"),
+      appVersion: "0.1.219",
+      arch: "arm64",
+      environment: {},
+      fetch: fetchMock,
+      flushIntervalMs: 0,
+      osVersion: "15.2.1",
+      packaged: true,
+      platform: "darwin",
+      store: store2,
+    });
+    launch2.recordAppStarted({ openedAtLogin: false });
+    await launch2.flush();
+    expect(launch2.hasActiveSender()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await launch2.acknowledgeNotice();
+    expect(store2.isPersisted()).toBe(true);
+    await launch2.flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await launch2.stop();
+  });
+
+  it("fails closed and sends zero packets if initial seed persistence fails", async () => {
+    const unwritableStore: DesktopTelemetryPreferenceStore = {
+      read: () => ({
+        schemaVersion: 1,
+        enabled: true,
+        installSeed: "11111111-1111-4111-8111-111111111111",
+        noticeAcknowledged: true,
+      }),
+      createdThisLaunch: () => true,
+      isPersisted: () => false,
+      ensurePersisted: async () => {
+        throw new Error("EROFS");
+      },
+      persistPendingNotice: async () => {
+        throw new Error("EROFS");
+      },
+      update: async () => {
+        throw new Error("EROFS");
+      },
+    };
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ accepted: 1 }), { status: 202 }),
+    );
+
+    const service = new DesktopTelemetryService({
+      accountUrl: new URL("https://accounts.opensteer.test"),
+      appVersion: "0.1.219",
+      arch: "arm64",
+      environment: {},
+      fetch: fetchMock,
+      flushIntervalMs: 0,
+      osVersion: "15.2.1",
+      packaged: true,
+      platform: "darwin",
+      store: unwritableStore,
+    });
+
+    service.recordAppStarted({ openedAtLogin: false });
+    await service.flush();
+    expect(service.state().enabled).toBe(false);
+    expect(service.hasActiveSender()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await service.stop();
+  });
+
+  it("attributes cross-version crash markers to the crashed release version and original timestamp", async () => {
+    const dir = await tempDir();
+    const store = await loadDesktopTelemetryStore(dir, vi.fn(), {
+      defaultNoticeAcknowledged: true,
+    });
+    const sent: TelemetryBatchRequest[] = [];
+    const fetchMock = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
+      sent.push(
+        JSON.parse(typeof init?.body === "string" ? init.body : "") as TelemetryBatchRequest,
+      );
+      return new Response(JSON.stringify({ accepted: 1 }), { status: 202 });
+    });
+
+    const service = new DesktopTelemetryService({
+      accountUrl: new URL("https://accounts.opensteer.test"),
+      appVersion: "0.1.741-insider",
+      arch: "arm64",
+      environment: {},
+      fetch: fetchMock,
+      flushIntervalMs: 0,
+      now: () => new Date("2026-12-02T21:00:00.000Z"),
+      osVersion: "15.2.1",
+      packaged: true,
+      platform: "darwin",
+      store,
+    });
+
+    service.recordAppStarted({ openedAtLogin: false });
+    service.record(
+      {
+        name: "runtime_error",
+        properties: { component: "desktop", code: "uncaught_exception" },
+      },
+      {
+        appVersion: "0.1.740-insider",
+        occurredAt: "2026-12-02T20:15:00.000Z",
+      },
+    );
+    await service.flush();
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.appVersion).toBe("0.1.741-insider");
+    expect(sent[0]!.events.map((event) => event.name)).toEqual(["app_started"]);
+    expect(sent[1]!.appVersion).toBe("0.1.740-insider");
+    expect(sent[1]!.events).toEqual([
+      expect.objectContaining({
+        name: "runtime_error",
+        occurredAt: "2026-12-02T20:15:00.000Z",
+        properties: { component: "desktop", code: "uncaught_exception" },
+      }),
+    ]);
     await service.stop();
   });
 });
