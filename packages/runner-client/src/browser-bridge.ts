@@ -45,6 +45,8 @@ const LocalHealthSchema = z.object({
   wholeContextCdp: z.literal(1).optional(),
   standardCdpLeaseRecovery: z.literal(1).optional(),
   standardCdpAttemptRecovery: z.literal(1).optional(),
+  streamBackpressure: z.literal(1).optional(),
+  browserVideo: z.literal(1).optional(),
   runtimeId: z.string().min(1).max(255),
   sessionId: z.string().max(255).nullable().optional(),
   state: z.enum(["closed", "closing", "idle", "ready", "starting"]),
@@ -307,6 +309,8 @@ export class LocalBrowserRuntimeBridge {
       ...(health.standardCdpAttemptRecovery === 1
         ? { standardCdpAttemptRecovery: 1 as const }
         : {}),
+      ...(health.streamBackpressure === 1 ? { streamBackpressure: 1 as const } : {}),
+      ...(health.browserVideo === 1 ? { browserVideo: 1 as const } : {}),
       ...(health.localProfileStorage
         ? {
             localProfileStorage: health.localProfileStorage,

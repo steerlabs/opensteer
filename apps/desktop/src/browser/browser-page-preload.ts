@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import { z } from "zod";
 import {
   installEditingObserver,
   type EditingOwner,
@@ -9,12 +8,13 @@ import {
   normalizeFaviconImage,
   type FaviconOwner,
 } from "@opensteer/browser-runtime-core/favicon-dom";
-import {
-  installBrowserPagePolicy,
-  type BrowserPagePolicyConfig,
-} from "@opensteer/browser-runtime-core/page-policy";
+import { installBrowserPagePolicy } from "@opensteer/browser-runtime-core/page-policy";
 import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
-import { seedSessionStorage } from "./page-restore.js";
+import {
+  parsePasskeyProviderConfig,
+  parseWakeSeedItems,
+  seedSessionStorage,
+} from "./page-restore-seed.js";
 
 // Browser Session pages receive no Electron API in the main world. In default
 // mode (`OPENSTEER_PASSKEYS=0`) this sandboxed preload injects ZERO JavaScript
@@ -24,24 +24,21 @@ import { seedSessionStorage } from "./page-restore.js";
 // fence, restore) run strictly inside Electron's isolated preload world.
 
 if (process.isMainFrame && process.argv.includes("--opensteer-wake")) {
-  const items: unknown = ipcRenderer.sendSync("opensteer:wake-seed");
-  const parsed = z.array(z.tuple([z.string(), z.string()])).safeParse(items);
-  if (parsed.success)
-    contextBridge.executeInMainWorld({ func: seedSessionStorage, args: [parsed.data] });
+  const items = parseWakeSeedItems(ipcRenderer.sendSync("opensteer:wake-seed"));
+  if (items) contextBridge.executeInMainWorld({ func: seedSessionStorage, args: [items] });
 }
 
 const passkeyArg = process.argv.find((value) => value.startsWith("--opensteer-passkey-provider="));
 if (passkeyArg) {
-  try {
-    const config: BrowserPagePolicyConfig = z
-      .object({
-        bindingName: z.string().regex(/^b_[a-f0-9]{64}$/u),
-        replyName: z.string().regex(/^r_[a-f0-9]{64}$/u),
-      })
-      .parse(JSON.parse(passkeyArg.slice("--opensteer-passkey-provider=".length)));
-    contextBridge.executeInMainWorld({ func: installBrowserPagePolicy, args: [config] });
-  } catch {
-    /* Invalid preload configuration leaves native WebAuthn untouched; Permissions-Policy denies it. */
+  const config = parsePasskeyProviderConfig(
+    passkeyArg.slice("--opensteer-passkey-provider=".length),
+  );
+  if (config) {
+    try {
+      contextBridge.executeInMainWorld({ func: installBrowserPagePolicy, args: [config] });
+    } catch {
+      /* Invalid preload configuration leaves native WebAuthn untouched; Permissions-Policy denies it. */
+    }
   }
 }
 
@@ -307,6 +304,17 @@ if (process.isMainFrame) {
   }
   document.addEventListener("DOMContentLoaded", emitTitle);
   window.addEventListener("load", emitTitle);
+
+  let lastPageScale = 1;
+  const emitPageScale = () => {
+    const scale = window.visualViewport?.scale;
+    const normalized = typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? scale : 1;
+    if (normalized === lastPageScale) return;
+    lastPageScale = normalized;
+    ipcRenderer.send("opensteer:page-scale", normalized);
+  };
+  window.visualViewport?.addEventListener("resize", emitPageScale, { passive: true });
+  window.addEventListener("load", emitPageScale, { passive: true });
 
   let scriptTargetsEnabled = false;
   let scriptTargetsListening = false;

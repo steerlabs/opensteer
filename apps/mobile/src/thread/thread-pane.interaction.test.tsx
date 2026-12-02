@@ -491,7 +491,10 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
+  browserVideoBinary: () => false,
+  browserVideoFunctions: (instance: unknown) => instance,
   macWindowVideoSupported: () => true,
+  nativeBrowserVideoView: () => null,
   nativePictureView: () => null,
   pictureFunctions: (instance: unknown) => instance,
 }));

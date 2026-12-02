@@ -258,6 +258,7 @@ export function PlaceBrowserView({
         captureRegion: true,
         frameWindow: true,
         rasterDemand: true,
+        video: true,
         selected: true,
       });
       if (previous && previous.sessionId !== sessionId) {

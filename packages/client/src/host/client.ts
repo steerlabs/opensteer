@@ -726,6 +726,8 @@ export interface BrowserRasterDemand {
 
 export interface BrowserFrameStore {
   readonly cursor?: import("./browser-cursor.js").BrowserCursorStore;
+  /** Identifies Control vs Watch store so shared presenters can keep a single H.264 decoder owner. */
+  readonly mode?: "control" | "watch";
   /** Changes only when previously displayed pixels lose authorization. */
   readonly invalidationKey?: (sessionId: string, surfaceId: string) => string | number;
   readonly editing?: BrowserEditingStore;
@@ -736,6 +738,20 @@ export interface BrowserFrameStore {
   accept?: (sessionId: string, surfaceId: string, token: string) => void;
   get: (sessionId: string, surfaceId: string) => BrowserFrameView | null;
   subscribe: (sessionId: string, listener: () => void, surfaceId: string) => () => void;
+  /**
+   * Ordered delivery callback for H.264 video access units. Invoked synchronously
+   * with the frame's `watchToken` already claimed so store state updates never
+   * auto-ack undecoded chunks.
+   */
+  subscribeVideo?: (
+    sessionId: string,
+    surfaceId: string,
+    listener: (frame: BrowserFrameView) => void,
+  ) => () => void;
+  /** Requests a coalesced H.264 IDR keyframe from the Host for this target. */
+  requestKeyframe?: (sessionId: string, surfaceId: string) => void;
+  /** Permanently falls back to JPEG for this target's current session after fatal decode failure. */
+  fallbackVideoToJpeg?: (sessionId: string, surfaceId: string) => void;
   /**
    * Leases the raster density one presenter of an exact target needs. Holders
    * retained with `rasterDemand` share their leases' maximum; until measured a
@@ -1426,6 +1442,8 @@ export interface HostClient extends TabsClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      /** Opt into H.264 video streaming when both Host/Runtime and presenter support it. */
+      readonly video?: boolean;
       /** True when the person selected this tab interactively (marks personUsed on Control admission). */
       readonly selected?: boolean;
       /** False: keep the tab and its last picture without a socket: no viewer to the Home. */
@@ -1442,6 +1460,7 @@ export interface HostClient extends TabsClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      readonly video?: boolean;
     },
   ) => () => void;
   /**

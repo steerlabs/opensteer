@@ -1,6 +1,7 @@
 import { presentClientIssue } from "../feedback/client-issue.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserEditingStore } from "./browser-editing.js";
+import { getBrowserLastPicture, rememberBrowserLastPicture } from "./browser-last-picture.js";
 import { BrowserWatchStore, browserInputRefusalShownMs } from "./browser-watch.js";
 import type { WebSocketClient } from "./host-session-client.js";
 import { healthySocketMs } from "./realtime-frames.js";
@@ -1706,5 +1707,168 @@ it("stops a cloud-tab typing burst on browser-input-overload, keeps an ordered p
     editing.dispose();
     watch.dispose();
     vi.useRealTimers();
+  }
+});
+
+it("negotiates H.264 video, claims watchToken before #set, enforces key&&seq===1 + contiguous seq, and falls back to JPEG stickily", () => {
+  const socket = new TargetSocket();
+  const watch = new BrowserWatchStore(
+    () => socket,
+    "control",
+    undefined,
+    () => 0,
+  );
+  const videoSessionId = "bsn_00000000-0000-4000-8000-000000000099";
+  const videoSurfaceId = BrowserSurfaceIdSchema.parse("srf_00000000-0000-4000-8000-000000000099");
+
+  const makeH264 = (
+    frameId: number,
+    generation: number,
+    seq: number,
+    key: boolean,
+    watchToken: string,
+  ): ArrayBuffer => {
+    const header = new TextEncoder().encode(
+      JSON.stringify({
+        encoding: "h264",
+        codec: "avc1.640032",
+        key,
+        generation,
+        seq,
+        pts: frameId * 16_666,
+        frameId,
+        surfaceId: videoSurfaceId,
+        geometryRevision: 1,
+        watchToken,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        rasterWidth: 800,
+        rasterHeight: 600,
+      }),
+    );
+    const payload = new Uint8Array([0x00, 0x00, 0x00, 0x01, key ? 0x65 : 0x41]);
+    const out = new Uint8Array(4 + header.byteLength + payload.byteLength);
+    new DataView(out.buffer).setUint32(0, header.byteLength, false);
+    out.set(header, 4);
+    out.set(payload, 4 + header.byteLength);
+    return out.buffer;
+  };
+
+  const videoDelivered: Array<{ frameId: number; token: string }> = [];
+  const unsubVideo = watch.subscribeVideo(videoSessionId, videoSurfaceId, (frame) => {
+    videoDelivered.push({ frameId: frame.header.frameId, token: frame.header.watchToken! });
+  });
+  const release = watch.retain(videoSessionId, videoSurfaceId, { frameWindow: true, video: true });
+  try {
+    socket.open();
+    // Host snapshot advertises video: ["h264"] -> subscribe requests video: "h264".
+    socket.receive({
+      type: "browser.snapshot",
+      sessionId: videoSessionId,
+      state: "ready",
+      access: "read-write",
+      dialog: null,
+      targetedStreamingVersion: 1,
+      video: ["h264"],
+      surfaces: [{ id: videoSurfaceId, title: "Video", url: "https://example.com", active: true }],
+    });
+    const subscribe = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .find((m) => m.type === "stream.subscribe");
+    expect(subscribe).toMatchObject({
+      type: "stream.subscribe",
+      surfaceId: videoSurfaceId,
+      video: "h264",
+    });
+    socket.receive({ type: "browser.dialog.changed", surfaceId: videoSurfaceId, dialog: null });
+
+    const tokBad = "00000000-0000-4000-8000-000000000101";
+    const tokIdr = "00000000-0000-4000-8000-000000000102";
+    const tokGap = "00000000-0000-4000-8000-000000000103";
+
+    // Non-key new generation (seq 2) is rejected, ACKed immediately, and requests a keyframe.
+    socket.receive(makeH264(1, 1, 2, false, tokBad));
+    expect(videoDelivered).toHaveLength(0);
+    const sentAfterBad = socket.sent.map((raw) => JSON.parse(raw));
+    expect(sentAfterBad).toContainEqual({
+      type: "stream.ack",
+      surfaceId: videoSurfaceId,
+      token: tokBad,
+    });
+    expect(sentAfterBad).toContainEqual({ type: "stream.keyframe", surfaceId: videoSurfaceId });
+
+    // Valid IDR (gen 1, seq 1): watchToken MUST be claimed before #set so it is NOT auto-acked!
+    const acksBefore = socket.sent.filter((r) => JSON.parse(r).type === "stream.ack").length;
+    socket.receive(makeH264(2, 1, 1, true, tokIdr));
+    expect(videoDelivered).toEqual([{ frameId: 2, token: tokIdr }]);
+    expect(socket.sent.filter((r) => JSON.parse(r).type === "stream.ack")).toHaveLength(acksBefore);
+
+    // Explicit accept from video consumer ACKs tokIdr.
+    watch.accept(videoSessionId, videoSurfaceId, tokIdr);
+    expect(socket.sent.filter((r) => JSON.parse(r).type === "stream.ack")).toHaveLength(
+      acksBefore + 1,
+    );
+
+    // Sequence gap (seq 3 after seq 1) drops frame, ACKs it, and requests keyframe.
+    socket.receive(makeH264(3, 1, 3, false, tokGap));
+    expect(videoDelivered).toHaveLength(1);
+    expect(socket.sent.map((r) => JSON.parse(r)).at(-1)).toEqual({
+      type: "stream.keyframe",
+      surfaceId: videoSurfaceId,
+    });
+
+    // Sticky fallback to JPEG resubscribes without `video`.
+    watch.fallbackVideoToJpeg(videoSessionId, videoSurfaceId);
+    const lastSub = socket.sent
+      .map((r) => JSON.parse(r))
+      .findLast((m) => m.type === "stream.subscribe");
+    expect(lastSub).toMatchObject({ type: "stream.subscribe", surfaceId: videoSurfaceId });
+    expect("video" in lastSub!).toBe(false);
+
+    // rememberBrowserLastPicture must reject H.264 frames at the source so RunPlacePicture
+    // never stores `data:image/h264;base64,...` thumbnails.
+    const fakeStore = {
+      invalidationKey: () => 1,
+      get: () => null,
+      subscribe: () => () => undefined,
+    };
+    const jpegFrame = {
+      data: Uint8Array.from([0xff, 0xd8, 0xff]).buffer,
+      header: {
+        encoding: "jpeg" as const,
+        frameId: 1,
+        surfaceId: videoSurfaceId,
+        geometryRevision: 1,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        rasterWidth: 800,
+        rasterHeight: 600,
+      },
+    };
+    const h264Frame = {
+      data: Uint8Array.from([0x00, 0x00, 0x00, 0x01, 0x65]).buffer,
+      header: {
+        encoding: "h264" as const,
+        codec: "avc1.640032",
+        key: true,
+        generation: 1,
+        seq: 1,
+        pts: 1000,
+        frameId: 2,
+        surfaceId: videoSurfaceId,
+        geometryRevision: 1,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        rasterWidth: 800,
+        rasterHeight: 600,
+      },
+    };
+    rememberBrowserLastPicture(fakeStore, videoSessionId, videoSurfaceId, jpegFrame);
+    rememberBrowserLastPicture(fakeStore, videoSessionId, videoSurfaceId, h264Frame);
+    expect(getBrowserLastPicture(fakeStore, videoSessionId, videoSurfaceId)?.frame).toBe(jpegFrame);
+  } finally {
+    unsubVideo();
+    release();
+    watch.dispose();
   }
 });

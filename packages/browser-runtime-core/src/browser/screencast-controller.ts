@@ -4,15 +4,21 @@ import type {
   BrowserCaptureDescriptor,
   BrowserDialog,
   BrowserSurfaceId,
+  BrowserVideoCodec,
 } from "@opensteer/protocol/browser";
 import { BrowserRuntimeError } from "../errors.js";
 import type { LatestFrameStream } from "../stream/latest-frame-stream.js";
-import { readImageDimensions } from "../stream/frame.js";
+import { VideoFrameStream } from "../stream/video-frame-stream.js";
+import { rasterShowsSize, readImageDimensions, type BrowserFrame } from "../stream/frame.js";
 import {
   BrowserPaintTimeoutError,
   screencastEndedEvent,
   type CdpSession,
   type PageCapture,
+  type PageVideoBudget,
+  type PageVideoChunk,
+  type PageVideoSession,
+  type PageVideoStill,
 } from "./backend.js";
 import {
   after,
@@ -25,6 +31,7 @@ import {
   refusedInNavigation,
   restamped,
   sameSize,
+  screencastRaster,
   startFacts,
   startStillWanted,
   stopAnswerWaitMs,
@@ -50,6 +57,10 @@ export { screencastRaster } from "./screencast-plan.js";
 
 const paintRetryInitialMs = 1_000;
 const paintRetryMaxMs = 16_000;
+/** Watchdog ceiling for releasing a held CDP screencast ACK when no `stream.consumed` arrives. */
+const ackWatchdogMs = 1_000;
+const defaultVideoBitrateBps = 4_000_000;
+const defaultVideoFps = 30;
 /** Steps one pass may take before it is quiet: more is a loop between steps, and it stops. */
 const passStepLimit = 24;
 
@@ -110,15 +121,34 @@ interface Bound {
   startWhy: string;
   /** The page zoom of the latest picture shown, which input on it undoes. Not of casting. */
   pageScale: number;
+  /**
+   * Admitted JPEG frames whose `Page.screencastFrameAck` is held until `stream.consumed(frameId)`
+   * arrives, the watchdog expires, or the cast stops/unbinds.
+   */
+  heldAcks: Array<{
+    readonly frameId: number;
+    readonly sessionId: number;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }>;
 }
 
 interface ScreencastControllerOptions {
   surfaceId?: BrowserSurfaceId;
   frameQuality?: number;
   frames: LatestFrameStream;
+  /** Ordered transport sink for H.264 video chunks and settle stills (bypasses LatestFrameStream). */
+  sendVideoFrame?: (frame: BrowserFrame) => Promise<void>;
   ledger: SurfaceLedger;
   onDialogChanged(dialog: BrowserDialog | null): void;
   onError?(error: BrowserRuntimeError): void;
+  /**
+   * When true for a surface, an idle untargeted controller ignores `Page.screencastFrame`
+   * events on that CDP session so it does not double-decode or prematurely ACK frames
+   * owned by a targeted cast's backpressure window.
+   */
+  isTargetOwnedElsewhere?(surfaceId: BrowserSurfaceId): boolean;
+  /** Shared monotonic wire frameId allocator so held ACKs and `stream.consumed` share one ID space. */
+  nextFrameId?(): number;
 }
 
 /**
@@ -155,6 +185,7 @@ export class ScreencastController {
   private aborted = false;
   private dialog: BrowserDialog | null = null;
   private frameId = 0;
+  private readonly allocateFrameId: () => number;
   private castId = 0;
   private readonly frameQuality: number;
   private readonly frames: LatestFrameStream;
@@ -178,10 +209,33 @@ export class ScreencastController {
   private shownToViewers: BrowserSurfaceId | null = null;
   private readonly onDialogChanged: (dialog: BrowserDialog | null) => void;
   private streaming = false;
+  private backpressure = false;
+  private backpressureRequested = false;
+  private consumedFrameId = 0;
+  private requestedVideo: BrowserVideoCodec | undefined;
+  private videoFallbackSticky = false;
+  private videoMaxBitrateBps = defaultVideoBitrateBps;
+  private videoMaxFps = defaultVideoFps;
+  private lastKeyframeRequestAt = -Infinity;
+  private keyframeCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly videoFrames: VideoFrameStream;
+  private videoSyncTail = Promise.resolve();
+  private videoRun: {
+    readonly bound: Bound;
+    readonly abort: AbortController;
+    session: PageVideoSession | null;
+    budget: PageVideoBudget;
+    closed: boolean;
+  } | null = null;
+  private lastVideoKey: {
+    readonly captureRevision: number | null;
+    readonly geometryRevision: number;
+  } | null = null;
   private captureRegions = false;
   private rasterDemand = 2;
   private unsupportedCapture: number | null = null;
   private readonly onError: ScreencastControllerOptions["onError"];
+  private readonly isTargetOwnedElsewhere: ScreencastControllerOptions["isTargetOwnedElsewhere"];
   private unsubscribe: (() => void) | null = null;
   /** A pass is asked for: the facts may have changed since the last one read them. */
   private dirty = false;
@@ -207,8 +261,19 @@ export class ScreencastController {
   constructor(options: ScreencastControllerOptions) {
     this.surfaceId = options.surfaceId;
     this.onError = options.onError;
+    this.isTargetOwnedElsewhere = options.isTargetOwnedElsewhere;
+    let localFrameId = 0;
+    this.allocateFrameId = options.nextFrameId ?? (() => ++localFrameId);
     this.frameQuality = options.frameQuality ?? 72;
     this.frames = options.frames;
+    this.videoFrames = new VideoFrameStream({
+      sendFrame:
+        options.sendVideoFrame ??
+        (async (frame) => {
+          this.frames.enqueue(frame);
+        }),
+      onNeedKeyframe: () => this.requestKeyframe(),
+    });
     this.ledger = options.ledger;
     this.onDialogChanged = options.onDialogChanged;
     if (!Number.isInteger(this.frameQuality) || this.frameQuality < 0 || this.frameQuality > 100) {
@@ -242,24 +307,110 @@ export class ScreencastController {
    * open there stays the person's to answer. Neither waits for Chromium to stop: a page under a
    * dialog answers nothing else. A start refused outside any navigation is the caller's to hear.
    */
-  async setStreaming(streaming: boolean, captureRegions = this.captureRegions): Promise<void> {
+  async setStreaming(
+    streaming: boolean,
+    captureRegions = this.captureRegions,
+    options?: {
+      readonly backpressure?: boolean;
+      readonly video?: BrowserVideoCodec | undefined;
+    },
+  ): Promise<void> {
     this.captureRegions = captureRegions;
     if (this.closed) throw new BrowserRuntimeError("conflict", "The browser stream is closed.");
     const previous = this.streaming;
+    const previousBackpressure = this.backpressure;
+    const previousBackpressureRequested = this.backpressureRequested;
+    const previousVideo = this.requestedVideo;
     this.streaming = streaming;
+    this.requestedVideo = streaming ? options?.video : undefined;
+    this.backpressureRequested = streaming && options?.backpressure === true;
+    // Clear sticky JPEG fallback on unsubscribe or a fresh subscribe so H.264 gets a clean retry.
+    if (!streaming || (!previous && this.requestedVideo !== undefined)) {
+      this.videoFallbackSticky = false;
+    }
+    this.backpressure = this.backpressureRequested && !this.wantsVideo(this.bound);
+    if (!this.backpressure && previousBackpressure && this.bound) {
+      this.releaseHeldAcks(this.bound);
+    }
     // Asking for the picture again asks the page afresh: a cast given up, or a refusal, is not held.
     if (streaming && !previous && this.bound) {
       this.apply(this.bound, { kind: "resumed" });
       if (this.bound.state.told.state === "none") this.bound.startWhy = "subscribe";
     }
     this.failure = null;
+    // Start video asynchronously (do not block stream.subscribe on port.start / getDisplayMedia).
+    this.scheduleVideoSync();
     await this.quiet();
     const failure = this.failure;
     this.failure = null;
     if (failure !== null && streaming) {
-      if (this.streaming === streaming) this.streaming = previous;
+      if (this.streaming === streaming) {
+        this.streaming = previous;
+        this.backpressure = previousBackpressure;
+        this.backpressureRequested = previousBackpressureRequested;
+        this.requestedVideo = previousVideo;
+      }
       this.requestPass();
+      this.scheduleVideoSync();
       throw failure;
+    }
+  }
+
+  /** Requests an immediate H.264 IDR keyframe, coalesced at 500 ms to prevent relay/encoder storms. */
+  requestKeyframe(): void {
+    if (this.closed || !this.videoRun?.session) return;
+    const now = performance.now();
+    const elapsed = now - this.lastKeyframeRequestAt;
+    if (elapsed < 500) {
+      if (!this.keyframeCoalesceTimer) {
+        this.keyframeCoalesceTimer = setTimeout(
+          () => {
+            this.keyframeCoalesceTimer = null;
+            this.requestKeyframe();
+          },
+          Math.max(1, Math.ceil(500 - elapsed)),
+        );
+        this.keyframeCoalesceTimer.unref?.();
+      }
+      return;
+    }
+    if (this.keyframeCoalesceTimer) {
+      clearTimeout(this.keyframeCoalesceTimer);
+      this.keyframeCoalesceTimer = null;
+    }
+    this.lastKeyframeRequestAt = now;
+    this.videoRun.session.requestKeyframe();
+  }
+
+  private clearKeyframeCoalesce(): void {
+    if (this.keyframeCoalesceTimer) {
+      clearTimeout(this.keyframeCoalesceTimer);
+      this.keyframeCoalesceTimer = null;
+    }
+  }
+
+  /** Releases any held CDP screencast ACKs whose admitted frameId has been consumed by the Host. */
+  consume(frameId: number): void {
+    if (this.closed || frameId <= this.consumedFrameId) return;
+    this.consumedFrameId = frameId;
+    const bound = this.bound;
+    if (!bound || bound.heldAcks.length === 0) return;
+    this.releaseHeldAcks(bound, frameId);
+  }
+
+  /** Releases a single held CDP ACK whose frame was dropped before reaching the Host. */
+  releaseUndeliveredFrame(frameId: number): void {
+    const bound = this.bound;
+    if (!bound || bound.heldAcks.length === 0) return;
+    const index = bound.heldAcks.findIndex((entry) => entry.frameId === frameId);
+    if (index === -1) return;
+    const [entry] = bound.heldAcks.splice(index, 1);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    if (!this.aborted) {
+      void bound.cdp
+        .send("Page.screencastFrameAck", { sessionId: entry.sessionId })
+        .catch(() => undefined);
     }
   }
 
@@ -275,7 +426,12 @@ export class ScreencastController {
     const bound = this.bound;
     if (!bound || bound.id !== surfaceId) return null;
     const told = bound.state.told;
-    const key = told.state === "running" || told.state === "sent" ? told.key : null;
+    const key =
+      this.videoRun?.bound === bound && this.lastVideoKey
+        ? this.lastVideoKey
+        : told.state === "running" || told.state === "sent"
+          ? told.key
+          : null;
     const binding = this.ledger.binding(surfaceId);
     const geometry = this.ledger.viewportOf(surfaceId);
     const port = binding?.page.capture;
@@ -304,24 +460,52 @@ export class ScreencastController {
     };
   }
 
-  /** Changes capture resolution without changing the surface's input geometry. */
-  async setRasterDemand(density: 0.75 | 1 | 1.25 | 1.5 | 2): Promise<void> {
+  /** Changes capture resolution and optional video bitrate/fps budget without changing CSS geometry. */
+  async setRasterDemand(
+    density: 0.75 | 1 | 1.25 | 1.5 | 2,
+    video?: { readonly maxBitrateBps?: number | undefined; readonly maxFps?: number | undefined },
+  ): Promise<void> {
     if (this.closed) throw new BrowserRuntimeError("conflict", "The browser stream is closed.");
-    if (this.rasterDemand === density) return;
-    this.rasterDemand = density;
+    let changed = false;
+    if (this.rasterDemand !== density) {
+      this.rasterDemand = density;
+      changed = true;
+    }
+    if (video?.maxBitrateBps !== undefined && video.maxBitrateBps !== this.videoMaxBitrateBps) {
+      this.videoMaxBitrateBps = video.maxBitrateBps;
+      changed = true;
+    }
+    if (video?.maxFps !== undefined && video.maxFps !== this.videoMaxFps) {
+      this.videoMaxFps = video.maxFps;
+      changed = true;
+    }
+    if (!changed) return;
+    this.scheduleVideoSync();
     await this.quiet();
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.clearKeyframeCoalesce();
     this.lifecycle.abort();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.frames.close();
+    this.videoFrames.close();
+    const run = this.videoRun;
+    this.videoRun = null;
+    this.lastVideoKey = null;
+    if (run) {
+      run.closed = true;
+      run.abort.abort();
+      void run.session?.close().catch(() => undefined);
+    }
     this.lastPictures.clear();
     this.reconcile(this.bound, this.bound?.state ?? null);
-    // The pass unbinds the tab, stopping its cast.
+    this.scheduleVideoSync();
+    // The pass unbinds the tab, stopping its cast; any in-flight video start
+    // observes `run.closed === true` and closes its session asynchronously.
     await this.quiet();
   }
 
@@ -329,11 +513,21 @@ export class ScreencastController {
   abort(): void {
     this.closed = true;
     this.aborted = true;
+    this.clearKeyframeCoalesce();
     this.lifecycle.abort();
     this.streaming = false;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.frames.close();
+    this.videoFrames.close();
+    const run = this.videoRun;
+    this.videoRun = null;
+    this.lastVideoKey = null;
+    if (run) {
+      run.closed = true;
+      run.abort.abort();
+      void run.session?.close().catch(() => undefined);
+    }
     this.lastPictures.clear();
     const bound = this.bound;
     this.bound = null;
@@ -423,6 +617,7 @@ export class ScreencastController {
       bound.inFlight = null;
     }
     if (told !== "sent") this.dropHeld(bound);
+    if (told !== "running") this.releaseHeldAcks(bound);
     if (state.failed && state.failed !== before?.failed) {
       const reason = state.failed.detail
         ? `${state.failed.why} (${state.failed.detail})`
@@ -447,6 +642,7 @@ export class ScreencastController {
       bound.waiting = waiting;
       if (waiting !== null) this.diagnose({ stage: "cast-held", reason: waiting });
     }
+    this.scheduleVideoSync();
   }
 
   /**
@@ -536,11 +732,17 @@ export class ScreencastController {
       this.sessions.set(binding.cdp, session);
     }
     const capture = page?.capture?.read() ?? null;
+    const videoDesired =
+      !this.closed &&
+      this.streaming &&
+      this.requestedVideo === "h264" &&
+      !this.videoFallbackSticky &&
+      !!page?.video;
     return {
       captureRegions: this.captureRegions,
       closed: this.closed,
       density: this.rasterDemand,
-      streaming: this.streaming,
+      streaming: this.streaming && !videoDesired,
       tab:
         binding && page
           ? {
@@ -631,11 +833,13 @@ export class ScreencastController {
     }
     if (this.closed) {
       this.reconcile(null, null);
+      this.scheduleVideoSync();
       return;
     }
     const binding = this.liveBinding();
     if (!binding) {
       this.reconcile(null, null);
+      this.scheduleVideoSync();
       return;
     }
     const session = this.sessions.get(binding.cdp);
@@ -644,6 +848,7 @@ export class ScreencastController {
       // The session's stops end with its casts, whichever tab is bound (S1).
       this.applySession(binding.cdp, { kind: "casts-ended" });
       if (this.bound !== bound) return;
+      this.releaseHeldAcks(bound, undefined, false);
       this.apply(bound, { kind: "casts-ended" });
       bound.startWhy = "the engine ended its cast";
       this.diagnose({ stage: "cast-ended" });
@@ -660,6 +865,7 @@ export class ScreencastController {
       cdp: binding.cdp,
       firstFrameTimer: null,
       held: null,
+      heldAcks: [],
       id: binding.surface.id,
       inFlight: null,
       page: binding.page,
@@ -694,6 +900,7 @@ export class ScreencastController {
     bound.inFlight?.abort.abort();
     bound.inFlight = null;
     this.dropHeld(bound);
+    this.releaseHeldAcks(bound, undefined, !this.aborted);
     bound.releaseRendering?.();
     bound.releaseRendering = null;
     if (bound.paintTimer) clearTimeout(bound.paintTimer);
@@ -708,6 +915,38 @@ export class ScreencastController {
     bound.held = null;
   }
 
+  private holdAck(bound: Bound, frameId: number, sessionId: number): void {
+    const timer = setTimeout(() => {
+      const index = bound.heldAcks.findIndex((entry) => entry.timer === timer);
+      if (index === -1) return;
+      bound.heldAcks.splice(index, 1);
+      this.diagnose({ stage: "cast-ack-watchdog", frameId });
+      if (!this.aborted) {
+        void bound.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+      }
+    }, ackWatchdogMs);
+    timer.unref();
+    bound.heldAcks.push({ frameId, sessionId, timer });
+  }
+
+  private releaseHeldAcks(bound: Bound, upToFrameId?: number, ack = true): void {
+    if (bound.heldAcks.length === 0) return;
+    const remaining: Bound["heldAcks"] = [];
+    for (const entry of bound.heldAcks) {
+      if (upToFrameId === undefined || entry.frameId <= upToFrameId) {
+        clearTimeout(entry.timer);
+        if (ack && !this.aborted) {
+          void bound.cdp
+            .send("Page.screencastFrameAck", { sessionId: entry.sessionId })
+            .catch(() => undefined);
+        }
+      } else {
+        remaining.push(entry);
+      }
+    }
+    bound.heldAcks = remaining;
+  }
+
   /**
    * Stops what the tab was told. A start being prepared is given up before it reaches Chromium; a
    * start sent, or a cast running, is stopped without waiting (a page under a dialog answers
@@ -715,6 +954,7 @@ export class ScreencastController {
    * stop until it is answered.
    */
   private stopCast(bound: Bound, why: string, retry: boolean, givenUp?: string): void {
+    this.releaseHeldAcks(bound);
     if (stopReachesChromium(bound.state.told)) {
       if (bound.state.told.state === "sent" && bound.inFlight?.kind === "start")
         bound.inFlight.stopSent = true;
@@ -741,8 +981,9 @@ export class ScreencastController {
   /** Keeps the tab drawing while it is streamed, except while its paint is waited out. */
   private keepRendering(bound: Bound, facts: CastFacts): void {
     // A pause ends a paint wait, and the next stream starts its backoff afresh.
-    if (!facts.streaming || facts.closed) bound.paintDelay = paintRetryInitialMs;
-    const keep = facts.streaming && !facts.closed && !bound.state.paint;
+    const activeStreaming = this.streaming && !facts.closed;
+    if (!activeStreaming) bound.paintDelay = paintRetryInitialMs;
+    const keep = activeStreaming && !bound.state.paint;
     if (keep) bound.releaseRendering ??= bound.cdp.retainRendering?.() ?? null;
     else {
       bound.releaseRendering?.();
@@ -886,12 +1127,14 @@ export class ScreencastController {
         ...(now.key.captureRevision === null ? {} : { captureRevision: now.key.captureRevision }),
       });
       this.apply(bound, { at: now.at, key: now.key, kind: "sent" });
+      const flowControl = this.backpressure && bound.page.screencastFlowControl === true;
       await bound.cdp.send("Page.startScreencast", {
         everyNthFrame: 1,
         format: "jpeg",
         maxHeight: now.key.raster.height,
         maxWidth: now.key.raster.width,
         quality: this.frameQuality,
+        ...(flowControl ? { maxFramesInFlight: 1, sendLastFrame: true } : {}),
       });
       return "answered";
     };
@@ -1005,6 +1248,7 @@ export class ScreencastController {
   /** Stops the cast and asks the page to draw its surface again; the pass then starts it. */
   private beginRepair(bound: Bound, step: Extract<Step, { kind: "repair" }>): void {
     const why = step.why;
+    this.releaseHeldAcks(bound);
     if (stopReachesChromium(bound.state.told)) {
       if (bound.state.told.state === "sent" && bound.inFlight?.kind === "start")
         bound.inFlight.stopSent = true;
@@ -1031,6 +1275,13 @@ export class ScreencastController {
     seenDocument?: string | null,
     heldStale?: boolean,
   ): void {
+    if (
+      !this.streaming &&
+      bound.state.told.state === "none" &&
+      this.isTargetOwnedElsewhere?.(bound.id)
+    ) {
+      return;
+    }
     const session = screencastSessionSchema.safeParse(parameters);
     if (!session.success) return;
     const event = parseScreencastFrame(parameters);
@@ -1055,6 +1306,7 @@ export class ScreencastController {
       { document, geometry: event.geometry, raster, ...(heldStale ? { stale: true } : {}) },
       facts,
     );
+    let holdAckFrameId: number | null = null;
     switch (verdict) {
       case "held":
         // A frame that comes with a start, of what it asked for, is its picture: it waits for
@@ -1072,7 +1324,19 @@ export class ScreencastController {
         // A frame of the new document is pictured as it, with the revision it committed at.
         const key = verdict === "restamp-show" ? restamped(told.key, want.key) : told.key;
         const delivered = this.admit(bound, key, event, data, raster);
+        const admittedFrameId = this.frameId;
         this.apply(bound, { kind: "frame", verdict: delivered ? verdict : "dropped" });
+        if (
+          delivered &&
+          this.backpressure &&
+          bound.page.screencastFlowControl === true &&
+          this.bound === bound &&
+          !this.closed &&
+          bound.state.told.state === "running" &&
+          admittedFrameId > this.consumedFrameId
+        ) {
+          holdAckFrameId = admittedFrameId;
+        }
         break;
       }
       case "misfit":
@@ -1100,6 +1364,10 @@ export class ScreencastController {
         this.apply(bound, { kind: "frame", verdict });
         this.requestPass();
         break;
+    }
+    if (holdAckFrameId !== null) {
+      this.holdAck(bound, holdAckFrameId, session.data.sessionId);
+      return;
     }
     acknowledgeFrame(bound.cdp, parameters);
   }
@@ -1174,7 +1442,7 @@ export class ScreencastController {
       return false;
     }
     this.unsupportedCapture = null;
-    this.frameId += 1;
+    this.frameId = this.allocateFrameId();
     this.frames.enqueue({
       data,
       header: {
@@ -1225,15 +1493,317 @@ export class ScreencastController {
       sameSize(last.geometry, size) &&
       last.revision === (this.ledger.binding(bound.id)?.surface.geometryRevision ?? 0)
     ) {
-      this.enqueueFrame(
-        bound.id,
-        last.data,
-        last.raster,
-        last.geometry,
-        last.revision,
-        last.capture,
-      );
+      if (this.requestedVideo === "h264" && !this.videoFallbackSticky && bound.page.video) {
+        if (
+          last.capture &&
+          !this.captureRegions &&
+          (last.capture.width !== last.geometry.width ||
+            last.capture.height !== last.geometry.height)
+        )
+          return;
+        this.frameId = this.allocateFrameId();
+        this.videoFrames.enqueueStill({
+          data: last.data,
+          header: {
+            encoding: "jpeg",
+            geometryRevision: last.revision,
+            ...(last.capture && this.captureRegions ? { capture: last.capture } : {}),
+            frameId: this.frameId,
+            rasterHeight: last.raster.height,
+            rasterWidth: last.raster.width,
+            surfaceId: bound.id,
+            viewportHeight: last.geometry.height,
+            viewportWidth: last.geometry.width,
+          },
+        });
+      } else {
+        this.enqueueFrame(
+          bound.id,
+          last.data,
+          last.raster,
+          last.geometry,
+          last.revision,
+          last.capture,
+        );
+      }
     }
+  }
+
+  private wantsVideo(bound: Bound | null): boolean {
+    if (
+      this.closed ||
+      !this.streaming ||
+      this.requestedVideo !== "h264" ||
+      this.videoFallbackSticky ||
+      !bound?.page.video
+    )
+      return false;
+    if (this.ledger.dialogOpen(bound.id)) return false;
+    const size = this.ledger.viewportOf(bound.id);
+    if (!size) return false;
+    if (bound.page.capture && !bound.page.capture.read()) return false;
+    return true;
+  }
+
+  private computeVideoBudget(bound: Bound): PageVideoBudget | null {
+    const size = this.ledger.viewportOf(bound.id);
+    if (!size) return null;
+    const capture = bound.page.capture?.read() ?? null;
+    if (bound.page.capture && !capture) return null;
+    const raster = screencastRaster(
+      capture ? { width: capture.width, height: capture.height } : size,
+      Math.min(this.rasterDemand, capture?.rasterScale ?? 2),
+    );
+    return {
+      maxWidth: raster.width,
+      maxHeight: raster.height,
+      maxBitrateBps: this.videoMaxBitrateBps,
+      maxFps: this.videoMaxFps,
+    };
+  }
+
+  private scheduleVideoSync(): void {
+    this.videoSyncTail = this.videoSyncTail.then(() => this.syncVideoNow()).catch(() => undefined);
+  }
+
+  private async syncVideoNow(): Promise<void> {
+    const bound = this.bound;
+    const want = this.wantsVideo(bound);
+    if (this.videoRun && (!want || this.videoRun.bound !== bound)) {
+      const closing = this.videoRun;
+      this.videoRun = null;
+      this.lastVideoKey = null;
+      this.clearKeyframeCoalesce();
+      closing.closed = true;
+      closing.abort.abort();
+      this.videoFrames.reset();
+      await closing.session?.close().catch(() => undefined);
+      if (bound && this.bound === bound && this.ledger.dialogOpen(bound.id)) {
+        this.showRetainedPicture(bound);
+      }
+    }
+    const current = this.bound;
+    if (!current || !this.wantsVideo(current)) return;
+    const budget = this.computeVideoBudget(current);
+    if (!budget) return;
+    if (this.videoRun && this.videoRun.bound === current) {
+      const prev = this.videoRun.budget;
+      if (
+        prev.maxWidth !== budget.maxWidth ||
+        prev.maxHeight !== budget.maxHeight ||
+        prev.maxBitrateBps !== budget.maxBitrateBps ||
+        prev.maxFps !== budget.maxFps
+      ) {
+        this.videoRun.budget = budget;
+        try {
+          await this.videoRun.session?.update(budget);
+        } catch (error) {
+          this.handleVideoFatal(
+            this.videoRun,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+      return;
+    }
+    const port = current.page.video;
+    if (!port) return;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([this.lifecycle.signal, abort.signal]);
+    const run: NonNullable<typeof this.videoRun> = {
+      bound: current,
+      abort,
+      session: null,
+      budget,
+      closed: false,
+    };
+    this.videoRun = run;
+    if (current.page.settleRendering) {
+      await current.page.settleRendering(signal).catch(() => undefined);
+    }
+    if (run.closed || signal.aborted || this.videoRun !== run || !this.wantsVideo(current)) return;
+    const startBudget = this.computeVideoBudget(current) ?? budget;
+    run.budget = startBudget;
+    this.diagnose({
+      stage: "video-start",
+      geometryRevision: this.ledger.binding(current.id)?.surface.geometryRevision ?? 0,
+    });
+    try {
+      const session = await port.start(startBudget, {
+        onChunk: (chunk) => this.handleVideoChunk(run, chunk),
+        onStill: (still) => this.handleVideoStill(run, still),
+        onFatal: (reason) => this.handleVideoFatal(run, reason),
+      });
+      if (run.closed || signal.aborted || this.videoRun !== run || !this.wantsVideo(current)) {
+        await session.close().catch(() => undefined);
+        return;
+      }
+      run.session = session;
+      const latestBudget = this.computeVideoBudget(current);
+      if (
+        latestBudget &&
+        (latestBudget.maxWidth !== run.budget.maxWidth ||
+          latestBudget.maxHeight !== run.budget.maxHeight ||
+          latestBudget.maxBitrateBps !== run.budget.maxBitrateBps ||
+          latestBudget.maxFps !== run.budget.maxFps)
+      ) {
+        run.budget = latestBudget;
+        await session.update(latestBudget);
+      }
+    } catch (error) {
+      if (!run.closed && !signal.aborted && this.videoRun === run) {
+        this.handleVideoFatal(run, error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+
+  private handleVideoChunk(run: NonNullable<typeof this.videoRun>, chunk: PageVideoChunk): void {
+    if (
+      run.closed ||
+      this.closed ||
+      this.videoRun !== run ||
+      this.bound !== run.bound ||
+      this.ledger.dialogOpen(run.bound.id)
+    )
+      return;
+    const binding = this.ledger.binding(run.bound.id);
+    const size = this.ledger.viewportOf(run.bound.id);
+    const capture = run.bound.page.capture?.read() ?? null;
+    if (!binding || !size || (run.bound.page.capture && !capture)) return;
+    const descriptor = capture ? captureDescriptor(capture) : undefined;
+    if (
+      descriptor &&
+      !this.captureRegions &&
+      (descriptor.width !== size.width || descriptor.height !== size.height)
+    ) {
+      if (this.unsupportedCapture !== descriptor.revision) {
+        this.unsupportedCapture = descriptor.revision;
+        this.onError?.(
+          new BrowserRuntimeError("conflict", "Update the Host to view a natively cropped page.", {
+            reason: "browser-capture-region-unsupported",
+          }),
+        );
+      }
+      return;
+    }
+    const expected = capture ? { width: capture.width, height: capture.height } : size;
+    if (
+      !browserFrameFits(chunk.rasterWidth, chunk.rasterHeight) ||
+      !rasterShowsSize({ width: chunk.rasterWidth, height: chunk.rasterHeight }, expected)
+    ) {
+      return;
+    }
+    this.unsupportedCapture = null;
+    if (chunk.key) {
+      this.clearKeyframeCoalesce();
+    }
+    const pageScale = Number.isFinite(chunk.pageScale) && chunk.pageScale > 0 ? chunk.pageScale : 1;
+    run.bound.pageScale = pageScale;
+    this.ledger.recordPageScale(run.bound.id, pageScale);
+    const revision = binding.surface.geometryRevision ?? 0;
+    this.lastVideoKey = {
+      captureRevision: capture?.revision ?? null,
+      geometryRevision: revision,
+    };
+    this.videoFrames.enqueueVideo({
+      encoderGeneration: chunk.generation,
+      key: chunk.key,
+      data: chunk.data,
+      makeHeader: (generation, seq) => {
+        this.frameId = this.allocateFrameId();
+        return {
+          codec: chunk.codec,
+          encoding: "h264",
+          frameId: this.frameId,
+          generation,
+          geometryRevision: revision,
+          ...(descriptor && this.captureRegions ? { capture: descriptor } : {}),
+          key: chunk.key,
+          pts: chunk.pts,
+          rasterHeight: chunk.rasterHeight,
+          rasterWidth: chunk.rasterWidth,
+          seq,
+          surfaceId: run.bound.id,
+          viewportHeight: size.height,
+          viewportWidth: size.width,
+        };
+      },
+    });
+  }
+
+  private handleVideoStill(run: NonNullable<typeof this.videoRun>, still: PageVideoStill): void {
+    if (
+      run.closed ||
+      this.closed ||
+      this.videoRun !== run ||
+      this.bound !== run.bound ||
+      this.ledger.dialogOpen(run.bound.id)
+    )
+      return;
+    const binding = this.ledger.binding(run.bound.id);
+    const size = this.ledger.viewportOf(run.bound.id);
+    const capture = run.bound.page.capture?.read() ?? null;
+    if (!binding || !size || (run.bound.page.capture && !capture)) return;
+    const descriptor = capture ? captureDescriptor(capture) : undefined;
+    if (
+      descriptor &&
+      !this.captureRegions &&
+      (descriptor.width !== size.width || descriptor.height !== size.height)
+    )
+      return;
+    const expected = capture ? { width: capture.width, height: capture.height } : size;
+    if (
+      !browserFrameFits(still.rasterWidth, still.rasterHeight) ||
+      !rasterShowsSize({ width: still.rasterWidth, height: still.rasterHeight }, expected)
+    )
+      return;
+    const pageScale = Number.isFinite(still.pageScale) && still.pageScale > 0 ? still.pageScale : 1;
+    run.bound.pageScale = pageScale;
+    this.ledger.recordPageScale(run.bound.id, pageScale);
+    const revision = binding.surface.geometryRevision ?? 0;
+    this.lastVideoKey = {
+      captureRevision: capture?.revision ?? null,
+      geometryRevision: revision,
+    };
+    this.lastPictures.set(run.bound.id, {
+      capture: descriptor,
+      data: still.data,
+      geometry: size,
+      raster: { width: still.rasterWidth, height: still.rasterHeight },
+      revision,
+    });
+    this.frameId = this.allocateFrameId();
+    this.videoFrames.enqueueStill({
+      data: still.data,
+      header: {
+        encoding: "jpeg",
+        frameId: this.frameId,
+        geometryRevision: revision,
+        ...(descriptor && this.captureRegions ? { capture: descriptor } : {}),
+        rasterHeight: still.rasterHeight,
+        rasterWidth: still.rasterWidth,
+        surfaceId: run.bound.id,
+        viewportHeight: size.height,
+        viewportWidth: size.width,
+      },
+    });
+  }
+
+  private handleVideoFatal(run: NonNullable<typeof this.videoRun>, reason: string): void {
+    if (this.videoRun !== run || run.closed) return;
+    run.closed = true;
+    run.abort.abort();
+    this.videoRun = null;
+    this.lastVideoKey = null;
+    this.clearKeyframeCoalesce();
+    this.videoFallbackSticky = true;
+    // Re-enable cumulative JPEG backpressure if the Host negotiated it on subscribe.
+    this.backpressure = this.backpressureRequested;
+    this.videoFrames.reset();
+    this.diagnose({ stage: "video-fatal", reason });
+    void run.session?.close().catch(() => undefined);
+    // Sticky fallback to CDP JPEG on the same subscription with zero client resubscribe.
+    this.requestPass();
   }
 }
 

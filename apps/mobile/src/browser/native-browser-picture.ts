@@ -68,8 +68,22 @@ export function useNativeBrowserPicture(input: {
   /** Returns one delivery's receipt. */
   readonly settle: (delivery: BrowserFrameView) => void;
   readonly preserveLastFrame?: boolean;
+  /**
+   * When true, a sibling `useNativeBrowserVideo` owns all H.264 deliveries and
+   * their receipts; this hook ignores H.264 frames without settling them.
+   */
+  readonly ignoreH264?: boolean;
 }) {
-  const { enabled, visible, frames, sessionId, tabId, settle, preserveLastFrame = false } = input;
+  const {
+    enabled,
+    visible,
+    frames,
+    sessionId,
+    tabId,
+    settle,
+    preserveLastFrame = false,
+    ignoreH264 = false,
+  } = input;
   const view = useRef<NativePicture | null>(null);
   // What this view was offered and answered, for a development build's trace.
   const tally = useRef<PictureTally>(emptyPictureTally());
@@ -140,6 +154,15 @@ export function useNativeBrowserPicture(input: {
     const pump = () => {
       const latest = frames.get(sessionId, tabId);
       if (latest === null || latest === handled.current) return;
+      if (latest.header.encoding === "h264") {
+        // When the video surface is active it owns H.264 receipts; otherwise settle
+        // immediately so unexpected H.264 frames never stall the watch window.
+        if (!ignoreH264) {
+          handled.current = latest;
+          settle(latest);
+        }
+        return;
+      }
       handled.current = latest;
       owned.add(latest);
       if (latest.header.watchToken && latest !== returned)
@@ -209,12 +232,16 @@ export function useNativeBrowserPicture(input: {
       for (const delivery of owned) release(delivery);
       // The store's newest delivery was never this view's to draw now.
       const latest = frames.get(sessionId, tabId);
-      if (latest !== null && latest !== handled.current) {
+      if (
+        latest !== null &&
+        latest !== handled.current &&
+        !(ignoreH264 && latest.header.encoding === "h264")
+      ) {
         handled.current = latest;
         settle(latest);
       }
     };
-  }, [enabled, frames, invalidation, replays, sessionId, settle, shown, tabId]);
+  }, [enabled, frames, ignoreH264, invalidation, replays, sessionId, settle, shown, tabId]);
 
   // Whatever the store holds that this view will not draw is returned at once:
   // everything while hidden, and another tab's picture while shown.
@@ -223,6 +250,7 @@ export function useNativeBrowserPicture(input: {
     const discard = () => {
       const latest = frames.get(sessionId, tabId);
       if (latest === null || latest === handled.current) return;
+      if (ignoreH264 && latest.header.encoding === "h264") return;
       // This tab's picture makes the view present, which then takes it.
       if (visible && latest.header.surfaceId === tabId) return;
       handled.current = latest;
@@ -230,7 +258,7 @@ export function useNativeBrowserPicture(input: {
     };
     discard();
     return frames.subscribe(sessionId, discard, tabId);
-  }, [enabled, frames, sessionId, settle, shown, tabId, visible]);
+  }, [enabled, frames, ignoreH264, sessionId, settle, shown, tabId, visible]);
 
   const cleared = useCallback((event: { nativeEvent: { generation: number } }) => {
     if (event.nativeEvent.generation === generation.current) {

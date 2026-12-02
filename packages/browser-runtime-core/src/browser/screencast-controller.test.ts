@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { PageVideoBudget, PageVideoCallbacks, PageVideoSession } from "./backend.js";
 import { screencastRaster } from "./screencast-controller.js";
 
 describe("screencastRaster", () => {
@@ -167,6 +168,169 @@ describe("the follow view's cast, when nothing about the picture changed", async
     await vi.waitFor(() => expect(tab.count("Page.startScreencast")).toBe(2));
     expect(tab.count("Page.stopScreencast")).toBe(1);
     await tab.follow.close();
+  });
+});
+
+describe("ScreencastController cumulative JPEG backpressure", async () => {
+  const { ScreencastController } = await import("./screencast-controller.js");
+  const { LatestFrameStream } = await import("../stream/latest-frame-stream.js");
+  const { FakeCdpSession, jpeg } = await import("../test-support/fakes.js");
+  const shown = { height: 600, width: 800 };
+  const frame = (sessionId: number, size = shown) => ({
+    data: jpeg(size.width, size.height).toString("base64"),
+    metadata: {
+      deviceHeight: size.height,
+      deviceWidth: size.width,
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      scrollOffsetX: 0,
+      scrollOffsetY: 0,
+    },
+    sessionId,
+  });
+
+  async function setup(options: {
+    readonly screencastFlowControl?: boolean;
+    readonly backpressure?: boolean;
+    readonly captureRegions?: boolean;
+    readonly capture?: { height: number; rasterScale: number; revision: number; width: number };
+  }) {
+    const cdp = new FakeCdpSession();
+    const surface = {
+      active: true,
+      documentId: "doc-1",
+      geometryRevision: 1,
+      id: "tab",
+      loading: false,
+    };
+    const captureListeners = new Set<() => void>();
+    const capture = options.capture ?? null;
+    const page = {
+      ...(options.screencastFlowControl ? { screencastFlowControl: true } : {}),
+      applyGeometry: async () => undefined,
+      settleRendering: async () => undefined,
+      ...(capture
+        ? {
+            capture: {
+              read: () => capture,
+              subscribe: (listener: () => void) => {
+                captureListeners.add(listener);
+                return () => captureListeners.delete(listener);
+              },
+            },
+          }
+        : {}),
+    };
+    const binding = { cdp, page, surface };
+    const ledger = {
+      active: () => binding,
+      binding: () => binding,
+      dialogOf: () => null,
+      dialogOpen: () => false,
+      recordPageScale: () => undefined,
+      subscribe: () => () => undefined,
+      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
+      viewportOf: () => shown,
+      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
+    };
+    const delivered: { header: { frameId: number } }[] = [];
+    const follow = new ScreencastController({
+      frames: new LatestFrameStream({
+        sendFrame: async (sent) => void delivered.push(sent as never),
+      }),
+      ledger: ledger as never,
+      onDialogChanged: () => undefined,
+    });
+    await follow.start();
+    await follow.setStreaming(true, options.captureRegions ?? false, {
+      backpressure: options.backpressure === true,
+    });
+    const acks = () =>
+      cdp.sent
+        .filter((item) => item.method === "Page.screencastFrameAck")
+        .map((item) => item.parameters);
+    const starts = () =>
+      cdp.sent
+        .filter((item) => item.method === "Page.startScreencast")
+        .map((item) => item.parameters);
+    return { acks, cdp, delivered, follow, starts };
+  }
+
+  it("holds ACK for admitted frames until consume(frameId) and records zero watchdog releases", async () => {
+    const { acks, cdp, delivered, follow, starts } = await setup({
+      screencastFlowControl: true,
+      backpressure: true,
+    });
+    expect(starts()).toEqual([
+      expect.objectContaining({ maxFramesInFlight: 1, sendLastFrame: true }),
+    ]);
+    cdp.emit("Page.screencastFrame", frame(11));
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(acks()).toEqual([]);
+
+    follow.consume(delivered[0]!.header.frameId);
+    expect(acks()).toEqual([{ sessionId: 11 }]);
+    expect(follow.diagnostics.filter((entry) => entry.stage === "cast-ack-watchdog")).toHaveLength(
+      0,
+    );
+    await follow.close();
+  });
+
+  it("ACKs immediately when admit() refuses a cropped frame or when backpressure is not enabled", async () => {
+    const refused = await setup({
+      screencastFlowControl: true,
+      backpressure: true,
+      captureRegions: false,
+      capture: { width: 400, height: 600, rasterScale: 1, revision: 1 },
+    });
+    refused.cdp.emit("Page.screencastFrame", frame(21, { width: 400, height: 600 }));
+    expect(refused.delivered).toHaveLength(0);
+    expect(refused.acks()).toEqual([{ sessionId: 21 }]);
+    await refused.follow.close();
+
+    const legacy = await setup({
+      screencastFlowControl: true,
+      backpressure: false,
+    });
+    expect(legacy.starts()[0]).not.toHaveProperty("maxFramesInFlight");
+    expect(legacy.starts()[0]).not.toHaveProperty("sendLastFrame");
+    legacy.cdp.emit("Page.screencastFrame", frame(22));
+    await vi.waitFor(() => expect(legacy.delivered).toHaveLength(1));
+    expect(legacy.acks()).toEqual([{ sessionId: 22 }]);
+    await legacy.follow.close();
+  });
+
+  it("releases a held ACK via the 1000 ms watchdog and on pause/close", async () => {
+    vi.useFakeTimers();
+    try {
+      const { acks, cdp, delivered, follow } = await setup({
+        screencastFlowControl: true,
+        backpressure: true,
+      });
+      cdp.emit("Page.screencastFrame", frame(31));
+      await Promise.resolve();
+      expect(delivered).toHaveLength(1);
+      expect(acks()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(acks()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(acks()).toEqual([{ sessionId: 31 }]);
+      expect(
+        follow.diagnostics.filter((entry) => entry.stage === "cast-ack-watchdog"),
+      ).toHaveLength(1);
+
+      cdp.emit("Page.screencastFrame", frame(32));
+      await Promise.resolve();
+      expect(delivered).toHaveLength(2);
+      expect(acks()).toHaveLength(1);
+      await follow.setStreaming(false);
+      expect(acks()).toEqual([{ sessionId: 31 }, { sessionId: 32 }]);
+      await follow.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -2571,6 +2735,310 @@ describe("the follow view, when a page loads forever and never paints (U6)", asy
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("drives hardware H.264 video mode: suspends CDP JPEG, updates budget live, aims clicks, pauses on dialogs, and falls back to JPEG on fatal error", async () => {
+    const surface = {
+      active: true,
+      documentId: "doc-1",
+      geometryRevision: 3,
+      id: "tab-video" as never,
+      loading: false,
+      url: "https://example.com/",
+    };
+    const delivered: Array<{
+      encoding: string;
+      frameId: number;
+      generation?: number | undefined;
+      seq?: number | undefined;
+      key?: boolean | undefined;
+    }> = [];
+    const cdp = new FakeCdpSession();
+    let retainedCount = 0;
+    (cdp as unknown as { retainRendering: () => () => void }).retainRendering = () => {
+      retainedCount += 1;
+      return () => {
+        retainedCount -= 1;
+      };
+    };
+    let videoCallbacks: {
+      onChunk: (chunk: {
+        data: Buffer;
+        codec: string;
+        key: boolean;
+        pts: number;
+        generation: number;
+        rasterWidth: number;
+        rasterHeight: number;
+        pageScale: number;
+      }) => void;
+      onStill: (still: {
+        data: Buffer;
+        rasterWidth: number;
+        rasterHeight: number;
+        pageScale: number;
+      }) => void;
+      onFatal: (reason: string) => void;
+    } | null = null;
+    const videoStarts: Array<{
+      maxWidth: number;
+      maxHeight: number;
+      maxBitrateBps: number;
+      maxFps: number;
+    }> = [];
+    const videoUpdates: Array<{
+      maxWidth: number;
+      maxHeight: number;
+      maxBitrateBps: number;
+      maxFps: number;
+    }> = [];
+    let keyframeRequests = 0;
+    let videoCloses = 0;
+    const dialogOpen = false;
+    const page = {
+      applyGeometry: async () => undefined,
+      capture: {
+        read: () => ({ height: 600, rasterScale: 2, revision: 5, width: 800 }),
+        subscribe: () => () => undefined,
+      },
+      invalidateSurface: async () => undefined,
+      settleRendering: async () => undefined,
+      video: {
+        start: async (
+          budget: { maxWidth: number; maxHeight: number; maxBitrateBps: number; maxFps: number },
+          callbacks: NonNullable<typeof videoCallbacks>,
+        ) => {
+          videoStarts.push(budget);
+          videoCallbacks = callbacks;
+          return {
+            update: async (next: {
+              maxWidth: number;
+              maxHeight: number;
+              maxBitrateBps: number;
+              maxFps: number;
+            }) => {
+              videoUpdates.push(next);
+            },
+            requestKeyframe: () => {
+              keyframeRequests += 1;
+            },
+            close: async () => {
+              videoCloses += 1;
+            },
+          };
+        },
+      },
+    };
+    const binding = { cdp, page, surface };
+    const ledger = {
+      active: () => binding,
+      binding: () => binding,
+      dialogOf: () => (dialogOpen ? { kind: "alert", message: "Hi", surfaceId: surface.id } : null),
+      dialogOpen: () => dialogOpen,
+      recordPageScale: () => undefined,
+      subscribe: () => () => undefined,
+      use: async <T>(_surfaceId: unknown, operation: () => Promise<T>) => operation(),
+      viewportOf: () => ({ height: 600, width: 800 }),
+      withGeometry: async <T>(_surfaceId: unknown, operation: () => Promise<T>) => operation(),
+    };
+    const recordFrame = async (frame: {
+      header: {
+        encoding: string;
+        frameId: number;
+        generation?: number;
+        seq?: number;
+        key?: boolean;
+      };
+    }) => {
+      delivered.push({
+        encoding: frame.header.encoding,
+        frameId: frame.header.frameId,
+        generation: frame.header.generation,
+        seq: frame.header.seq,
+        key: frame.header.key,
+      });
+    };
+    const follow = new ScreencastController({
+      frames: new LatestFrameStream({ sendFrame: recordFrame as never }),
+      sendVideoFrame: recordFrame as never,
+      ledger: ledger as never,
+      onDialogChanged: () => undefined,
+    });
+
+    await follow.start();
+    await follow.setStreaming(true, true, { video: "h264" });
+    await vi.waitFor(() => expect(videoStarts).toHaveLength(1));
+
+    // CDP JPEG must stay suspended while rendering stays retained!
+    expect(cdp.sent.filter((e) => e.method === "Page.startScreencast")).toHaveLength(0);
+    expect(retainedCount).toBe(1);
+
+    // Emit initial IDR + delta + settle still -> single monotonic frameId counter, wire gen 1 seq 1..2.
+    videoCallbacks!.onChunk({
+      data: Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65]),
+      codec: "avc1.640032",
+      key: true,
+      pts: 0,
+      generation: 1,
+      rasterWidth: 1600,
+      rasterHeight: 1200,
+      pageScale: 1,
+    });
+    videoCallbacks!.onChunk({
+      data: Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41]),
+      codec: "avc1.640032",
+      key: false,
+      pts: 33_333,
+      generation: 1,
+      rasterWidth: 1600,
+      rasterHeight: 1200,
+      pageScale: 1,
+    });
+    videoCallbacks!.onStill({
+      data: jpeg(1600, 1200),
+      rasterWidth: 1600,
+      rasterHeight: 1200,
+      pageScale: 1,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered).toEqual([
+      { encoding: "h264", frameId: 1, generation: 1, seq: 1, key: true },
+      { encoding: "h264", frameId: 2, generation: 1, seq: 2, key: false },
+      { encoding: "jpeg", frameId: 3, generation: undefined, seq: undefined, key: undefined },
+    ]);
+
+    // Input aiming works in video mode using lastVideoKey (captureRevision 5, geometryRevision 3).
+    const aimed = follow.resolvePoint(surface.id, 0.5, 0.5, 800, 600, 5, 3);
+    expect(aimed).toEqual({ x: 400, y: 300 });
+
+    // Live budget update & keyframe request forward without restarting video session.
+    await follow.setRasterDemand(1.5, { maxBitrateBps: 2_400_000, maxFps: 24 });
+    await vi.waitFor(() =>
+      expect(videoUpdates.at(-1)).toMatchObject({ maxBitrateBps: 2_400_000, maxFps: 24 }),
+    );
+    expect(videoStarts).toHaveLength(1);
+    follow.requestKeyframe();
+    follow.requestKeyframe(); // coalesced at 500ms
+    expect(keyframeRequests).toBe(1);
+
+    // Fatal encoder error triggers sticky fallback to CDP JPEG on the same subscription.
+    videoCallbacks!.onFatal("encoder-died");
+    await vi.waitFor(() =>
+      expect(cdp.sent.filter((e) => e.method === "Page.startScreencast")).toHaveLength(1),
+    );
+    expect(videoCloses).toBe(1);
+
+    await follow.close();
+    expect(retainedCount).toBe(0);
+  });
+
+  it("restores cumulative JPEG backpressure on fatal video fallback and never blocks close() on a pending video start", async () => {
+    const { ScreencastController } = await import("./screencast-controller.js");
+    const { LatestFrameStream } = await import("../stream/latest-frame-stream.js");
+    const { FakeCdpSession, jpeg } = await import("../test-support/fakes.js");
+    const cdp = new FakeCdpSession();
+    const surface = {
+      active: true,
+      documentId: "doc-bp-fallback",
+      geometryRevision: 1,
+      id: "page-bp-fallback" as never,
+      loading: false,
+    };
+    let callbacks: PageVideoCallbacks | undefined;
+    let resolveDelayedStart: ((session: PageVideoSession) => void) | undefined;
+    let delayedCloseCount = 0;
+    let startAttempt = 0;
+    const page = {
+      applyGeometry: async () => undefined,
+      invalidateSurface: async () => undefined,
+      screencastFlowControl: true,
+      settleRendering: async () => undefined,
+      video: {
+        start: async (_budget: PageVideoBudget, cb: PageVideoCallbacks) => {
+          startAttempt += 1;
+          callbacks = cb;
+          if (startAttempt === 1) {
+            return {
+              update: async () => undefined,
+              requestKeyframe: () => undefined,
+              close: async () => undefined,
+            };
+          }
+          return await new Promise<PageVideoSession>((resolve) => {
+            resolveDelayedStart = resolve;
+          });
+        },
+      },
+    };
+    const binding = { cdp, page, surface };
+    const delivered: Array<{ encoding: string; frameId: number }> = [];
+    const follow = new ScreencastController({
+      frames: new LatestFrameStream({
+        sendFrame: async (f) => {
+          delivered.push({ encoding: f.header.encoding, frameId: f.header.frameId });
+        },
+      }),
+      sendVideoFrame: async (f) => {
+        delivered.push({ encoding: f.header.encoding, frameId: f.header.frameId });
+      },
+      ledger: {
+        active: () => binding,
+        binding: () => binding,
+        dialogOf: () => null,
+        dialogOpen: () => false,
+        recordPageScale: () => undefined,
+        subscribe: () => () => undefined,
+        use: async <T>(_id: unknown, op: () => Promise<T>) => op(),
+        viewportOf: () => ({ height: 600, width: 800 }),
+        withGeometry: async <T>(_id: unknown, op: () => Promise<T>) => op(),
+      } as never,
+      onDialogChanged: () => undefined,
+    });
+
+    await follow.start();
+    // Subscribe with BOTH video: "h264" and backpressure: true.
+    await follow.setStreaming(true, true, { video: "h264", backpressure: true });
+    await vi.waitFor(() => expect(startAttempt).toBe(1));
+
+    // Fatal encoder error -> falls back to CDP JPEG with maxFramesInFlight AND held CDP ACKs!
+    callbacks!.onFatal("encoder-fatal");
+    await vi.waitFor(() =>
+      expect(cdp.sent.filter((e) => e.method === "Page.startScreencast")).toHaveLength(1),
+    );
+    const startParams = cdp.sent.find((e) => e.method === "Page.startScreencast")?.parameters as
+      Record<string, unknown> | undefined;
+    expect(startParams?.maxFramesInFlight).toBe(1);
+    expect(startParams?.sendLastFrame).toBe(true);
+
+    cdp.emit("Page.screencastFrame", {
+      data: jpeg(800, 600).toString("base64"),
+      metadata: { deviceHeight: 600, deviceWidth: 800 },
+      sessionId: 77,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    // CDP ACK must be HELD until Host sends noteConsumed(frameId)!
+    expect(cdp.sent.filter((e) => e.method === "Page.screencastFrameAck")).toHaveLength(0);
+    follow.consume(delivered[0]!.frameId);
+    await vi.waitFor(() =>
+      expect(cdp.sent.filter((e) => e.method === "Page.screencastFrameAck")).toHaveLength(1),
+    );
+
+    // Unsubscribe clears sticky fallback, re-subscribe starts attempt #2 (hanging port.start),
+    // and close() MUST resolve promptly without waiting for port.start!
+    await follow.setStreaming(false, true);
+    await follow.setStreaming(true, true, { video: "h264", backpressure: true });
+    await vi.waitFor(() => expect(resolveDelayedStart).toBeDefined());
+    await follow.close();
+
+    // When the late port.start eventually resolves after close(), its session is closed immediately.
+    resolveDelayedStart!({
+      update: async () => undefined,
+      requestKeyframe: () => undefined,
+      close: async () => {
+        delayedCloseCount += 1;
+      },
+    });
+    await vi.waitFor(() => expect(delayedCloseCount).toBe(1));
   });
 });
 

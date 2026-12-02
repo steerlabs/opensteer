@@ -720,6 +720,8 @@ export async function createHostServer(
       readonly passkeys: "native" | "notice" | undefined;
       readonly popups: boolean;
       readonly autofill: PersonFillVersion | undefined;
+      readonly video:
+        readonly import("@opensteer/protocol/browser").BrowserVideoCodec[] | undefined;
     }
   >();
   const realtimeSocketSessions = new WeakMap<object, AuthenticatedHostSession>();
@@ -3314,6 +3316,7 @@ export async function createHostServer(
       basicInput?: string;
       surfaceState?: string;
       autofill?: string;
+      video?: string;
     };
   }>(
     "/v1/browser-sessions/:sessionId/connect",
@@ -3350,6 +3353,7 @@ export async function createHostServer(
                 : request.query.autofill === "1"
                   ? 1
                   : undefined,
+          video: request.query.video?.split(",").includes("h264") ? (["h264"] as const) : undefined,
         });
       },
       websocket: true,
@@ -3370,6 +3374,7 @@ export async function createHostServer(
           basicInput: admitted.basicInput,
           surfaceState: admitted.surfaceState,
           autofill: admitted.autofill,
+          video: admitted.video,
         },
         async () => {
           try {
@@ -3487,6 +3492,7 @@ function attachBrowserSocket(
     readonly basicInput: 1 | undefined;
     readonly surfaceState: 1 | undefined;
     readonly autofill: PersonFillVersion | undefined;
+    readonly video?: readonly import("@opensteer/protocol/browser").BrowserVideoCodec[] | undefined;
   },
   signedIn: () => Promise<boolean>,
 ): void {

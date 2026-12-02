@@ -340,7 +340,12 @@ function restartFixture(options: { readonly copyOnRead?: boolean } = {}) {
         type: "browser.server-message",
       });
     },
-    frame(boot: Boot, attach: BrowserRuntimeRelayRequest, sequence: number) {
+    frame(
+      boot: Boot,
+      attach: BrowserRuntimeRelayRequest,
+      sequence: number,
+      payload = browserFrame(),
+    ) {
       if (attach.type !== "browser.attach") throw new Error("expected an attach");
       const frame = encodeBrowserRelayFrame(
         BrowserRelayFrameHeaderSchema.parse({
@@ -350,11 +355,30 @@ function restartFixture(options: { readonly copyOnRead?: boolean } = {}) {
           sequence,
           type: "browser.frame",
         }),
-        browserFrame(),
+        payload,
       );
       setImmediate(() => {
         hub.handleBinary(boot.peer, frame).catch((error: unknown) => relayFailures.push(error));
       });
+    },
+    deliverFrameSync(
+      boot: Boot,
+      attach: BrowserRuntimeRelayRequest,
+      sequence: number,
+      payload: Buffer,
+    ) {
+      if (attach.type !== "browser.attach") throw new Error("expected an attach");
+      const frame = encodeBrowserRelayFrame(
+        BrowserRelayFrameHeaderSchema.parse({
+          ...boot.stream.fence,
+          capability: attach.capability,
+          channelId: attach.channelId,
+          sequence,
+          type: "browser.frame",
+        }),
+        payload,
+      );
+      void hub.handleBinary(boot.peer, frame).catch((error: unknown) => relayFailures.push(error));
     },
     target: () => router.resolve({ kind: "runner", runnerId })!,
     /** A person's own tab, with the reconnect only a person's tab is given. */
@@ -2192,4 +2216,108 @@ it("waits for stream admission and complete inventory, independently cancels wai
   router.close();
   await closing;
   hub.close();
+});
+
+it("preserves ordered H.264 chunk bursts in the same tick without overwriting while coalescing trailing JPEGs", async () => {
+  const f = restartFixture();
+  try {
+    const boot = f.boot();
+    const person = f.person();
+    await vi.waitFor(() => expect(person.connection.readyState).toBe(1));
+    const [attach] = f.of(boot, "browser.attach");
+    const receivedFrames: Array<{ encoding: string; frameId: number; seq?: number }> = [];
+    person.connection.on("message", (data, isBinary) => {
+      if (!isBinary || !Buffer.isBuffer(data)) return;
+      const headerLen = data.readUInt32BE(0);
+      const header = JSON.parse(data.subarray(4, 4 + headerLen).toString("utf8")) as {
+        encoding: string;
+        frameId: number;
+        seq?: number;
+      };
+      receivedFrames.push(header);
+    });
+    const encode = (header: object, payload: Buffer): Buffer => {
+      const h = Buffer.from(JSON.stringify(header), "utf8");
+      const out = Buffer.alloc(4 + h.byteLength + payload.byteLength);
+      out.writeUInt32BE(h.byteLength, 0);
+      h.copy(out, 4);
+      payload.copy(out, 4 + h.byteLength);
+      return out;
+    };
+    let seq = 0;
+    const sendRaw = (buf: Buffer) => {
+      if (attach?.type !== "browser.attach") throw new Error("expected attach");
+      f.deliverFrameSync(boot, attach, ++seq, buf);
+    };
+    // Deliver 3 H.264 chunks + 2 back-to-back JPEGs synchronously in the same tick!
+    const base = {
+      surfaceId: "page-1",
+      geometryRevision: 1,
+      viewportWidth: 800,
+      viewportHeight: 600,
+      rasterWidth: 800,
+      rasterHeight: 600,
+    };
+    sendRaw(
+      encode(
+        {
+          ...base,
+          encoding: "h264",
+          codec: "avc1.640032",
+          key: true,
+          generation: 1,
+          seq: 1,
+          pts: 0,
+          frameId: 1,
+        },
+        Buffer.from([0, 0, 0, 1, 0x65]),
+      ),
+    );
+    sendRaw(
+      encode(
+        {
+          ...base,
+          encoding: "h264",
+          codec: "avc1.640032",
+          key: false,
+          generation: 1,
+          seq: 2,
+          pts: 16_666,
+          frameId: 2,
+        },
+        Buffer.from([0, 0, 0, 1, 0x41]),
+      ),
+    );
+    sendRaw(
+      encode(
+        {
+          ...base,
+          encoding: "h264",
+          codec: "avc1.640032",
+          key: false,
+          generation: 1,
+          seq: 3,
+          pts: 33_333,
+          frameId: 3,
+        },
+        Buffer.from([0, 0, 0, 1, 0x41]),
+      ),
+    );
+    sendRaw(
+      encode({ ...base, encoding: "jpeg", frameId: 4 }, Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
+    );
+    sendRaw(
+      encode({ ...base, encoding: "jpeg", frameId: 5 }, Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
+    );
+
+    await vi.waitFor(() => expect(receivedFrames).toHaveLength(4));
+    expect(receivedFrames.map((r) => [r.encoding, r.frameId, r.seq])).toEqual([
+      ["h264", 1, 1],
+      ["h264", 2, 2],
+      ["h264", 3, 3],
+      ["jpeg", 5, undefined],
+    ]);
+  } finally {
+    f.close();
+  }
 });

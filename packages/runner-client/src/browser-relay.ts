@@ -3,6 +3,7 @@ import { RawCdpChunks, RawCdpWriter } from "@opensteer/protocol/raw-cdp-relay";
 import {
   BrowserAttachTicketClaimsSchema,
   browserHostMethods,
+  readBrowserFrameHeader,
   type BrowserClientMessage,
   type BrowserBridgeAttached,
   type ProtocolError,
@@ -38,6 +39,7 @@ interface ActiveChannel {
    * cannot reorder another's.
    */
   sequence: number;
+  lastKeyframeAt?: Map<string, number>;
   readonly raw?: { reader: RawCdpChunks; writer: RawCdpWriter };
 }
 
@@ -437,7 +439,24 @@ export class BrowserModuleRelay {
           frame,
         );
         channel.sequence += 1;
-        void stream.send(envelope, true).catch(() => undefined);
+        void stream.send(envelope, true).catch(() => {
+          if (this.#channels.get(channelId) !== owner || this.#stream !== stream) return;
+          try {
+            const header = readBrowserFrameHeader(frame);
+            if (header.encoding === "h264") {
+              const now = performance.now();
+              const tracker = (owner.lastKeyframeAt ??= new Map());
+              const last = tracker.get(header.surfaceId) ?? -Infinity;
+              if (now - last < 500) return;
+              tracker.set(header.surfaceId, now);
+              void this.#bridge
+                .send(channelId, { type: "stream.keyframe", surfaceId: header.surfaceId })
+                .catch(() => undefined);
+            }
+          } catch {
+            // Ignore malformed header on drop.
+          }
+        });
       },
       onServerMessage: (channelId, message) => {
         const channel = this.#channels.get(channelId);
@@ -630,6 +649,8 @@ function isPersonFrame(message: BrowserClientMessage): boolean {
     case "cursor.query":
     case "cursor.reset":
     case "stream.demand":
+    case "stream.consumed":
+    case "stream.keyframe":
     case "stream.subscribe":
     case "stream.unsubscribe":
     case "stream.ack":

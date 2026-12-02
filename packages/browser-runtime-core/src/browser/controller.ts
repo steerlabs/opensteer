@@ -33,6 +33,7 @@ import {
   BrowserSurfaceIdSchema,
   browserTabOpenClosedReason,
   browserPersonalTabUrlMaxLength,
+  type BrowserVideoCodec,
   LoginFieldSchema,
   CardRefSchema,
   personFillMaxAccounts,
@@ -362,6 +363,8 @@ export class BrowserController {
     {
       readonly cast: ScreencastController;
       subscription: "frames" | "control";
+      backpressure: boolean;
+      video: BrowserVideoCodec | undefined;
     }
   >();
   private readonly inventoryLock = new AsyncMutex();
@@ -553,6 +556,8 @@ export class BrowserController {
       frames,
       ledger: options.ledger,
       onDialogChanged: (dialog) => this.onDialogChanged(dialog),
+      isTargetOwnedElsewhere: (surfaceId) => this.targetedCasts.has(surfaceId),
+      nextFrameId: () => ++this.frameSequence,
       onError: (error) => {
         void this.sendError(error).catch(() => undefined);
       },
@@ -1115,9 +1120,19 @@ export class BrowserController {
       return Promise.resolve();
     if (message.type === "stream.demand")
       return (
-        this.targetedCasts.get(message.surfaceId)?.cast.setRasterDemand(message.density) ??
-        Promise.resolve()
+        this.targetedCasts.get(message.surfaceId)?.cast.setRasterDemand(message.density, {
+          maxBitrateBps: message.maxBitrateBps,
+          maxFps: message.maxFps,
+        }) ?? Promise.resolve()
       );
+    if (message.type === "stream.consumed") {
+      this.targetedCasts.get(message.surfaceId)?.cast.consume(message.frameId);
+      return Promise.resolve();
+    }
+    if (message.type === "stream.keyframe") {
+      this.targetedCasts.get(message.surfaceId)?.cast.requestKeyframe();
+      return Promise.resolve();
+    }
     if (message.type === "cursor.query" || message.type === "cursor.reset") {
       const hints = this.cursorHints.get(message.surfaceId)?.hints;
       if (message.producerId) {
@@ -1924,17 +1939,26 @@ export class BrowserController {
             reason: "browser-capture-limit",
           });
         const previous = target?.subscription;
+        const previousBackpressure = target?.backpressure ?? false;
+        const previousVideo = target?.video;
+        const video = subscription === "frames" ? message.video : undefined;
+        const backpressure = subscription === "frames" && message.backpressure === 1;
+        const sendIfSubscribed = (frame: Parameters<BrowserController["sendFrame"]>[0]) =>
+          this.targetedCasts.get(surfaceId)?.subscription === "frames"
+            ? this.sendFrame(frame)
+            : Promise.resolve();
         if (!target) {
           target = {
             subscription,
+            backpressure,
+            video,
             cast: new ScreencastController({
               frames: new LatestFrameStream({
-                sendFrame: (frame) =>
-                  this.targetedCasts.get(surfaceId)?.subscription === "frames"
-                    ? this.sendFrame(frame)
-                    : Promise.resolve(),
+                sendFrame: sendIfSubscribed,
               }),
+              sendVideoFrame: sendIfSubscribed,
               ledger: this.ledger,
+              nextFrameId: () => ++this.frameSequence,
               onError: (error) => {
                 void this.sendError(error).catch(() => undefined);
               },
@@ -1950,10 +1974,19 @@ export class BrowserController {
         // Reserve capacity before binding; a failed transition restores its old subscription.
         this.targetedCasts.set(surfaceId, target);
         target.subscription = subscription;
+        target.backpressure = backpressure;
+        target.video = video;
         this.syncRemoteEditing(surfaceId);
         try {
           if (!previous) await target.cast.start();
-          await target.cast.setStreaming(subscription === "frames", message.captureRegion === true);
+          await target.cast.setStreaming(
+            subscription === "frames",
+            message.captureRegion === true,
+            {
+              backpressure,
+              video,
+            },
+          );
           if (previous)
             await this.send({
               type: "browser.dialog.changed",
@@ -1963,9 +1996,14 @@ export class BrowserController {
         } catch (error) {
           if (previous) {
             target.subscription = previous;
+            target.backpressure = previousBackpressure;
+            target.video = previousVideo;
             this.syncRemoteEditing(surfaceId);
             try {
-              await target.cast.setStreaming(previous === "frames");
+              await target.cast.setStreaming(previous === "frames", undefined, {
+                backpressure: previousBackpressure,
+                video: previousVideo,
+              });
             } catch (rollback) {
               throw new AggregateError([error, rollback], "Browser subscription rollback failed.");
             }
@@ -1984,6 +2022,8 @@ export class BrowserController {
           this.syncRemoteEditing(id);
           this.ledger.touch(id);
         }
+        // Untargeted legacy subscribe uses LatestFrameStream and cannot route stream.consumed or
+        // stream.keyframe, so omit backpressure and video on this fallback path.
         await this.screencast.setStreaming(
           message.type === "stream.subscribe",
           message.type === "stream.subscribe" && message.captureRegion === true,
@@ -3571,12 +3611,15 @@ export class BrowserController {
     while (!this.closed && !this.tabPublisher.flushed(frame.header.surfaceId))
       await this.drainTabs();
     const surface = this.ledger.binding(frame.header.surfaceId)?.surface;
-    if (surface?.geometryRevision !== frame.header.geometryRevision) return;
-    if (!this.closed)
-      await this.sink.sendFrame({
-        ...frame,
-        header: { ...frame.header, frameId: ++this.frameSequence },
-      });
+    if (surface?.geometryRevision !== frame.header.geometryRevision) {
+      this.targetedCasts
+        .get(frame.header.surfaceId)
+        ?.cast.releaseUndeliveredFrame(frame.header.frameId);
+      return;
+    }
+    if (!this.closed) {
+      await this.sink.sendFrame(frame);
+    }
   }
 
   private sendError(error: BrowserRuntimeError): Promise<void> {

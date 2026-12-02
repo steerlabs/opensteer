@@ -73,12 +73,4 @@ export class WakeSeeds {
   }
 }
 
-export function seedSessionStorage(items: readonly (readonly [string, string])[]): void {
-  for (const [key, value] of items) {
-    try {
-      sessionStorage.setItem(key, value);
-    } catch {
-      /* Storage can be denied. */
-    }
-  }
-}
+export { seedSessionStorage } from "./page-restore-seed.js";

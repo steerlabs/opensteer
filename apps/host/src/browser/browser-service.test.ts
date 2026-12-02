@@ -122,6 +122,8 @@ function runnerTarget(options: {
   readonly sharedControl?: boolean;
   readonly targetControl?: boolean;
   readonly rasterDemand?: boolean;
+  readonly streamBackpressure?: boolean;
+  readonly browserVideo?: boolean;
   readonly editing?: boolean | 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
   readonly connectionCommands?: boolean;
@@ -189,6 +191,8 @@ function runnerTarget(options: {
             clipboard: options.clipboard,
             targetControl: options.targetControl ?? false,
             rasterDemand: options.rasterDemand ?? false,
+            streamBackpressure: options.streamBackpressure ?? false,
+            browserVideo: options.browserVideo ?? false,
             placementKey: `runner:${runnerId}:${runtimeId}`,
             runtimeId,
           }
@@ -5680,6 +5684,8 @@ function freshService(options: {
   readonly connectionCommands?: boolean;
   readonly targetControl?: boolean;
   readonly rasterDemand?: boolean;
+  readonly streamBackpressure?: boolean;
+  readonly browserVideo?: boolean;
   readonly editing?: boolean | 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
   readonly actorMetadataTimeoutMs?: number;
@@ -5724,6 +5730,8 @@ function freshService(options: {
       sharedControl: options.sharedControl ?? true,
       targetControl: options.targetControl ?? false,
       rasterDemand: options.rasterDemand ?? false,
+      streamBackpressure: options.streamBackpressure ?? false,
+      browserVideo: options.browserVideo ?? false,
       passkeys: options.passkeys === true,
       personFill: options.personFill,
       editing: options.editing,
@@ -7229,6 +7237,617 @@ it.each([true, false])(
     await service.close();
   },
 );
+
+it("drives cumulative JPEG backpressure via stream.consumed, handles ingress drops, and keeps fast viewers unblocked", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    targetedStreaming: true,
+  });
+  const ownerId = createId("user");
+  const service = freshService({
+    keys,
+    runtime,
+    streamBackpressure: true,
+    repository: new MemoryBrowserRepository(ownerId),
+  });
+  const opened = await service.openAgentSession({
+    ownerId,
+    agentBindingId: "backpressure-flow",
+    fresh: true,
+  });
+  const fastPeer = new RecordingPeer("fast-viewer");
+  const slowPeer = new RecordingPeer("slow-viewer");
+  const fast = await service.attach(ownerId, opened.session.id, fastPeer, consumerOptions());
+  const slow = await service.attach(ownerId, opened.session.id, slowPeer, {
+    ...consumerOptions(),
+    mode: "watch",
+  });
+  const send = (viewer: typeof fast, message: object) =>
+    viewer.handle(Buffer.from(JSON.stringify(message)), false);
+
+  // Viewers may never send Host-only stream.consumed.
+  await expect(
+    send(fast, { type: "stream.consumed", surfaceId: "page-1", frameId: 1 }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+
+  await send(fast, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
+  expect(await runtime.nextCommand()).toMatchObject({
+    type: "stream.subscribe",
+    surfaceId: "page-1",
+    backpressure: 1,
+  });
+  await send(slow, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
+
+  // Frame 1 arrives from runtime: held until at least one viewer ACKs.
+  runtime.sendFrame(browserFrame(1, "page-1"));
+  await vi.waitFor(() => expect(fastPeer.binaryFrames.length).toBe(1));
+  await vi.waitFor(() => expect(slowPeer.binaryFrames.length).toBe(1));
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(0);
+
+  // Fast viewer ACKs while slow viewer stays unacked -> Host immediately sends stream.consumed(1).
+  const token1 = decodeBrowserFrameEnvelope(fastPeer.binaryFrames[0]!).header.watchToken!;
+  await send(fast, { type: "stream.ack", surfaceId: "page-1", token: token1 });
+  expect(await runtime.nextCommand()).toEqual({
+    type: "stream.consumed",
+    surfaceId: "page-1",
+    frameId: 1,
+  });
+
+  // Geometry mismatch drop releases stream.consumed immediately.
+  const mismatchedHeader = Buffer.from(
+    JSON.stringify({
+      encoding: "jpeg",
+      geometryRevision: 99,
+      frameId: 2,
+      rasterHeight: 1,
+      rasterWidth: 1,
+      surfaceId: "page-1",
+      viewportHeight: 720,
+      viewportWidth: 1_280,
+    }),
+  );
+  const mismatchedImage = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const mismatchedFrame = Buffer.alloc(
+    4 + mismatchedHeader.byteLength + mismatchedImage.byteLength,
+  );
+  mismatchedFrame.writeUInt32BE(mismatchedHeader.byteLength, 0);
+  mismatchedHeader.copy(mismatchedFrame, 4);
+  mismatchedImage.copy(mismatchedFrame, 4 + mismatchedHeader.byteLength);
+  runtime.sendFrame(mismatchedFrame);
+  expect(await runtime.nextCommand()).toEqual({
+    type: "stream.consumed",
+    surfaceId: "page-1",
+    frameId: 2,
+  });
+
+  // Unsubscribe both viewers -> no-viewer ingress drop must NOT send stream.consumed.
+  await send(fast, { type: "stream.unsubscribe", surfaceId: "page-1" });
+  await send(slow, { type: "stream.unsubscribe", surfaceId: "page-1" });
+  expect(await runtime.nextCommand()).toMatchObject({ type: "stream.unsubscribe" });
+  const consumedBefore = runtime
+    .receivedCommands()
+    .filter((c) => c.type === "stream.consumed").length;
+  runtime.sendFrame(browserFrame(3, "page-1"));
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(
+    consumedBefore,
+  );
+  await service.close();
+});
+
+it("negotiates H.264 video when mutually supported, drops back to JPEG for mixed viewers, allows Watch stream.keyframe with 500ms coalescing, enforces key&&seq===1 on new generation, and skips stream.consumed & #latestFrames", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    targetedStreaming: true,
+  });
+  const ownerId = createId("user");
+  const service = freshService({
+    keys,
+    runtime,
+    streamBackpressure: true,
+    browserVideo: true,
+    repository: new MemoryBrowserRepository(ownerId),
+  });
+  const opened = await service.openAgentSession({
+    ownerId,
+    agentBindingId: "video-h264-flow",
+    fresh: true,
+  });
+  const send = (
+    viewer: { handle: (buf: Buffer, bin: boolean) => Promise<void> },
+    message: object,
+  ) => viewer.handle(Buffer.from(JSON.stringify(message)), false);
+
+  const makeH264Frame = (
+    frameId: number,
+    generation: number,
+    seq: number,
+    key: boolean,
+  ): Buffer => {
+    const header = Buffer.from(
+      JSON.stringify({
+        encoding: "h264",
+        codec: "avc1.640032",
+        key,
+        generation,
+        seq,
+        pts: frameId * 16_666,
+        frameId,
+        geometryRevision: 0,
+        rasterHeight: 600,
+        rasterWidth: 800,
+        surfaceId: "page-1",
+        viewportHeight: 600,
+        viewportWidth: 800,
+      }),
+      "utf8",
+    );
+    const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, key ? 0x65 : 0x41, frameId & 0xff]);
+    const out = Buffer.alloc(4 + header.byteLength + payload.byteLength);
+    out.writeUInt32BE(header.byteLength, 0);
+    header.copy(out, 4);
+    payload.copy(out, 4 + header.byteLength);
+    return out;
+  };
+
+  // Control viewer opts into video: "h264" -> snapshot advertises video: ["h264"].
+  const controlPeer = new RecordingPeer("video-control");
+  const control = await service.attach(ownerId, opened.session.id, controlPeer, {
+    ...consumerOptions(),
+    video: ["h264"],
+  });
+  const controlSnapshot = JSON.parse(controlPeer.textFrames[0]!) as { video?: string[] };
+  expect(controlSnapshot.video).toEqual(["h264"]);
+
+  // Watch viewer also opts into video: "h264".
+  const watchPeer = new RecordingPeer("video-watch");
+  const watch = await service.attach(ownerId, opened.session.id, watchPeer, {
+    ...consumerOptions(),
+    mode: "watch",
+    video: ["h264"],
+  });
+  expect((JSON.parse(watchPeer.textFrames[0]!) as { video?: string[] }).video).toEqual(["h264"]);
+
+  await send(control, {
+    type: "stream.subscribe",
+    surfaceId: "page-1",
+    frameWindow: 1,
+    video: "h264",
+  });
+  expect(await runtime.nextCommand()).toMatchObject({
+    type: "stream.subscribe",
+    surfaceId: "page-1",
+    video: "h264",
+    backpressure: 1,
+  });
+  // Initial H.264 video budget is pushed via stream.demand automatically.
+  expect(await runtime.nextCommand()).toMatchObject({
+    type: "stream.demand",
+    surfaceId: "page-1",
+    maxBitrateBps: 4_000_000,
+    maxFps: 30,
+  });
+  await send(watch, {
+    type: "stream.subscribe",
+    surfaceId: "page-1",
+    frameWindow: 1,
+    video: "h264",
+  });
+
+  // Fable Trap #5: Watch viewer CAN send stream.keyframe (never forbidden!), and bursts coalesce at 500ms.
+  await send(watch, { type: "stream.keyframe", surfaceId: "page-1" });
+  await send(control, { type: "stream.keyframe", surfaceId: "page-1" });
+  expect(await runtime.nextCommand()).toEqual({ type: "stream.keyframe", surfaceId: "page-1" });
+
+  // Fable Trap #4: a new generation starting with non-key or seq !== 1 is dropped and asks for keyframe.
+  runtime.sendFrame(makeH264Frame(1, 1, 2, false));
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  expect(controlPeer.binaryFrames).toHaveLength(0);
+
+  // Valid IDR (gen 1, seq 1) + delta (gen 1, seq 2) deliver in order to both viewers without stream.consumed!
+  runtime.sendFrame(makeH264Frame(2, 1, 1, true));
+  runtime.sendFrame(makeH264Frame(3, 1, 2, false));
+  await vi.waitFor(() => expect(controlPeer.binaryFrames).toHaveLength(2));
+  await vi.waitFor(() => expect(watchPeer.binaryFrames).toHaveLength(2));
+  const decodedControl = controlPeer.binaryFrames.map(
+    (buf) => decodeBrowserFrameEnvelope(buf).header,
+  );
+  expect(decodedControl.map((h) => [h.encoding, h.generation, h.seq, h.key])).toEqual([
+    ["h264", 1, 1, true],
+    ["h264", 1, 2, false],
+  ]);
+
+  // ACK H.264 frames -> Host MUST NOT send stream.consumed in H.264 mode (Fable Trap #3).
+  for (const h of decodedControl) {
+    await send(control, { type: "stream.ack", surfaceId: "page-1", token: h.watchToken! });
+  }
+  const decodedWatch = watchPeer.binaryFrames.map((buf) => decodeBrowserFrameEnvelope(buf).header);
+  for (const h of decodedWatch) {
+    await send(watch, { type: "stream.ack", surfaceId: "page-1", token: h.watchToken! });
+  }
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(0);
+
+  // Joining a JPEG-only viewer on the same surface drops runtime back to JPEG (mixed viewers = JPEG in v1)
+  // AND the new JPEG viewer MUST NOT receive a cached H.264 frame from #latestFrames!
+  const jpegPeer = new RecordingPeer("jpeg-only");
+  const jpegViewer = await service.attach(ownerId, opened.session.id, jpegPeer, {
+    ...consumerOptions(),
+    mode: "watch",
+  });
+  expect((JSON.parse(jpegPeer.textFrames[0]!) as { video?: string[] }).video).toBeUndefined();
+  await send(jpegViewer, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
+  await vi.waitFor(() => {
+    const lastSub = runtime
+      .receivedCommands()
+      .findLast((c) => c.type === "stream.subscribe" && c.surfaceId === "page-1");
+    expect(lastSub).toMatchObject({
+      type: "stream.subscribe",
+      surfaceId: "page-1",
+      backpressure: 1,
+    });
+    expect("video" in lastSub!).toBe(false);
+  });
+  expect(jpegPeer.binaryFrames).toHaveLength(0);
+
+  await service.close();
+});
+
+it("arms the outlet pace timer when canAcceptFrame declines for pacing so stream.consumed never stalls", async () => {
+  vi.useFakeTimers();
+  try {
+    let now = 1_000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const sent: Buffer[] = [];
+      let readyCount = 0;
+      const peer: BrowserConsumerPeer = {
+        id: "paced-peer",
+        isOpen: () => true,
+        close: () => undefined,
+        send: async (data, binary) => {
+          if (binary && Buffer.isBuffer(data)) sent.push(data);
+        },
+      };
+      const outlet = new BrowserConsumerOutlet(
+        peer,
+        "control",
+        async () => true,
+        () => undefined,
+        () => {
+          readyCount += 1;
+        },
+      );
+      outlet.subscription = "frames";
+      outlet.frameWindow = true;
+      const makeFrame = (frameId: number) => {
+        const header = {
+          encoding: "jpeg" as const,
+          frameId,
+          geometryRevision: 0,
+          rasterHeight: 100,
+          rasterWidth: 100,
+          surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
+          viewportHeight: 100,
+          viewportWidth: 100,
+        };
+        const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
+        const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        const env = Buffer.alloc(4 + headerBytes.byteLength + image.byteLength);
+        env.writeUInt32BE(headerBytes.byteLength, 0);
+        headerBytes.copy(env, 4);
+        image.copy(env, 4 + headerBytes.byteLength);
+        return { env, header };
+      };
+      // Send frame 1, ack after 40ms -> window grows to 2 and baselineDelay = 40ms.
+      const f1 = makeFrame(1);
+      outlet.sendFrame(f1.env, f1.header);
+      await Promise.resolve();
+      now += 40;
+      const token1 = decodeBrowserFrameEnvelope(sent[0]!).header.watchToken!;
+      await outlet.acknowledge(token1);
+
+      // Send frame 2 -> window is 2, sets #paceAt = now + 20ms (baselineDelay / 2).
+      const f2 = makeFrame(2);
+      outlet.sendFrame(f2.env, f2.header);
+      await Promise.resolve();
+      readyCount = 0;
+
+      // Immediately after send completes, outlet is pace-limited and arms #paceTimer.
+      expect(outlet.canAcceptFrame(f2.env.byteLength)).toBe(false);
+      expect(readyCount).toBe(0);
+
+      // Advance 20ms -> pace timer fires and notifies onReady without waiting for a 1000ms watchdog!
+      now += 20;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(readyCount).toBeGreaterThan(0);
+      expect(outlet.canAcceptFrame(f2.env.byteLength)).toBe(true);
+      outlet.close();
+    } finally {
+      perfSpy.mockRestore();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps overflow keyframe backoff intact and recovers automatically after a second overflow inside the backoff window", async () => {
+  vi.useFakeTimers();
+  try {
+    let now = 1_000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const sent: Buffer[] = [];
+      const keyframeReasons: Array<"gap" | "overflow"> = [];
+      const peer: BrowserConsumerPeer = {
+        id: "video-overflow-peer",
+        isOpen: () => true,
+        close: () => undefined,
+        send: async (data, binary) => {
+          if (binary && Buffer.isBuffer(data)) sent.push(data);
+        },
+      };
+      const outlet = new BrowserConsumerOutlet(
+        peer,
+        "control",
+        async () => true,
+        () => undefined,
+        undefined,
+        {
+          onVideoKeyframe: (reason) => {
+            keyframeReasons.push(reason);
+          },
+        },
+      );
+      outlet.subscription = "frames";
+      outlet.frameWindow = true;
+      outlet.videoCodec = "h264";
+      const makeH264 = (frameId: number, generation: number, seq: number, key: boolean) => {
+        const header = {
+          encoding: "h264" as const,
+          codec: "avc1.640032",
+          key,
+          generation,
+          seq,
+          pts: frameId * 16_666,
+          frameId,
+          geometryRevision: 0,
+          rasterHeight: 600,
+          rasterWidth: 800,
+          surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
+          viewportHeight: 600,
+          viewportWidth: 800,
+        };
+        const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
+        const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, key ? 0x65 : 0x41, frameId & 0xff]);
+        const env = Buffer.alloc(4 + headerBytes.byteLength + payload.byteLength);
+        env.writeUInt32BE(headerBytes.byteLength, 0);
+        headerBytes.copy(env, 4);
+        payload.copy(env, 4 + headerBytes.byteLength);
+        return { env, header };
+      };
+
+      // Overflow #1 at t=1000: 8 outstanding + 12 queued without ACKs; frame 21 overflows.
+      for (let i = 1; i <= 21; i += 1) {
+        const f = makeH264(i, 1, i, i === 1);
+        outlet.sendFrame(f.env, f.header);
+      }
+      expect(keyframeReasons).toEqual(["overflow"]);
+
+      // Additional deltas in generation 1 arriving while awaiting keyframe MUST NOT emit "gap" or bypass backoff.
+      now += 100;
+      for (let i = 22; i <= 25; i += 1) {
+        const f = makeH264(i, 1, i, false);
+        outlet.sendFrame(f.env, f.header);
+      }
+      expect(keyframeReasons).toEqual(["overflow"]);
+
+      // IDR (gen 2, seq 1) arrives at t=1150 and queues behind the still-stalled outstanding frames;
+      // 12 more deltas trigger Overflow #2 at t=1450 INSIDE the 1000 ms backoff window -> denied, queue dropped.
+      now += 350;
+      for (let seq = 1; seq <= 13; seq += 1) {
+        const f = makeH264(25 + seq, 2, seq, seq === 1);
+        outlet.sendFrame(f.env, f.header);
+      }
+      expect(keyframeReasons).toEqual(["overflow"]);
+
+      // More deltas inside the remaining backoff window still do NOT bypass backoff.
+      now += 200;
+      for (let seq = 14; seq <= 18; seq += 1) {
+        const f = makeH264(38 + seq, 2, seq, false);
+        outlet.sendFrame(f.env, f.header);
+      }
+      expect(keyframeReasons).toEqual(["overflow"]);
+
+      // Once the 1000 ms backoff expires (t=2000), the armed retry timer automatically requests a fresh IDR
+      // even if no further deltas arrive!
+      now = 2_000;
+      await vi.advanceTimersByTimeAsync(550);
+      expect(keyframeReasons).toEqual(["overflow", "overflow"]);
+
+      // ACK all outstanding frames so the recovered IDR (gen 3, seq 1) delivers immediately.
+      for (const raw of sent.splice(0)) {
+        const token = decodeBrowserFrameEnvelope(raw).header.watchToken!;
+        await outlet.acknowledge(token);
+      }
+      const idr = makeH264(60, 3, 1, true);
+      outlet.sendFrame(idr.env, idr.header);
+      expect(sent).toHaveLength(1);
+      expect(decodeBrowserFrameEnvelope(sent[0]!).header).toMatchObject({
+        encoding: "h264",
+        generation: 3,
+        seq: 1,
+        key: true,
+      });
+      outlet.close();
+    } finally {
+      perfSpy.mockRestore();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retries coalesced runtime keyframes on Host ingress when an awaited IDR is dropped upstream", async () => {
+  vi.useFakeTimers();
+  try {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      targetedStreaming: true,
+    });
+    const ownerId = createId("user");
+    const service = freshService({
+      keys,
+      runtime,
+      streamBackpressure: true,
+      browserVideo: true,
+      repository: new MemoryBrowserRepository(ownerId),
+    });
+    const opened = await service.openAgentSession({
+      ownerId,
+      agentBindingId: "video-ingress-retry",
+      fresh: true,
+    });
+    const peer = new RecordingPeer("video-ingress-viewer");
+    const viewer = await service.attach(ownerId, opened.session.id, peer, {
+      ...consumerOptions(),
+      video: ["h264"],
+    });
+    await viewer.handle(
+      Buffer.from(
+        JSON.stringify({
+          type: "stream.subscribe",
+          surfaceId: "page-1",
+          frameWindow: 1,
+          video: "h264",
+        }),
+      ),
+      false,
+    );
+    await vi.waitFor(() =>
+      expect(runtime.receivedCommands().some((c) => c.type === "stream.subscribe")).toBe(true),
+    );
+    const makeDelta = (frameId: number, generation: number, seq: number): Buffer => {
+      const header = Buffer.from(
+        JSON.stringify({
+          encoding: "h264",
+          codec: "avc1.640032",
+          key: false,
+          generation,
+          seq,
+          pts: frameId * 16_666,
+          frameId,
+          geometryRevision: 0,
+          rasterHeight: 600,
+          rasterWidth: 800,
+          surfaceId: "page-1",
+          viewportHeight: 600,
+          viewportWidth: 800,
+        }),
+        "utf8",
+      );
+      const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, frameId & 0xff]);
+      const out = Buffer.alloc(4 + header.byteLength + payload.byteLength);
+      out.writeUInt32BE(header.byteLength, 0);
+      header.copy(out, 4);
+      payload.copy(out, 4 + header.byteLength);
+      return out;
+    };
+    const keyframeCount = () =>
+      runtime.receivedCommands().filter((c) => c.type === "stream.keyframe").length;
+
+    // 1st orphaned delta (gen 1, seq 2) while awaitingKey triggers initial keyframe request.
+    runtime.sendFrame(makeDelta(1, 1, 2));
+    await vi.waitFor(() => expect(keyframeCount()).toBe(1));
+
+    // Suppose the awaited IDR was dropped upstream and a subsequent delta arrives after the 500 ms window:
+    // Host ingress MUST issue another coalesced stream.keyframe rather than latching permanently.
+    await vi.advanceTimersByTimeAsync(550);
+    runtime.sendFrame(makeDelta(2, 2, 2));
+    await vi.waitFor(() => expect(keyframeCount()).toBe(2));
+    await service.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps stream.consumed backpressure active when a runtime falls back from H.264 to JPEG mid-stream", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    targetedStreaming: true,
+  });
+  const ownerId = createId("user");
+  const service = freshService({
+    keys,
+    runtime,
+    streamBackpressure: true,
+    browserVideo: true,
+    repository: new MemoryBrowserRepository(ownerId),
+  });
+  const opened = await service.openAgentSession({
+    ownerId,
+    agentBindingId: "video-fallback-bp",
+    fresh: true,
+  });
+  const peer = new RecordingPeer("video-fallback-viewer");
+  const viewer = await service.attach(ownerId, opened.session.id, peer, {
+    ...consumerOptions(),
+    video: ["h264"],
+  });
+  await viewer.handle(
+    Buffer.from(
+      JSON.stringify({
+        type: "stream.subscribe",
+        surfaceId: "page-1",
+        frameWindow: 1,
+        video: "h264",
+      }),
+    ),
+    false,
+  );
+  expect(await runtime.nextCommand()).toMatchObject({
+    type: "stream.subscribe",
+    surfaceId: "page-1",
+    video: "h264",
+    backpressure: 1,
+  });
+
+  // Runtime falls back to JPEG mid-stream while subscribed with video: "h264" + backpressure: 1.
+  const jpegHeader = Buffer.from(
+    JSON.stringify({
+      encoding: "jpeg",
+      frameId: 10,
+      geometryRevision: 0,
+      rasterHeight: 600,
+      rasterWidth: 800,
+      surfaceId: "page-1",
+      viewportHeight: 600,
+      viewportWidth: 800,
+    }),
+    "utf8",
+  );
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const jpegEnv = Buffer.alloc(4 + jpegHeader.byteLength + jpegBytes.byteLength);
+  jpegEnv.writeUInt32BE(jpegHeader.byteLength, 0);
+  jpegHeader.copy(jpegEnv, 4);
+  jpegBytes.copy(jpegEnv, 4 + jpegHeader.byteLength);
+  runtime.sendFrame(jpegEnv);
+  await vi.waitFor(() => expect(peer.binaryFrames).toHaveLength(1));
+
+  // Viewer ACKs the fallback JPEG -> Host sends stream.consumed for frameId 10!
+  const token = decodeBrowserFrameEnvelope(peer.binaryFrames[0]!).header.watchToken!;
+  await viewer.handle(
+    Buffer.from(JSON.stringify({ type: "stream.ack", surfaceId: "page-1", token })),
+    false,
+  );
+  await vi.waitFor(() =>
+    expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toEqual([
+      { type: "stream.consumed", surfaceId: "page-1", frameId: 10 },
+    ]),
+  );
+  await service.close();
+});
 
 it("delivers cursor hints only to their controller and refuses Watch cursor queries", async () => {
   const keys = generateKeyPairSync("ed25519");
