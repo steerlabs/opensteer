@@ -725,6 +725,21 @@ describe("new-task drafts", () => {
     expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(second))?.text).toBe("Kept");
   });
 
+  it("keeps recovered dictation for a new-task draft out of thread draft presence", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    const key = newTaskDraftKey("home");
+    const full = "a".repeat(50_000);
+    await drafts.writeDraft(deploymentId, userId, key, full);
+    const target = drafts.captureEdit(deploymentId, userId, key);
+    expect(await drafts.keepDictation(target, full, `${full} extra`, "extra")).toBe(false);
+    expect(drafts.readDictatedText(deploymentId, userId, key)).toEqual({
+      text: "extra",
+      unsaved: false,
+    });
+    expect([...drafts.readDraftSummary(deploymentId, userId).threadIds]).toEqual([]);
+  });
+
   it("leaves a message in flight alone when its draft is discarded", async () => {
     const { drafts } = open();
     await drafts.load();

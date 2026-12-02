@@ -207,6 +207,7 @@ function NewTask(props: {
     async (
       existing: TaskStartRecord | null,
       requestedSelection: ExecutionSelection | null = null,
+      committedText?: string,
     ): Promise<void> => {
       if (inFlight.current) return;
       const ownedScope = hostClient.connection.getSnapshot().scope;
@@ -223,8 +224,8 @@ function NewTask(props: {
       }
       // The field's last keystroke can still be on its way to React: read what it holds now.
       const field = input.current;
-      let words = text.trim();
-      if (existing === null && field !== null) {
+      let words = (committedText ?? text).trim();
+      if (existing === null && committedText === undefined && field !== null) {
         const flushed = await field
           .flushPendingInput(field.readSnapshot().generation)
           .catch(() => null);
@@ -560,6 +561,7 @@ function NewTask(props: {
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
+      draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
       held={held !== null || otherStart !== null}
@@ -575,7 +577,7 @@ function NewTask(props: {
         })
       }
       onRemoveQuote={noop}
-      onSend={(selection) => void send(null, selection)}
+      onSend={(selection, committedText) => void send(null, selection, committedText)}
       pinned={sent === null ? props.waiting : null}
       places={places}
       placeholder="Ask Opensteer to…"
@@ -683,6 +685,7 @@ export function HeldNewTaskPane(props: {
       attach={false}
       avoidKeyboard={props.avoidKeyboard}
       blocker={null}
+      draft={{ drafts, key: draftKey }}
       execution={heldExecution}
       held={false}
       hostClient={null}

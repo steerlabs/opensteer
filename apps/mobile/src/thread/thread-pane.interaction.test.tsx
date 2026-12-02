@@ -6367,6 +6367,79 @@ describe("a new task Ask started", () => {
     expect(text(container)).toContain("What do you want to get done?");
     expect(text(container)).not.toContain("Research page");
   });
+
+  it("dictates on Home, keeps into the draft, steps aside for voice, and sends directly from the dictation bar", async () => {
+    const speech = await enableDictation();
+    const voice = voiceController("idle");
+    const { NewTaskPane } = await import("../screens/new-task.js");
+    const files = new MemoryPrivateFilesystem();
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const drafts = createThreadDraftStore({
+      filePath: "/private/new-task.json",
+      now: () => new Date(at),
+      privateFiles: files,
+    });
+    await drafts.load();
+    harness.drafts = drafts;
+    harness.activeHost = host.client;
+    const key = newTaskDraftKey(newDraftId);
+    const createThread = vi.fn(async (_input: Record<string, unknown>) => ({ id: "thr_dictated" }));
+    Object.assign(host.client, { createThread });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <VoiceContext value={voice.controller}>
+          <NewTaskPane
+            autoFocus={false}
+            deploymentId={deploymentId}
+            hostClient={host.client}
+            onStarted={() => false}
+            avoidKeyboard={false}
+          />
+        </VoiceContext>,
+      ),
+    );
+    await settle();
+
+    expect(hasButton(container, "Start dictation (English)")).toBe(true);
+    await act(async () => voice.move("listening"));
+    expect(hasButton(container, "Start dictation (English)")).toBe(false);
+    await act(async () => voice.move("idle"));
+    expect(hasButton(container, "Start dictation (English)")).toBe(true);
+
+    // Live preview, cancel restores empty draft.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: [], volatile: ["Draft words"] });
+    expect(field(container)).toBe("Draft words");
+    await press(container, "Cancel dictation");
+    expect(field(container)).toBe("");
+
+    // Keep saves into Home's draft without sending.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: ["Check my calendar"], volatile: [] });
+    await press(container, "Stop dictation");
+    await speech.emit({ type: "ended", reason: "completed", error: null });
+    expect(drafts.readDraft(deploymentId, userId, key)?.text).toBe("Check my calendar");
+    expect(field(container)).toBe("Check my calendar");
+    expect(createThread).not.toHaveBeenCalled();
+
+    // Send directly from DictationBar stops, saves, and starts the new task with the combined words.
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: ["for tomorrow"], volatile: [] });
+    await press(container, "Send message");
+    expect(speech.port.stop).toHaveBeenCalled();
+    await speech.emit({ type: "ended", reason: "completed", error: null });
+    expect(createThread).toHaveBeenCalledOnce();
+    expect(createThread.mock.calls[0]?.[0]).toMatchObject({
+      title: "Check my calendar for tomorrow",
+    });
+  });
 });
 
 describe("the Run's page above the conversation", () => {

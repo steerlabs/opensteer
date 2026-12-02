@@ -4,6 +4,8 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import { hostMessageOutbox } from "@opensteer/client/host";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
+import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
+import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { ComposerEditor } from "../ui/composer-editor.js";
 import {
@@ -442,6 +444,8 @@ export function FirstMessageComposer(props: {
   readonly blocker: FirstMessageBlocker | null;
   /** What scrolls above the composer: the invitation and its notices. */
   readonly children: ReactNode;
+  /** The draft store and key backing this first message, so dictation saves durably. */
+  readonly draft?: { readonly drafts: ThreadDraftStore; readonly key: string } | undefined;
   readonly held: boolean;
   readonly execution: FirstMessageExecution;
   /** Where the references an `@` offers come from; none before the computer has answered. */
@@ -451,7 +455,7 @@ export function FirstMessageComposer(props: {
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
-  readonly onSend: (selection: ExecutionSelection | null) => void;
+  readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
   /** What waits on the person, pinned at the top of the stage: Home's Needs-you card. */
   readonly pinned?: ReactNode;
   /**
@@ -494,6 +498,18 @@ export function FirstMessageComposer(props: {
   const { blocker, held, sending, staged } = props;
   const places = props.places ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const speech = useComposerDictation({
+    deploymentId: props.usageScope.deploymentId,
+    draftKey: props.draft?.key ?? "new-task",
+    drafts: props.draft?.drafts,
+    inactive: held || props.started === true,
+    inputRef: props.inputRef,
+    onCommitFallback: props.onChangeText,
+    text: props.text,
+    userId: props.usageScope.userId,
+  });
+  const { dictating, displayedText, owner, voiceOn } = speech;
   const selection = props.execution.selection ?? props.execution.blocked;
   const placement =
     selection === null ? null : placementForSelection(props.execution.placements, selection);
@@ -503,11 +519,13 @@ export function FirstMessageComposer(props: {
         m.providerId === selection?.modelSelection.providerId &&
         m.modelId === selection.modelSelection.modelId,
     ) ?? null;
-  const written = props.text.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
+  const written =
+    displayedText.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
   const actionable = written && !held && !sending && (blocker === null || blocker.choose);
+  const canSend = actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
 
   // Only the outcome of the picker opened by this Send may finish it. A later
@@ -600,11 +618,19 @@ export function FirstMessageComposer(props: {
     attemptedStagedAttachments.current = null;
     setPendingSelection(null);
   };
-  const chooseThenSend = (): void => {
+  const chooseThenSend = (committedText?: string): void => {
     withdrawSend();
     const attempt = beginFirstMessagePickerAttempt();
     pickerAttempt.current = attempt.id;
-    attemptedContent.current = content;
+    attemptedContent.current =
+      committedText === undefined
+        ? content
+        : JSON.stringify([
+            committedText,
+            props.quote?.messageId ?? null,
+            stagedKeys,
+            places?.shown.map((place) => [place.key, place.url]) ?? [],
+          ]);
     attemptedSavedAttachments.current = savedKeys;
     attemptedStagedAttachments.current = stagedKeys;
     void attempt.result.then((selection) => {
@@ -620,9 +646,56 @@ export function FirstMessageComposer(props: {
     });
     props.onChooseAI(attempt.id);
   };
+  const latestSubmit = useRef({
+    attachments: staged.items.length,
+    blocked: held || sending || (blocker !== null && !blocker.choose),
+    choose: blocker?.choose === true,
+    chooseThenSend,
+    onSend: props.onSend,
+    places: places?.chosen ?? 0,
+    text: props.text,
+  });
+  latestSubmit.current = {
+    attachments: staged.items.length,
+    blocked: held || sending || (blocker !== null && !blocker.choose),
+    choose: blocker?.choose === true,
+    chooseThenSend,
+    onSend: props.onSend,
+    places: places?.chosen ?? 0,
+    text: props.text,
+  };
+  const finishingSend = useRef(false);
+  const submit = (): void => {
+    if (!dictating) {
+      if (blocker?.choose === true) chooseThenSend();
+      else props.onSend(null);
+      return;
+    }
+    if (finishingSend.current) return;
+    finishingSend.current = true;
+    void (async () => {
+      try {
+        const result = await speech.finishForSend();
+        if (result.kind === "abort") return;
+        const committedText = result.kind === "committed" ? result.text : undefined;
+        const latest = latestSubmit.current;
+        const hasContent =
+          (committedText ?? latest.text).trim() !== "" ||
+          latest.attachments > 0 ||
+          latest.places > 0;
+        if (!hasContent || !speech.visible.current || latest.blocked) return;
+        if (latest.choose) latest.chooseThenSend(committedText);
+        else latest.onSend(null, committedText);
+      } finally {
+        finishingSend.current = false;
+      }
+    })();
+  };
   const changeText = (text: string): void => {
     withdrawSend();
+    speech.syncDraftText(text);
     props.onChangeText(text);
+    speech.release();
   };
   const chooseManually = (): void => {
     withdrawSend();
@@ -657,13 +730,15 @@ export function FirstMessageComposer(props: {
     type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
   const [caret, setCaret] = useState(props.text.length);
   const [fieldFocused, setFieldFocused] = useState(false);
-  const referenceQuery = fieldFocused && !held ? activeReferenceQuery(props.text, caret) : null;
+  const referenceQuery =
+    fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
   // The thread's own rule (`composerView`): the bar rests as the capsule and
   // opens once it is focused or holds anything of the message's own. A page it
   // picked up by itself is only its mark in the capsule's lane.
   const open =
     fieldFocused ||
-    props.text.length > 0 ||
+    dictating ||
+    displayedText.length > 0 ||
     staged.items.length > 0 ||
     (places?.chosen ?? 0) > 0 ||
     props.quote !== null;
@@ -723,6 +798,21 @@ export function FirstMessageComposer(props: {
           {sheetOpen && places !== null ? (
             <PlaceSheet onClose={() => setSheetOpen(false)} places={places} />
           ) : null}
+          {dictationError === null ? null : (
+            <AppText role="secondary" style={styles.reason} tone="danger">
+              {dictationError}
+            </AppText>
+          )}
+          {props.draft === undefined ? null : (
+            <DictationRecovery
+              deploymentId={props.usageScope.deploymentId}
+              draftKey={props.draft.key}
+              drafts={props.draft.drafts}
+              onError={setDictationError}
+              userId={props.usageScope.userId}
+            />
+          )}
+          <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
           <VoiceDock />
           {dockStarters.length === 0 ? null : (
             <StarterChips centered={stage.centered} onPick={pickStarter} starters={dockStarters} />
@@ -750,7 +840,15 @@ export function FirstMessageComposer(props: {
               : { restLeading: <RestMark hostClient={props.hostClient} icon={auto.icon} /> })}
             // An accessory holds the bar open, so the model waits for the bar to open.
             accessory={
-              !open ? undefined : (
+              dictating ? (
+                <DictationBar
+                  canSend={canSend}
+                  controller={speech.controller}
+                  onSend={submit}
+                  owner={owner}
+                  snapshot={speech.snapshot}
+                />
+              ) : !open ? undefined : (
                 <ComposerPills
                   accessMode={props.execution.accessMode}
                   accessModes={placement?.accessModes ?? null}
@@ -773,25 +871,39 @@ export function FirstMessageComposer(props: {
               )
             }
             action={
-              // With nothing typed the circle is voice where it exists, as in a
-              // thread's own bar, rather than a Send that cannot be pressed.
-              voiceReady && !written ? (
-                <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
-              ) : (
-                <ComposerAction
-                  // What was sent already shows it is on its way; the circle does not repeat it.
-                  busy={false}
-                  disabled={!actionable}
-                  kind="send"
-                  label={
-                    sending ? "Sending" : blocker?.choose === true ? "Choose an AI" : "Send message"
-                  }
-                  onPress={() => {
-                    if (blocker?.choose === true) chooseThenSend();
-                    else props.onSend(null);
-                  }}
-                />
-              )
+              <View style={styles.actions}>
+                {!dictating && !voiceOn ? (
+                  <DictationMic
+                    controller={speech.controller}
+                    snapshot={speech.snapshot}
+                    owner={owner}
+                    disabled={held || sending || props.started === true}
+                    onStart={speech.start}
+                  />
+                ) : null}
+                {!dictating ? (
+                  // With nothing typed the circle is voice where it exists, as in a
+                  // thread's own bar, rather than a Send that cannot be pressed.
+                  voiceReady && !written ? (
+                    <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
+                  ) : (
+                    <ComposerAction
+                      // What was sent already shows it is on its way; the circle does not repeat it.
+                      busy={false}
+                      disabled={!actionable}
+                      kind="send"
+                      label={
+                        sending
+                          ? "Sending"
+                          : blocker?.choose === true
+                            ? "Choose an AI"
+                            : "Send message"
+                      }
+                      onPress={submit}
+                    />
+                  )
+                ) : null}
+              </View>
             }
             field={
               <Pressable
@@ -810,7 +922,10 @@ export function FirstMessageComposer(props: {
                   onFocus={() => setFieldFocused(true)}
                   onPasteImages={(pasted) => void staged.paste(pasted)}
                   draftPasteTarget={staged.pasteTarget}
-                  onSelectionChange={(next) => setCaret(next.start)}
+                  onSelectionChange={(next) => {
+                    speech.onSelectionChange(next);
+                    setCaret(next.start);
+                  }}
                   paddingVertical={space[6]}
                   placeholder={
                     firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
@@ -1115,6 +1230,7 @@ const stageMinimumBelow = space[24];
 
 const styles = StyleSheet.create({
   above: { flexBasis: 0 },
+  actions: { flexDirection: "row" },
   below: { flexBasis: 0, flexGrow: 1, minHeight: stageMinimumBelow },
   centeredText: { textAlign: "center" },
   chip: {

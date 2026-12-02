@@ -2,8 +2,7 @@ import { useThreadTranscript } from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
-import { setStringAsync } from "expo-clipboard";
+import { clientIssue } from "@opensteer/client/feedback";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -21,13 +20,10 @@ import { useCompactionOffer } from "@opensteer/client/react";
 import { commandRequestView, compactionOfferText } from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { useHostSelector } from "@opensteer/client/react";
-import { useFocusEffect } from "@react-navigation/native";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
-import { useVoiceAvailable, useVoiceOn } from "../voice/use-voice-value.js";
-import { useId } from "react";
-import { useDictation } from "../dictation/context.js";
+import { useVoiceAvailable } from "../voice/use-voice-value.js";
+import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
-import { dictationLabels, dictationView } from "@opensteer/client/dictation";
 import {
   deriveSurface,
   mutationIdempotencyKey,
@@ -55,7 +51,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import {
   threadDraftRevision,
@@ -174,33 +170,10 @@ export function Composer(props: {
   const userId = props.user.id;
   useSyncExternalStore(drafts.subscribe, drafts.getVersion);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
-  const dictated = drafts.readDictatedText(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
-  const dictation = useDictation();
-  const dictationState = useSyncExternalStore(dictation.subscribe, dictation.getSnapshot);
-  const instance = useId();
-  const owner = JSON.stringify([deploymentId, userId, threadId, instance]);
-  const currentOwner = useRef(owner);
-  currentOwner.current = owner;
-  const selection = useRef({ start: text.length, end: text.length });
   // The caret, as state only so an `@` it follows opens the reference picker.
   const [caret, setCaret] = useState(text.length);
-  const speechView = dictationView(dictationState, owner);
-  const preview = speechView.preview;
-  const dictating = ["starting", "listening", "finishing"].includes(speechView.phase);
-  const displayedText = preview?.text ?? text;
-  const visible = useRef(false);
   const inView = usePaneInView();
-  useFocusEffect(
-    useCallback(() => {
-      if (!inView) return;
-      visible.current = true;
-      return () => {
-        visible.current = false;
-        dictation.leave(owner);
-      };
-    }, [dictation, inView, owner]),
-  );
   const quote = draft?.quote ?? null;
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
@@ -324,6 +297,16 @@ export function Composer(props: {
     text.trim() !== "" || staged.items.length > 0 || places.chosen > 0 || quote !== null;
   const [answerInstead, setAnswerInstead] = useState<string | null>(null);
   const answering = question !== null && (!holdsDraft || answerInstead === question.request.id);
+  const speech = useComposerDictation({
+    deploymentId,
+    draftKey: threadId,
+    drafts,
+    inactive: readOnly || textHidden || answering,
+    inputRef: input,
+    text,
+    userId,
+  });
+  const { dictating, displayedText, owner, voiceOn } = speech;
   // Which control the bar shows, and whether its settings row is open, is
   // arithmetic over the state above — including the rule that keeps one message
   // in flight at a time, because a second claim would be a second key for a
@@ -361,90 +344,12 @@ export function Composer(props: {
         ];
   const changeText = (next: string): void => {
     draftText.current = next;
+    speech.syncDraftText(next);
     void drafts.writeDraft(deploymentId, userId, threadId, next).catch(() => undefined);
-  };
-  // Dictation shows its words in the field without making them the draft or an undo
-  // step; when it ends the field returns to the draft, with the words if they were kept.
-  const committedSelection = useRef<{ text: string; start: number; end: number } | null>(null);
-  const dictationBase = useRef(selection.current);
-  const previewing = useRef(false);
-  useEffect(() => {
-    const editor = input.current;
-    if (preview) {
-      previewing.current = true;
-      selection.current = preview.selection;
-      editor?.preview({ ...editor.readSnapshot(), composing: false, ...preview });
-      return;
-    }
-    if (!previewing.current) return;
-    previewing.current = false;
-    const committed = committedSelection.current;
-    committedSelection.current = null;
-    const next = draftText.current;
-    const at = committed?.text === next ? committed : dictationBase.current;
-    if (editor === null) return;
-    editor.restore({
-      composing: false,
-      generation: editor.readSnapshot().generation,
-      selection: { start: Math.min(at.start, next.length), end: Math.min(at.end, next.length) },
-      text: next,
-    });
-  }, [preview?.text]);
-  useEffect(() => {
-    if (readOnly || textHidden || answering) dictation.leave(owner);
-  }, [readOnly, textHidden, answering, dictation, owner]);
-  const phase = speechView.phase;
-  const notice = speechView.notice?.message ?? null;
-  const previousPhase = useRef(phase);
-  useEffect(() => {
-    const previous = previousPhase.current;
-    previousPhase.current = phase;
-    if (!visible.current) return;
-    if (phase === "idle" && previous !== "idle" && previous !== "downloading" && notice === null)
-      AccessibilityInfo.announceForAccessibility(dictationLabels.stopped);
-    if (phase === "listening") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      AccessibilityInfo.announceForAccessibility(dictationLabels.listening);
-    } else if (phase === "starting")
-      AccessibilityInfo.announceForAccessibility(dictationLabels.starting);
-    else if (phase === "finishing")
-      AccessibilityInfo.announceForAccessibility(dictationLabels.finishing);
-    else if (phase === "downloading")
-      AccessibilityInfo.announceForAccessibility("Downloading language for dictation");
-  }, [phase]);
-  useEffect(() => {
-    if (notice && visible.current) AccessibilityInfo.announceForAccessibility(notice);
-  }, [notice]);
-  // While voice holds the microphone, dictation steps aside on every composer.
-  const voiceOn = useVoiceOn();
-  const dictationSave = useRef<Promise<boolean> | null>(null);
-  const startDictation = (): void => {
-    if (voiceOn) return;
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const target = drafts.captureEdit(deploymentId, userId, threadId);
-    dictationSave.current = null;
-    let readText = "";
-    dictation.start({
-      owner,
-      read: () => {
-        dictationBase.current = selection.current;
-        return {
-          text: (readText = drafts.readDraft(deploymentId, userId, threadId)?.text ?? ""),
-          selection: selection.current,
-        };
-      },
-      commit: (next, caret, transcript) => {
-        selection.current = caret;
-        if (mounted.current && currentOwner.current === owner)
-          committedSelection.current = { text: next, ...caret };
-        dictationSave.current = drafts.keepDictation(target, readText, next, transcript);
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      },
-    });
   };
   const editText = (next: string): void => {
     changeText(next);
-    dictation.release(owner);
+    speech.release();
   };
 
   // The update this message answers. It lives with the draft, so it survives
@@ -598,9 +503,8 @@ export function Composer(props: {
     finishingSend.current = true;
     try {
       const generation = input.current?.readSnapshot().generation ?? null;
-      const result = dictating ? await dictation.stop(owner) : { kind: "idle" as const };
-      if (result.kind === "failed" || result.kind === "aborted" || !mounted.current) return;
-      if (result.kind === "committed" && !(await dictationSave.current)) return;
+      const result = await speech.finishForSend();
+      if (result.kind === "abort" || !mounted.current) return;
       let words = result.kind === "committed" ? result.text : draftText.current;
       // The field's last keystroke, or an autocorrection the tap on Send accepted, can
       // still be on its way to React: read what the field holds now.
@@ -609,7 +513,7 @@ export function Composer(props: {
         if (flushed === null || flushed.composing) return;
         words = flushed.text;
       }
-      if (!mounted.current || !visible.current || !latestSend.current.canSend) return;
+      if (!mounted.current || !speech.visible.current || !latestSend.current.canSend) return;
       await latestSend.current.sendMessage(scope, words, choice);
     } finally {
       finishingSend.current = false;
@@ -777,43 +681,13 @@ export function Composer(props: {
           </AppText>
         </Animated.View>
       )}
-      {dictated === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine
-            line={{
-              ...issueLine(
-                { code: "dictation-recovered", ...(dictated.unsaved ? { reason: "unsaved" } : {}) },
-                `dictation:${threadId}`,
-              ),
-              link: {
-                label: "Copy",
-                accessibilityLabel: "Copy dictated text",
-                onPress: () => {
-                  setDraftFailure(null);
-                  void setStringAsync(dictated.text).catch(() =>
-                    setDraftFailure(
-                      presentClientIssue({ code: "rejected", action: "copy dictated text" }).title,
-                    ),
-                  );
-                },
-              },
-            }}
-          />
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              setDraftFailure(null);
-              void drafts
-                .discardDictatedText(deploymentId, userId, threadId)
-                .catch(() => setDraftFailure(presentClientIssue({ code: "draft-unsaved" }).title));
-            }}
-          >
-            <AppText role="caption" tone="soft">
-              Discard dictated text
-            </AppText>
-          </Pressable>
-        </View>
-      )}
+      <DictationRecovery
+        deploymentId={deploymentId}
+        draftKey={threadId}
+        drafts={drafts}
+        onError={setDraftFailure}
+        userId={userId}
+      />
       {done === "reopens" ? (
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
@@ -861,7 +735,7 @@ export function Composer(props: {
         />
       )}
       {sheetOpen ? <PlaceSheet onClose={() => setSheetOpen(false)} places={places} /> : null}
-      <DictationStatus controller={dictation} snapshot={dictationState} owner={owner} />
+      <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
       {answering ? (
         <AnswerBar
@@ -969,7 +843,7 @@ export function Composer(props: {
                   onPasteImages={(pasted) => void staged.paste(pasted)}
                   draftPasteTarget={staged.pasteTarget}
                   onSelectionChange={(next) => {
-                    selection.current = next;
+                    speech.onSelectionChange(next);
                     setCaret(next.start);
                   }}
                   paddingVertical={fieldPadding}
@@ -993,11 +867,11 @@ export function Composer(props: {
                   <View style={{ flexDirection: "row" }}>
                     {!dictating && !voiceOn ? (
                       <DictationMic
-                        controller={dictation}
-                        snapshot={dictationState}
+                        controller={speech.controller}
+                        snapshot={speech.snapshot}
                         owner={owner}
                         disabled={readOnly || textHidden}
-                        onStart={startDictation}
+                        onStart={speech.start}
                       />
                     ) : null}
                     {!dictating ? (
@@ -1041,10 +915,10 @@ export function Composer(props: {
                 accessory: (
                   <DictationBar
                     canSend={canSend}
-                    controller={dictation}
+                    controller={speech.controller}
                     onSend={() => void send()}
                     owner={owner}
-                    snapshot={dictationState}
+                    snapshot={speech.snapshot}
                   />
                 ),
               }

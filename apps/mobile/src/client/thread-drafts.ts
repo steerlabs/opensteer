@@ -1190,9 +1190,10 @@ export function createThreadDraftStore(options: {
         if (!entryKey.startsWith(scope) || draft.userId !== userId || !draftHasContent(draft))
           continue;
         const draftKey = entryKey.slice(scope.length);
-        if (draftKey.startsWith(dictatedKeyPrefix))
-          threadIds.add(draftKey.slice(dictatedKeyPrefix.length).split(":")[0]!);
-        else if (!draftKey.startsWith(newTaskKeyPrefix)) threadIds.add(draftKey);
+        if (draftKey.startsWith(dictatedKeyPrefix)) {
+          const rest = draftKey.slice(dictatedKeyPrefix.length);
+          if (!rest.startsWith(newTaskKeyPrefix)) threadIds.add(rest.split(":")[0]!);
+        } else if (!draftKey.startsWith(newTaskKeyPrefix)) threadIds.add(draftKey);
       }
       return { threadIds };
     },

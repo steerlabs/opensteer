@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DictationController } from "@opensteer/client/dictation";
 import {
   layoutPanes,
   layoutPhones,
@@ -76,6 +77,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
+  useFocusEffect: () => undefined,
   useNavigation: () => ({ dispatch: () => undefined, navigate: () => undefined }),
   useIsFocused: () => true,
 }));
@@ -118,6 +120,7 @@ vi.mock("expo-glass-effect", async () => {
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null, VoiceMic: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({
   useVoiceAvailable: () => false,
+  useVoiceOn: () => false,
   useVoiceValue: () => false,
 }));
 // Nothing is sent here: the started task's view is not drawn.
@@ -126,7 +129,11 @@ vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }))
 vi.mock("../voice/cursor-mark.js", () => ({ PillMic: () => null, VoiceCursor: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
-vi.mock("../dictation/context.js", () => ({ useDictation: () => null }));
+const dictation = new DictationController({
+  port: null,
+  createId: () => "00000000-0000-4000-8000-000000000000",
+});
+vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: { readonly children?: ReactNode }) => props.children,
 }));
@@ -162,6 +169,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   useMobileClient: () => ({
     drafts: {
       getVersion: () => 0,
+      readDictatedText: () => null,
       readDraft: () => (typed.text === null ? null : { text: typed.text }),
       readDraftUnsaved: () => false,
       subscribe: () => () => undefined,
