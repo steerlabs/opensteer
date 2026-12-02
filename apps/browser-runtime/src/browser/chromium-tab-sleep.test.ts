@@ -1379,7 +1379,21 @@ it("sleeps a tab another page opened and wakes it as itself, not as a new popup 
   const popupLive = ledger.binding(popupId)!;
   await waitLoaded(popupLive.cdp, "/session-storage");
   await evalValue(popupLive.cdp, `sessionStorage.setItem("wizard_step", "opened-by-another")`);
-  expect(await ledger.sleep(popupId, () => null)).toBe(true);
+  // Background popup registration announces the tab before renderer initialization finishes
+  // and holds the tab's lease until Page.enable, document init, and initial sizing complete.
+  await vi.waitFor(
+    () => {
+      const record = [...ledger.policyRecords()].find((r) => r.id === popupId);
+      expect(record?.lease.busy).toBe(false);
+      expect(record?.url).toContain("/session-storage");
+    },
+    { timeout: 10_000, interval: 25 },
+  );
+  const slept = await ledger.sleep(popupId, () => null);
+  expect(
+    slept,
+    `popup sleep refused: ${[...ledger.policyRecords()].find((r) => r.id === popupId)?.lastRefusal}`,
+  ).toBe(true);
   const woken = await ledger.wake(popupId);
   await waitLoaded(woken.cdp, "/session-storage");
   expect(await evalValue(woken.cdp, `sessionStorage.getItem("wizard_step")`)).toBe(
@@ -2185,7 +2199,20 @@ it("tells the client of a noopener tab's opener nothing of that tab's wake, and 
   process.stdout.write(`${JSON.stringify({ event: "noopener.before", cReachedA })}\n`);
   expect(cReachedA).toBe(false);
 
-  expect(await f.ledger.sleep(a as never, () => null)).toBe(true);
+  // Background popup registration holds the tab's lease until renderer initialization finishes.
+  await vi.waitFor(
+    () => {
+      const record = [...f.ledger.policyRecords()].find((r) => r.id === a);
+      expect(record?.lease.busy).toBe(false);
+      expect(record?.url).toContain("id=a");
+    },
+    { timeout: 10_000, interval: 25 },
+  );
+  const slept = await f.ledger.sleep(a as never, () => null);
+  expect(
+    slept,
+    `noopener popup sleep refused: ${[...f.ledger.policyRecords()].find((r) => r.id === a)?.lastRefusal}`,
+  ).toBe(true);
   const woken = await f.ledger.wake(a as never);
   await waitLoaded(woken.cdp, "/article");
   process.stdout.write(

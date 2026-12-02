@@ -458,21 +458,32 @@ export async function completeRunReplacement(
       .where("visible", "=", true)
       .executeTakeFirst();
     if (latestReplaced?.maxPosition) {
-      const displaced = await tx
+      const restartBatch = await tx
         .selectFrom("threadInputs")
         .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
         .innerJoin("messages", "messages.id", "threadInputs.messageId")
-        .innerJoin("transcriptItems", "transcriptItems.id", "threadInputs.messageId")
-        .select("threadInputs.messageId")
+        .leftJoin("transcriptItems", "transcriptItems.id", "threadInputs.messageId")
+        .select([
+          "threadInputs.messageId",
+          "transcriptItems.visible",
+          sql<string | null>`transcript_items.position::text`.as("position"),
+        ])
         .where("threadInputs.runId", "=", run.id)
         .where("threadInputs.state", "=", "claimed")
         .where("commands.type", "=", "run.restart")
-        .where("transcriptItems.visible", "=", true)
-        .where("transcriptItems.position", "<", latestReplaced.maxPosition)
         .orderBy("messages.sequence", "asc")
         .execute();
-      for (const { messageId } of displaced) {
-        await moveTranscriptMessageToTail(tx, run.threadId, messageId, run.id);
+      const maxPosition = BigInt(latestReplaced.maxPosition);
+      // Move every batch message from the first displaced one onward so later
+      // steers that landed after Attempt 1's final item keep their sequence order.
+      const firstDisplaced = restartBatch.findIndex(
+        (item) =>
+          item.visible === true && item.position !== null && BigInt(item.position) < maxPosition,
+      );
+      if (firstDisplaced >= 0) {
+        for (const { messageId } of restartBatch.slice(firstDisplaced)) {
+          await moveTranscriptMessageToTail(tx, run.threadId, messageId, run.id);
+        }
       }
     }
   }

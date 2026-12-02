@@ -976,6 +976,61 @@ integration.sequential("conversation delivery", () => {
     expect(await runsOf(f)).toHaveLength(1);
     await receipt("restart-join", f);
   });
+  it("keeps a restart batch in order when Attempt 1 flushes an item between two steers", async ({
+    storeFixture,
+  }) => {
+    const { database, fixture, running, runRow, send, emit, executeCommand, store, text } =
+      storeFixture;
+    const f = await fixture("restart-interleaved-trace", {
+      steering: false,
+    });
+    const runId = await running(f);
+    const firstBinding = (await runRow(runId)).bindingGeneration!;
+    const first = await send(f, "restart-first");
+    const attemptOneTraceId = createId("message");
+    // Attempt 1 flushes a visible item while winding down, between the first and second steer.
+    await emit(
+      f,
+      runId,
+      "assistant.message",
+      {
+        content: text("Partial trace from attempt 1"),
+        messageId: attemptOneTraceId,
+      },
+      firstBinding,
+    );
+    const second = await send(f, "restart-second");
+    await emit(
+      f,
+      runId,
+      "run.interrupted",
+      {
+        status: "interrupted",
+      },
+      firstBinding,
+    );
+    const replacement = await executeCommand(runId);
+    const claimed = await store.claimCommand(
+      replacement.id,
+      "restart-interleaved-trace-dispatcher",
+    );
+    if (!claimed) throw new Error("Expected the replacement to be claimable");
+    const context = await store.loadRunDispatchContext(replacement.id);
+    expect(context.inputs.map(({ id }) => id)).toEqual([first.message.id, second.message.id]);
+    const items = await database
+      .selectFrom("transcriptItems")
+      .select("id")
+      .where("threadId", "=", f.thread.id)
+      .where("visible", "=", true)
+      .where("id", "in", [attemptOneTraceId, first.message.id, second.message.id])
+      .orderBy("position", "asc")
+      .execute();
+    expect(items.map(({ id }) => id)).toEqual([
+      attemptOneTraceId,
+      first.message.id,
+      second.message.id,
+    ]);
+  });
   it("gives a burst sent before the reply starts to its first turn, in order", async ({
     storeFixture,
   }) => {
