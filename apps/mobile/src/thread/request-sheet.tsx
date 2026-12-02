@@ -1780,7 +1780,9 @@ function RequestForm(props: {
         const values = requestDraftValues(props.answers, field.id);
         const setValues = (next: readonly string[]): void =>
           props.onAnswersChange(withRequestDraftValues(props.answers, field.id, next));
-        const hint = mode === "one" ? "Choose one" : mode === "many" ? "Choose any" : undefined;
+        const baseHint = mode === "one" ? "Choose one" : mode === "many" ? "Choose any" : undefined;
+        const hint =
+          field.required === false ? (baseHint ? `${baseHint} · Optional` : "Optional") : baseHint;
         const name = field.prompt === "" ? (field.label ?? "Your answer") : field.prompt;
         const position =
           props.fields.length > 1 ? `question ${index + 1} of ${props.fields.length}` : null;

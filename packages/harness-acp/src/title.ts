@@ -46,7 +46,7 @@ export async function generateContainedAcpTitle(input: {
   let attemptedTool = false;
   const client = createAcpProtocolClient({
     handlers: {
-      elicitation: async () => null,
+      elicitation: async () => ({ action: "decline" }),
       permission: async () => null,
       readTextFile: async () => {
         throw new OpensteerError({

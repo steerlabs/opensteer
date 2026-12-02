@@ -65,6 +65,8 @@ export interface QuestionRequestCardProps {
   readonly onAnswerHere?: () => void;
   /** The composer is answering although a draft is waiting: give it back to the draft. */
   readonly onBackToMessage?: () => void;
+  /** True while a live Run holds the Stop button in the answer bar below. */
+  readonly running?: boolean;
   readonly showQueue?: boolean;
   readonly asker?: boolean;
   readonly surface: SurfaceModel;
@@ -128,10 +130,14 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
   const locked = session.pendingId !== null;
   const several = fields.length > 1;
   const multi = field.multiSelect;
+  const optional = field.required === false;
   const choices = field.choices ?? [];
   const typedHere = props.composer === null && questionTakesTyping(field);
-  // The composer's own send is Next or Answer while it is the answer field.
-  const advanceHere = props.composer !== "answer" && step.kind !== "blocked";
+  // The composer's own send is Next or Answer while it is the answer field,
+  // unless a live Run holds Stop there and this optional step can still be skipped.
+  const advanceHere =
+    step.kind !== "blocked" &&
+    (props.composer !== "answer" || (props.running === true && !question.hasAnswer));
 
   return (
     <View style={[styles.card, props.highlighted && styles.cardHighlighted]}>
@@ -226,6 +232,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                 tone="muted"
               >
                 Question {index + 1} of {fields.length}
+                {optional ? " · Optional" : ""}
               </AppText>
               <StepButton
                 disabled={index === fields.length - 1}
@@ -233,6 +240,17 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                 label="Next question"
                 onPress={() => question.go(index + 1)}
               />
+            </View>
+          ) : optional ? (
+            <View style={styles.stepper}>
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                role="caption"
+                style={styles.stepLabel}
+                tone="muted"
+              >
+                Optional
+              </AppText>
             </View>
           ) : null}
           {prompt === null ? null : (
@@ -391,7 +409,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
               <AnswerPill
                 busy={session.pendingId === "form"}
                 disabled={locked}
-                label={question.finishes ? "Answer" : "Next"}
+                label={question.actionLabel}
                 onPress={question.advance}
                 tone="primary"
               />

@@ -382,6 +382,7 @@ interface ActiveRun {
   readonly live: LiveProgressBuffer;
   assistantMessageId?: import("@opensteer/core").MessageId;
   nextOrdinal: number;
+  readonly cancelledRequestIds: Set<RequestId>;
   readonly pendingRequestIds: Set<RequestId>;
   requestAnswersRevoked?: true;
   /**
@@ -3465,6 +3466,7 @@ export class RunnerRuntime {
       containmentScope: runExecutionId(context),
       credentialLifetime: new AbortController(),
       nextOrdinal: firstOrdinal,
+      cancelledRequestIds: new Set(),
       pendingRequestIds: new Set(),
       saturatedToolDeltaCallIds: new Set(),
       fileTasks: new Set(),
@@ -4762,7 +4764,10 @@ export class RunnerRuntime {
     if (event.type === "run.started" || terminal) active.journal.runWorking = null;
     if (terminal) active.journal.terminal = true;
     if (event.type === "request.opened") active.pendingRequestIds.add(event.data.request.id);
-    if (event.type === "request.cancelled") active.pendingRequestIds.delete(event.data.requestId);
+    if (event.type === "request.cancelled") {
+      active.cancelledRequestIds.add(event.data.requestId);
+      active.pendingRequestIds.delete(event.data.requestId);
+    }
     await this.#pumpJournal(active);
   }
 
@@ -4921,6 +4926,22 @@ export class RunnerRuntime {
       await session.resolveRequest(requestId, response);
       return { status: "accepted" };
     } catch (error) {
+      // A `bad_request` rejection means the harness refused the answer before
+      // consuming the pending prompt; restore the pending entry while the Run is
+      // still live so the person can submit a corrected answer.
+      if (
+        error instanceof OpensteerError &&
+        error.code === "bad_request" &&
+        this.#runs.get(runId) === active &&
+        active.session === session &&
+        !active.requestAnswersRevoked &&
+        !active.settling &&
+        !active.abort.signal.aborted &&
+        !active.cancelledRequestIds.has(requestId)
+      ) {
+        active.pendingRequestIds.add(requestId);
+        return reject("bad_message", this.#safeRunError(active, error), false);
+      }
       return reject("not_found", this.#safeRunError(active, error), false);
     }
   }

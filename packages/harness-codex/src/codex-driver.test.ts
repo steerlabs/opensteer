@@ -4594,6 +4594,35 @@ describe("one Codex app-server per account", () => {
       await fixture.adapter.close();
     }
   });
+
+  it("treats requestUserInput with an empty options array as open text", async () => {
+    const fixture = await setup("empty-options-input");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      const execution = session.execute(fixture.turn("Ask open question"));
+      const input = await observer.waitFor("request.opened");
+      if (input.data.request.presentation.kind !== "form") throw new Error("Expected form Request");
+      expect(input.data.request.presentation.fields).toEqual([
+        {
+          custom: false,
+          id: "notes",
+          multiSelect: false,
+          prompt: "Anything else to include?",
+          secret: false,
+        },
+      ]);
+      await session.resolveRequest(input.data.request.id, {
+        answers: { notes: ["Include launch timeline"] },
+        kind: "form",
+      });
+      await execution;
+    } finally {
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
 });
 
 describe("Codex sources", () => {

@@ -2,6 +2,7 @@ import {
   chooseQuestionOption,
   questionAnswer,
   questionDraft,
+  questionHasAnswer,
   questionStep,
   typeQuestionAnswer,
   withQuestionDraft,
@@ -18,11 +19,14 @@ import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse, type RequestResponder } from "./use-request-response.js";
 
 export interface QuestionAnswering {
+  readonly actionLabel: "Answer" | "Next" | "Skip";
   readonly draft: QuestionDraft;
   readonly field: RequestFormField;
   readonly fields: readonly RequestFormField[];
   /** Answering the question in view sends the form: its control says Answer rather than Next. */
   readonly finishes: boolean;
+  /** Whether the person has chosen or typed an answer for the question in view. */
+  readonly hasAnswer: boolean;
   readonly index: number;
   readonly responder: RequestResponder;
   /** Where Next or Answer goes from the question in view. */
@@ -56,6 +60,7 @@ export function useQuestionAnswering(input: {
   const index = Math.min(session.questionIndex, Math.max(fields.length - 1, 0));
   const field = fields[index]!;
   const draft = questionDraft(session.questions, field.id);
+  const hasAnswer = questionHasAnswer(field, draft);
   const step = questionStep(fields, session.questions, index);
   const finishes =
     step.kind === "send" ||
@@ -63,8 +68,12 @@ export function useQuestionAnswering(input: {
       fields.every(
         (other, position) =>
           position === index ||
-          questionAnswer(other, questionDraft(session.questions, other.id)) !== null,
+          (position > index
+            ? questionHasAnswer(other, questionDraft(session.questions, other.id))
+            : questionAnswer(other, questionDraft(session.questions, other.id)) !== null),
       ));
+  const actionLabel: "Answer" | "Next" | "Skip" =
+    step.kind !== "blocked" && !hasAnswer ? "Skip" : finishes ? "Answer" : "Next";
 
   const follow = (next: QuestionStep, busyId: string): void => {
     if (next.kind === "next") updateRequestSession(session, { questionIndex: next.index });
@@ -76,10 +85,12 @@ export function useQuestionAnswering(input: {
     updateRequestSession(session, { failure: null, questions: drafts });
 
   return {
+    actionLabel,
     draft,
     field,
     fields,
     finishes,
+    hasAnswer,
     index,
     responder,
     step,

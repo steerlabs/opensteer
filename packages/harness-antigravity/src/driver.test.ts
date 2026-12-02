@@ -29,6 +29,10 @@ import {
   normalizeAntigravityUpdate,
   settleAntigravityHeldAssistant,
 } from "./driver.js";
+import {
+  extractAntigravityElicitationForm,
+  extractAntigravityPermissionQuestion,
+} from "./questions.js";
 import * as antigravityRuntime from "./runtime.js";
 
 const temporaryDirectories: string[] = [];
@@ -367,6 +371,8 @@ describe("Antigravity ACP policy", () => {
 });
 
 type TurnScenario =
+  | "ask-question-permission"
+  | "ask-question-video-launch"
   | "skills"
   | "credits-split"
   | "credits-stderr-first"
@@ -672,6 +678,8 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
       engineLabel: "Antigravity",
       hooks: {
         classifyError: classifyAntigravityAcpError,
+        extractElicitationForm: extractAntigravityElicitationForm,
+        extractPermissionQuestion: extractAntigravityPermissionQuestion,
         holdAssistant: {
           deadlineMs,
           maxCharacters: 2_048,
@@ -679,6 +687,7 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
         },
         normalizeUpdate: normalizeAntigravityUpdate,
         permissionChoices: () => [],
+        permissionDisposition: antigravityPermissionDisposition,
       },
       launch: () => ({
         args: [fixture, scenario],
@@ -876,4 +885,178 @@ it("runs connected-agent and stripped tasks on Antigravity without refusing", as
   } finally {
     await fixture.adapter.close();
   }
+});
+
+describe("Antigravity ACP native questions end-to-end", () => {
+  it("never auto-approves interaction_* permission questions in full-access mode", () => {
+    expect(
+      antigravityPermissionDisposition(
+        {
+          options: [
+            { id: "continue", kind: "allow_once", label: "Continue with draft" },
+            { id: "pause", kind: "reject_once", label: "Pause and review" },
+          ],
+          toolCall: { id: "interaction_42", title: "Ready to publish?" },
+        },
+        { accessMode: "full-access", workspacePath: "/tmp/ws", writableRoots: ["/tmp/ws"] },
+      ),
+    ).toBe("ask");
+  });
+
+  it("folds 2-question ask_question elicitation into 2 optional fields and maps custom text to qN_other", async () => {
+    const fixture = await setupTurn("ask-question-video-launch");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      const running = session.execute(fixture.turn("Help with video launch"));
+      await vi.waitFor(() =>
+        expect(observer.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const opened = observer.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      expect(opened.data.request.kind).toBe("harness.input");
+      expect(opened.data.request.presentation).toEqual({
+        fields: [
+          {
+            choices: [
+              { label: "Use the uploaded file as-is", value: "Use the uploaded file as-is" },
+              { label: "Re-encode at 1080p", value: "Re-encode at 1080p" },
+            ],
+            custom: true,
+            id: "q1",
+            multiSelect: false,
+            prompt: "How should we handle the video asset?",
+            required: false,
+            secret: false,
+          },
+          {
+            choices: [
+              { label: "Post immediately", value: "Post immediately" },
+              { label: "Schedule for 9am PT", value: "Schedule for 9am PT" },
+            ],
+            custom: true,
+            id: "q2",
+            multiSelect: false,
+            prompt: "When should the launch post go live?",
+            required: false,
+            secret: false,
+          },
+        ],
+        kind: "form",
+        title: "More information needed",
+      });
+
+      await session.resolveRequest(opened.data.request.id, {
+        answers: {
+          q1: ["Use the uploaded file as-is"],
+          q2: ["Wait until Friday noon"],
+        },
+        kind: "form",
+      });
+      await running;
+      const responseText = observer.events
+        .flatMap((event) =>
+          event.type === "assistant.message"
+            ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("");
+      expect(JSON.parse(responseText)).toEqual({
+        action: "accept",
+        content: {
+          q1: "Use the uploaded file as-is",
+          q2_other: "Wait until Friday noon",
+        },
+      });
+    } finally {
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
+
+  it("omits skipped optional ask_question fields cleanly on the ACP wire", async () => {
+    const fixture = await setupTurn("ask-question-video-launch");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      const running = session.execute(fixture.turn("Help with video launch"));
+      await vi.waitFor(() =>
+        expect(observer.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const opened = observer.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      await session.resolveRequest(opened.data.request.id, {
+        answers: { q1: ["Re-encode at 1080p"] },
+        kind: "form",
+      });
+      await running;
+      const responseText = observer.events
+        .flatMap((event) =>
+          event.type === "assistant.message"
+            ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("");
+      expect(JSON.parse(responseText)).toEqual({
+        action: "accept",
+        content: { q1: "Re-encode at 1080p" },
+      });
+    } finally {
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
+
+  it("routes interaction_* permission questions to harness.input even in full-access mode", async () => {
+    const fixture = await setupTurn("ask-question-permission");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      const running = session.execute(fixture.turn("Publish"));
+      await vi.waitFor(() =>
+        expect(observer.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const opened = observer.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      expect(opened.data.request.kind).toBe("harness.input");
+      expect(opened.data.request.presentation).toEqual({
+        fields: [
+          {
+            choices: [
+              { label: "Continue with draft", value: "continue" },
+              { label: "Pause and review", value: "pause" },
+            ],
+            custom: false,
+            id: "interaction_42",
+            multiSelect: false,
+            prompt: "Ready to publish?",
+            secret: false,
+          },
+        ],
+        kind: "form",
+        title: "More information needed",
+      });
+      await session.resolveRequest(opened.data.request.id, {
+        answers: { interaction_42: ["pause"] },
+        kind: "form",
+      });
+      await running;
+      const responseText = observer.events
+        .flatMap((event) =>
+          event.type === "assistant.message"
+            ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("");
+      expect(JSON.parse(responseText)).toEqual({
+        outcome: { optionId: "pause", outcome: "selected" },
+      });
+    } finally {
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
 });

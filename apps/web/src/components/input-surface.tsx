@@ -23,7 +23,7 @@ import { assignmentTitle } from "@opensteer/client/host";
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { RequestDetail } from "./request-detail.js";
 import { useScrollEdges } from "./workspace/scroll-edges.js";
-import { type Request, type RequestResponse } from "@opensteer/core";
+import { requestFieldAnswerProblem, type Request, type RequestResponse } from "@opensteer/core";
 import { EngineDotMark } from "./subagent-rows.js";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { ActionNote, ChoiceRows } from "./action-rows.js";
@@ -1006,18 +1006,25 @@ export function ActionForm({
 }) {
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   if (request.presentation.kind !== "form") return null;
+  const { fields } = request.presentation;
 
   const setAnswer = (fieldId: string, values: string[]) => {
     setAnswers((current) => ({ ...current, [fieldId]: values }));
   };
 
-  const complete = request.presentation.fields.every(
-    (field) => (answers[field.id]?.length ?? 0) > 0,
+  const complete = fields.every(
+    (field) => requestFieldAnswerProblem(field, answers[field.id] ?? []) === null,
   );
 
   const submit = () => {
     if (!complete || pending) return;
-    onRespond({ answers, kind: "form" });
+    const submitted: Record<string, string[]> = {};
+    for (const field of fields) {
+      const values = answers[field.id] ?? [];
+      if (values.length === 0 && field.required === false) continue;
+      Object.defineProperty(submitted, field.id, { enumerable: true, value: values });
+    }
+    onRespond({ answers: submitted, kind: "form" });
   };
 
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -1029,11 +1036,14 @@ export function ActionForm({
 
   return (
     <>
-      {request.presentation.fields.map((field, fieldIndex) => (
+      {fields.map((field, fieldIndex) => (
         <div className="action-form__field" key={field.id}>
           {field.prompt ? (
             <p className="action-form__prompt" id={`question-${field.id}-prompt`}>
               {field.prompt}
+              {field.required === false ? (
+                <span className="plugin-form__optional"> (optional)</span>
+              ) : null}
             </p>
           ) : null}
           {field.choices && field.choices.length > 0 ? (

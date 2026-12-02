@@ -213,6 +213,7 @@ async function render(
           disabledReason={null}
           highlighted={false}
           mutationGate={gate}
+          running={options.onStop !== undefined}
         />
         {composer ? (
           <AnswerBar
@@ -429,5 +430,30 @@ describe("answering a question", () => {
     await type("Maya");
     await tap("Answer");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ notify: ["Maya"] }));
+  });
+
+  it("steps through optional multi-question forms and omits skipped optional answers", async () => {
+    const q1: RequestFormField = { ...refund, id: "q1", required: false };
+    const q2: RequestFormField = { ...notify, id: "q2", required: false };
+    const dispatch = await render(asking([q1, q2]));
+    expect(document.body.textContent).toContain("Question 1 of 2 · Optional");
+    await tap("Send the refund request");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Question 2 of 2 · Optional");
+    expect(control("Skip").disabled).toBe(false);
+    await tap("Skip");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ q1: ["send"] }));
+  });
+
+  it("keeps Stop in the composer bar while offering Skip on an active Run's optional question", async () => {
+    const stop = vi.fn();
+    const optionalQuestion: RequestFormField = { ...refund, id: "q1", required: false };
+    const dispatch = await render(asking([optionalQuestion]), { onStop: stop });
+    expect(control("Stop this run")).toBeDefined();
+    expect(control("Skip")).toBeDefined();
+    await tap("Stop this run");
+    expect(stop).toHaveBeenCalledOnce();
+    await tap("Skip");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({}));
   });
 });

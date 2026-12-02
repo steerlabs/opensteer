@@ -832,7 +832,7 @@ async function inspectGrokAcp(
   void stderr.catch(() => undefined);
   const client = createAcpProtocolClient({
     handlers: {
-      elicitation: async () => null,
+      elicitation: async () => ({ action: "decline" }),
       permission: async () => null,
       readTextFile: async () => {
         throw new OpensteerError({ code: "forbidden", message: "Inspection cannot read files" });

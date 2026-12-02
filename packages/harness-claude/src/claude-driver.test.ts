@@ -1753,6 +1753,66 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it("accepts up to four questions in AskUserQuestion", async () => {
+    let permissionResult: PermissionResult | null | undefined;
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const sessionId = providerSessionId(parameters.options);
+        yield initMessage(sessionId);
+        permissionResult = await parameters.options.canUseTool?.(
+          "AskUserQuestion",
+          {
+            questions: [1, 2, 3, 4].map((index) => ({
+              multiSelect: false,
+              options: [
+                { description: `Option A${index}`, label: `A${index}` },
+                { description: `Option B${index}`, label: `B${index}` },
+              ],
+              question: `Question ${index}?`,
+            })),
+          },
+          {
+            requestId: "provider-input-4",
+            signal: new AbortController().signal,
+            toolUseID: "ask-4",
+          },
+        );
+        yield successMessage(sessionId, "All four answered.");
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    const running = send(session, "Ask four");
+    const requested = await observer.waitFor("request.opened");
+    if (requested.data.request.presentation.kind !== "form")
+      throw new Error("Expected form request");
+    expect(requested.data.request.presentation.fields).toHaveLength(4);
+    await session.resolveRequest(requested.data.request.id, {
+      answers: {
+        question_1: ["A1"],
+        question_2: ["B2"],
+        question_3: ["A3"],
+        question_4: ["Custom 4"],
+      },
+      kind: "form",
+    });
+    await running;
+    await session.stop();
+    await observer.done;
+    expect(permissionResult).toMatchObject({
+      behavior: "allow",
+      updatedInput: {
+        answers: {
+          "Question 1?": "A1",
+          "Question 2?": "B2",
+          "Question 3?": "A3",
+          "Question 4?": "Custom 4",
+        },
+      },
+    });
+    await adapter.close();
+  });
+
   it("interrupts an in-flight SDK query and emits one terminal interruption", async () => {
     const sdk = new FakeSdk((parameters) =>
       blockingQuery(initMessage(providerSessionId(parameters.options))),

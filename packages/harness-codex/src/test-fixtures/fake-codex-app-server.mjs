@@ -965,6 +965,34 @@ function handleClientMethod(message) {
           capture({ fakeDetachedChild: detached.pid });
         }
       }
+      if (scenario === "empty-options-input") {
+        current().turnId = "empty-options-turn";
+        send({
+          id: message.id,
+          result: { turn: { id: current().turnId, status: "inProgress", items: [] } },
+        });
+        send({
+          id: "empty-options-rpc",
+          method: "item/tool/requestUserInput",
+          params: {
+            autoResolutionMs: null,
+            itemId: "empty-options-item",
+            questions: [
+              {
+                header: "Details",
+                id: "notes",
+                isOther: false,
+                isSecret: false,
+                options: [],
+                question: "Anything else to include?",
+              },
+            ],
+            threadId: current().id,
+            turnId: current().turnId,
+          },
+        });
+        break;
+      }
       if (scenario.startsWith("image-")) {
         current().turnId = "image-turn";
         send({
@@ -3274,6 +3302,15 @@ function handleServerResponse(message) {
         turnId,
       },
     });
+    return;
+  }
+
+  if (message.id === "empty-options-rpc") {
+    send({
+      method: "serverRequest/resolved",
+      params: { requestId: "empty-options-rpc", threadId },
+    });
+    sendTurnCompleted("completed");
     return;
   }
 

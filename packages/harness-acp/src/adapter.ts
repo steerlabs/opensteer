@@ -10,9 +10,13 @@ import {
   OpensteerError,
   createId,
   harnessSessionBrokenFailureCode,
+  requestFormAnswersProblem,
+  requestTitleMaxLength,
   type HarnessInstanceId,
   type MessageId,
   type PendingRequest,
+  type RequestFormAnswers,
+  type RequestFormField,
   type RequestId,
   type RequestResponse,
 } from "@opensteer/core";
@@ -59,6 +63,7 @@ import {
   createAcpProtocolClient,
 } from "./protocol.js";
 import type {
+  AcpElicitationResponse,
   AcpErrorContext,
   AcpHeldAssistantDecision,
   AcpHarnessOptions,
@@ -70,6 +75,7 @@ import type {
   AcpSessionSnapshot,
   AcpToolCall,
 } from "./types.js";
+import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
 import { acpToolIdentity, isTerminalAcpToolCall, parseAcpToolCall } from "./tool-calls.js";
 
 interface AcpHarnessDependencies {
@@ -135,11 +141,24 @@ interface ActiveTurn {
   usage?: NonNullable<Awaited<ReturnType<AcpProtocolClient["prompt"]>>["usage"]>;
 }
 
-interface PendingInteraction {
-  readonly kind: "choice" | "form";
-  readonly settlement: Deferred<unknown>;
-  readonly offered?: ReadonlySet<string>;
-}
+type PendingInteraction =
+  | {
+      readonly kind: "choice";
+      readonly offered: ReadonlySet<string>;
+      readonly settlement: Deferred<string | null>;
+    }
+  | {
+      readonly fields: readonly RequestFormField[];
+      readonly kind: "permission-question";
+      readonly respond: (answers: RequestFormAnswers) => string | null;
+      readonly settlement: Deferred<string | null>;
+    }
+  | {
+      readonly fields: readonly RequestFormField[];
+      readonly kind: "elicitation";
+      readonly respond: (answers: RequestFormAnswers) => AcpElicitationResponse;
+      readonly settlement: Deferred<AcpElicitationResponse | null>;
+    };
 
 /** Shared process and native-session owner for ACP engine drivers. */
 export class AcpHarnessAdapter implements HarnessAdapter {
@@ -927,15 +946,34 @@ class AcpHarnessSession implements HarnessSession {
       throw new OpensteerError({ code: "not_found", message: "ACP Request is no longer pending" });
     }
     if (interaction.kind === "choice") {
-      if (response.kind !== "choice" || !interaction.offered?.has(response.optionId)) {
+      if (response.kind !== "choice" || !interaction.offered.has(response.optionId)) {
         throw invalidRequestResponse();
       }
+      this.#pending.delete(requestId);
       interaction.settlement.resolve(response.optionId);
-    } else {
-      if (response.kind !== "form") throw invalidRequestResponse();
-      interaction.settlement.resolve(response.answers);
+      return;
+    }
+    if (response.kind !== "form") throw invalidRequestResponse();
+    const problem = requestFormAnswersProblem(interaction.fields, response.answers);
+    if (problem !== null) {
+      throw new OpensteerError({ code: "bad_request", message: problem });
+    }
+    if (interaction.kind === "permission-question") {
+      const optionId = interaction.respond(response.answers);
+      if (optionId === null) throw invalidRequestResponse();
+      this.#pending.delete(requestId);
+      interaction.settlement.resolve(optionId);
+      return;
+    }
+    const wire = interaction.respond(response.answers);
+    if (wire.action !== "accept") {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Answers did not fit the requested form",
+      });
     }
     this.#pending.delete(requestId);
+    interaction.settlement.resolve(wire);
   }
 
   stop(): Promise<void> {
@@ -1511,6 +1549,38 @@ class AcpHarnessSession implements HarnessSession {
     const nodeId = nodeKey ? active.nodes.nodeId(nodeKey) : undefined;
     if (nodeKey && !nodeId) return null;
     this.#ensureRunStarted(active);
+    const offered = new Set(request.options.map((option) => option.id));
+    // Engine-specific user questions riding on `session/request_permission` must
+    // always reach the person, even when access mode auto-approves tool permissions.
+    const question = this.#options.hooks.extractPermissionQuestion?.(request);
+    if (question) {
+      const settlement = new Deferred<string | null>();
+      const requestId = createId("request");
+      const fields = [question.field];
+      this.#pending.set(requestId, {
+        fields,
+        kind: "permission-question",
+        respond: (answers) => {
+          const optionId = question.respond(answers);
+          return optionId !== null && offered.has(optionId) ? optionId : null;
+        },
+        settlement,
+      });
+      this.#publish({
+        data: {
+          request: {
+            ...pendingRequest(requestId, active, this.#context, request.toolCall.id, {
+              fields,
+              kind: "form",
+              title: question.title ?? untitledAcpQuestionTitle,
+            }),
+            ...(nodeId ? { originatingNodeId: nodeId } : {}),
+          },
+        },
+        type: "request.opened",
+      });
+      return this.#awaitInteraction(requestId, settlement, signal);
+    }
     const disposition =
       this.#options.hooks.permissionDisposition?.(request, this.#context) ?? "ask";
     if (disposition === "allow" || disposition === "deny") {
@@ -1518,12 +1588,11 @@ class AcpHarnessSession implements HarnessSession {
       if (selected) return selected.id;
       if (disposition === "deny") return null;
     }
-    const offered = new Set(request.options.map((option) => option.id));
     const choices = this.#options.hooks
       .permissionChoices(request)
       .filter((choice) => offered.has(choice.optionId));
     if (choices.length === 0) return null;
-    const settlement = new Deferred<unknown>();
+    const settlement = new Deferred<string | null>();
     const requestId = createId("request");
     this.#pending.set(requestId, { kind: "choice", offered, settlement });
     this.#publish({
@@ -1541,9 +1610,7 @@ class AcpHarnessSession implements HarnessSession {
       },
       type: "request.opened",
     });
-    const answer = await this.#awaitInteraction(requestId, settlement, signal, (value) =>
-      typeof value === "string" ? value : null,
-    );
+    const answer = await this.#awaitInteraction(requestId, settlement, signal);
     const choice = choices.find((choice) => choice.optionId === answer);
     const native = request.options.find((option) => option.id === answer);
     // ACP names an approval that outlives the call `allow_always`; the session keeps it.
@@ -1552,43 +1619,66 @@ class AcpHarnessSession implements HarnessSession {
     return answer;
   }
 
-  async #elicitation(request: AcpElicitationRequest, signal: AbortSignal): Promise<unknown> {
+  async #elicitation(
+    request: AcpElicitationRequest,
+    signal: AbortSignal,
+  ): Promise<AcpElicitationResponse> {
     const active = this.#active;
-    if (!active || active.terminal || active.interruptRequested || request.mode !== "form") {
-      return null;
+    if (!active || active.terminal || active.interruptRequested) {
+      return { action: "cancel" };
     }
+    if (request.mode !== "form") return { action: "decline" };
+    const nodeKey = request.sessionId ? active.childSessions.get(request.sessionId) : undefined;
+    if (request.sessionId && request.sessionId !== this.#providerSessionReference && !nodeKey) {
+      return { action: "cancel" };
+    }
+    const nodeId = nodeKey ? active.nodes.nodeId(nodeKey) : undefined;
+    if (nodeKey && !nodeId) return { action: "cancel" };
     this.#ensureRunStarted(active);
-    const fields = elicitationFields(request.requestedSchema);
-    if (fields.length === 0) return null;
-    const settlement = new Deferred<unknown>();
+    const form =
+      this.#options.hooks.extractElicitationForm?.(request) ??
+      parseElicitationForm(request.requestedSchema, request.message, {
+        allowOther: request.meta?.["cognition.ai/allowOther"] === true,
+      });
+    if (!form || form.fields.length === 0) return { action: "decline" };
+    const settlement = new Deferred<AcpElicitationResponse | null>();
     const requestId = createId("request");
-    this.#pending.set(requestId, { kind: "form", settlement });
+    const rawTitle = form.title ?? request.message.trim();
+    const title = rawTitle ? rawTitle.slice(0, requestTitleMaxLength) : untitledAcpQuestionTitle;
+    this.#pending.set(requestId, {
+      fields: form.fields,
+      kind: "elicitation",
+      respond: form.respond,
+      settlement,
+    });
     this.#publish({
       data: {
-        request: pendingRequest(
-          requestId,
-          active,
-          this.#context,
-          request.toolCallId ?? `elicitation:${requestId}`,
-          { fields, kind: "form", title: request.message.slice(0, 240) || "Input needed" },
-        ),
+        request: {
+          ...pendingRequest(
+            requestId,
+            active,
+            this.#context,
+            request.toolCallId ?? `elicitation:${requestId}`,
+            { fields: [...form.fields], kind: "form", title },
+          ),
+          ...(nodeId ? { originatingNodeId: nodeId } : {}),
+        },
       },
       type: "request.opened",
     });
-    return this.#awaitInteraction(requestId, settlement, signal, formAnswerValues);
+    const response = await this.#awaitInteraction(requestId, settlement, signal);
+    return response ?? { action: "cancel" };
   }
 
   async #awaitInteraction<T>(
     requestId: RequestId,
-    settlement: Deferred<unknown>,
+    settlement: { readonly promise: Promise<T | null>; resolve(value: T | null): void },
     signal: AbortSignal,
-    map: (value: unknown) => T,
   ): Promise<T | null> {
     const abort = () => settlement.resolve(null);
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const value = await settlement.promise;
-      return value === null ? null : map(value);
+      return await settlement.promise;
     } finally {
       signal.removeEventListener("abort", abort);
       this.#pending.delete(requestId);
@@ -2164,43 +2254,6 @@ function permissionDetail(call: AcpToolCall): string | undefined {
   const value = call.rawInput ?? call.content;
   if (value === undefined) return undefined;
   return toolOutput(value).slice(0, 20_000);
-}
-
-function elicitationFields(
-  schema: unknown,
-): Extract<PendingRequest["presentation"], { kind: "form" }>["fields"] {
-  if (!isRecord(schema) || !isRecord(schema.properties)) return [];
-  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
-  return Object.entries(schema.properties).flatMap(([id, raw]) => {
-    if (!isRecord(raw)) return [];
-    const choices = Array.isArray(raw.enum)
-      ? raw.enum.flatMap((value) => (typeof value === "string" ? [{ label: value, value }] : []))
-      : undefined;
-    return [
-      {
-        ...(choices && choices.length > 0 ? { choices } : {}),
-        id,
-        ...(typeof raw.title === "string" ? { label: raw.title.slice(0, 160) } : {}),
-        // An elicitation's schema says which values it takes, and nothing else.
-        custom: false,
-        multiSelect: raw.type === "array",
-        prompt:
-          (typeof raw.description === "string" ? raw.description : id).slice(0, 20_000) +
-          (required.has(id) ? "" : " (optional)"),
-        secret: raw.format === "password",
-      },
-    ];
-  });
-}
-
-function formAnswerValues(value: unknown): Record<string, unknown> | null {
-  if (!isRecord(value)) return null;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, answers]) => [
-      key,
-      Array.isArray(answers) && answers.length === 1 ? answers[0] : answers,
-    ]),
-  );
 }
 
 function toolOutput(value: unknown): string {

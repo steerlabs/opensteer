@@ -82,6 +82,10 @@ import {
   transformAntigravityStdout,
 } from "./output.js";
 import {
+  extractAntigravityElicitationForm,
+  extractAntigravityPermissionQuestion,
+} from "./questions.js";
+import {
   antigravityPlatform,
   antigravityReleaseManifest,
   antigravityUnavailableReason,
@@ -232,7 +236,7 @@ async function startProtocol(input: {
   let stderrError: unknown;
   const client = createAcpProtocolClient({
     handlers: {
-      elicitation: async () => null,
+      elicitation: async () => ({ action: "decline" }),
       permission: async () => null,
       readTextFile: async () => {
         throw new OpensteerError({
@@ -392,6 +396,7 @@ export function antigravityPermissionDisposition(
   request: AcpPermissionRequest,
   context: Pick<HarnessSessionContext, "accessMode" | "workspacePath" | "writableRoots">,
 ): AcpPermissionDisposition {
+  if (extractAntigravityPermissionQuestion(request) !== undefined) return "ask";
   if (context.accessMode === "full-access") return "allow";
   if (context.accessMode !== "auto-accept-edits" && context.accessMode !== "auto") {
     return "ask";
@@ -1230,6 +1235,8 @@ class AntigravityAdapter implements HarnessAdapter {
       hooks: {
         authenticationMethod: () => this.#authMethod,
         classifyError: classifyAntigravityAcpError,
+        extractElicitationForm: extractAntigravityElicitationForm,
+        extractPermissionQuestion: extractAntigravityPermissionQuestion,
         holdAssistant: {
           deadlineMs: 500,
           maxCharacters: 2_048,

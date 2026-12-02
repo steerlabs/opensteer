@@ -1456,11 +1456,15 @@ class MuseHarnessSession implements HarnessSession {
           fields: request.questions.map((question) => ({
             // Muse takes free text in place of any selection.
             custom: true,
-            choices: question.options.map((option) => ({
-              ...(option.description ? { description: option.description } : {}),
-              label: option.label,
-              value: option.label,
-            })),
+            ...(question.options.length > 0
+              ? {
+                  choices: question.options.map((option) => ({
+                    ...(option.description ? { description: option.description } : {}),
+                    label: option.label,
+                    value: option.label,
+                  })),
+                }
+              : {}),
             id: question.id,
             multiSelect: question.selection.mode === "multiple",
             prompt: question.question,

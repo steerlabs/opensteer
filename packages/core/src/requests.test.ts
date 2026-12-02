@@ -146,6 +146,31 @@ describe("question answers", () => {
     expect(requestFormAnswersProblem([open], { q: ["Tuesday"] })).toBeNull();
     expect(requestFormAnswersProblem([open], { q: [""] })).toBe("How? needs one typed answer");
   });
+
+  it("lets optional fields be omitted or empty, while still validating any answer given", () => {
+    const optionalChoice = choice({ required: false });
+    const optionalMulti = choice({ multiSelect: true, required: false });
+    const optionalOpen = choice({ choices: undefined, required: false });
+
+    expect(requestFormAnswersProblem([optionalChoice], {})).toBeNull();
+    expect(requestFormAnswersProblem([optionalChoice], { q: [] })).toBeNull();
+    expect(requestFormAnswersProblem([optionalChoice], { q: ["Batches"] })).toBeNull();
+    expect(requestFormAnswersProblem([optionalChoice], { q: ["Tonight"] })).toBe(
+      "How? is not one of the offered choices",
+    );
+
+    expect(requestFormAnswersProblem([optionalMulti], {})).toBeNull();
+    expect(requestFormAnswersProblem([optionalMulti], { q: [] })).toBeNull();
+    expect(requestFormAnswersProblem([optionalMulti], { q: ["Batches", "Batches"] })).toBe(
+      "How? repeats a choice",
+    );
+
+    expect(requestFormAnswersProblem([optionalOpen], {})).toBeNull();
+    expect(requestFormAnswersProblem([optionalOpen], { q: [] })).toBeNull();
+    expect(requestFormAnswersProblem([optionalOpen], { q: ["   "] })).toBe(
+      "How? needs one typed answer",
+    );
+  });
 });
 
 function pendingApproval() {
