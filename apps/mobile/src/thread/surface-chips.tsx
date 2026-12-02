@@ -18,7 +18,15 @@ import type {
 } from "@opensteer/core";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, View } from "react-native";
-import { color, material, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  material,
+  pillHeight,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
@@ -242,7 +250,12 @@ function RunSurfaces(props: {
           onPress={() => setOpen(true)}
           style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
         >
-          <AppText role="caption" tone="soft">{`+${folded}`}</AppText>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            tone="soft"
+          >{`+${folded}`}</AppText>
         </Pressable>
       ) : null}
     </View>
@@ -337,7 +350,12 @@ function PlaceStop(props: {
         {page.title}
       </AppText>
       {site === null || site === page.title ? null : (
-        <HostLine before="· " host={site} role="caption" style={styles.site} tone="muted" />
+        <>
+          <AppText numberOfLines={1} role="caption" tone="muted">
+            ·
+          </AppText>
+          <HostLine host={site} oneLine role="caption" style={styles.site} tone="muted" />
+        </>
       )}
       {acting ? <ActingDot grouped /> : null}
     </Pressable>
@@ -374,6 +392,8 @@ export function SurfaceChip(props: {
   readonly ended: boolean;
   readonly favicon: string | null;
   readonly glyph: SurfaceGlyph;
+  /** Cap width where the chip sits inside an unbounded horizontal scroller. */
+  readonly maxWidth?: number;
   /** Null for a chip that only names what it was. */
   readonly onPress: (() => void) | null;
   readonly secondary: string | null;
@@ -413,6 +433,7 @@ export function SurfaceChip(props: {
       onPress={props.onPress ?? undefined}
       style={({ pressed }) => [
         styles.chip,
+        props.maxWidth === undefined ? null : { maxWidth: props.maxWidth },
         props.acting === true && !props.ended && styles.acting,
         pressed && styles.pressed,
         props.ended && styles.ended,
@@ -428,6 +449,7 @@ export function SurfaceChip(props: {
         <Symbol name={props.glyph} size={12} tint={props.ended ? color.muted : color.textSoft} />
       )}
       <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
         numberOfLines={1}
         role="caption"
         style={styles.title}
@@ -436,7 +458,24 @@ export function SurfaceChip(props: {
         {props.title}
       </AppText>
       {site === null || site === props.title ? null : (
-        <HostLine before="· " host={site} role="caption" style={styles.site} tone="muted" />
+        <>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            tone="muted"
+          >
+            ·
+          </AppText>
+          <HostLine
+            host={site}
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            oneLine
+            role="caption"
+            style={styles.site}
+            tone="muted"
+          />
+        </>
       )}
       {props.acting === true && !props.ended ? <ActingDot grouped /> : null}
     </Pressable>
@@ -444,8 +483,7 @@ export function SurfaceChip(props: {
 }
 
 /** A chip is drawn slimmer than a finger: its target reaches the touch minimum. */
-const chipHeight = 32;
-const chipSlop = { bottom: (touchTarget - chipHeight) / 2, top: (touchTarget - chipHeight) / 2 };
+const chipSlop = { bottom: (touchTarget - pillHeight) / 2, top: (touchTarget - pillHeight) / 2 };
 
 /** The Mac apps a Run is holding now, one per app per Mac. */
 const selectBrowserUses = (snapshot: HostSnapshot) => snapshot.browserUses;
@@ -460,10 +498,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: radius.full,
     flexDirection: "row",
+    flexShrink: 1,
     gap: space[6],
-    maxWidth: 280,
-    minHeight: chipHeight,
+    maxWidth: "100%",
+    minHeight: pillHeight,
+    overflow: "hidden",
     paddingHorizontal: space[10] - (1 - StyleSheet.hairlineWidth),
+    paddingVertical: space[4],
   },
   ended: { opacity: 0.55 },
   /** A stop sits in the step icons' column, on a hairline that fades both ways. */
@@ -488,12 +529,18 @@ const styles = StyleSheet.create({
   stopMark: { alignItems: "center", alignSelf: "stretch", width: space[20] },
   stopPressed: { ...material.platePressed },
   // The message's column places these, so a person's own page stands at the end with their bubble.
-  pages: { flexDirection: "row", flexWrap: "wrap", gap: space[6], justifyContent: "flex-end" },
+  pages: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space[6],
+    justifyContent: "flex-end",
+    maxWidth: "100%",
+  },
   pressed: { ...material.platePressed },
-  reply: { flexDirection: "row", flexWrap: "wrap", gap: space[6] },
-  // The title is what a person recognizes; the site gives way first.
-  site: { flexShrink: 3, maxWidth: "45%" },
-  title: { flexShrink: 1 },
+  reply: { flexDirection: "row", flexWrap: "wrap", gap: space[6], maxWidth: "100%" },
+  // Both shrink proportionally to their width so a long title never crushes the host to a sliver.
+  site: { flexShrink: 1, minWidth: 0 },
+  title: { flexShrink: 1, minWidth: 0 },
 });
 
 /**

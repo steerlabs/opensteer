@@ -273,6 +273,7 @@ const StripChip = memo(function StripChip(props: {
       ended={false}
       favicon={favicon}
       glyph={place.glyph}
+      maxWidth={280}
       onPress={() => onOpen(place.destination)}
       secondary={null}
       title={place.title}
