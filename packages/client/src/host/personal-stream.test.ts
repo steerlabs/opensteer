@@ -5728,7 +5728,7 @@ test("receives host.connected-agent-activity with no opt-in, drops calls in flig
     reconnectBaseDelayMs: 5,
     reconnectMaxDelayMs: 10,
   });
-  const t3Id = "mcn_00000000-0000-4000-8000-000000000088";
+  const agentId = "mcn_00000000-0000-4000-8000-000000000088";
   const targetThreadId = createId("thread");
   const readThreadId = createId("thread");
   const at = "2026-11-30T19:00:00.000Z";
@@ -5756,13 +5756,13 @@ test("receives host.connected-agent-activity with no opt-in, drops calls in flig
 
     mock.mockConnectedAgentActivity([
       {
-        connectionId: t3Id,
-        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        connectionId: agentId,
+        agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
         items: [running, returned],
       },
     ]);
     await vi.waitFor(() =>
-      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([
         running,
         returned,
       ]),
@@ -5772,7 +5772,7 @@ test("receives host.connected-agent-activity with no opt-in, drops calls in flig
     // what had returned stays, as it was.
     firstSocket.close();
     await vi.waitFor(() =>
-      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([returned]),
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([returned]),
     );
 
     // A new socket attaches and the Home tells it again what each connected agent is doing.
@@ -5780,7 +5780,7 @@ test("receives host.connected-agent-activity with no opt-in, drops calls in flig
       expect([...host.sockets].some((socket) => socket !== firstSocket)).toBe(true),
     );
     await vi.waitFor(() =>
-      expect(client.getSnapshot().connectedAgentActivity?.[t3Id]?.items).toEqual([
+      expect(client.getSnapshot().connectedAgentActivity?.[agentId]?.items).toEqual([
         running,
         returned,
       ]),

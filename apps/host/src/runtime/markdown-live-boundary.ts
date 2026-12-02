@@ -1,4 +1,4 @@
-// This scan follows T3's assistant streaming filter, using absolute UTF-16 offsets in a bounded tail.
+// Streaming Markdown boundary scanner using absolute UTF-16 offsets in a bounded tail.
 const fencePattern = /^( *)(`{3,}(?![^`\r\n]*`)|~{3,})/;
 const blankLine = /^[ \t]*$/;
 const listItem = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]/;

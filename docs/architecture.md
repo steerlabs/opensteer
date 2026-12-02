@@ -1,8 +1,8 @@
 # Architecture
 
-Opensteer is your Personal Cloud Computer for AI. A person connects a device once. Every AI agent
-they use can then reach their real accounts and devices, only as far as they allow, and they can
-watch and stop it from their phone.
+Opensteer is the personal computer for AI agents. A person connects their devices once, brings any
+AI agent onto their real browser, apps, phone and files, and works alongside them from desktop,
+web or phone.
 
 There are two product names: **Opensteer** and **Opensteer Cloud Computer**. Everything else a
 person reads is plain words.

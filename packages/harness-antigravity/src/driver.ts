@@ -129,8 +129,8 @@ export const antigravityHarnessCapabilities: HarnessCapabilities = Object.freeze
   interruption: true,
   mcpImageContent: true,
   resume: true,
-  // `agy acp` 1.5+ steers a running turn natively with a follow-up `session/prompt`
-  // (matching T3 Code), keeping running work and subagents alive without restart.
+  // `agy acp` 1.5+ steers a running turn natively with a follow-up `session/prompt`,
+  // keeping running work and subagents alive without restart.
   steering: true,
   toolCalls: true,
   userInput: true,

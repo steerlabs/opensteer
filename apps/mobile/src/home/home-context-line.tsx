@@ -54,7 +54,7 @@ export function HomeContextLine(props: {
   );
 }
 
-/** A path's last folder: `/Users/tim/Opensteer/` and `C:\Users\tim\Opensteer` are both "Opensteer". */
+/** A path's last folder: `/Users/person/Opensteer/` and `C:\Users\person\Opensteer` are both "Opensteer". */
 export function folderName(path: string): string {
   const parts = path.split(/[\\/]+/u).filter(Boolean);
   return parts.at(-1) ?? path;

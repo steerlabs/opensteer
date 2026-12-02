@@ -120,7 +120,7 @@ export function ConversationLinksProvider(props: {
       act: ({ href: url, label }, id) => {
         if (isInternalHref(url)) {
           if (id === "open") void references?.open(url);
-          // The person's own clipboard keeps the link as written, as T3 does.
+          // The person's own clipboard keeps the link as written.
           else if (id === "copy")
             void Clipboard.setStringAsync(markdownLink(label, url)).then(
               () => Haptics.selectionAsync(),

@@ -2482,7 +2482,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   }
 
   /**
-   * As T3 Code does, a notification this session cannot read is dropped and
+   * A notification this session cannot read is dropped and
    * warned of once per kind. A request it cannot answer, or an unreadable
    * start or end of a turn or usage reading, leaves the Run unable to go on
    * truthfully: it fails, and the shared process and its other conversations do not.

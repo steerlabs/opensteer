@@ -387,7 +387,11 @@ it("delivers connected-agent activity to its owner's attached sockets alone, wit
   const frame: HostToClientMessage = {
     type: "host.connected-agent-activity",
     connectionId: "mcn_00000000-0000-4000-8000-000000000001",
-    agent: { id: "mcn_00000000-0000-4000-8000-000000000001", label: "T3", clientName: "T3" },
+    agent: {
+      id: "mcn_00000000-0000-4000-8000-000000000001",
+      label: "Local agent",
+      clientName: "Local agent",
+    },
     items: [],
     cleared: true,
   };

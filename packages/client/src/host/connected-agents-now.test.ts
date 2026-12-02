@@ -330,7 +330,7 @@ describe("headline counts distinct connections", () => {
 
 describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
   it("groups needs-you, live holds, and witnessed MCP activity per connection and suppresses duplicates", () => {
-    const t3Id = "mcn_00000000-0000-4000-8000-000000000099";
+    const agentId = "mcn_00000000-0000-4000-8000-000000000099";
     const chatgptThreadId = ThreadIdSchema.parse(chatgpt.id);
     const grokThreadId = ThreadIdSchema.parse(grok.id);
     const work = view([chatgpt, claude], [request], byTask(live(chatgpt)));
@@ -357,9 +357,9 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
           ],
         },
         // External orchestrator steering a task without any direct-work session.
-        [t3Id]: {
-          connectionId: t3Id,
-          agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        [agentId]: {
+          connectionId: agentId,
+          agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
           items: [
             {
               key: `task:${grokThreadId}`,
@@ -375,15 +375,15 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
       },
     });
 
-    // Claude (needs-you) first, then live agents (ChatGPT + T3 Code).
-    expect(sidebar.groups.map((g) => g.agent.name)).toEqual(["Claude", "ChatGPT", "T3 Code"]);
+    // Claude (needs-you) first, then live agents (ChatGPT + Local agent).
+    expect(sidebar.groups.map((g) => g.agent.name)).toEqual(["Claude", "ChatGPT", "Local agent"]);
     expect(sidebar.needsYouCount).toBe(1);
     expect(sidebar.liveCount).toBe(2);
     expect(sidebar.hasStoppable).toBe(true);
     expect(sidebar.onlyRecent).toBe(false);
     // ChatGPT has only its live hold row (duplicate direct activity suppressed).
     expect(sidebar.groups[1]?.rows.map((r) => r.kind)).toEqual(["hold"]);
-    // T3 Code has its live steering activity row.
+    // Local agent has its live steering activity row.
     expect(sidebar.groups[2]?.rows[0]).toMatchObject({
       kind: "activity",
       live: true,
@@ -393,12 +393,12 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
   });
 
   it("hides dismissed calm recent items until newer activity arrives", () => {
-    const t3Id = "mcn_00000000-0000-4000-8000-000000000099";
+    const agentId = "mcn_00000000-0000-4000-8000-000000000099";
     const grokThreadId = ThreadIdSchema.parse(grok.id);
     const emptyWork = view([]);
     const calmNotice: ConnectedAgentActivity = {
-      connectionId: t3Id,
-      agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+      connectionId: agentId,
+      agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
       items: [
         {
           key: `task:${grokThreadId}`,
@@ -412,7 +412,7 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
     };
     const beforeDismiss = connectedAgentsSidebar({
       work: emptyWork,
-      activity: { [t3Id]: calmNotice },
+      activity: { [agentId]: calmNotice },
     });
     expect(beforeDismiss.onlyRecent).toBe(true);
     expect(beforeDismiss.hasStoppable).toBe(false);
@@ -420,26 +420,26 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
 
     const dismissed = connectedAgentsSidebar({
       work: emptyWork,
-      activity: { [t3Id]: calmNotice },
-      dismissedBefore: { [t3Id]: "2026-11-20T11:55:00.000Z" },
+      activity: { [agentId]: calmNotice },
+      dismissedBefore: { [agentId]: "2026-11-20T11:55:00.000Z" },
     });
     expect(dismissed.groups).toEqual([]);
 
     const newer = connectedAgentsSidebar({
       work: emptyWork,
       activity: {
-        [t3Id]: {
+        [agentId]: {
           ...calmNotice,
           items: [{ ...calmNotice.items[0]!, lastActivityAt: "2026-11-20T11:56:00.000Z" }],
         },
       },
-      dismissedBefore: { [t3Id]: "2026-11-20T11:55:00.000Z" },
+      dismissedBefore: { [agentId]: "2026-11-20T11:55:00.000Z" },
     });
     expect(newer.groups).toHaveLength(1);
   });
 
   it("maps verified directory ids to provider logos, suppresses first-call direct duplicates, and formats relative timestamps", () => {
-    const t3Id = "mcn_00000000-0000-4000-8000-000000000077";
+    const agentId = "mcn_00000000-0000-4000-8000-000000000077";
     const grokThreadId = ThreadIdSchema.parse(grok.id);
     const work = view([chatgpt], [], byTask(live(chatgpt)));
     const sidebar = connectedAgentsSidebar({
@@ -469,10 +469,10 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
           ],
         },
         // Verified agent with only witnessed MCP activity resolves directory id ("chatgpt") to logo key ("openai").
-        [t3Id]: {
-          connectionId: t3Id,
+        [agentId]: {
+          connectionId: agentId,
           agent: {
-            id: t3Id,
+            id: agentId,
             label: "ChatGPT",
             clientName: "ChatGPT",
             verificationStatus: "verified",
@@ -502,7 +502,7 @@ describe("connectedAgentsSidebar (unified 3-primitive model)", () => {
 });
 
 describe("witnessed activity says only what the Home saw", () => {
-  const t3 = "mcn_00000000-0000-4000-8000-000000000099";
+  const first = "mcn_00000000-0000-4000-8000-000000000099";
   const other = "mcn_00000000-0000-4000-8000-000000000098";
   const item = (
     key: string,
@@ -510,7 +510,7 @@ describe("witnessed activity says only what the Home saw", () => {
     inFlight: boolean,
     destination: ConnectedAgentActivity["items"][number]["destination"] = {
       kind: "agent",
-      connectionId: t3,
+      connectionId: first,
     },
   ) => ({
     key,
@@ -524,7 +524,7 @@ describe("witnessed activity says only what the Home saw", () => {
   const notice = (
     connectionId: string,
     items: ConnectedAgentActivity["items"],
-    label = "T3 Code",
+    label = "Local agent",
   ): ConnectedAgentActivity => ({
     connectionId,
     agent: { id: connectionId, label, clientName: label },
@@ -536,7 +536,7 @@ describe("witnessed activity says only what the Home saw", () => {
       work: view([]),
       now,
       activity: {
-        [t3]: notice(t3, [
+        [first]: notice(first, [
           item("home:inspect", "Read settings", false),
           item("home:tabs", "Updated browser tabs", false),
         ]),
@@ -549,7 +549,7 @@ describe("witnessed activity says only what the Home saw", () => {
       false,
     ]);
     expect(sidebar.headline).not.toMatch(/Active in|active/u);
-    expect(sidebar.headline).toBe("“T3 Code” · Read settings");
+    expect(sidebar.headline).toBe("“Local agent” · Read settings");
   });
 
   it("counts only calls in flight as places, and only agents with one as active", () => {
@@ -557,7 +557,7 @@ describe("witnessed activity says only what the Home saw", () => {
       work: view([]),
       now,
       activity: {
-        [t3]: notice(t3, [
+        [first]: notice(first, [
           item("home:inspect", "Read settings", true),
           item("home:tabs", "Updated browser tabs", false),
           item("home:apps", "Read devices", false),
@@ -566,7 +566,7 @@ describe("witnessed activity says only what the Home saw", () => {
       },
     });
     expect(sidebar.liveCount).toBe(1);
-    expect(sidebar.headline).toBe("“T3 Code” · Reading settings");
+    expect(sidebar.headline).toBe("“Local agent” · Reading settings");
     expect(sidebar.groups[0]?.rows[0]).toMatchObject({ live: true, timeLabel: "now" });
     expect(sidebar.groups[1]?.rows[0]).toMatchObject({ live: false, text: "Read settings" });
 
@@ -574,19 +574,19 @@ describe("witnessed activity says only what the Home saw", () => {
       work: view([]),
       now,
       activity: {
-        [t3]: notice(t3, [
+        [first]: notice(first, [
           item("home:inspect", "Read settings", true),
           item("home:tabs", "Updated browser tabs", true),
         ]),
       },
     });
-    expect(two.headline).toBe("“T3 Code” · Active in 2 places");
+    expect(two.headline).toBe("“Local agent” · Active in 2 places");
 
     const many = connectedAgentsSidebar({
       work: view([]),
       now,
       activity: {
-        [t3]: notice(t3, [item("home:inspect", "Read settings", true)]),
+        [first]: notice(first, [item("home:inspect", "Read settings", true)]),
         [other]: notice(other, [item("home:inspect", "Read settings", false)], "Claude Code"),
         ["mcn_00000000-0000-4000-8000-000000000097"]: notice(
           "mcn_00000000-0000-4000-8000-000000000097",
@@ -600,21 +600,21 @@ describe("witnessed activity says only what the Home saw", () => {
 
   it("tells apart two connections of the same agent by when each connected", () => {
     const groups = [
-      { connectionId: t3, agent: { name: "Claude Code" } },
+      { connectionId: first, agent: { name: "Claude Code" } },
       { connectionId: other, agent: { name: "Claude Code" } },
       { connectionId: "mcn_c", agent: { name: "Cursor" } },
     ] as never;
     const matching = matchingConnectedAgentGroups(groups);
-    expect([...matching.keys()].sort()).toEqual([t3, other].sort());
+    expect([...matching.keys()].sort()).toEqual([first, other].sort());
     const labels = connectedAgentGroupDistinctions(
       matching,
       [
-        { id: t3, createdAt: "2026-11-20T11:00:00.000Z" },
+        { id: first, createdAt: "2026-11-20T11:00:00.000Z" },
         { id: other, createdAt: "2026-11-20T10:00:00.000Z" },
       ],
       now,
     );
-    expect(labels.get(t3)).toBe("Connected 1h ago");
+    expect(labels.get(first)).toBe("Connected 1h ago");
     expect(labels.get(other)).toBe("Connected 2h ago");
     expect(labels.has("mcn_c")).toBe(false);
   });
@@ -626,7 +626,7 @@ describe("witnessed activity says only what the Home saw", () => {
       work: view([]),
       now,
       activity: {
-        [t3]: notice(t3, [
+        [first]: notice(first, [
           item(`task:${quietTask}`, "Read “Grok”", false, { kind: "task", threadId: quietTask }),
           item(`task:${elsewhere}`, "Read “Shopping”", false, {
             kind: "task",

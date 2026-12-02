@@ -272,13 +272,13 @@ it("shows witnessed MCP task steering and calm recent dwell without fake Stop bu
   await mount("/", options());
   expect(section()).toBeNull();
   const taskId = createId("thread");
-  const t3Id = "mcn_00000000-0000-4000-8000-000000000088";
+  const agentId = "mcn_00000000-0000-4000-8000-000000000088";
   const nowIso = new Date().toISOString();
   await act(async () => {
     client.mockConnectedAgentActivity([
       {
-        connectionId: t3Id,
-        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        connectionId: agentId,
+        agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
         items: [
           {
             key: `task:${taskId}`,
@@ -294,7 +294,7 @@ it("shows witnessed MCP task steering and calm recent dwell without fake Stop bu
     ]);
   });
   const inline = section()!;
-  expect(inline.textContent).toContain("T3 Code");
+  expect(inline.textContent).toContain("Local agent");
   expect(inline.textContent).toContain("Steering “Send 50 NYC LinkedIn invites”");
   expect(inline.textContent).toContain("1 live");
   expect(headline()).toContain("Steering “Send 50 NYC LinkedIn invites”");
@@ -311,8 +311,8 @@ it("shows witnessed MCP task steering and calm recent dwell without fake Stop bu
   await act(async () => {
     client.mockConnectedAgentActivity([
       {
-        connectionId: t3Id,
-        agent: { id: t3Id, label: "T3 Code", clientName: "T3 Code" },
+        connectionId: agentId,
+        agent: { id: agentId, label: "Local agent", clientName: "Local agent" },
         items: [
           {
             key: `task:${taskId}`,

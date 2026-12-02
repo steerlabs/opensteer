@@ -1769,7 +1769,7 @@ integration("Cloud Computer Account service", () => {
     for (const bad of [
       { ...report, note: "https://example.com/a-private-page" },
       { ...report, home: "server" },
-      { ...report, version: "1.0.0-timjang.gmail.com" },
+      { ...report, version: "1.0.0-person.example.com" },
       { ...report, problems: [{ ...report.problems[0], firstSeenAt: now.toISOString() }] },
       { ...report, problems: [{ ...report.problems[0], fields: { detail: "Bearer TOKEN" } }] },
     ])

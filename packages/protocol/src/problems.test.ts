@@ -237,7 +237,7 @@ describe("problems", () => {
         bytes: z.array(z.number().int().min(0).max(255)),
         // Any number of fractional digits.
         at: z.iso.datetime(),
-        // A pre-release tag of free letters: "1.0.0-timjang.gmail.com".
+        // A pre-release tag of free letters: "1.0.0-person.example.com".
         tag: z
           .string()
           .max(64)
@@ -431,7 +431,7 @@ describe("problems", () => {
   });
 
   it("refuses the reviews' leaks as values too, an impossible time among them", () => {
-    expect(ReleaseVersionSchema.safeParse("1.0.0-timjang.gmail.com").success).toBe(false);
+    expect(ReleaseVersionSchema.safeParse("1.0.0-person.example.com").success).toBe(false);
     expect(ReleaseVersionSchema.safeParse("999999.999999.999999-rc.999999").success).toBe(false);
     expect(ReleaseVersionSchema.safeParse("1.0.0-rc.2").success).toBe(true);
     for (const time of [

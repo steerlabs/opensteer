@@ -116,7 +116,7 @@ const gmail: ShelfPlace = {
   key: "tab-gmail",
   kind: "page",
   state: "ready",
-  title: "Inbox (49,238) - timjang3@gmail.com - Gmail",
+  title: "Inbox (49,238) - person@example.com - Gmail",
   url: "https://mail.google.com/mail/u/0/#inbox",
 };
 const notes: ShelfPlace = {

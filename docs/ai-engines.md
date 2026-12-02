@@ -110,7 +110,7 @@ indexes the store it finds at first start, which can block adding an account. A 
 unindexed session by file search, so linking the store after initialization loses nothing. A Codex release that opens a new state database re-indexes linked
 homes; that is what the `preparing` state is for.
 
-One Codex app-server serves every Run of an account, as T3 Code's does
+One Codex app-server serves every Run of an account
 ([app-server.ts](../packages/harness-codex/src/app-server.ts)); voice calls and Runs a Runner
 sandbox wraps keep one of their own. Nothing of a Run lives on that process. Its conversation
 carries the Run's command variables in `shell_environment_policy.set`, which Codex applies after

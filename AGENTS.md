@@ -1,10 +1,10 @@
 # Opensteer
 
-Opensteer is a person's Personal Cloud Computer for AI. They connect a device once; every AI
-agent they use can reach their real accounts and devices, only as far as they allow, and they
-can watch and stop it from their phone. Two product names exist: Opensteer and Opensteer Cloud
-Computer. Read [docs/architecture.md](docs/architecture.md) before changing authority, sessions,
-Stop or Disconnect.
+Opensteer is the personal computer for AI agents. Bring any agent onto a person's devices and work
+alongside them from anywhere—using their real browser, apps, phone and files, with explicit access
+controls and live steering from desktop, web or phone. Two product names exist: Opensteer and
+Opensteer Cloud Computer. Read [docs/architecture.md](docs/architecture.md) before changing
+authority, sessions, Stop or Disconnect.
 
 - **Home**: where a person's browser profiles, apps, plugins, tasks and rules live. The Host
   (`apps/host`) with its own PostgreSQL, on their Mac (loopback), a Linux server (`deploy/home`)

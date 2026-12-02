@@ -163,7 +163,7 @@ export function PersonalReferenceProvider(props: {
     const open = async (href: string): Promise<void> => {
       const link = classifyHref(href);
       if (link.kind !== "reference" && link.kind !== "file") return;
-      // As T3 does, a newer tap replaces one still on its way.
+      // A newer tap replaces one still on its way.
       current.current?.abort();
       const controller = new AbortController();
       current.current = controller;

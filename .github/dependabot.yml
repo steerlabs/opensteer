@@ -20,6 +20,7 @@ updates:
         update-types: [minor, patch]
   - package-ecosystem: gomod
     directories:
+      - /apps/desktop/iphone-bridge
       - /apps/desktop/personal-runtime-launcher
       - /apps/desktop/process-supervisor
       - /apps/runner/native-fs-helper

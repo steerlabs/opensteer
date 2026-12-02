@@ -6,9 +6,9 @@ import type { HarnessDurableEvent, HarnessLog } from "./types.js";
  * Longest wall-clock window a single provider retry episode may hold a turn
  * without producing model output before the harness interrupts and fails it.
  *
- * Matches T3 Code's `PROVIDER_RETRY_BUDGET_MS`: providers such as Codex can
- * retry for 25+ minutes (or indefinitely while waiting on the network), so
- * counting attempts alone never bounds how long a task can sit silent.
+ * Providers such as Codex can retry for 25+ minutes (or indefinitely while
+ * waiting on the network), so counting attempts alone never bounds how long a
+ * task can sit silent.
  */
 export const providerRetryBudgetMs = 10 * 60 * 1_000;
 

@@ -102,8 +102,8 @@ try {
         connectionId: "mcn_00000000-0000-4000-8000-000000000088",
         agent: {
           id: "mcn_00000000-0000-4000-8000-000000000088",
-          label: "T3 Code",
-          clientName: "T3 Code",
+          label: "Local agent",
+          clientName: "Local agent",
         },
         items: [
           {

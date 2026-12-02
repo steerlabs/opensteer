@@ -50,7 +50,7 @@ function tree(title: string): string {
     `      [4] button "Back in history" (345,7 25×25)`,
     `      [7] button "Search" (439,6 618×27)`,
     `    [10] tabgroup "Workspaces" (13,32 30×347)`,
-    `      [11] radiobutton "Oversteer 2" (13,51 30×30)`,
+    `      [11] radiobutton "Design 2" (13,51 30×30)`,
     `      [14] radiobutton "YC S2023" (13,101 30×30)`,
     `      [16] radiobutton "Ultra 1" (13,150 30×30)`,
     `      [19] radiobutton "Opensteer 2" (13,200 30×30)`,

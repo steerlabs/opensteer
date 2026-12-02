@@ -20,7 +20,7 @@ Runners update alongside the Host and negotiate `run-events-v2` separately.
 
 Slack and iMessage chats become connected agents: each is listed with the other connected agents,
 with what it can use, Stop and Disconnect, and on Messaging the person links "me" with a code and
-adds chats. Routes and sender approvals are gone; migration 0053 converts each active route to a
+adds chats. Routes and sender approvals are gone; migration 0109 converts each active route to a
 chat that only "me" can give work to, and ties tasks from before the update to "Messages before
 the update", whose tasks run without the person's personal context. A paused account holds its
 chats' replies and Runs; Slack does not deliver what is sent meanwhile, iMessage does.

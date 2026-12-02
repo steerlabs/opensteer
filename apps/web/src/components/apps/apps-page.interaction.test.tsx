@@ -61,7 +61,7 @@ it("says a failed read of the apps in its own words, never the failure's text", 
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   harness.client = client;
-  vi.spyOn(client, "listApps").mockRejectedValueOnce(new Error("ECONNRESET /Users/tim/secret"));
+  vi.spyOn(client, "listApps").mockRejectedValueOnce(new Error("ECONNRESET /Users/person/secret"));
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);

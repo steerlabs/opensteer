@@ -543,7 +543,7 @@ export async function completeRunReplacement(
  * `startedAt === null`) with `harness_session_broken` while trying to resume an existing
  * native provider session (for example, a missing Codex rollout or vanished ACP session).
  *
- * Mirrors T3 Code's `ProviderTurnStartService` resume fallback:
+ * Same-turn resume fallback:
  *  - Retires the dead native session and creates a fresh active `provider_sessions` row
  *    whose `bindingGeneration` starts at `run.bindingGeneration` so Attempt 2 gets a strictly
  *    higher generation with zero receipt/attempt collisions.

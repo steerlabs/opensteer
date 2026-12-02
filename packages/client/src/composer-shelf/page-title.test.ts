@@ -12,9 +12,9 @@ describe("cleanPageTitle", () => {
     ["(15) Messaging | LinkedIn", "https://www.linkedin.com/messaging/", "Messaging"],
     ["(99+) Inbox - Gmail", "https://gmail.com/", "Inbox"],
     [
-      "Inbox (49,238) - timjang3@gmail.com - Gmail",
+      "Inbox (49,238) - person@example.com - Gmail",
       "https://mail.google.com/mail/u/0/#inbox",
-      "Inbox (49,238) - timjang3@gmail.com",
+      "Inbox (49,238) - person@example.com",
     ],
     ["Home - X", "https://x.com/home", "Home"],
     ["Q4 roadmap - Google Docs", "https://docs.google.com/document/d/1", "Q4 roadmap"],

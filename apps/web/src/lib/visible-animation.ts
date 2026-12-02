@@ -25,7 +25,7 @@ function updateAnimations() {
 
 /**
  * Pauses an element's CSS animation whenever it scrolls out of view, the page/window hides,
- * or reduced motion is enabled — matching T3 Code's `observeVisibleAnimation`.
+ * or reduced motion is enabled.
  *
  * Designed as a React 19 ref callback (returns a cleanup function).
  */

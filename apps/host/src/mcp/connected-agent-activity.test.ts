@@ -20,8 +20,8 @@ function makeCaller(overrides: Partial<ConnectionCaller> = {}): ConnectionCaller
     accessMode: "full-access",
     grant: { scope: "everything" },
     grantRevision: 1,
-    label: "T3 Code",
-    clientName: "T3 Code",
+    label: "Local agent",
+    clientName: "Local agent",
     ...overrides,
   };
 }
@@ -94,7 +94,7 @@ describe("ConnectedAgentActivityTracker", () => {
 
     expect(notices.at(-1)).toMatchObject({
       connectionId: "mcn_1",
-      agent: { id: "mcn_1", label: "T3 Code" },
+      agent: { id: "mcn_1", label: "Local agent" },
       items: [
         {
           key: `task:${task.id}`,

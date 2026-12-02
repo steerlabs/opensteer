@@ -87,7 +87,7 @@ interface HeldFrames {
 
 /**
  * One `codex app-server` and the conversations it carries. A shared one serves
- * every session of an account, as T3 Code's does: what belongs to a Run travels
+ * every session of an account: what belongs to a Run travels
  * with its conversation, never on the process. Frames go to the session that
  * claimed their conversation, a subagent's to the session of the conversation
  * that spawned it; one session's error ends only that session. A failure of

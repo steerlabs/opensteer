@@ -41,7 +41,7 @@ describe("the words a person reads for a failed call to a Home", () => {
         fallback,
       ),
     ).toBe(fallback);
-    expect(homeFailureText(new Error("ECONNRESET /Users/tim/secret"), fallback)).toBe(fallback);
+    expect(homeFailureText(new Error("ECONNRESET /Users/person/secret"), fallback)).toBe(fallback);
     expect(
       homeFailureText(
         new HostClientRequestError({

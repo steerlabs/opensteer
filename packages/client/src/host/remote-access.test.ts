@@ -692,7 +692,7 @@ describe("RemoteAccessRunner", () => {
     });
 
     const raw = harness(facts({ status: status({ accountLink: null }) }));
-    vi.mocked(raw.port.link).mockRejectedValueOnce(new Error("ECONNRESET /Users/tim/secret"));
+    vi.mocked(raw.port.link).mockRejectedValueOnce(new Error("ECONNRESET /Users/person/secret"));
     raw.runner.start("turn-on");
     await expect(raw.settled()).resolves.toMatchObject({
       message: "Couldn’t add Studio Mac to your account. Try again.",

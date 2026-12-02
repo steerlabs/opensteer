@@ -1,54 +1,56 @@
 # Opensteer
 
-Your Personal Cloud Computer for AI.
+The personal computer for AI agents.
 
-Connect a device once. Every AI agent you use can reach your real accounts and devices, only as
-far as you allow. Watch it and stop it from your phone.
+Bring any agent onto your devices and work alongside them from anywhere.
 
-Agents get stuck at the last step of acting for you: the site that blocks a datacenter address,
-the login they don't have, the code sent to your phone, the app on your Mac. Opensteer gives them
-your real browser profiles, apps and devices, with your consent, and keeps you in control.
+Cloud sandboxes start blank, signed out of your accounts and stuck in a headless browser.
+Opensteer gives every AI agent you use a real computer: your signed-in browser, desktop apps,
+phone and files. Share the screen live, jump in anytime and steer your agents from your Mac, web
+or phone.
 
 ## How it fits together
 
-- **Home.** Where your browser profiles, apps, plugins, tasks and rules live. It runs on your own
-  Mac, on a Linux server you run, or on an Opensteer Cloud Computer.
-- **Device.** A Mac, a phone or a Cloud Computer, connected once. It always connects out to your
+- **Home.** Where your browser profiles, apps, plugins, tasks and automations live. It runs on your
+  own Mac, on a Linux server you run, or on an Opensteer Cloud Computer.
+- **Device.** Your Mac, phone, Windows PC or Chrome browser, connected once and reachable from your
   Home.
-- **Agent.** Any AI agent. Agents you already use elsewhere connect with an ordinary sign-in and
-  your consent over the Model Context Protocol (MCP). Opensteer also runs your own coding agents on
-  your devices.
-- **You.** You choose what each agent may use, answer when it needs you, watch it work, and stop
-  or disconnect it.
-
-What an agent may do is decided by one rule: what you own, what you granted that agent, the
-task's safety mode, the device's switch and the target's own approval, all at once. An agent sees
-only what you shared. Anything else looks to it as if it does not exist.
+- **Agent.** Every AI you use in one place. Run coding agents directly on your devices, or connect
+  external AI apps over the Model Context Protocol (MCP).
+- **You.** Start tasks, share the screen live, jump in anytime and steer everything from desktop,
+  web or phone.
 
 ## What works with it
 
-- **Connected agents.** Any MCP client that supports OAuth sign-in. You grant it everything, or
-  only some of: tasks for your own agents, browser profiles, Mac apps and phone screens, plugins,
-  and Chrome tabs you share. Each of its actions is part of a task you can watch, and you can be
-  asked first. See [Connecting an agent](docs/connecting-an-agent.md).
-- **Your own agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
-  signed in with the subscriptions you already have, and models on your own hardware. See
+- **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
+  sign-in to use your browser profiles, shared Chrome tabs, Mac apps, phones, plugins and tasks.
+  See [Connecting an agent](docs/connecting-an-agent.md).
+- **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
+  signed in with the subscriptions you already have, plus models on your own hardware. See
   [AI engines](docs/ai-engines.md).
-- **Your browser.** Signed-in browser profiles on your Home, and tabs you share from your own
-  Chrome with the Opensteer tab sharing extension. See [Browser sessions](docs/browser-sessions.md).
+- **Real browser.** Signed-in browser profiles on your Home, plus tabs you share from your own
+  Chrome with the Opensteer tab sharing extension. Work side by side in the same tab. See
+  [Browser sessions](docs/browser-sessions.md).
+- **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen
+  through your Mac—including apps with no API.
+- **Chats.** Connect Slack and iMessage to give Opensteer work right from your messages.
+- **Automations.** Run scheduled routines or trigger tasks from webhooks.
 - **Saved logins and cards.** On your Mac, Opensteer fills them into the page when you approve and
   does not return them to the agent. An agent working in that page can read what is on it. See
   [Passwords](docs/passwords.md).
-- **Apps and phones.** Approved Mac apps, an Android Agent Phone, and an iPhone screen through
-  your Mac.
-- **Plugins.** Online services, with account links you review once and can remove. See
-  [Plugin accounts](docs/plugin-accounts.md).
+- **Plugins.** Sandboxed tools for online services, with account links you review once and can
+  remove. See [Plugin accounts](docs/plugin-accounts.md).
 
 ## Get started
 
-**On your Mac.** Download Opensteer from
-[Releases](https://github.com/steerlabs/opensteer/releases) (macOS 13 or later, Apple silicon).
-Open it, connect Chrome and sign in to an agent. Your phone pairs in one scan.
+**On your Mac** (macOS 13 or later, Apple silicon):
+
+```sh
+curl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/install.sh | sh
+```
+
+Or download it from [Releases](https://github.com/steerlabs/opensteer/releases). Open it and follow
+setup to sign in, connect Chrome and pair your phone.
 
 **On Windows.** There's no download yet, so run it from source for now.
 
@@ -66,11 +68,11 @@ pnpm dev
 
 ## Security
 
-Your own agents can do what you can do on your computer. New tasks start in Full access, so they
-act without asking first. Pick a stricter mode for a task when you want its agent to ask before it
-acts. A connected agent starts in Supervised unless you choose otherwise, and gets only what you
-granted it. Disconnect ends its access at once, then stops what it started. Opensteer can stop what
-happens next, but can't undo what an agent already did.
+You decide what each agent can touch. Connected agents start in Supervised mode unless you pick
+Auto or Full access, and see only what you granted them (everything else looks as if it does not
+exist). Tasks you start in Opensteer begin in Full access; pick a stricter mode when you want an
+agent to ask before it acts. Disconnect ends an agent's access at once and stops what it started.
+Opensteer can stop what happens next, but can't undo what an agent already did.
 
 If you find a security problem, please tell us privately. See [SECURITY.md](SECURITY.md).
 

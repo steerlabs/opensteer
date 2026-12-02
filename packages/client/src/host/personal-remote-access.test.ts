@@ -146,7 +146,7 @@ it("keeps a refused pairing apart from status reads, in the Host's words or a pl
         status: 409,
       }),
     )
-    .mockRejectedValueOnce(new Error("ECONNRESET /Users/tim/secret"));
+    .mockRejectedValueOnce(new Error("ECONNRESET /Users/person/secret"));
   const client = {
     rpc: { "personal.remoteAccess.get": async () => ({ ok: true, data: status }) },
     dispatch,
