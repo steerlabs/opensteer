@@ -17,8 +17,21 @@ const maxIdentifierLength = 512;
 type FormChoice = NonNullable<RequestFormField["choices"]>[number];
 
 type ParsedFieldSpec =
-  | { readonly kind: "text"; readonly allowsEmpty: boolean; readonly secret: boolean }
-  | { readonly kind: "number"; readonly integer: boolean }
+  | {
+      readonly allowsEmpty: boolean;
+      readonly kind: "text";
+      readonly maxLength: number;
+      readonly minLength: number;
+      readonly secret: boolean;
+    }
+  | {
+      readonly exclusiveMaximum?: number;
+      readonly exclusiveMinimum?: number;
+      readonly integer: boolean;
+      readonly kind: "number";
+      readonly maximum?: number;
+      readonly minimum?: number;
+    }
   | { readonly kind: "boolean" }
   | { readonly kind: "choice"; readonly wireToSchema: ReadonlyMap<string, string> }
   | {
@@ -186,6 +199,65 @@ function titledOptions(
   return buildChoiceMapping(rawChoices);
 }
 
+function parseOptionalNonNegativeInteger(value: unknown): number | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
+  return value;
+}
+
+function parseOptionalFiniteNumber(value: unknown): number | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value;
+}
+
+function isSatisfiableNumberRange(
+  integer: boolean,
+  bounds: {
+    readonly exclusiveMaximum?: number;
+    readonly exclusiveMinimum?: number;
+    readonly maximum?: number;
+    readonly minimum?: number;
+  },
+): boolean {
+  const { exclusiveMaximum, exclusiveMinimum, maximum, minimum } = bounds;
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) return false;
+  if (exclusiveMinimum !== undefined && maximum !== undefined && exclusiveMinimum >= maximum) {
+    return false;
+  }
+  if (minimum !== undefined && exclusiveMaximum !== undefined && minimum >= exclusiveMaximum) {
+    return false;
+  }
+  if (
+    exclusiveMinimum !== undefined &&
+    exclusiveMaximum !== undefined &&
+    exclusiveMinimum >= exclusiveMaximum
+  ) {
+    return false;
+  }
+  if (!integer) return true;
+  const lower = Math.max(
+    minimum !== undefined ? Math.ceil(minimum) : -Infinity,
+    exclusiveMinimum !== undefined ? Math.floor(exclusiveMinimum) + 1 : -Infinity,
+  );
+  const upper = Math.min(
+    maximum !== undefined ? Math.floor(maximum) : Infinity,
+    exclusiveMaximum !== undefined ? Math.ceil(exclusiveMaximum) - 1 : Infinity,
+  );
+  return lower <= upper;
+}
+
+function matchesNumberBounds(
+  value: number,
+  spec: Extract<ParsedFieldSpec, { readonly kind: "number" }>,
+): boolean {
+  if (spec.minimum !== undefined && value < spec.minimum) return false;
+  if (spec.maximum !== undefined && value > spec.maximum) return false;
+  if (spec.exclusiveMinimum !== undefined && value <= spec.exclusiveMinimum) return false;
+  if (spec.exclusiveMaximum !== undefined && value >= spec.exclusiveMaximum) return false;
+  return true;
+}
+
 function parseField(
   property: Readonly<Record<string, unknown>>,
 ): { readonly choices?: FormChoice[]; readonly spec: ParsedFieldSpec } | undefined {
@@ -193,9 +265,20 @@ function parseField(
     case "string": {
       // ACP treats null `enum`/`oneOf` the same as omitted.
       if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
-        const allowsEmpty = !(typeof property.minLength === "number" && property.minLength > 0);
+        const minLength = parseOptionalNonNegativeInteger(property.minLength);
+        const maxLength = parseOptionalNonNegativeInteger(property.maxLength);
+        if (minLength === null || maxLength === null) return undefined;
+        const resolvedMin = minLength ?? 0;
+        const resolvedMax = maxLength ?? Infinity;
+        if (resolvedMin > resolvedMax) return undefined;
         return {
-          spec: { allowsEmpty, kind: "text", secret: property.format === "password" },
+          spec: {
+            allowsEmpty: resolvedMin === 0,
+            kind: "text",
+            maxLength: resolvedMax,
+            minLength: resolvedMin,
+            secret: property.format === "password",
+          },
         };
       }
       const mapped = Array.isArray(property.oneOf)
@@ -248,8 +331,29 @@ function parseField(
         spec: { kind: "boolean" },
       };
     case "number":
-    case "integer":
-      return { spec: { integer: property.type === "integer", kind: "number" } };
+    case "integer": {
+      const integer = property.type === "integer";
+      const minimum = parseOptionalFiniteNumber(property.minimum);
+      const maximum = parseOptionalFiniteNumber(property.maximum);
+      const exclusiveMinimum = parseOptionalFiniteNumber(property.exclusiveMinimum);
+      const exclusiveMaximum = parseOptionalFiniteNumber(property.exclusiveMaximum);
+      if (
+        minimum === null ||
+        maximum === null ||
+        exclusiveMinimum === null ||
+        exclusiveMaximum === null
+      ) {
+        return undefined;
+      }
+      const bounds = {
+        ...(exclusiveMaximum !== undefined ? { exclusiveMaximum } : {}),
+        ...(exclusiveMinimum !== undefined ? { exclusiveMinimum } : {}),
+        ...(maximum !== undefined ? { maximum } : {}),
+        ...(minimum !== undefined ? { minimum } : {}),
+      };
+      if (!isSatisfiableNumberRange(integer, bounds)) return undefined;
+      return { spec: { ...bounds, integer, kind: "number" } };
+    }
     default:
       return undefined;
   }
@@ -391,6 +495,7 @@ export function parseElicitationForm(
             if (required.has(id)) return undefined;
             break;
           }
+          if (value.length < spec.minLength || value.length > spec.maxLength) return undefined;
           entries.push([id, value]);
           break;
         }
@@ -417,7 +522,11 @@ export function parseElicitationForm(
             break;
           }
           const parsedNumber = Number(trimmed);
-          if (!Number.isFinite(parsedNumber) || (spec.integer && !Number.isInteger(parsedNumber))) {
+          if (
+            !Number.isFinite(parsedNumber) ||
+            (spec.integer && !Number.isInteger(parsedNumber)) ||
+            !matchesNumberBounds(parsedNumber, spec)
+          ) {
             return undefined;
           }
           entries.push([id, parsedNumber]);
@@ -443,6 +552,12 @@ export function parseElicitationForm(
           const companionSpec = companionId === undefined ? undefined : specs.get(companionId);
           if (companionId !== undefined && companionSpec?.kind === "text") {
             if (rawValue !== "" || companionSpec.allowsEmpty) {
+              if (
+                rawValue.length < companionSpec.minLength ||
+                rawValue.length > companionSpec.maxLength
+              ) {
+                return undefined;
+              }
               entries.push([companionId, rawValue]);
             }
             break;

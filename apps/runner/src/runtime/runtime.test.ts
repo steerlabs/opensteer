@@ -6078,6 +6078,105 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("restores a pending Request so a person can retry after a bad_request answer rejection", async () => {
+    const driver = new FakeHarnessDriver("interactive-driver", (context) => {
+      const session = new InteractiveHarnessSession(context);
+      const originalResolve = session.resolveRequest.bind(session);
+      session.resolveRequest = async (requestId, response) => {
+        if (
+          requestId === testInputRequestId &&
+          response.kind === "form" &&
+          response.answers.confirmation?.[0] !== "5"
+        ) {
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Expected an integer between 0 and 10",
+          });
+        }
+        return originalResolve(requestId, response);
+      };
+      return session;
+    });
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const execute = executeCommand(environmentId, "interactive-driver");
+    await reconcile(registry, execute);
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        messages.push(message);
+      },
+    };
+    try {
+      await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => hasEvent(messages, "request.opened"));
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId: createId("command"),
+            correlationId: CorrelationIdSchema.parse("approval-retry-test"),
+            environmentId,
+            requestId: testApprovalRequestId,
+            response: { kind: "choice", optionId: "allow" },
+            runId: execute.context.runId,
+            type: "request.resolve",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => eventCount(messages, "request.opened") === 2);
+
+      // Invalid answer is rejected as bad_message without consuming the pending Request.
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId: createId("command"),
+            correlationId: CorrelationIdSchema.parse("input-bad"),
+            environmentId,
+            requestId: testInputRequestId,
+            response: { answers: { confirmation: ["abc"] }, kind: "form" },
+            runId: execute.context.runId,
+            type: "request.resolve",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({
+        error: {
+          code: "bad_message",
+          message: "Expected an integer between 0 and 10",
+          retryable: false,
+        },
+        status: "rejected",
+      });
+
+      // A corrected retry succeeds and lets the Run complete.
+      await expect(
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            commandId: createId("command"),
+            correlationId: CorrelationIdSchema.parse("input-good"),
+            environmentId,
+            requestId: testInputRequestId,
+            response: { answers: { confirmation: ["5"] }, kind: "form" },
+            runId: execute.context.runId,
+            type: "request.resolve",
+          }),
+          sink,
+        ),
+      ).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(
+        messages.flatMap((message) =>
+          message.type === "runner.event" ? [message.event.type] : [],
+        ),
+      ).toEqual(["run.started", "request.opened", "request.opened", "run.completed"]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("lets Stop win after a Request answer is admitted and before it reaches the engine", async () => {
     const resolveRequest = vi.fn(async () => undefined);
     const driver = new FakeHarnessDriver("interactive-driver", (context) => {

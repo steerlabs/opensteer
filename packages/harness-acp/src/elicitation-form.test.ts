@@ -323,6 +323,88 @@ describe("parseElicitationForm", () => {
       parseElicitationForm({ properties: seventeen, type: "object" }, "Too many"),
     ).toBeUndefined();
   });
+
+  it("enforces numeric minimum, maximum, exclusive bounds, and declines impossible ranges", () => {
+    const form = parseElicitationForm(
+      {
+        properties: {
+          retries: { maximum: 10, minimum: 0, title: "Retries", type: "integer" },
+          ratio: { exclusiveMaximum: 1, exclusiveMinimum: 0, title: "Ratio", type: "number" },
+        },
+        required: ["retries", "ratio"],
+        type: "object",
+      },
+      "Bounds",
+    )!;
+    expect(form.respond({ ratio: ["0.5"], retries: ["0"] })).toEqual({
+      action: "accept",
+      content: { ratio: 0.5, retries: 0 },
+    });
+    expect(form.respond({ ratio: ["0.99"], retries: ["10"] })).toEqual({
+      action: "accept",
+      content: { ratio: 0.99, retries: 10 },
+    });
+    expect(form.respond({ ratio: ["0.5"], retries: ["-1"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ ratio: ["0.5"], retries: ["11"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ ratio: ["0"], retries: ["5"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ ratio: ["1"], retries: ["5"] })).toEqual({ action: "cancel" });
+
+    // Impossible or malformed numeric bounds fail closed so the caller declines.
+    expect(
+      parseElicitationForm(
+        { properties: { n: { maximum: 2, minimum: 5, type: "integer" } }, type: "object" },
+        "Inverted",
+      ),
+    ).toBeUndefined();
+    expect(
+      parseElicitationForm(
+        { properties: { n: { maximum: 1.8, minimum: 1.2, type: "integer" } }, type: "object" },
+        "No integer in range",
+      ),
+    ).toBeUndefined();
+    expect(
+      parseElicitationForm(
+        {
+          properties: { n: { exclusiveMaximum: 2, exclusiveMinimum: 1, type: "integer" } },
+          type: "object",
+        },
+        "Empty exclusive integer range",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("enforces string minLength and maxLength bounds on text and companion fields", () => {
+    const form = parseElicitationForm(
+      {
+        properties: {
+          code: { maxLength: 6, minLength: 3, title: "Code", type: "string" },
+          env: {
+            oneOf: [{ const: "prod", title: "Prod" }],
+            title: "Env",
+            type: "string",
+          },
+          env_other: { maxLength: 8, minLength: 2, title: "Other", type: "string" },
+        },
+        required: ["code"],
+        type: "object",
+      },
+      "Lengths",
+    )!;
+    expect(form.respond({ code: ["abc"], env: ["qa"] })).toEqual({
+      action: "accept",
+      content: { code: "abc", env_other: "qa" },
+    });
+    expect(form.respond({ code: ["ab"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ code: ["abcdefg"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ code: ["abc"], env: ["x"] })).toEqual({ action: "cancel" });
+    expect(form.respond({ code: ["abc"], env: ["too-long-env"] })).toEqual({ action: "cancel" });
+    expect(
+      parseElicitationForm(
+        { properties: { bad: { maxLength: 2, minLength: 5, type: "string" } }, type: "object" },
+        "Inverted length",
+      ),
+    ).toBeUndefined();
+  });
 });
 
 describe("withOptionalChoices", () => {
