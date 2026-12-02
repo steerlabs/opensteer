@@ -2698,6 +2698,8 @@ export class BrowserPoolCoordinator {
     const sessions = await listBrowserPoolRuntimeSessions(this.#options.database, this.#own);
     // The tabs come from the Home's own rows, not from a manifest that may be missing.
     const losses = await this.#lossesOf(slot, sessions, reason);
+    // A step whose deadline passed, or that a close/removal ended, writes nothing more.
+    this.#signal?.throwIfAborted();
     this.#slot = await advanceBrowserPoolSlot(
       this.#options.database,
       slot,
@@ -2862,6 +2864,8 @@ export class BrowserPoolCoordinator {
     if (installed.phase !== "running" || !sameFence(installed.fence, started.control.fence))
       throw new Error("The guest was not installed.");
     // The fence comes from the controller, never from the runtime's own state.
+    // A step whose deadline passed, or that a close/removal ended, writes nothing more.
+    this.#signal?.throwIfAborted();
     this.#slot = await installBrowserPoolSlot(
       this.#options.database,
       this.#target(started.control.fence),
