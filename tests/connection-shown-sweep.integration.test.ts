@@ -574,7 +574,22 @@ integration("what a connection is shown", () => {
       const startsTheProfile = ([name, args]: [string, Args]) =>
         name === "browser_connect" &&
         (args.profileId === w.profileId || (args.profileId === undefined && !args.tabId));
-      const swept = calls.filter((call) => !startsTheProfile(call));
+      // Deduplicate calls that resolve to identical MCP arguments across all three grants
+      // (paths/ids overlaps and non-string plugin_execute entries would otherwise re-run the same call).
+      const seenCallKeys = new Set<string>();
+      const swept = calls.filter((call) => {
+        if (startsTheProfile(call)) return false;
+        const [name, args] = call;
+        const key = JSON.stringify([
+          name,
+          resolve(args, grants.a.values),
+          resolve(args, grants.b.values),
+          resolve(args, grants.c.values),
+        ]);
+        if (seenCallKeys.has(key)) return false;
+        seenCallKeys.add(key);
+        return true;
+      });
       const seen = { a: 0, b: 0, c: 0 };
       for (let start = 0; start < swept.length; start += 16)
         await Promise.all(
@@ -1054,7 +1069,16 @@ integration("what a connection is shown", () => {
         name === "browser_connect" &&
         (args.profileId === w.profileId || (args.profileId === undefined && !args.tabId));
       const leaks: string[] = [];
-      const swept = calls.filter((call) => !startsTheProfile(call));
+      // Deduplicate calls that resolve to identical MCP arguments.
+      const seenCallKeys = new Set<string>();
+      const swept = calls.filter((call) => {
+        if (startsTheProfile(call)) return false;
+        const [name, args] = call;
+        const key = JSON.stringify([name, resolve(args, {})]);
+        if (seenCallKeys.has(key)) return false;
+        seenCallKeys.add(key);
+        return true;
+      });
       for (let start = 0; start < swept.length; start += 16)
         await Promise.all(
           swept.slice(start, start + 16).map(async ([name, args]) => {
