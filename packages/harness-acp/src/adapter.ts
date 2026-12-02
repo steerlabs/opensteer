@@ -421,6 +421,9 @@ class AcpHarnessSession implements HarnessSession {
         {
           onWritten: () => {
             active.promptWritten = true;
+            if (!active.started && !active.terminal) {
+              run.onWorking?.();
+            }
           },
         },
       );

@@ -1247,6 +1247,174 @@ describe("HostCommandDispatcher run planning", () => {
       expect(sent.context).not.toHaveProperty("agentControl");
     },
   );
+  it("reuses a cached ready catalog on dispatch without inspecting and refreshes once on model mismatch", async () => {
+    for (const scenario of ["cache-hit", "stale-cache-refresh"] as const) {
+      const dispatch = vi.fn(async () => undefined);
+      const inspectHarnesses = vi.fn(async (..._args: unknown[]) => [
+        {
+          continuationIdentity: "continuation-test",
+          driverKind: "codex",
+          harnessInstanceId,
+          models: [
+            {
+              displayName: "GPT-5",
+              isDefault: true,
+              modelId: "gpt-5",
+              options: [],
+              providerId: "openai",
+            },
+          ],
+          status: "ready",
+        },
+      ]);
+      const recordHarnessCatalogs = vi.fn(
+        async ({ catalogs }: Parameters<OpensteerStore["recordHarnessCatalogs"]>[0]) => catalogs,
+      );
+      const environmentId = createId("environment");
+      const harnessInstanceId = createId("harnessInstance");
+      const requestedBy = createId("user");
+      const runId = createId("run");
+      const threadId = createId("thread");
+      const computerId = createId("runner");
+      const cachedCatalog = {
+        continuationIdentity: "continuation-test",
+        driverKind: "codex",
+        harnessInstanceId,
+        models: [
+          {
+            displayName: scenario === "cache-hit" ? "GPT-5" : "Old Model",
+            isDefault: true,
+            modelId: scenario === "cache-hit" ? "gpt-5" : "old-model",
+            options: [],
+            providerId: "openai",
+          },
+        ],
+        status: "ready" as const,
+      };
+      const identity = {
+        bootId: "boot-run",
+        connectionGeneration: 7,
+        capabilities: [
+          "agent-tools-plan-v1",
+          "assignments-v1",
+          "execution-plane-v2",
+          "native-session-continuation-v1",
+          "thread-state-v1",
+        ],
+        name: "Run computer",
+        runnerId: computerId,
+        modules: { agents: {} },
+      };
+      const dispatcher = new HostCommandDispatcher({
+        executionLeaseMs: 90_000,
+        attachmentRunTokens: { issue: () => "attachment-token" } as never,
+        attachments: { listForRun: async () => [] },
+        requestResponseVault: {} as never,
+        runToolTokens: { lifetimeSeconds: 120, issue: () => "agent-token" } as never,
+        browser: {} as never,
+        egress: {
+          issue: () => ({
+            relayToken: "egress-token",
+            relayUrl: "https://host.example/internal/v1/egress",
+            maxRequestBytes: 1024,
+            maxResponseBytes: 1024,
+          }),
+        } as never,
+        pluginVersions: async () => [],
+        pluginsTokens: { issue: () => "skills-token" } as never,
+        publicUrl: new URL("https://host.example"),
+        runners: {
+          supportsMessageAttachments: () => false,
+          canRunHarness: () => true,
+          cachedHarnessCatalog: () => cachedCatalog,
+          dispatch,
+          connectionGenerationFor: () => identity.connectionGeneration,
+          identityForEnvironment: () => identity,
+          inspectHarnesses,
+        } as never,
+        store: {
+          acquireExecutionBinding: async () => ({
+            bindingGeneration: 1,
+            continuationEvent: null,
+            providerSessionId: createId("providerSession"),
+            providerSessionReference: null,
+          }),
+          assertActiveGrant: async () => undefined,
+          renewActiveExecutionBindings: async () => [],
+          listReachableMachines: async () => [],
+          getHarnessInstance: async () => ({
+            config: {},
+            driverKind: "codex",
+            enabled: true,
+            environmentId,
+            id: harnessInstanceId,
+            name: "Codex",
+            sourceId: "openai",
+            runtimeRevision: 1,
+            stateKind: "ambient",
+          }),
+          loadRunThreadState: async () => ({ previousAssignment: null, previousRun: null }),
+          getAgentHomeSettings: async () => ({ settings: {}, file: { status: "missing" } }),
+          loadRunDispatchContext: async () => ({
+            lineage: {
+              fromChat: false,
+              personLineage: true,
+              runConnectionId: null,
+              taskOriginConnectionId: null,
+            },
+            providerSessionStateLayout: "session",
+            personalContext: true,
+            agentHome: { computerId, path: "/tmp/dispatcher" },
+            history: [],
+            historyWindow: { byteCount: 0, itemCount: 0, hasEarlier: false },
+            inputs: [],
+            inputOrigins: new Map(),
+            reports: { messages: [], omittedCount: 0, throughSequence: null },
+            run: {
+              accessMode: "full",
+              environmentId,
+              harnessInstanceId,
+              id: runId,
+              modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+              requestedBy,
+            },
+            thread: { id: threadId, purpose: "task" },
+          }),
+          recordHarnessCatalogs,
+        } as never,
+        triggerControlTokens: {} as never,
+        triggers: {} as never,
+      });
+      await dispatcher.dispatch(
+        {
+          attempts: 1,
+          createdAt: new Date(),
+          dispatcherId: "test",
+          environmentId,
+          id: createId("command"),
+          idempotencyKey: `dispatch-${scenario}`,
+          lastError: null,
+          payload: { runId, threadId, type: "run.execute" },
+          requestedBy,
+          runId,
+          status: "dispatched",
+          threadId,
+          type: "run.execute",
+          updatedAt: new Date(),
+        } as unknown as CommandRow,
+        new AbortController().signal,
+      );
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      if (scenario === "cache-hit") {
+        expect(inspectHarnesses).not.toHaveBeenCalled();
+        expect(recordHarnessCatalogs).not.toHaveBeenCalled();
+      } else {
+        expect(inspectHarnesses).toHaveBeenCalledTimes(1);
+        expect(inspectHarnesses.mock.calls[0]?.[3]).toEqual({ fresh: true });
+        expect(recordHarnessCatalogs).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
 });
 function steerDispatcher(input: {
   readonly refuseSteer: OpensteerStore["refuseSteer"];

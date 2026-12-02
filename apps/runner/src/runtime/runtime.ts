@@ -323,6 +323,10 @@ interface RunJournal {
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
   /** The session binding has been sent on the current connection. */
   sessionBoundSent: boolean;
+  /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
+  runWorking: Extract<RunnerOperationalReport, { readonly type: "runner.run-working" }> | null;
+  /** The working signal has been sent on the current connection. */
+  runWorkingSent: boolean;
   /** The highest ordinal sent on the current connection, in order. */
   sentThrough: number;
   /** Sends the journal in ordinal order; one at a time per Run. */
@@ -602,6 +606,11 @@ export class RunnerRuntime {
   /** Records whether the connected Host confirmed `run.retry` support on `host.welcome`. */
   setHostRunRetryEvents(supported: boolean): void {
     this.#hostSupportsRunRetry = supported;
+  }
+  #hostSupportsRunWorking = true;
+  /** Records whether the connected Host confirmed `runner.run-working` support on `host.welcome`. */
+  setHostRunWorking(supported: boolean): void {
+    this.#hostSupportsRunWorking = supported;
   }
   #skillObserver:
     ((bindingGeneration: number, scan: AgentHomeSkills | undefined) => Promise<void>) | undefined;
@@ -3004,6 +3013,12 @@ export class RunnerRuntime {
       }
       journal.sentThrough = result.nextOrdinal - 1;
       journal.sessionBoundSent = false;
+      const firstOrdinal = active.command.context.firstOrdinal ?? 0;
+      if (result.nextOrdinal > firstOrdinal) {
+        journal.runWorking = null;
+      } else {
+        journal.runWorkingSent = false;
+      }
       resumed.push(
         this.#pumpJournal(active).then(() => {
           if (this.#runs.has(result.runId)) active.live.resynchronize();
@@ -3163,6 +3178,20 @@ export class RunnerRuntime {
         }
         if (this.#connection !== connection) return;
         journal.sessionBoundSent = true;
+      }
+      if (
+        journal.runWorking &&
+        !journal.runWorkingSent &&
+        this.#hostSupportsRunWorking &&
+        !journal.terminal
+      ) {
+        try {
+          await connection.send(journal.runWorking);
+        } catch {
+          return;
+        }
+        if (this.#connection !== connection) return;
+        journal.runWorkingSent = true;
       }
       for (;;) {
         if (this.#connection !== connection || active.revoked) return;
@@ -3386,6 +3415,8 @@ export class RunnerRuntime {
       journal: {
         bytes: 0,
         events: new Map(),
+        runWorking: null,
+        runWorkingSent: false,
         sending: Promise.resolve(),
         sentThrough: firstOrdinal - 1,
         sessionBound: null,
@@ -4155,6 +4186,7 @@ export class RunnerRuntime {
           requestedBy: context.requestedBy,
           runId: context.runId,
           signal: executionStop.signal,
+          onWorking: () => this.#markRunWorking(active),
         });
         await Promise.race([execution, halted]);
       } catch (error) {
@@ -4496,6 +4528,27 @@ export class RunnerRuntime {
     })();
   }
 
+  #markRunWorking(active: ActiveRun): void {
+    const firstOrdinal = active.command.context.firstOrdinal ?? 0;
+    if (
+      active.revoked ||
+      active.journal.terminal ||
+      active.journal.runWorking ||
+      active.nextOrdinal > firstOrdinal
+    ) {
+      return;
+    }
+    const { context } = active.command;
+    active.journal.runWorking = {
+      bindingGeneration: context.bindingGeneration,
+      runId: context.runId,
+      threadId: context.threadId,
+      type: "runner.run-working",
+    };
+    active.journal.runWorkingSent = false;
+    void this.#pumpJournal(active);
+  }
+
   /**
    * Streaming text goes to the Run's live buffer. A tool's live output keeps
    * its existing bound: the independent `tool.completed` carries the result.
@@ -4686,6 +4739,7 @@ export class RunnerRuntime {
     active.emittedEventBytes += bytes;
     active.journal.events.set(pending.ordinal, { bytes, event: pending });
     active.journal.bytes += bytes;
+    if (event.type === "run.started" || terminal) active.journal.runWorking = null;
     if (terminal) active.journal.terminal = true;
     if (event.type === "request.opened") active.pendingRequestIds.add(event.data.request.id);
     if (event.type === "request.cancelled") active.pendingRequestIds.delete(event.data.requestId);

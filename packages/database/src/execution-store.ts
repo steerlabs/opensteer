@@ -1,4 +1,5 @@
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
+import { publishTranscriptRun } from "./execution-changes.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
 import { freshContextBoundary } from "./fresh-context.js";
@@ -1111,6 +1112,56 @@ export async function bindProviderSession(
         .where("bindingGeneration", "=", input.bindingGeneration)
         .execute();
     }
+  });
+}
+
+/**
+ * Records that the current attempt finished engine startup and dispatched its prompt,
+ * updating the transcript Run card from "Starting" to "Working" without claiming
+ * `run.started` durable input delivery proof.
+ */
+export async function markRunWorking(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly bindingGeneration: number;
+    readonly runId: RunId;
+    readonly runnerBootId: string;
+    readonly runnerId: RunnerId;
+    readonly threadId: ThreadId;
+  },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const run = await transaction
+      .selectFrom("runs")
+      .select(["id", "bindingGeneration", "requestedBy", "status", "threadId"])
+      .where("id", "=", input.runId)
+      .forNoKeyUpdate("runs")
+      .executeTakeFirst();
+    if (
+      !run ||
+      run.threadId !== input.threadId ||
+      run.status !== "starting" ||
+      run.bindingGeneration !== input.bindingGeneration
+    ) {
+      return false;
+    }
+    if (!(await threadExecutionIsAvailableToUser(transaction, run.threadId, run.requestedBy))) {
+      return false;
+    }
+    const updated = await transaction
+      .updateTable("runAttempts")
+      .set({ workingAt: mutation.state.now })
+      .where("runId", "=", input.runId)
+      .where("status", "=", "current")
+      .where("bindingGeneration", "=", input.bindingGeneration)
+      .where("runnerId", "=", input.runnerId)
+      .where("runnerBootId", "=", input.runnerBootId)
+      .where("workingAt", "is", null)
+      .where("endedAt", "is", null)
+      .executeTakeFirst();
+    if (updated.numUpdatedRows !== 1n) return false;
+    await publishTranscriptRun(transaction, mutation, input.runId);
+    return true;
   });
 }
 

@@ -403,6 +403,7 @@ interface ActiveTurn {
   interrupted: boolean;
   readonly requestedBy: UserId;
   readonly runId: HarnessRunInput["runId"];
+  readonly onWorking?: () => void;
   query?: ClaudeQueryHandle;
   sawInit: boolean;
   started: boolean;
@@ -1702,6 +1703,7 @@ class ClaudeHarnessSession implements HarnessSession {
       interrupted: run.signal.aborted,
       requestedBy: run.requestedBy,
       runId: run.runId,
+      ...(run.onWorking ? { onWorking: run.onWorking } : {}),
       sawInit: this.#live !== undefined,
       started: false,
       stderr: new BoundedTextCollector(this.#config.maxStderrBytes),
@@ -1981,6 +1983,9 @@ class ClaudeHarnessSession implements HarnessSession {
         active.input.drainTo(this.#live.input);
         active.input = this.#live.input;
         active.sawInit = true;
+        if (!active.started && !active.terminal) {
+          active.onWorking?.();
+        }
       } else {
         const abort = new AbortController();
         const options = this.#queryOptions(environment, active);
@@ -2679,8 +2684,12 @@ class ClaudeHarnessSession implements HarnessSession {
         active.turnDeadline?.(true);
         this.#publish({ data: { phase: "turn" }, type: "run.phase" });
       }
+      const firstInit = !active.sawInit;
       active.sawInit = true;
       this.#hasProviderTranscript = true;
+      if (firstInit && !active.started && !active.terminal) {
+        active.onWorking?.();
+      }
       return;
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {

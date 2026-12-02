@@ -140,6 +140,7 @@ describe("AgentsWorkSession", () => {
         observeAgentHomeSkills: () => undefined,
         observeAgentHomeSettings: async () => undefined,
         setHostRunRetryEvents: () => undefined,
+        setHostRunWorking: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
         appServers: { observe: () => () => undefined },
         handleCommand: async (command: RunnerCommand) => {

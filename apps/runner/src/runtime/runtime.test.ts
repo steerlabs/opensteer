@@ -9727,3 +9727,111 @@ it("preserves harness_session_broken and retryable when resumeSession fails befo
     await runtime.close();
   }
 });
+
+it("emits runner.run-working after session-bound, gates on Host support, and replays pre-start on reconnect", async () => {
+  const gate = deferred<void>();
+  let releaseSecond = deferred<void>();
+  let runIndex = 0;
+  const registry = new HarnessRegistry();
+  registry.registerDriver(
+    new FakeHarnessDriver("test-driver", () => {
+      runIndex += 1;
+      const current = runIndex;
+      const events = new BoundedEventStream<HarnessEvent>({ maxBytes: 100_000, maxItems: 100 });
+      return {
+        providerSessionReference: `session-${current}`,
+        events,
+        execute: async (run) => {
+          run.onWorking?.();
+          await (current === 1 ? gate.promise : releaseSecond.promise);
+          publish(events, { data: { status: "running" }, type: "run.started" });
+          publish(events, { data: { status: "completed" }, type: "run.completed" });
+          events.close();
+        },
+        interrupt: async () => undefined,
+        resolveRequest: async () => undefined,
+        stop: async () => {
+          events.close();
+        },
+      };
+    }),
+  );
+  const environmentId = createId("environment");
+  const runtime = configuredRuntime({ environmentId, registry });
+  const firstCommand = executeCommand(environmentId);
+  await reconcile(registry, firstCommand);
+  const initialMessages: RunnerOperationalReport[] = [];
+  const reconnectedMessages: RunnerOperationalReport[] = [];
+  const initialSink: RunnerMessageSink = {
+    send: async (message) => {
+      initialMessages.push(message);
+    },
+  };
+  const reconnectedSink: RunnerMessageSink = {
+    send: async (message) => {
+      reconnectedMessages.push(message);
+    },
+  };
+  try {
+    runtime.setHostRunWorking(true);
+    await runtime.handleCommand(firstCommand, initialSink);
+    await waitUntil(() => initialMessages.some((message) => message.type === "runner.run-working"));
+    expect(initialMessages.map((message) => message.type)).toEqual([
+      "runner.session-bound",
+      "runner.run-working",
+    ]);
+
+    // Disconnect before run.started is emitted, then reattach at nextOrdinal = 0:
+    // runner.run-working replays because no durable event has been committed yet.
+    await runtime.connectionLost(initialSink);
+    await runtime.attach(
+      {
+        ...testConnectionFence,
+        leaseMs: 90_000,
+        results: [{ nextOrdinal: 0, runId: firstCommand.context.runId, status: "attached" }],
+        type: "host.executions.attached",
+      },
+      reconnectedSink,
+    );
+    expect(reconnectedMessages.map((message) => message.type)).toEqual([
+      "runner.session-bound",
+      "runner.run-working",
+    ]);
+
+    gate.resolve();
+    await waitUntil(() => hasEvent(reconnectedMessages, "run.completed"));
+
+    // An older Host that did not advertise acceptsRunWorking never receives runner.run-working.
+    const olderHostMessages: RunnerOperationalReport[] = [];
+    const olderHostSink: RunnerMessageSink = {
+      send: async (message) => {
+        olderHostMessages.push(message);
+      },
+    };
+    await runtime.connectionLost(reconnectedSink);
+    runtime.setHostRunWorking(false);
+    await runtime.attach(
+      {
+        ...testConnectionFence,
+        leaseMs: 90_000,
+        results: [],
+        type: "host.executions.attached",
+      },
+      olderHostSink,
+    );
+    const secondCommand = executeCommand(environmentId);
+    await reconcile(registry, secondCommand);
+    releaseSecond = deferred<void>();
+    await runtime.handleCommand(secondCommand, olderHostSink);
+    await waitUntil(() =>
+      olderHostMessages.some((message) => message.type === "runner.session-bound"),
+    );
+    releaseSecond.resolve();
+    await waitUntil(() => hasEvent(olderHostMessages, "run.completed"));
+    expect(olderHostMessages.some((message) => message.type === "runner.run-working")).toBe(false);
+  } finally {
+    gate.resolve();
+    releaseSecond.resolve();
+    await runtime.close();
+  }
+});

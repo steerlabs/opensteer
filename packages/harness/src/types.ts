@@ -431,6 +431,11 @@ export interface HarnessRunInput {
   readonly runId: RunId;
   readonly requestedBy: UserId;
   readonly signal: AbortSignal;
+  /**
+   * Called once engine startup finishes and this turn's prompt has been handed to
+   * the engine/model, before `run.started` turn activity arrives.
+   */
+  readonly onWorking?: () => void;
 }
 
 /**

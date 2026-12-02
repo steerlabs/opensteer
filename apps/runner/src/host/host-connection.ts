@@ -69,6 +69,7 @@ import {
   runEventsUpdateReason,
   runEventsVersion,
   runRetryCapability,
+  runWorkingCapability,
   type RunnerChallenge,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -1479,6 +1480,7 @@ export class ReconnectingHostConnection {
               }
             : {}),
           runRetryEvents: welcome.runRetryEvents === true,
+          acceptsRunWorking: welcome.acceptsRunWorking === true,
           appTransport: this.#config,
           environmentId: () => requiredEnvironmentId(this.#identity),
           fail: (reason) => socket.close(1011, reason),
@@ -1732,6 +1734,8 @@ interface AgentsWorkSessionOptions {
   readonly signFileTransfer?: (payload: string) => string;
   /** Whether the connected Host confirmed support for `run.retry` events on welcome. */
   readonly runRetryEvents?: boolean | undefined;
+  /** Whether the connected Host confirmed support for `runner.run-working` on welcome. */
+  readonly acceptsRunWorking?: boolean | undefined;
   readonly environmentId: () => EnvironmentId;
   readonly fail: (reason: string) => void;
   readonly fence: RunnerConnectionFenceLedger;
@@ -1782,6 +1786,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   constructor(options: AgentsWorkSessionOptions) {
     this.#options = options;
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
+    options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
     const transport = {
       hostOrigin: options.appTransport.hostUrl,
@@ -3122,6 +3127,8 @@ function operationalMessageEffectScope(message: RunnerOperationalReport): string
       return `run:${message.progress.runId}`;
     case "runner.session-bound":
       return `run:${message.runId}`;
+    case "runner.run-working":
+      return `run:${message.runId}`;
     case "runner.trigger-result":
       return `trigger:${message.output.occurrenceId}`;
     case "runner.watch-status":
@@ -3167,6 +3174,7 @@ export function runnerCapabilities(
 
     "agent-home-settings-v1",
     runRetryCapability,
+    runWorkingCapability,
     "settings-plugin-policy-v1",
     "assignments-v1",
     "attempts-v1",

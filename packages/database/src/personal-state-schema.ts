@@ -856,6 +856,18 @@ export async function applyShellTaskMarks(database: Kysely<DatabaseSchema>) {
   await sql`update client_sync_state set epoch = gen_random_uuid()`.execute(database);
 }
 
+export const runAttemptWorkingMigrationName = "0135_run_attempt_working";
+/**
+ * Records when an attempt finished engine startup and dispatched its prompt to the model/runtime
+ * (`run_attempts.working_at`), so the transcript shows "Working" during model TTFT without
+ * claiming `run.started` durable delivery proof.
+ */
+export async function applyRunAttemptWorking(database: Kysely<DatabaseSchema>) {
+  await sql`alter table run_attempts add column if not exists working_at timestamptz`.execute(
+    database,
+  );
+}
+
 export async function applyPersonalStateSchema(transaction: Kysely<DatabaseSchema>) {
   await sql.raw(retainedStateDdl).execute(transaction);
   await sql.raw(currentStateIndexes).execute(transaction);

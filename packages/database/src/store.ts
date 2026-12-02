@@ -2064,6 +2064,15 @@ export class OpensteerStore {
   }): Promise<void> {
     return executionStore.bindProviderSession(this.#database, input);
   }
+  async markRunWorking(input: {
+    readonly bindingGeneration: number;
+    readonly runId: RunId;
+    readonly runnerBootId: string;
+    readonly runnerId: RunnerId;
+    readonly threadId: ThreadId;
+  }): Promise<boolean> {
+    return executionStore.markRunWorking(this.#database, input);
+  }
   taskPageForUser(input: Parameters<typeof readPersonalTaskPage>[1]) {
     return readPersonalTaskPage(this.#database, input);
   }

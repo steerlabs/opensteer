@@ -3913,20 +3913,31 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       const session = await adapter.startSession(f.context);
       const observed = observe(session.events);
       const streamDone = observed.done.catch(() => undefined);
-      await session.execute(f.turn(`prompt-${mode}`));
+      const onWorking = vi.fn();
+      let workingSeenBeforeStart = false;
+      const workingCalled = () => {
+        if (!observed.events.some((event) => event.type === "run.started")) {
+          workingSeenBeforeStart = true;
+        }
+        onWorking();
+      };
+      await session.execute({ ...f.turn(`prompt-${mode}`), onWorking: workingCalled });
       await session.stop();
       await streamDone;
       await adapter.close();
 
       const eventTypes = observed.events.map((event) => event.type);
-      if (
-        mode === "pre-write-session-update-then-epipe" ||
-        mode === "pre-write-async-epipe" ||
-        mode === "post-write-session-update-then-exit"
-      ) {
+      if (mode === "pre-write-session-update-then-epipe" || mode === "pre-write-async-epipe") {
+        expect(onWorking, mode).not.toHaveBeenCalled();
+        expect(eventTypes, mode).not.toContain("run.started");
+        expect(eventTypes, mode).toContain("run.failed");
+      } else if (mode === "post-write-session-update-then-exit") {
+        expect(onWorking, mode).toHaveBeenCalledTimes(1);
         expect(eventTypes, mode).not.toContain("run.started");
         expect(eventTypes, mode).toContain("run.failed");
       } else if (mode === "post-write-turn-chunk-then-fail") {
+        expect(onWorking, mode).toHaveBeenCalledTimes(1);
+        expect(workingSeenBeforeStart, mode).toBe(true);
         expect(
           eventTypes.filter((type) => type === "run.started"),
           mode,
@@ -3938,6 +3949,8 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           eventTypes.indexOf("run.started"),
         );
       } else {
+        expect(onWorking, mode).toHaveBeenCalledTimes(1);
+        expect(workingSeenBeforeStart, mode).toBe(true);
         expect(
           eventTypes.filter((type) => type === "run.started"),
           mode,

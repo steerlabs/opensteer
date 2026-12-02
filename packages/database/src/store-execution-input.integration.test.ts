@@ -3500,4 +3500,243 @@ describeStore("PostgreSQL store", (it) => {
       ).resolves.toEqual({ status: "failed" });
     }
   });
+
+  it("projects transcript run cards as running on markRunWorking while keeping durable starting status, claimed inputs, and pre-start broken-session recovery intact", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, store, database } = storeFixture;
+    const base = await startRunFixture("mark-run-working");
+    const { thread } = await store.createThread({
+      createdBy: base.userId,
+      environmentId: base.environmentId,
+      harnessInstanceId: base.harnessInstance.id,
+      idempotencyKey: "mark-working-thread",
+      modelSelection: testModelSelection,
+      title: "Mark Run Working",
+    });
+    const first = await store.enqueueThreadInput({
+      content: [{ text: "first turn", type: "text" }],
+      idempotencyKey: "mark-working-first",
+      policy: "queue",
+      requestedBy: base.userId,
+      source: { kind: "human" },
+      threadId: thread.id,
+    });
+    if (!first.command || !first.run) throw new Error("Expected initial Run");
+    await store.claimCommand(first.command.id, "dispatcher");
+    const firstBinding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 90_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: base.harnessInstance.id,
+      leaseTokenHash: "mark-working-lease-1",
+      runId: first.run.id,
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+      threadId: thread.id,
+    });
+    await store.bindProviderSession({
+      bindingGeneration: firstBinding.bindingGeneration,
+      engineStart: "cold",
+      harnessInstanceId: base.harnessInstance.id,
+      providerSessionId: firstBinding.providerSessionId,
+      providerSessionReference: "native-working-session-1",
+      runId: first.run.id,
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+      threadId: thread.id,
+    });
+    await commitRunnerEvent(store.database, threadPathLinks, {
+      environmentId: base.environmentId,
+      event: pendingEvent({
+        bindingGeneration: firstBinding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: base.environmentId,
+        ordinal: 0,
+        runId: first.run.id,
+        threadId: thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+    });
+    await commitRunnerEvent(store.database, threadPathLinks, {
+      environmentId: base.environmentId,
+      event: pendingEvent({
+        bindingGeneration: firstBinding.bindingGeneration,
+        data: { status: "completed" },
+        environmentId: base.environmentId,
+        ordinal: 1,
+        runId: first.run.id,
+        threadId: thread.id,
+        type: "run.completed",
+      }),
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+    });
+
+    // Second turn resumes the native session: starts in "starting", marks working on prompt send,
+    // keeps runs.status="starting" & inputs="claimed", and still recovers on pre-start broken session.
+    const second = await store.enqueueThreadInput({
+      content: [{ text: "second turn", type: "text" }],
+      idempotencyKey: "mark-working-second",
+      policy: "queue",
+      requestedBy: base.userId,
+      source: { kind: "human" },
+      threadId: thread.id,
+    });
+    if (!second.command || !second.run) throw new Error("Expected second Run");
+    await store.claimCommand(second.command.id, "dispatcher");
+    const secondBinding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 90_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: base.harnessInstance.id,
+      leaseTokenHash: "mark-working-lease-2",
+      runId: second.run.id,
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+      threadId: thread.id,
+    });
+    const readRunCardStatus = async (runId: typeof second.run.id) => {
+      const row = await database
+        .selectFrom("transcriptItems")
+        .select("view")
+        .where("id", "=", `run:${runId}`)
+        .executeTakeFirstOrThrow();
+      return (row.view as { readonly status?: string }).status;
+    };
+    expect(await readRunCardStatus(second.run.id)).toBe("starting");
+
+    // Stale binding generation is ignored.
+    await expect(
+      store.markRunWorking({
+        bindingGeneration: secondBinding.bindingGeneration + 99,
+        runId: second.run.id,
+        runnerBootId: base.runnerBootId,
+        runnerId: base.runnerId,
+        threadId: thread.id,
+      }),
+    ).resolves.toBe(false);
+    expect(await readRunCardStatus(second.run.id)).toBe("starting");
+
+    // Current binding transitions the transcript card to "running" immediately.
+    await expect(
+      store.markRunWorking({
+        bindingGeneration: secondBinding.bindingGeneration,
+        runId: second.run.id,
+        runnerBootId: base.runnerBootId,
+        runnerId: base.runnerId,
+        threadId: thread.id,
+      }),
+    ).resolves.toBe(true);
+    expect(await readRunCardStatus(second.run.id)).toBe("running");
+
+    // Duplicate replay is an idempotent no-op.
+    await expect(
+      store.markRunWorking({
+        bindingGeneration: secondBinding.bindingGeneration,
+        runId: second.run.id,
+        runnerBootId: base.runnerBootId,
+        runnerId: base.runnerId,
+        threadId: thread.id,
+      }),
+    ).resolves.toBe(false);
+
+    // Durable backend state remains starting and input remains claimed (not delivered!).
+    await expect(
+      database
+        .selectFrom("runs")
+        .select(["status", "startedAt"])
+        .where("id", "=", second.run.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ startedAt: null, status: "starting" });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", second.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "claimed" });
+
+    // Pre-start broken-session recovery STILL fires: run returns to "queued", and attempt 2
+    // binds back to "starting" (attempt 2 starts with working_at = null, never inheriting attempt 1).
+    await commitRunnerEvent(store.database, threadPathLinks, {
+      environmentId: base.environmentId,
+      event: pendingEvent({
+        bindingGeneration: secondBinding.bindingGeneration,
+        data: {
+          code: "harness_session_broken",
+          message: "Session disappeared before turn activity",
+          retryable: true,
+          status: "failed",
+        },
+        environmentId: base.environmentId,
+        ordinal: 0,
+        runId: second.run.id,
+        threadId: thread.id,
+        type: "run.failed",
+      }),
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+    });
+    expect(await readRunCardStatus(second.run.id)).toBe("queued");
+    const recoveryCommand = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", second.run.id)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(recoveryCommand.id, "dispatcher");
+    const recoveryBinding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 90_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: base.harnessInstance.id,
+      leaseTokenHash: "mark-working-lease-3",
+      runId: second.run.id,
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+      threadId: thread.id,
+    });
+    expect(await readRunCardStatus(second.run.id)).toBe("starting");
+    await expect(
+      store.markRunWorking({
+        bindingGeneration: recoveryBinding.bindingGeneration,
+        runId: second.run.id,
+        runnerBootId: base.runnerBootId,
+        runnerId: base.runnerId,
+        threadId: thread.id,
+      }),
+    ).resolves.toBe(true);
+    expect(await readRunCardStatus(second.run.id)).toBe("running");
+
+    // Once real turn activity arrives (run.started), runs.status becomes "running" and input delivers.
+    await commitRunnerEvent(store.database, threadPathLinks, {
+      environmentId: base.environmentId,
+      event: pendingEvent({
+        bindingGeneration: recoveryBinding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: base.environmentId,
+        ordinal: 1,
+        runId: second.run.id,
+        threadId: thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: base.runnerBootId,
+      runnerId: base.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", second.run.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "running" });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", second.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+  });
 });

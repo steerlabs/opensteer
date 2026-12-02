@@ -499,6 +499,7 @@ interface ActiveTurn {
   readonly startedToolArguments: Map<string, unknown>;
   readonly requestedBy: UserId;
   readonly runId: HarnessRunInput["runId"];
+  readonly onWorking?: () => void;
   interruptRequested: boolean;
   diagnosticSecrets: readonly string[];
   started: boolean;
@@ -611,6 +612,7 @@ class CursorHarnessSession implements HarnessSession {
       diagnosticSecrets: [],
       requestedBy: run.requestedBy,
       runId: run.runId,
+      ...(run.onWorking ? { onWorking: run.onWorking } : {}),
       started: false,
       terminal: false,
       usageReported: false,
@@ -869,6 +871,9 @@ class CursorHarnessSession implements HarnessSession {
       }
       // Cursor emits system/init when its process and session are ready, before
       // it echoes or otherwise proves acceptance of this submitted user turn.
+      if (!active.started && !active.terminal) {
+        active.onWorking?.();
+      }
       return;
     }
     this.#ensureRunStarted(active);

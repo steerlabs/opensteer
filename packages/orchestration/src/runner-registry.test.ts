@@ -11,6 +11,7 @@ import {
   HarnessInstanceCatalogSchema,
   RunnerCommandSchema,
   runnerPowerStateCapability,
+  runWorkingCapability,
   type HarnessSourceDescriptor,
   type HostToRunnerMessage,
   type RunnerAuxiliaryTicketClaims,
@@ -21,8 +22,10 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it, vi } from "vitest";
 import {
   RunnerRegistry,
+  readyHarnessCatalogCacheTtlMs,
   runnerIdentityRevokedCloseCode,
   runnerIdentityRevokedMessage,
+  unsettledHarnessCatalogCacheTtlMs,
   type RunnerDisconnectScope,
   type RunnerIdentity,
   type RunnerPeer,
@@ -2199,7 +2202,7 @@ describe("Runner connection registry", () => {
         );
       const answer = async (
         index: number,
-        status: "authentication-required" | "preparing" | "ready" = "ready",
+        status: "authentication-required" | "error" | "preparing" | "ready" = "ready",
         modelId = "gpt-5.6-sol",
       ) => {
         const request = catalogs()[index];
@@ -2385,6 +2388,102 @@ describe("Runner connection registry", () => {
         await answer(0);
         await answer(1);
         await expect(retry).resolves.toHaveLength(1);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("keeps ready catalogs cached across turns and expires unsettled catalogs after 30 seconds", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached();
+      const readyHarness = definition(createId("harnessInstance"));
+      const errorHarness = definition(createId("harnessInstance"));
+      const signal = new AbortController().signal;
+      try {
+        const firstReady = registry.inspectHarnesses(environmentId, [readyHarness], signal);
+        await waitFor(() => catalogs().length === 1);
+        await answer(0, "ready");
+        await firstReady;
+        const firstError = registry.inspectHarnesses(environmentId, [errorHarness], signal);
+        await waitFor(() => catalogs().length === 2);
+        await answer(1, "error");
+        await firstError;
+
+        const baseNow = Date.now();
+        // 10 minutes later: ready catalog is still cached and readable without a round-trip,
+        // while the unsettled error catalog expired after 30 seconds.
+        const midClock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(baseNow + unsettledHarnessCatalogCacheTtlMs + 600_000);
+        try {
+          expect(registry.cachedHarnessCatalog(environmentId, readyHarness)?.status).toBe("ready");
+          expect(
+            registry.cachedHarnessCatalog(environmentId, {
+              ...readyHarness,
+              runtimeRevision: readyHarness.runtimeRevision + 1,
+            }),
+          ).toBeUndefined();
+          expect(registry.cachedHarnessCatalog(environmentId, errorHarness)).toBeUndefined();
+          await expect(
+            registry.inspectHarnesses(environmentId, [readyHarness], signal),
+          ).resolves.toMatchObject([{ status: "ready" }]);
+          expect(catalogs()).toHaveLength(2);
+        } finally {
+          midClock.mockRestore();
+        }
+
+        // Past readyHarnessCatalogCacheTtlMs, ready catalog also expires.
+        const lateClock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(baseNow + readyHarnessCatalogCacheTtlMs + 1_000);
+        try {
+          expect(registry.cachedHarnessCatalog(environmentId, readyHarness)).toBeUndefined();
+        } finally {
+          lateClock.mockRestore();
+        }
+      } finally {
+        await registry.close();
+      }
+    });
+    it("advertises acceptsRunWorking on welcome and routes runner.run-working to onRunWorking", async () => {
+      const onRunWorking = vi.fn(async () => undefined);
+      const registry = new RunnerRegistry({
+        hooks: {
+          authorize: async () => undefined,
+          onEvent: commitThrough,
+          onRunWorking,
+        },
+      });
+      const runnerId = createId("runner");
+      const environmentId = createId("environment");
+      const peer = new MemoryRunnerPeer("working-signal");
+      try {
+        await registerAttached(
+          registry,
+          {
+            ...hello(runnerId, environmentId, "boot-1"),
+            capabilities: [runWorkingCapability],
+          },
+          peer,
+        );
+        const welcome = peer.messages.find((message) => message.type === "host.welcome");
+        expect(welcome).toMatchObject({ acceptsRunWorking: true, type: "host.welcome" });
+        const runId = createId("run");
+        const threadId = createId("thread");
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          bindingGeneration: 1,
+          runId,
+          threadId,
+          type: "runner.run-working",
+        });
+        expect(onRunWorking).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ runnerId }),
+          expect.objectContaining({
+            bindingGeneration: 1,
+            runId,
+            threadId,
+            type: "runner.run-working",
+          }),
+        );
       } finally {
         await registry.close();
       }

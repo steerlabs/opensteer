@@ -489,6 +489,7 @@ export const PendingAgentEventSchema = z
 export const runEventsVersion = 2;
 export const runEventsCapability = "run-events-v2";
 export const runRetryCapability = "run-retry-v1";
+export const runWorkingCapability = "run-working-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
 export const PendingAgentEventV2Schema = z
   .discriminatedUnion("type", [
@@ -2124,6 +2125,18 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     runId: RunIdSchema,
     threadId: ThreadIdSchema,
   }),
+  /**
+   * The engine finished startup and handed this attempt's prompt to its model/runtime,
+   * before any provider turn activity (`run.started`) has arrived. Moves the UI from
+   * "Starting" to "Working" without claiming durable input delivery proof.
+   */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.run-working"),
+    bindingGeneration: z.number().int().positive(),
+    runId: RunIdSchema,
+    threadId: ThreadIdSchema,
+  }),
   z.strictObject({
     ...fencedMessageBase,
     harnessInstanceId: HarnessInstanceIdSchema,
@@ -2299,6 +2312,8 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     agentHomeIsProvisional: z.literal(true).optional(),
     /** Present and true when the Host accepts `run.retry` events; sent only to a Runner advertising `run-retry-v1`. */
     runRetryEvents: z.literal(true).optional(),
+    /** Present and true when the Host accepts `runner.run-working`; sent only to a Runner advertising `run-working-v1`. */
+    acceptsRunWorking: z.literal(true).optional(),
     serverTime: IsoDateTimeSchema,
     type: z.literal("host.welcome"),
   }),

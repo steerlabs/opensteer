@@ -46,6 +46,7 @@ import {
   computerAppMaxTimeoutMs,
   CorrelationIdSchema,
   runRetryCapability,
+  runWorkingCapability,
   RunnerCommandSchema,
   sameRunnerConnectionFence,
   type HostToRunnerMessage,
@@ -203,6 +204,12 @@ type RunnerSessionBound = Extract<
     readonly type: "runner.session-bound";
   }
 >;
+type RunnerRunWorking = Extract<
+  RunnerOperationalMessage,
+  {
+    readonly type: "runner.run-working";
+  }
+>;
 type RunnerTriggerResult = Extract<
   RunnerOperationalMessage,
   {
@@ -335,6 +342,7 @@ export interface RunnerRegistryHooks {
     install: Extract<RunnerOperationalReport, { type: "runner.harness-install" }>,
   ): Promise<void>;
   onSessionBound?(identity: RunnerIdentity, binding: RunnerSessionBound): Promise<void>;
+  onRunWorking?(identity: RunnerIdentity, working: RunnerRunWorking): Promise<void>;
   onTriggerResult?(
     identity: RunnerIdentity,
     result: RunnerTriggerResult,
@@ -626,6 +634,16 @@ const eventAckBatchMs = 200;
 const maximumConnectionLeaseMs = 5 * 60_000;
 const maximumHeartbeatClockSkewMs = 30_000;
 /**
+ * How long a ready catalog stays valid in memory before a non-fresh read asks the
+ * Runner again. Background convergence refreshes ready catalogs every 30 minutes
+ * (`harnessCatalogMaxAgeMs`); this 5-minute grace keeps steady-state dispatches
+ * from blocking on refresh boundaries, while auth/profile changes and Runner
+ * invalidations still evict the cache immediately.
+ */
+export const readyHarnessCatalogCacheTtlMs = 35 * 60 * 1_000;
+/** How long an unsettled (`error` / `unavailable`) catalog stays cached before retrying. */
+export const unsettledHarnessCatalogCacheTtlMs = 30_000;
+/**
  * How long a computer that reported going to sleep stays "asleep" while
  * disconnected before the Home treats it as offline again (7 days). Covers
  * multi-day standby/hibernation (e.g. a closed MacBook over a weekend or trip)
@@ -875,6 +893,9 @@ export class RunnerRegistry {
         ...agentHome,
         ...(identity.capabilities.includes(runRetryCapability)
           ? { runRetryEvents: true as const }
+          : {}),
+        ...(identity.capabilities.includes(runWorkingCapability)
+          ? { acceptsRunWorking: true as const }
           : {}),
         serverTime: new Date(now).toISOString(),
         type: "host.welcome",
@@ -1556,6 +1577,19 @@ export class RunnerRegistry {
       }),
     );
   }
+  /**
+   * Returns a valid, fingerprint-matched cached catalog for this profile without
+   * triggering a Runner inspection, or undefined when inspection is needed.
+   */
+  cachedHarnessCatalog(
+    environmentId: EnvironmentId,
+    harness: HarnessCatalogRequestDefinitions[number],
+  ): HarnessInstanceCatalog | undefined {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection) return undefined;
+    return this.#cachedCatalog(connection, harness);
+  }
+
   #cachedCatalog(
     connection: RunnerConnection,
     harness: HarnessCatalogRequestDefinitions[number],
@@ -1650,7 +1684,7 @@ export class RunnerRegistry {
           retryable: true,
         });
       }
-      const expiresAt = Date.now() + 30_000;
+      const now = Date.now();
       return catalogs.map((catalog) => {
         const cached = connection.catalogCache.get(catalog.harnessInstanceId);
         if (cached && cached.revision > revision) return cached.catalog;
@@ -1662,6 +1696,11 @@ export class RunnerRegistry {
         if (!definitionFingerprint) {
           throw new Error("Runner returned a catalog for an unrequested AI account");
         }
+        const expiresAt =
+          now +
+          (catalog.status === "ready"
+            ? readyHarnessCatalogCacheTtlMs
+            : unsettledHarnessCatalogCacheTtlMs);
         connection.catalogCache.set(catalog.harnessInstanceId, {
           catalog,
           expiresAt,
@@ -3212,6 +3251,16 @@ export class RunnerRegistry {
           },
           false,
         );
+        break;
+      case "runner.run-working":
+        if (this.#hooks.onRunWorking) {
+          try {
+            await this.#runHook(() => this.#hooks.onRunWorking?.(connection.identity, message));
+          } catch (error) {
+            // A late pre-start signal for a Run that already started or ended is benign.
+            if (!isRunnerEventRefusal(error)) throw error;
+          }
+        }
         break;
       case "runner.executions.attach":
         await this.#attach(connection, message);

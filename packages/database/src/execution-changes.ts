@@ -45,6 +45,10 @@ export function transcriptRuns(database: Kysely<DatabaseSchema>) {
         where run_id = runs.id and status = 'current'
         limit 1
       )`.as("attempt"),
+    sql<boolean>`exists(
+        select 1 from run_attempts
+        where run_id = runs.id and status = 'current' and working_at is not null
+      )`.as("attemptWorking"),
   ]);
 }
 
@@ -57,7 +61,9 @@ export function describeTranscriptRun(
       ? "finishing"
       : active && run.phase === "background"
         ? "background"
-        : run.status;
+        : active && run.status === "starting" && run.attemptWorking
+          ? "running"
+          : run.status;
   const usage = runUsageFromRow(run);
   const view = {
     status,

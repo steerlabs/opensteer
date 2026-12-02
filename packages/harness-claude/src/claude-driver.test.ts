@@ -5456,4 +5456,77 @@ describe("how Claude Code reaches the network", () => {
     expect(JSON.stringify(observer.events)).not.toContain("fake-proxy-password");
     await fixture.adapter.close();
   });
+
+  it("signals onWorking on cold system/init and warm prompt drain before run.started", async () => {
+    const firstTurnGate = Promise.withResolvers<void>();
+    const secondTurnGate = Promise.withResolvers<void>();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      let turnIndex = 0;
+      return generatedQuery(async function* () {
+        for await (const _input of parameters.prompt as AsyncIterable<unknown>) {
+          turnIndex += 1;
+          if (turnIndex === 1) {
+            yield initMessage(sessionId);
+            await firstTurnGate.promise;
+            yield assistantMessage(sessionId, [{ text: "first reply", type: "text" }]);
+            yield successMessage(sessionId, "first reply");
+          } else {
+            await secondTurnGate.promise;
+            yield assistantMessage(sessionId, [{ text: "second reply", type: "text" }]);
+            yield successMessage(sessionId, "second reply");
+          }
+        }
+      });
+    });
+    const fixture = await openSession(sdk);
+    const observer = observe(fixture.session.events);
+    try {
+      const coldWorking = vi.fn();
+      const firstRun = fixture.session.execute({
+        environment: {},
+        inputs: [humanInput("cold turn")],
+        context: noThreadContext,
+        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        requestedBy: createId("user"),
+        runId: createId("run"),
+        signal: new AbortController().signal,
+        onWorking: coldWorking,
+      });
+      await vi.waitFor(() => expect(coldWorking).toHaveBeenCalledTimes(1));
+      expect(observer.events.some((event) => event.type === "run.started")).toBe(false);
+      firstTurnGate.resolve();
+      await firstRun;
+
+      expect(await fixture.session.releaseForReuse?.()).toBe(true);
+      fixture.session.rebind?.(fixture.context);
+
+      const startedBeforeSecond = observer.events.filter(
+        (event) => event.type === "run.started",
+      ).length;
+      const warmWorking = vi.fn();
+      const secondRun = fixture.session.execute({
+        environment: {},
+        inputs: [humanInput("warm turn")],
+        context: noThreadContext,
+        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        requestedBy: createId("user"),
+        runId: createId("run"),
+        signal: new AbortController().signal,
+        onWorking: warmWorking,
+      });
+      await vi.waitFor(() => expect(warmWorking).toHaveBeenCalledTimes(1));
+      expect(observer.events.filter((event) => event.type === "run.started")).toHaveLength(
+        startedBeforeSecond,
+      );
+      secondTurnGate.resolve();
+      await secondRun;
+    } finally {
+      firstTurnGate.resolve();
+      secondTurnGate.resolve();
+      await fixture.session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
 });

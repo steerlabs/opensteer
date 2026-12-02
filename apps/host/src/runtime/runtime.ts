@@ -3018,6 +3018,15 @@ export async function createHostRuntime(
             threadId: binding.threadId,
           });
         },
+        onRunWorking: async (identity, working) => {
+          await store.markRunWorking({
+            bindingGeneration: working.bindingGeneration,
+            runId: working.runId,
+            runnerBootId: identity.bootId,
+            runnerId: identity.runnerId,
+            threadId: working.threadId,
+          });
+        },
         onTriggerResult: async (identity, result) => {
           const occurrence = await triggerStore.completeExecution({
             executionGeneration: result.executionGeneration,

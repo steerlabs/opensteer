@@ -359,21 +359,29 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         "failed",
       );
     }
-    let catalog: HarnessInstanceCatalog | undefined;
-    try {
-      [catalog] = await inspectAndRecordHarnessCatalogs({
-        catalogs: this.#catalogs,
-        environmentId: command.environmentId,
-        harnesses: [harnessInspectionDefinition(harness)],
-        runners: this.#runners,
-        signal,
-      });
-    } catch (error) {
-      throw new CommandDispatchError(
-        `The selected AI engine could not establish its continuation identity: ${error instanceof Error ? error.message : "inspection failed"}`,
-        "retry",
-      );
-    }
+    const environmentId = command.environmentId;
+    const inspection = harnessInspectionDefinition(harness);
+    const inspectCatalog = async (fresh?: boolean): Promise<HarnessInstanceCatalog | undefined> => {
+      try {
+        const [captured] = await inspectAndRecordHarnessCatalogs({
+          catalogs: this.#catalogs,
+          environmentId,
+          ...(fresh ? { fresh: true } : {}),
+          harnesses: [inspection],
+          runners: this.#runners,
+          signal,
+        });
+        return captured;
+      } catch (error) {
+        throw new CommandDispatchError(
+          `The selected AI engine could not establish its continuation identity: ${error instanceof Error ? error.message : "inspection failed"}`,
+          "retry",
+        );
+      }
+    };
+    const cachedCatalog = this.#runners.cachedHarnessCatalog?.(environmentId, inspection);
+    let catalog: HarnessInstanceCatalog | undefined =
+      cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();
     // Inspection answers with nothing only once the Runner has gone.
     if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
     if (catalog.status !== "ready") {
@@ -383,8 +391,21 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       );
     }
     // The selection was admitted against the catalog of whichever engine
-    // release answered then; the one that runs it now decides again.
-    const admitted = matchModelSelection(catalog.models, context.run.modelSelection, "carry");
+    // release answered then; the one that runs it now decides again. If a
+    // cached catalog rejects the selection, re-verify once with a fresh read
+    // before failing the Run so newly added models/options are never rejected.
+    let admitted = matchModelSelection(catalog.models, context.run.modelSelection, "carry");
+    if (admitted.kind !== "offered" && catalog === cachedCatalog) {
+      catalog = await inspectCatalog(true);
+      if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
+      if (catalog.status !== "ready") {
+        throw new CommandDispatchError(
+          catalog.detail,
+          isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
+        );
+      }
+      admitted = matchModelSelection(catalog.models, context.run.modelSelection, "carry");
+    }
     if (admitted.kind === "model-unavailable") {
       throw new CommandDispatchError(
         admitted.reason ?? "The selected model is no longer available in this AI engine.",

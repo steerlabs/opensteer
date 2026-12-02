@@ -994,6 +994,8 @@ export interface RunAttemptTable {
   dispatchedAt: NullableTimestamp;
   /** Whether the engine was already running for the Thread, as its Runner reported. */
   engineStart: "cold" | "warm" | null;
+  /** When engine startup finished and the prompt was handed to the model/runtime. */
+  workingAt: NullableTimestamp;
   /** When the engine accepted the work (`run.started`). */
   firstEventAt: NullableTimestamp;
   endedAt: NullableTimestamp;

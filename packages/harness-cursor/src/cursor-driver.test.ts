@@ -23,7 +23,7 @@ import {
   type HarnessSession,
   type HarnessSessionContext,
 } from "@opensteer/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CursorHarnessDriver,
   cursorAccessModeHooks,
@@ -768,8 +768,10 @@ describe("Cursor turns", () => {
     const fixture = await setup({ scenario: "init-then-failure" });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
-    await session.execute(fixture.turn("Say hello"));
+    const onWorking = vi.fn();
+    await session.execute({ ...fixture.turn("Say hello"), onWorking });
     await session.stop();
+    expect(onWorking).toHaveBeenCalledTimes(1);
     expect(observer.events.map((event) => event.type)).toEqual(["run.failed"]);
     await fixture.adapter.close();
   });

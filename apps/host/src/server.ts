@@ -3776,6 +3776,8 @@ function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): st
       return `run:${message.progress.runId}`;
     case "runner.session-bound":
       return `run:${message.runId}`;
+    case "runner.run-working":
+      return `run:${message.runId}`;
     case "runner.output-image.publish":
       return "output-images";
     case "runner.command-accepted":

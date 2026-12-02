@@ -195,6 +195,8 @@ export const RunnerCapabilitySchema = z.enum([
   "agent-session-guards-v1",
   // Emits durable `run.retry` events when the Host acknowledges `runRetryEvents: true` on welcome.
   "run-retry-v1",
+  // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
+  "run-working-v1",
   // Reports persisted signed device facts (`runner.device.facts`) and accepts `host.device.ask`.
   "runner-device-facts-v1",
 ]);

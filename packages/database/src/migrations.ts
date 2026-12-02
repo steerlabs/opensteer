@@ -24,6 +24,7 @@ import {
   applyStoppedRunsNotNews,
   applyTaskOpenIndexes,
   applyThreadDoneBy,
+  applyRunAttemptWorking,
   applyRunProviderRetry,
   applyShellTaskMarks,
   applyPersonalStateSchema,
@@ -35,6 +36,7 @@ import {
   stoppedRunsNotNewsMigrationName,
   taskOpenIndexesMigrationName,
   threadDoneByMigrationName,
+  runAttemptWorkingMigrationName,
   runProviderRetryMigrationName,
   shellTaskMarksMigrationName,
   taskApprovalReceiptsMigrationName,
@@ -1215,6 +1217,7 @@ export function migrationProvider(options?: {
               [agentConnectionTokensMigrationName]: { up: applyAgentConnectionTokens },
               [connectedAgentModesMigrationName]: { up: applyConnectedAgentModes },
               [deviceFactsAndSetupMigrationName]: { up: applyDeviceFactsAndSetup },
+              [runAttemptWorkingMigrationName]: { up: applyRunAttemptWorking },
             }
           : {}),
       };
