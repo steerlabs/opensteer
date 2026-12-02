@@ -254,8 +254,13 @@ export function registerTriggerRoutes(
       url: "/hooks/v1/:routeKey",
       handler: async (request, reply) => {
         const routeKey = request.params.routeKey;
+        const validRouteKey = webhookRouteKeyPattern.test(routeKey);
         // Pre-DB in-memory rate limit (T7 / Y3): flooded or unknown hits never touch PostgreSQL.
-        const admitted = rateLimiter.consume(anonymousClientAddress(request), routeKey);
+        // Group malformed route keys under one bucket so random-path sprays cannot evict real routes.
+        const admitted = rateLimiter.consume(
+          anonymousClientAddress(request),
+          validRouteKey ? routeKey : "__invalid__",
+        );
         if (!admitted.allowed) {
           return reply
             .header("retry-after", String(admitted.retryAfterSeconds))
@@ -268,7 +273,7 @@ export function registerTriggerRoutes(
               },
             });
         }
-        if (!webhookRouteKeyPattern.test(routeKey)) {
+        if (!validRouteKey) {
           return reply.status(404).send({
             error: {
               code: "not_found",

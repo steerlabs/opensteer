@@ -30,16 +30,18 @@ that check, and remember a changed entry makes existing grants reconnect. Creden
 the runtime secret's registry. After any change to the template, with gcloud signed in to the
 project:
 
-1. Run `pnpm exec tsx .github/scripts/account-oauth-registry.ts --dry-run`. It reads the version
-   `deploy/account/account.yaml` pins, rebuilds the registry from the template with each provider's
-   held credentials, validates it and lists the providers included and skipped.
+1. Run `pnpm exec tsx .github/scripts/account-oauth-registry.ts --project=<gcp-project> --version=<n> --dry-run`
+   (or pass `--manifest=<private-overlay>/account.yaml`, or set `ACCOUNT_GCP_PROJECT` and
+   `ACCOUNT_RUNTIME_SECRET_VERSION`). It reads that pinned runtime secret version, rebuilds the
+   registry from the template with each provider's held credentials, validates it and lists the
+   providers included and skipped.
 2. Run it again without `--dry-run`. It adds a runtime secret version and prints its number; the
    other runtime settings carry over. To add a provider, first put its `clientId` and
    `clientSecret` in a registry entry of the secret by hand.
-3. Set that number in the `opensteer-account-runtime` `resourceName` line of
-   `deploy/account/account.yaml`, and give its SecretProviderClass and the Deployment's reference
-   the next `account-runtime-v<N>` name. Deploy the Account image and manifest together. To roll
-   back, restore the previous image with its secret pin and class.
+3. Update `ACCOUNT_RUNTIME_SECRET_VERSION` and bump `ACCOUNT_SECRET_PROVIDER_CLASS` to the next
+   `account-runtime-v<N>` name in the GitHub `account` environment (or your private infra overlay's
+   `account.yaml`). Deploy the Account image and manifest together. To roll back, restore the
+   previous image with its secret pin and class.
 4. Check `/v1/oauth-broker/metadata?version=4` lists each provider with its placement, then qualify
    sign-in and renewal with an updated Host.
 

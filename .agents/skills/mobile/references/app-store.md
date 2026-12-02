@@ -53,7 +53,7 @@ Send a build to external TestFlight before submitting for review.
 
 ## Review demonstration
 
-On the Account sign-in page, reviewers choose “Sign in with email” and use `appreview@opensteer.com`
+On the Account sign-in page, reviewers choose “Sign in with email” and use the configured App Review email
 with the App Review password. Link the demo personal Opensteer to that same Account.
 
 Reviewers need a dedicated personal Opensteer on a disposable computer for agent tasks. Use a funded test engine account and sample data,

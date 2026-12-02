@@ -324,7 +324,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      IMAGE: ${{ vars.ACCOUNT_ARTIFACT_IMAGE }}
+      ACCOUNT_ARTIFACT_IMAGE: ${{ vars.ACCOUNT_ARTIFACT_IMAGE }}
       SHA: ${{ needs.preflight.outputs.sha }}
       VERSION: ${{ needs.preflight.outputs.version }}
       ACCOUNT_WIF_PROVIDER: ${{ vars.ACCOUNT_WIF_PROVIDER }}
@@ -349,7 +349,7 @@ jobs:
         run: |
           missing=()
           for name in \
-            IMAGE ACCOUNT_WIF_PROVIDER ACCOUNT_DEPLOYER_SA ACCOUNT_GKE_CLUSTER \
+            ACCOUNT_ARTIFACT_IMAGE ACCOUNT_WIF_PROVIDER ACCOUNT_DEPLOYER_SA ACCOUNT_GKE_CLUSTER \
             ACCOUNT_GKE_LOCATION ACCOUNT_GCP_PROJECT ACCOUNT_GCP_SERVICE_ACCOUNT \
             ACCOUNT_CLOUD_SQL_INSTANCE ACCOUNT_DATABASE_URL ACCOUNT_SECRET_PROVIDER_CLASS \
             ACCOUNT_AUTH_SECRET_VERSION ACCOUNT_RUNTIME_SECRET_VERSION \
@@ -385,17 +385,17 @@ jobs:
           use_dns_based_endpoint: true
       - name: Build the Account image
         run: |
-          registry_host="${IMAGE%%/*}"
+          registry_host="${ACCOUNT_ARTIFACT_IMAGE%%/*}"
           gcloud auth configure-docker "$registry_host" --quiet
           # Tags are immutable, so a rerun reuses the image already built for this commit.
-          if ! gcloud artifacts docker images describe "$IMAGE:$SHA" >/dev/null 2>&1; then
+          if ! gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" >/dev/null 2>&1; then
             docker build --file deploy/container/Containerfile --target control-plane \
               --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
-              --build-arg OPENSTEER_SOURCE_REVISION="$SHA" --tag "$IMAGE:$SHA" .
-            docker push "$IMAGE:$SHA"
+              --build-arg OPENSTEER_SOURCE_REVISION="$SHA" --tag "$ACCOUNT_ARTIFACT_IMAGE:$SHA" .
+            docker push "$ACCOUNT_ARTIFACT_IMAGE:$SHA"
           fi
-          digest=$(gcloud artifacts docker images describe "$IMAGE:$SHA" --format='value(image_summary.digest)')
-          echo "IMAGE_REF=$IMAGE@$digest" >> "$GITHUB_ENV"
+          digest=$(gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" --format='value(image_summary.digest)')
+          echo "IMAGE_REF=$ACCOUNT_ARTIFACT_IMAGE@$digest" >> "$GITHUB_ENV"
       - run: bash .github/scripts/deploy-account.sh "$IMAGE_REF" "$SHA"
   draft:
     needs: [preflight, build]

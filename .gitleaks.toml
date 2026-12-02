@@ -4,6 +4,12 @@ title = "Opensteer gitleaks configuration"
 useDefault = true
 
 [[allowlists]]
+description = "Gitignored build outputs and installed dependencies"
+paths = [
+  '''(^|/)(dist|out|node_modules)/''',
+]
+
+[[allowlists]]
 description = "Verified test fixtures, example files, public Chrome extension keys, and header digests"
 paths = [
   # Unit, integration, smoke, and native test files and fixtures
