@@ -6,6 +6,7 @@ import {
   RunnerShutdownProofSchema,
   DesktopRunnerReadySchema,
   holdDesktopRunnerIdle,
+  type RunnerShutdownProof,
 } from "@opensteer/runner";
 import { readFile, rm } from "node:fs/promises";
 import type { ResolvedConnection, VerifiedHostEndpoint } from "@opensteer/client/connections";
@@ -194,6 +195,7 @@ interface RunningChild {
   readonly stderr: BoundedPersonalLog;
   readonly runnerReceipt?: { readonly file: string; readonly directory: string };
   expectedExit: boolean;
+  runnerReady: boolean;
 }
 
 interface ChildExit {
@@ -938,6 +940,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
               : undefined,
         ),
       );
+      runner.runnerReady = true;
       if (enrolled) this.#setStatus({ step: "preparing-agent-home" });
       else publishReady("preparing-agent-home");
       await this.#startupStep("agent-home", () =>
@@ -1626,6 +1629,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         );
         if (!earlierBootsContained) errors.push(new Error(hostedStopProblem));
       }
+      child.runnerReady = true;
       this.#setStatus({
         components: componentState(this.#status.components, "runner", "ready"),
       });
@@ -1722,6 +1726,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       exit,
       expectedExit: false,
       logs,
+      runnerReady: false,
       stderr,
       ...(runnerReceipt ? { runnerReceipt } : {}),
     };
@@ -2022,10 +2027,29 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       } finally {
         if (stopped && running.runnerReceipt) {
           const { file, directory } = running.runnerReceipt;
-          const proof = await readFile(file, "utf8")
-            .then((raw) => RunnerShutdownProofSchema.parse(JSON.parse(raw)))
-            .catch(() => undefined);
-          const confirmed = await confirmRunnerShutdown(directory, proof).catch(() => false);
+          let receiptText: string | undefined;
+          let receiptMissing = false;
+          try {
+            receiptText = await readFile(file, "utf8");
+          } catch (error) {
+            receiptMissing =
+              typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              error.code === "ENOENT";
+          }
+          let proof: RunnerShutdownProof | undefined;
+          if (receiptText !== undefined) {
+            try {
+              proof = RunnerShutdownProofSchema.parse(JSON.parse(receiptText));
+            } catch {
+              proof = undefined;
+            }
+          }
+          const neverStarted = !forced && !running.runnerReady && receiptMissing;
+          const confirmed = await confirmRunnerShutdown(directory, proof, {
+            neverStarted,
+          }).catch(() => false);
           await rm(file, { force: true }).catch(() => undefined);
           if (!confirmed || forced) {
             this.#runnerShutdownUnconfirmed = true;
