@@ -293,7 +293,12 @@ export function iphoneHandlers(context: DesktopBridgeContext): {
         handler(async (event, envelope) => {
           const input = DesktopIphoneSetupCompleteSchema.parse(envelope.input);
           owned(input.setupId, event.senderFrame);
-          return port!.setup.complete(input.setupId, input.result);
+          const result = await port!.setup.complete(input.setupId, input.result);
+          context.options.telemetry?.record({
+            name: "device_linked",
+            properties: { kind: "iphone" },
+          });
+          return result;
         }),
       ],
       [

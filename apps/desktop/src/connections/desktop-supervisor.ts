@@ -119,6 +119,7 @@ export class DesktopSupervisor {
             messageId: helloId,
             incarnationId: this.incarnationId,
             state: this.#options.state(),
+            telemetry: true,
           }),
         error: () => socket.close(),
         close: () => {

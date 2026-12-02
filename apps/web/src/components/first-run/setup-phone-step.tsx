@@ -1,5 +1,6 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { remoteAccessDisconnectWarning } from "@opensteer/client/host";
 import type { RemoteAccessController, usePersonalRemoteAccess } from "@opensteer/client/react";
 import { useShell } from "../app-shell.js";
@@ -57,6 +58,28 @@ export function SetupPhoneStep({
   const showPrivate = !connectAvailable || privateOn || privateChosen;
   const scanning = !showPrivate && connectUrl !== null;
   const arrived = useNewPhoneSignIn(hostClient, scanning);
+  const arrivedReportedRef = useRef(false);
+
+  useEffect(() => {
+    if (!arrived || arrivedReportedRef.current) return;
+    arrivedReportedRef.current = true;
+    const label = arrived.deviceLabel;
+    const kind = /\bandroid\b/iu.test(label)
+      ? "android"
+      : /\b(iphone|ipad|ios)\b/iu.test(label)
+        ? "iphone"
+        : "phone";
+    recordDesktopTelemetry(
+      {
+        name: "device_linked",
+        properties: {
+          kind,
+          transport: showPrivate ? "address" : "connect",
+        },
+      },
+      bridge.telemetry,
+    );
+  }, [arrived, bridge.telemetry, showPrivate]);
   const onPrivateConnected = useCallback(
     (connected: boolean) => setPrivateConnected(connected),
     [],

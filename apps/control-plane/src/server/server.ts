@@ -53,6 +53,11 @@ import {
   registerHostedOAuthBrokerRoutes,
 } from "../auth/hosted-oauth-broker-routes.js";
 import type { HostedOAuthBrokerService } from "../auth/hosted-oauth-broker-service.js";
+import {
+  registerTelemetryRoutes,
+  type TelemetryIngestStore,
+} from "../telemetry/telemetry-routes.js";
+import type { TelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 
 const maxHttpBodyBytes = 1 * 1_024 * 1_024;
 const IssuedIdTokenSchema = z.object({ id_token: z.string().min(1) });
@@ -98,6 +103,10 @@ export async function createControlPlaneServer(
     readonly portalSessions?: PortalSessionStore;
     readonly store: ControlPlaneStore;
     readonly accountProfiles?: AccountProfiles;
+    readonly telemetry?: {
+      readonly store: TelemetryIngestStore;
+      readonly forwarder?: TelemetryForwarder;
+    };
   },
   options: { readonly logger?: boolean | Record<string, unknown> } = {},
 ): Promise<FastifyInstance> {
@@ -213,6 +222,12 @@ export async function createControlPlaneServer(
   pageFonts.register(app);
   registerControlPlaneRoutes(app, { ...dependencies, accountDeletion });
   registerNotificationRoutes(app, dependencies);
+  if (dependencies.telemetry) {
+    registerTelemetryRoutes(app, {
+      store: dependencies.telemetry.store,
+      ...(dependencies.telemetry.forwarder ? { forwarder: dependencies.telemetry.forwarder } : {}),
+    });
+  }
   if (dependencies.agentDirectory) {
     registerAgentDirectoryRoutes(app, {
       agentDirectory: dependencies.agentDirectory,

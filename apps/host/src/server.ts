@@ -248,6 +248,12 @@ import type { ChannelService } from "./channels/channel-service.js";
 import type { PlaceContextService } from "./computer-use/place-context-service.js";
 import { HostAuthenticator } from "./identity/auth.js";
 import { registerPersonalRemoteExecutor } from "./access/personal-remote-administration-routes.js";
+import type { PersonalTelemetryRelay } from "./access/personal-telemetry.js";
+import {
+  normalizeTelemetryConnectedAgentKind,
+  normalizeTelemetryDriverKind,
+  normalizeTelemetryProvider,
+} from "@opensteer/control-plane-protocol/telemetry";
 import type { MachineFullDiskAccessService } from "./shell/machine-full-disk-access-service.js";
 
 import type {
@@ -390,6 +396,8 @@ export interface HostServerDependencies {
   readonly personReads?: (handlers: Readonly<Record<string, unknown>>) => void;
   /** The owner's plugin API; personal Hosts only. */
   readonly plugins?: import("./plugins/plugin-owner-api.js").PluginOwnerApi;
+  /** Coarse telemetry relay to an attached Desktop supervisor; personal Hosts only. */
+  readonly personalTelemetry?: PersonalTelemetryRelay;
   readonly pluginAgentWorkStoppedSince?: (runnerId: RunnerId) => string | undefined;
   readonly pluginOAuth?: import("./plugins/plugin-oauth-service.js").PluginOAuthService;
   readonly pluginRequests?: Pick<
@@ -995,6 +1003,7 @@ export async function createHostServer(
         supervisor,
         personalRemoteAccess.administration,
         personalRemoteAccess.desktopUpdates,
+        dependencies.personalTelemetry,
       );
     const detachAdministration = personalRemoteAccess.administration.subscribe(() =>
       dependencies.realtime.broadcast({ type: "host.personal-remote-access-changed" }),
@@ -1879,6 +1888,12 @@ export async function createHostServer(
         context,
         dependencies.connectionEffects,
       );
+      if (command.type === "connection.authorize" && command.decision.kind !== "deny") {
+        dependencies.personalTelemetry?.emit({
+          name: "connected_agent_linked",
+          properties: { kind: normalizeTelemetryConnectedAgentKind(command.decision.label) },
+        });
+      }
       // The person's other devices may be showing the list.
       if (context.session) dependencies.realtime.publishConnectionsChanged(context.session.user.id);
       return result;
@@ -1897,6 +1912,7 @@ export async function createHostServer(
           userId,
           command,
         );
+        if (command.enabled) dependencies.personalTelemetry?.emitFeature("plugin");
         return result;
       }
       case "thread.visit": {
@@ -2160,6 +2176,7 @@ export async function createHostServer(
                     message: "Plugin Requests are unavailable.",
                   });
                 await dependencies.pluginRequests.respond(input);
+                dependencies.personalTelemetry?.emitFeature("plugin");
                 return;
               // A sign-in is answered by `browser.sign-in.respond`, which can
               // deliver it; a saved-password sign-in is approved only on its
@@ -2259,6 +2276,9 @@ export async function createHostServer(
             type: "request.respond",
           });
         }
+        if (context.surface === "personal-remote") {
+          dependencies.personalTelemetry?.emitFeature("remote_approval");
+        }
         return { type: command.type };
       }
       case "harness.create": {
@@ -2320,6 +2340,23 @@ export async function createHostServer(
           stateKind: command.stateKind,
         });
         harnessCatalogReconciliations.schedule(environment.id, [harness.id]);
+        const hasConfig =
+          typeof harness.config === "object" &&
+          harness.config !== null &&
+          Object.keys(harness.config).length > 0;
+        if (
+          (harness.stateKind === "ambient" || hasConfig) &&
+          dependencies.personalTelemetry?.markHarnessLinked(harness.id)
+        ) {
+          dependencies.personalTelemetry.emit({
+            name: "ai_account_linked",
+            properties: {
+              driverKind: normalizeTelemetryDriverKind(harness.driverKind),
+              provider: normalizeTelemetryProvider(harness.sourceId, harness.driverKind),
+              stateKind: harness.stateKind,
+            },
+          });
+        }
         return { harness: harnessView(harness), type: command.type };
       }
       case "harness.update": {
@@ -2497,6 +2534,22 @@ export async function createHostServer(
           selection,
         );
         await captureAuthenticatedHarness(target, envelope.authentication);
+        if (
+          envelope.authentication.status === "ready" &&
+          dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
+        ) {
+          dependencies.personalTelemetry.emit({
+            name: "ai_account_linked",
+            properties: {
+              driverKind: normalizeTelemetryDriverKind(target.harness.driverKind),
+              provider: normalizeTelemetryProvider(
+                target.harness.sourceId,
+                target.harness.driverKind,
+              ),
+              stateKind: target.harness.stateKind,
+            },
+          });
+        }
         return { ...envelope, type: command.type };
       }
       case "harness.authentication.submit": {
@@ -2511,6 +2564,22 @@ export async function createHostServer(
           AbortSignal.timeout(30_000),
         );
         await captureAuthenticatedHarness(target, envelope.authentication);
+        if (
+          envelope.authentication.status === "ready" &&
+          dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
+        ) {
+          dependencies.personalTelemetry.emit({
+            name: "ai_account_linked",
+            properties: {
+              driverKind: normalizeTelemetryDriverKind(target.harness.driverKind),
+              provider: normalizeTelemetryProvider(
+                target.harness.sourceId,
+                target.harness.driverKind,
+              ),
+              stateKind: target.harness.stateKind,
+            },
+          });
+        }
         return { ...envelope, type: command.type };
       }
       case "harness.authentication.cancel": {
@@ -2767,6 +2836,7 @@ export async function createHostServer(
             : { ...start, fresh: true },
           { typed: false },
         );
+        dependencies.personalTelemetry?.emitFeature("browser");
         return { ...result, type: command.type };
       }
       case "tab.open":
@@ -2783,8 +2853,13 @@ export async function createHostServer(
       case "app.stop":
       case "app.delete":
       case "app.access.grant":
-      case "app.access.revoke":
-        return handleAppCommand(dependencies.apps, command, userId);
+      case "app.access.revoke": {
+        const result = await handleAppCommand(dependencies.apps, command, userId);
+        if (command.type === "app.start") {
+          dependencies.personalTelemetry?.emitFeature("app_publish");
+        }
+        return result;
+      }
       case "browser.session.close":
         await dependencies.browser.stop(userId, BrowserSessionIdSchema.parse(command.sessionId));
         return { type: command.type };

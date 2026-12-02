@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
+import {
+  acknowledgeDesktopTelemetryNotice,
+  recordDesktopTelemetry,
+} from "../../desktop/telemetry-store.js";
+import { SetupTelemetryControl } from "../settings/sections/desktop-telemetry.js";
 import {
   executionSelectionForPlacement,
   lastExecutionSelection,
@@ -27,10 +32,12 @@ import { usePlanAccount } from "./use-plan-account.js";
  * terminal, or a change made in Settings simply shows up here.
  */
 export function SetupAiStep({
+  emitTelemetry = true,
   onBack,
   onNext,
   progress,
 }: {
+  readonly emitTelemetry?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onNext: () => void;
   readonly progress: { readonly count: number; readonly index: number };
@@ -88,6 +95,16 @@ export function SetupAiStep({
     harnesses: snapshot.harnesses,
     preferBrowser,
   });
+  const viewedRef = useRef(false);
+
+  useEffect(() => {
+    if (!emitTelemetry || viewedRef.current) return;
+    viewedRef.current = true;
+    recordDesktopTelemetry(
+      { name: "onboarding_step", properties: { step: "ai", action: "viewed" } },
+      desktopBridge?.telemetry,
+    );
+  }, [desktopBridge?.telemetry, emitTelemetry]);
 
   // Coming back to this window is when a sign-in finished in a browser or a
   // CLI installed in a terminal should show: look again then, and only then.
@@ -175,6 +192,16 @@ export function SetupAiStep({
   async function next() {
     if (saving) return;
     if (!selection) {
+      if (emitTelemetry) {
+        recordDesktopTelemetry(
+          {
+            name: "onboarding_step",
+            properties: { step: "ai", action: "skipped", detail: "no_ai" },
+          },
+          desktopBridge?.telemetry,
+        );
+      }
+      void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
       onNext();
       return;
     }
@@ -186,11 +213,45 @@ export function SetupAiStep({
         { label: "save this", done: "saved", happened: "this was saved" },
         () => hostClient.rememberExecution({ selection }),
       );
+      if (emitTelemetry) {
+        recordDesktopTelemetry(
+          { name: "onboarding_step", properties: { step: "ai", action: "completed" } },
+          desktopBridge?.telemetry,
+        );
+      }
+      void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
       onNext();
     } catch (reason) {
+      if (emitTelemetry) {
+        recordDesktopTelemetry(
+          {
+            name: "onboarding_step",
+            properties: { step: "ai", action: "failed", detail: "save_failed" },
+          },
+          desktopBridge?.telemetry,
+        );
+      }
       setError(failureWords(reason));
       setSaving(false);
     }
+  }
+
+  function skip() {
+    if (emitTelemetry) {
+      recordDesktopTelemetry(
+        {
+          name: "onboarding_step",
+          properties: {
+            step: "ai",
+            action: "skipped",
+            ...(ready.length === 0 ? { detail: "no_ai" as const } : {}),
+          },
+        },
+        desktopBridge?.telemetry,
+      );
+    }
+    void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
+    onNext();
   }
 
   const rowView = (row: SetupAiRow) => (
@@ -227,7 +288,7 @@ export function SetupAiStep({
             </button>
           }
           onBack={onBack}
-          onSkip={onNext}
+          onSkip={skip}
         />
       }
       progress={progress}
@@ -280,6 +341,7 @@ export function SetupAiStep({
         </>
       )}
       <ErrorNotice message={error} />
+      <SetupTelemetryControl bridge={desktopBridge?.telemetry} />
       {moreOpen ? (
         <Dialog onClose={() => setMoreOpen(false)} title="More AI">
           <div className="setup-more">

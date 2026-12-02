@@ -6,22 +6,26 @@ import {
 import type { LocalBootstrapService } from "../runtime/local-bootstrap.js";
 import type { PersonalRemoteAdministration } from "./personal-remote-administration.js";
 import type { PersonalDesktopUpdate } from "./personal-desktop-update.js";
+import type { PersonalTelemetryRelay } from "./personal-telemetry.js";
 
 export function registerPersonalRemoteExecutor(
   app: FastifyInstance,
   supervisor: Pick<LocalBootstrapService, "requireSupervisor">,
   administration: PersonalRemoteAdministration,
   updates?: PersonalDesktopUpdate,
+  telemetry?: PersonalTelemetryRelay,
 ): void {
   app.addHook("preClose", async () => {
     administration.close();
     updates?.close();
+    telemetry?.close();
   });
   app.get("/v1/desktop-supervisor", { websocket: true }, (socket, request) => {
     let detach = () => {};
     let detachUpdates = () => {};
     let unsubscribe = () => {};
     let unsubscribeUpdates = () => {};
+    let unsubscribeTelemetry = () => {};
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let closed = false;
     let alive = true;
@@ -51,6 +55,7 @@ export function registerPersonalRemoteExecutor(
       clearInterval(heartbeat);
       unsubscribe();
       unsubscribeUpdates();
+      unsubscribeTelemetry();
       detach();
       detachUpdates();
     });
@@ -72,6 +77,12 @@ export function registerPersonalRemoteExecutor(
               return;
             }
             hello = true;
+            unsubscribeTelemetry =
+              message.telemetry === true
+                ? (telemetry?.subscribe((payload) => {
+                    if (!closed) send({ type: "telemetry.event", payload });
+                  }) ?? (() => {}))
+                : () => {};
             send({ type: "ack", messageId: message.messageId, accepted: true });
             await publish();
             return;

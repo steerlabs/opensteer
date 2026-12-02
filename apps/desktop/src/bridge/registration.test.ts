@@ -162,6 +162,31 @@ describe("desktop bridge", () => {
         download: async () => undefined,
         restart: () => undefined,
       },
+      telemetry: {
+        state: () => ({
+          available: true,
+          enabled: true,
+          envDisabledBy: null,
+          preferenceEnabled: true,
+          noticeAcknowledged: true,
+        }),
+        subscribe: () => () => undefined,
+        setEnabled: async (enabled) => ({
+          available: true,
+          enabled,
+          envDisabledBy: null,
+          preferenceEnabled: enabled,
+          noticeAcknowledged: true,
+        }),
+        acknowledgeNotice: async () => ({
+          available: true,
+          enabled: true,
+          envDisabledBy: null,
+          preferenceEnabled: true,
+          noticeAcknowledged: true,
+        }),
+        record: () => undefined,
+      },
       deploymentUpdates: () => {
         throw new Error("not part of this test");
       },
@@ -341,6 +366,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.dictationEvent,
       desktopBridgeChannels.downloadsChanged,
       desktopBridgeChannels.updateChanged,
+      desktopBridgeChannels.telemetryChanged,
       desktopBridgeChannels.workspaceTabCommand,
       desktopBridgeChannels.appLink,
       desktopBridgeChannels.deploymentAccessSnapshotChanged,
@@ -611,6 +637,124 @@ describe("desktop bridge", () => {
       message: "Opensteer could not read that Passwords request or answer.",
     });
     handlers.unregister();
+  });
+
+  it("bridges telemetry preferences, notice acknowledgement, broadcasts changes, enforces strict renderer payloads, and reports error boundaries", async () => {
+    const listeners = new Set<
+      (state: {
+        available: boolean;
+        enabled: boolean;
+        envDisabledBy: null;
+        preferenceEnabled: boolean;
+        noticeAcknowledged: boolean;
+      }) => void
+    >();
+    let currentState = {
+      available: true,
+      enabled: true,
+      envDisabledBy: null,
+      preferenceEnabled: true,
+      noticeAcknowledged: false,
+    };
+    const record = vi.fn();
+    const telemetry = {
+      state: () => currentState,
+      subscribe: (listener: (state: typeof currentState) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      setEnabled: vi.fn(async (enabled: boolean) => {
+        currentState = {
+          ...currentState,
+          enabled,
+          preferenceEnabled: enabled,
+          noticeAcknowledged: true,
+        };
+        for (const listener of listeners) listener(currentState);
+        return currentState;
+      }),
+      acknowledgeNotice: vi.fn(async () => {
+        currentState = { ...currentState, noticeAcknowledged: true };
+        for (const listener of listeners) listener(currentState);
+        return currentState;
+      }),
+      record,
+    };
+    const handlers = registerWith(passwordsPort(), {}, undefined, { telemetry });
+    const event = ipcEvent("app://opensteer/settings/general");
+    const token = "b".repeat(43);
+
+    try {
+      expect(
+        handlers.invoke(desktopBridgeChannels.getTelemetry, event, { bridgeToken: token }),
+      ).toEqual(currentState);
+
+      await expect(
+        handlers.invoke(desktopBridgeChannels.acknowledgeTelemetryNotice, event, {
+          bridgeToken: token,
+        }),
+      ).resolves.toEqual({
+        available: true,
+        enabled: true,
+        envDisabledBy: null,
+        preferenceEnabled: true,
+        noticeAcknowledged: true,
+      });
+
+      await expect(
+        handlers.invoke(desktopBridgeChannels.setTelemetryEnabled, event, {
+          bridgeToken: token,
+          input: false,
+        }),
+      ).resolves.toEqual({
+        available: true,
+        enabled: false,
+        envDisabledBy: null,
+        preferenceEnabled: false,
+        noticeAcknowledged: true,
+      });
+      expect(event.sender.send).toHaveBeenCalledWith(desktopBridgeChannels.telemetryChanged, {
+        available: true,
+        enabled: false,
+        envDisabledBy: null,
+        preferenceEnabled: false,
+        noticeAcknowledged: true,
+      });
+
+      handlers.invoke(desktopBridgeChannels.recordTelemetry, event, {
+        bridgeToken: token,
+        input: { name: "onboarding_step", properties: { step: "ai", action: "viewed" } },
+      });
+      expect(record).toHaveBeenCalledWith({
+        name: "onboarding_step",
+        properties: { step: "ai", action: "viewed" },
+      });
+
+      expect(() =>
+        handlers.invoke(desktopBridgeChannels.recordTelemetry, event, {
+          bridgeToken: token,
+          input: {
+            name: "onboarding_step",
+            properties: { step: "ai", action: "viewed", extra: "forbidden" },
+          },
+        }),
+      ).toThrow();
+
+      handlers.invoke(desktopBridgeChannels.reportRendererFailure, event, {
+        bridgeToken: token,
+        input: {
+          componentFrames: ["at Setup (app://opensteer/assets/app.js:1:2)"],
+          errorFrames: ["at render (app.js:3:4)"],
+          errorName: "TypeError",
+        },
+      });
+      expect(record).toHaveBeenCalledWith({
+        name: "runtime_error",
+        properties: { component: "renderer", code: "error_boundary" },
+      });
+    } finally {
+      handlers.unregister();
+    }
   });
 });
 

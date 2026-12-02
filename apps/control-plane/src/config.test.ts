@@ -648,4 +648,45 @@ describe("control-plane configuration", () => {
       }).portalOrigin.origin,
     ).toBe("http://localhost:4143");
   });
+
+  it("validates optional PostHog telemetry forwarding configuration", () => {
+    expect(loadControlPlaneConfig(validEnvironment).telemetryPosthog).toBeUndefined();
+
+    expect(
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_TELEMETRY_POSTHOG_API_KEY: "phc_test_key",
+      }).telemetryPosthog,
+    ).toEqual({
+      apiKey: "phc_test_key",
+      host: new URL("https://us.i.posthog.com"),
+    });
+
+    expect(
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_TELEMETRY_POSTHOG_API_KEY: "phc_test_key",
+        OPENSTEER_TELEMETRY_POSTHOG_HOST: "https://eu.i.posthog.com",
+      }).telemetryPosthog,
+    ).toEqual({
+      apiKey: "phc_test_key",
+      host: new URL("https://eu.i.posthog.com"),
+    });
+
+    expect(() =>
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_TELEMETRY_POSTHOG_HOST: "https://eu.i.posthog.com",
+      }),
+    ).toThrow(/OPENSTEER_TELEMETRY_POSTHOG_API_KEY/);
+
+    expect(() =>
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        NODE_ENV: "production",
+        OPENSTEER_TELEMETRY_POSTHOG_API_KEY: "phc_test_key",
+        OPENSTEER_TELEMETRY_POSTHOG_HOST: "http://127.0.0.1:8123",
+      }),
+    ).toThrow(/HTTPS in production/);
+  });
 });

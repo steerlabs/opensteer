@@ -37,6 +37,26 @@ export function forgetSetup(deploymentId: string): void {
   }
 }
 
+function telemetryCompletedKey(deploymentId: string): string {
+  return `opensteer.setup.telemetry-completed.v1:${deploymentId}`;
+}
+
+export function hasCompletedSetupTelemetry(deploymentId: string): boolean {
+  try {
+    return localStorage.getItem(telemetryCompletedKey(deploymentId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markSetupTelemetryCompleted(deploymentId: string): void {
+  try {
+    localStorage.setItem(telemetryCompletedKey(deploymentId), "1");
+  } catch {
+    // Without storage setup still works.
+  }
+}
+
 /**
  * The steps that apply here, in order. First-run onboarding goes straight from
  * choosing your AI into Home; OS permissions and adding a phone are handled on

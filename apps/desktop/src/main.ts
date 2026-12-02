@@ -25,7 +25,17 @@ import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { autoUpdater } from "electron-updater";
 import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js";
+import { existsSync } from "node:fs";
+import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
 import { DesktopUpdater } from "./app/desktop-updater.js";
+import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
+import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
+import {
+  attachDesktopUpdateTelemetry,
+  type DesktopUpdateFailureReport,
+} from "./telemetry/desktop-update-telemetry.js";
+import { attachPersonalBootTelemetry } from "./telemetry/personal-boot-telemetry.js";
+import { loadDesktopTelemetryStore } from "./telemetry/telemetry-store.js";
 import { offerMoveToApplications } from "./app/move-to-applications.js";
 import { DesktopWebLinks, routeDesktopUrl } from "./app/web-links.js";
 import {
@@ -273,6 +283,34 @@ app.once("will-quit", () => webLinks.dispose());
 app.once("will-quit", () => void integrationAuthorizations.close());
 let activeMainProcess: DesktopMainProcess | null = null;
 let desktopLog: RotatingPersonalLog | null = null;
+let telemetryCrashDataDirectory: string | null = null;
+const telemetryTestGuest = existsSync(path.join(homedir(), ".opensteer-test-guest"));
+let telemetryAllowsCrashMarker =
+  app.isPackaged &&
+  process.platform === "darwin" &&
+  !telemetryTestGuest &&
+  process.env.OPENSTEER_DESKTOP_MODE?.trim() !== "test" &&
+  process.env.CI !== "true";
+let activeTelemetry: DesktopTelemetryService | null = null;
+let unhandledRejectionReported = false;
+
+if (app.isPackaged && process.platform === "darwin") {
+  process.on("uncaughtExceptionMonitor", () => {
+    if (telemetryAllowsCrashMarker && telemetryCrashDataDirectory) {
+      writeCrashMarkerSync(telemetryCrashDataDirectory, "uncaught_exception");
+    }
+  });
+  process.on("unhandledRejection", (reason: unknown) => {
+    reportNonFatal("desktop.unhandled-rejection", reason);
+    if (!unhandledRejectionReported) {
+      unhandledRejectionReported = true;
+      activeTelemetry?.record({
+        name: "runtime_error",
+        properties: { component: "desktop", code: "unhandled_rejection" },
+      });
+    }
+  });
+}
 const shutdown = new DesktopShutdown({
   application: app,
   power: powerMonitor,
@@ -335,6 +373,9 @@ if (acceptLaunch()) {
   app.enableSandbox();
   void startDesktop().catch((error: unknown) => {
     if (shutdown.requested) return;
+    if (telemetryAllowsCrashMarker && telemetryCrashDataDirectory) {
+      writeCrashMarkerSync(telemetryCrashDataDirectory, "startup_failed");
+    }
     reportFatal(error);
     shutdown.request("startup-failed");
   });
@@ -347,6 +388,7 @@ async function startDesktop(): Promise<void> {
     packaged: app.isPackaged,
     resourcesDirectory: process.resourcesPath,
   });
+  telemetryCrashDataDirectory = loaded.config.dataDirectory;
   const privateFiles = openDesktopPrivateFilesystemSync({
     binary: loaded.config.localExecution.nativeFsHelperBinary,
     root: loaded.config.dataDirectory,
@@ -402,9 +444,11 @@ async function runDesktop(
       media: (request) => forwardMedia(request, (id) => hostTransport.mediaTransport(id)),
     },
   );
+  let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
   const updater = new DesktopUpdater({
     updates: loaded.config.updates,
     log: reportEvent,
+    onFailure: (failure) => onUpdateFailure?.(failure),
     preference: await loadDesktopUpdatePreference(loaded.config.dataDirectory, reportEvent),
   });
   const downloads = new DesktopDownloads({
@@ -463,11 +507,16 @@ async function runDesktop(
         : null,
   });
   const protectedStorage = new VerifiedDesktopSecretCryptography(safeStorage, {
-    onVerificationFailure: ({ error, phase }) =>
+    onVerificationFailure: ({ error, phase }) => {
       reportNonFatal(
         "desktop.protected-storage.verification-failed",
         new Error(`${phase}: ${safeErrorMessage(error)}`),
-      ),
+      );
+      activeTelemetry?.record({
+        name: "runtime_error",
+        properties: { component: "desktop", code: "protected_storage_failed" },
+      });
+    },
   });
   const dataReset = new PersonalDataReset({
     dataDirectory: loaded.config.dataDirectory,
@@ -475,6 +524,55 @@ async function runDesktop(
   });
   const pendingReset = await dataReset.pending();
   if (pendingReset) await dataReset.execute(pendingReset);
+  const existingPersonalInstall = existsSync(
+    path.join(loaded.config.dataDirectory, "personal-deployment.v1.json"),
+  );
+  const telemetryStore = await loadDesktopTelemetryStore(loaded.config.dataDirectory, reportEvent, {
+    defaultNoticeAcknowledged: existingPersonalInstall,
+  });
+  const telemetry = new DesktopTelemetryService({
+    accountUrl: loaded.config.accountUrl,
+    appVersion: app.getVersion(),
+    arch: process.arch,
+    environmentPending: true,
+    fetch: serviceNetwork.fetchAnonymous.bind(serviceNetwork),
+    osVersion:
+      typeof process.getSystemVersion === "function" ? process.getSystemVersion() : release(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    releaseChannel: updater.state().channel,
+    store: telemetryStore,
+    testGuest: telemetryTestGuest,
+  });
+  activeTelemetry = telemetry;
+  const syncCrashMarkerPolicy = (state: ReturnType<DesktopTelemetryService["state"]>) => {
+    telemetryAllowsCrashMarker =
+      state.available && state.envDisabledBy === null && state.preferenceEnabled;
+  };
+  syncCrashMarkerPolicy(telemetry.state());
+  const detachCrashMarkerPolicy = telemetry.subscribe(syncCrashMarkerPolicy);
+  const wasOpenedAtLogin =
+    process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  telemetry.recordAppStarted({
+    openedAtLogin: wasOpenedAtLogin,
+    firstLaunch:
+      !telemetry.state().noticeAcknowledged ||
+      (telemetryStore.createdThisLaunch() && !existingPersonalInstall),
+  });
+  const previousCrash = await consumeCrashMarker(loaded.config.dataDirectory);
+  if (previousCrash) {
+    telemetry.record({
+      name: "runtime_error",
+      properties: { component: "desktop", code: previousCrash },
+    });
+  }
+  const updateTelemetry = attachDesktopUpdateTelemetry({
+    initialState: updater.state(),
+    subscribe: (listener) => updater.subscribe(listener),
+    setReleaseChannel: (channel) => telemetry.setReleaseChannel(channel),
+    record: (payload) => telemetry.record(payload),
+  });
+  onUpdateFailure = (failure) => updateTelemetry.reportFailure(failure);
   if (loaded.config.hostUrl) {
     await ensureConfiguredDeployment({
       catalog: deploymentCatalog,
@@ -484,6 +582,14 @@ async function runDesktop(
   }
   const resourcesDirectory = path.dirname(loaded.config.personal.releaseDirectory);
   const personalUserEnvironment = new NativePersonalUserEnvironment();
+  void personalUserEnvironment.resolve().then(
+    (env) => {
+      telemetry.applyEnvironment(env);
+    },
+    () => {
+      telemetry.failEnvironmentProbe();
+    },
+  );
   const hostControl = new NativePersonalHostControl({
     fetch: (deploymentId, input, init) => hostNetwork.partitionFetch(deploymentId, input, init),
   });
@@ -1159,6 +1265,15 @@ async function runDesktop(
     network: hostNetwork,
     runtime: personal,
   });
+  const detachPersonalBootTelemetry = attachPersonalBootTelemetry({
+    subscribe: (listener) => personal.subscribe(listener),
+    record: (payload) => telemetry.record(payload),
+  });
+  const detachSupervisorTelemetry = desktopSupervisor.subscribe((message) => {
+    if (message.type !== "telemetry.event") return;
+    const parsed = HostTelemetryPayloadSchema.safeParse(message.payload);
+    if (parsed.success) telemetry.record(parsed.data);
+  });
   const remoteAdministrationExecutor = new DesktopRemoteAdministrationExecutor({
     supervisor: desktopSupervisor,
     execute: async (operation, progress) => {
@@ -1466,6 +1581,13 @@ async function runDesktop(
       setChannel: (channel) => updater.setChannel(channel),
       restart: () => restartToUpdate(),
     },
+    telemetry: {
+      state: () => telemetry.state(),
+      subscribe: (listener) => telemetry.subscribe(listener),
+      setEnabled: (enabled) => telemetry.setEnabled(enabled),
+      acknowledgeNotice: () => telemetry.acknowledgeNotice(),
+      record: (payload) => telemetry.record(payload),
+    },
     webLinks,
     cloudComputers: new AccountCloudComputerClient({
       transport: loaded.config.accountUrl ? accountDirectory : null,
@@ -1562,7 +1684,10 @@ async function runDesktop(
           ? personal
           : localRunner
         ).checkComputerUseRunnerTarget(deploymentId, machineId),
-      useComputerViewOnThisMac: (input) => computerUse.useComputerViewOnThisMac(input),
+      useComputerViewOnThisMac: (input) => {
+        telemetry.record({ name: "feature_used", properties: { feature: "computer_use" } });
+        return computerUse.useComputerViewOnThisMac(input);
+      },
       closePermissionsPanel: async () => computerUsePermissionsPanel.close(),
       openPermissionsPanel: async () => {
         await computerUsePermissionsPanel.open();
@@ -1580,7 +1705,10 @@ async function runDesktop(
     downloads,
     dictation,
     passwords: {
-      open: () => passwords.open(),
+      open: () => {
+        telemetry.record({ name: "feature_used", properties: { feature: "passwords" } });
+        return passwords.open();
+      },
       status: () => passwords.status(),
       subscribe: (listener) => passwords.onStatusChanged(listener),
     },
@@ -1663,7 +1791,15 @@ async function runDesktop(
       // and `did-navigate` is a committed main-frame document, never a blocked navigation.
       const abandonHostRequests = () => hostTransport.cancelForwardedRequests();
       window.webContents.on("did-navigate", abandonHostRequests);
-      window.webContents.on("render-process-gone", abandonHostRequests);
+      window.webContents.on("render-process-gone", (_event, details) => {
+        abandonHostRequests();
+        if (!shutdown.requested && details.reason !== "clean-exit") {
+          telemetry.record({
+            name: "runtime_error",
+            properties: { component: "renderer", code: "render_process_gone" },
+          });
+        }
+      });
       window.webContents.once("destroyed", abandonHostRequests);
       browserPresentation.attachWindow(window);
       passkeys.attachWindow(window);
@@ -1710,7 +1846,13 @@ async function runDesktop(
     updater,
     install: () => requestInstall(),
   });
-  const restartToUpdate = () => updater.restart(() => requestInstall());
+  const restartToUpdate = () => {
+    telemetry.record({
+      name: "update_event",
+      properties: { action: "restart_requested", channel: updater.state().channel },
+    });
+    return updater.restart(() => requestInstall());
+  };
   const restartFromMenu = () => {
     void restartToUpdate().catch(() => reportEvent("desktop.update.restart-refused", {}));
   };
@@ -2136,6 +2278,13 @@ async function runDesktop(
   });
   shutdown.add({
     component: "desktop",
+    step: "flush-telemetry",
+    order: 65,
+    timeoutMs: 2_000,
+    stop: (signal) => telemetry.stop(signal),
+  });
+  shutdown.add({
+    component: "desktop",
     step: "stop-window",
     order: 70,
     timeoutMs: 1_000,
@@ -2168,6 +2317,12 @@ async function runDesktop(
       powerMonitor.off("suspend", notifyRunnersSleeping);
       powerMonitor.off("resume", refreshOnSystemResume);
       detachPersonalRemoteInitialization();
+      detachPersonalBootTelemetry();
+      detachSupervisorTelemetry();
+      updateTelemetry.detach();
+      onUpdateFailure = undefined;
+      detachCrashMarkerPolicy();
+      activeTelemetry = null;
       detachAccountDirectoryRefresh();
       detachOpenAtLogin();
       detachReopenMenu();

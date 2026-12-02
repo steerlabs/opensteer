@@ -541,6 +541,7 @@ const migrationProvider = {
       "0039_problem_reports": problemReportsMigration,
       // Lands after 0039 (problem reports): the migrator applies in name order.
       "0040_browser_always_pooled": browserAlwaysPooledMigration,
+      "0041_desktop_telemetry": desktopTelemetryMigration,
     };
   },
 };
@@ -810,6 +811,46 @@ export const hostedTeamBootstrapMigration: Migration = {
       update public.hosted_teams
       set stage = 'failed', stage_message = 'Setup didn’t finish. Try again.'
       where state <> 'deleted' and stage <> 'ready'
+    `.execute(database);
+  },
+};
+
+/**
+ * Anonymous, coarse desktop telemetry table. Additive and standalone so
+ * previous control-plane replicas keep serving uninterrupted during rollout.
+ */
+export const desktopTelemetryMigration: Migration = {
+  async up(database) {
+    await sql`
+      create table if not exists public.telemetry_events (
+        event_id uuid primary key,
+        install_id text not null check (install_id ~ '^[a-f0-9]{32}$'),
+        event_name text not null check (event_name ~ '^[a-z][a-z0-9_]{1,63}$'),
+        app_version text not null check (length(app_version) between 1 and 64),
+        release_channel text not null check (release_channel in ('stable', 'beta')),
+        platform text not null check (platform in ('darwin', 'win32', 'linux')),
+        arch text not null check (arch in ('arm64', 'x64')),
+        os_version text not null check (length(os_version) between 1 and 16),
+        properties jsonb not null default '{}'::jsonb,
+        occurred_at timestamptz not null,
+        received_at timestamptz not null default now()
+      )
+    `.execute(database);
+    await sql`
+      create index if not exists telemetry_events_received_at
+      on public.telemetry_events (received_at)
+    `.execute(database);
+    await sql`
+      create index if not exists telemetry_events_occurred_at
+      on public.telemetry_events (occurred_at desc)
+    `.execute(database);
+    await sql`
+      create index if not exists telemetry_events_name_occurred
+      on public.telemetry_events (event_name, occurred_at desc)
+    `.execute(database);
+    await sql`
+      create index if not exists telemetry_events_install_occurred
+      on public.telemetry_events (install_id, occurred_at desc)
     `.execute(database);
   },
 };

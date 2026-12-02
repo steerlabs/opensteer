@@ -41,6 +41,7 @@ export * from "./cloud-computer-copy.js";
 export * from "./home-kind-copy.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
+export * from "./telemetry.js";
 
 export const HostAccountAdoptionProofIdSchema =
   prefixedIdSchema("hap").brand<"HostAccountAdoptionProofId">();

@@ -16,6 +16,8 @@ export const DesktopSupervisorInputSchema = z.discriminatedUnion("type", [
     messageId,
     incarnationId: z.string().uuid(),
     state: DesktopUpdateStateSchema,
+    /** Advertised by Desktop builds that accept `telemetry.event` frames. */
+    telemetry: z.boolean().optional(),
   }),
   z.object({ type: z.literal("desktop-update.state"), state: DesktopUpdateStateSchema }),
   z.object({
@@ -47,6 +49,12 @@ export const DesktopSupervisorOutputSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("desktop-update.operation"),
     operation: DesktopUpdateOperationSchema,
+  }),
+  z.object({
+    type: z.literal("telemetry.event"),
+    // Validated leniently at the frame level so future Host telemetry enums
+    // never force an older Desktop supervisor to close the socket.
+    payload: z.unknown(),
   }),
 ]);
 export type DesktopSupervisorOutput = z.infer<typeof DesktopSupervisorOutputSchema>;

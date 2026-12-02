@@ -37,11 +37,17 @@ export const handleAgentPhoneAdbOpen =
     assertAuthorizedRenderer(context, event, envelope);
     const frame = event.senderFrame;
     if (!frame || !context.options.agentPhone.adb) throw new Error("Phone setup is unavailable.");
-    return context.options.agentPhone.adb.open(
-      DesktopAgentPhoneAdbOpenSchema.parse(envelope.input),
-      frame,
-      event.sender,
-    );
+    const parsed = DesktopAgentPhoneAdbOpenSchema.parse(envelope.input);
+    const session = await context.options.agentPhone.adb.open(parsed, frame, event.sender);
+    const deviceKey = `${parsed.device.vendorId}:${parsed.device.productId}:${parsed.device.serialNumber ?? ""}`;
+    if (!context.linkedAndroidDevices.has(deviceKey)) {
+      context.linkedAndroidDevices.add(deviceKey);
+      context.options.telemetry?.record({
+        name: "device_linked",
+        properties: { kind: "android", transport: "usb" },
+      });
+    }
+    return session;
   };
 export const handleAgentPhoneAdbCall =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>

@@ -25,6 +25,13 @@ import type {
   AccountNotificationKind,
 } from "@opensteer/control-plane-protocol";
 import type {
+  TelemetryArch,
+  TelemetryEventName,
+  TelemetryInstallId,
+  TelemetryPlatform,
+  TelemetryReleaseChannel,
+} from "@opensteer/control-plane-protocol/telemetry";
+import type {
   DeploymentId,
   HostInstanceId,
   HostKeyFingerprint,
@@ -516,7 +523,26 @@ export interface NotificationDeliveryTable {
   completedAt: NullableTimestamp;
 }
 
+/**
+ * Coarse, anonymous desktop telemetry events. No account ID, IP address,
+ * prompt, URL, or file path is ever stored here; rows expire after 180 days.
+ */
+export interface TelemetryEventTable {
+  eventId: string;
+  installId: TelemetryInstallId;
+  eventName: TelemetryEventName;
+  appVersion: string;
+  releaseChannel: TelemetryReleaseChannel;
+  platform: TelemetryPlatform;
+  arch: TelemetryArch;
+  osVersion: string;
+  properties: JsonValue;
+  occurredAt: Timestamp;
+  receivedAt: Timestamp;
+}
+
 export interface ControlPlaneDatabaseSchema {
+  telemetryEvents: TelemetryEventTable;
   agentDirectoryState: AgentDirectoryStateTable;
   agentDirectoryEntries: AgentDirectoryEntryTable;
   cloudComputers: CloudComputerTable;
