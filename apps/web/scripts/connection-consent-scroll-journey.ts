@@ -117,8 +117,25 @@ try {
 
     await check(`${size.name} · Tab brings Approve into the window`, async () => {
       await page.reload();
-      await page.locator(".form-actions .btn--primary").waitFor();
-      await page.locator(".form-actions .btn--primary").focus();
+      const approve = page.locator(".form-actions .btn--primary");
+      await approve.waitFor();
+      const code = page.locator("#agent-consent-code");
+      if (await code.isVisible()) {
+        // Approve stays disabled until a 6-digit verification code is entered; enter one,
+        // then return to the top so focusing Approve still has to scroll the page down to it.
+        await code.fill("123456");
+        await page.evaluate(() => {
+          (document.activeElement as HTMLElement | null)?.blur();
+          document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
+        });
+      }
+      const before = await measure(page);
+      expectThat(
+        before,
+        before.approveBottom > before.windowHeight,
+        "Approve is already inside the window before focusing it",
+      );
+      await approve.focus();
       const observed = await measure(page);
       expectThat(
         observed,

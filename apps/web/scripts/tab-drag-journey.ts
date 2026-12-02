@@ -360,12 +360,13 @@ async function openWorld(world: "busy" | "stress") {
   await context.addInitScript("globalThis.__name = (value) => value;");
   // React reports every commit to a DevTools hook; the journey counts those made while a row is
   // lifted, and those that rendered any component but a site icon settling. A drag draws every
-  // row (windowed-rows.ts), and the icons of the rows the lift drew settle when their image loads
-  // or fails (site-mark.tsx): that is the image's work, not the drag's.
+  // row (windowed-rows.ts), and the icons of the rows the lift drew read their stored icon
+  // (place-mark.tsx) and settle when their image loads or fails (site-mark.tsx): that is the
+  // icon's work, not the drag's.
   await context.addInitScript(`(() => {
     const icon = (fiber) => {
       for (let host = fiber.return; host; host = host.return)
-        if (host.tag === 5) return !!host.stateNode.closest?.(".site-mark");
+        if (host.tag === 5) return !!host.stateNode.closest?.(".place-mark, .site-mark");
       return false;
     };
     // Components that rendered in this commit; a subtree whose child is unchanged did not render.
