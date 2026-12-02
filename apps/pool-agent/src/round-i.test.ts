@@ -254,8 +254,8 @@ describe("U6: paths from configuration", () => {
     expect(after.length).toBe(4 * 1024 * 1024);
     expect(after.every((byte) => byte === 0)).toBe(true);
     const blocksAfter = (await stat(inspector)).blocks;
-    // Sparse holes in the middle (bytes 1 MiB..3 MiB) must not have been materialized.
-    expect(blocksAfter).toBeLessThanOrEqual(blocksBefore + 4096);
+    // Sparse holes surrounding the two tiny writes must not have been materialized.
+    expect(blocksAfter).toBeLessThanOrEqual(blocksBefore + 16);
   });
 
   it("removes a symlink at the profile path without wiping or following its target", async () => {

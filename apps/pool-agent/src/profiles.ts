@@ -13,11 +13,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { syncDirectory } from "@opensteer/shared/privateFiles";
+import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 
 const mib = 1024 * 1024;
 const makingPrefix = ".making-";
 const wipeChunkBytes = mib;
+const wipeBlockBytes = 4096;
 
 export function profileFileName(slotId: string): string {
   return `slot-${createHash("sha256").update(slotId).digest("hex")}.ext4`;
@@ -90,14 +91,16 @@ export async function ensureProfile(
 }
 
 /**
- * Overwrites every non-zero chunk of a regular file in place with zeros and flushes it to storage
- * before unlink, without expanding unallocated holes in sparse profile images. Symlinks and missing
- * files are skipped (`O_NOFOLLOW` / `ENOENT`) so nothing outside the target root is ever followed.
+ * Overwrites every non-zero 4 KiB block of a regular file in place with zeros and flushes it to
+ * storage before unlink, without allocating unallocated holes in sparse profile images. Reads in
+ * 1 MiB chunks for throughput, skips all-zero chunks in one check, and coalesces adjacent non-zero
+ * 4 KiB blocks into single writes. Symlinks and missing files are skipped (`noFollowFlag()` /
+ * `ENOENT`) so nothing outside the target root is ever followed.
  */
 async function wipeAllocatedBlocks(path: string): Promise<void> {
   let handle;
   try {
-    handle = await open(path, constants.O_RDWR | constants.O_NOFOLLOW);
+    handle = await open(path, constants.O_RDWR | noFollowFlag());
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ELOOP" || code === "EISDIR") return;
@@ -117,13 +120,34 @@ async function wipeAllocatedBlocks(path: string): Promise<void> {
       const { bytesRead } = await handle.read(readBuffer, 0, want, offset);
       if (bytesRead === 0) break;
       if (!readBuffer.subarray(0, bytesRead).equals(zeros.subarray(0, bytesRead))) {
-        let written = 0;
-        while (written < bytesRead) {
-          const step = await handle.write(zeros, written, bytesRead - written, offset + written);
-          if (step.bytesWritten === 0) throw new Error(`Short write while wiping ${path}.`);
-          written += step.bytesWritten;
+        let pos = 0;
+        while (pos < bytesRead) {
+          const blockEnd = Math.min(pos + wipeBlockBytes, bytesRead);
+          if (readBuffer.subarray(pos, blockEnd).equals(zeros.subarray(0, blockEnd - pos))) {
+            pos = blockEnd;
+            continue;
+          }
+          const runStart = pos;
+          pos = blockEnd;
+          while (pos < bytesRead) {
+            const nextEnd = Math.min(pos + wipeBlockBytes, bytesRead);
+            if (readBuffer.subarray(pos, nextEnd).equals(zeros.subarray(0, nextEnd - pos))) break;
+            pos = nextEnd;
+          }
+          const runLength = pos - runStart;
+          let written = 0;
+          while (written < runLength) {
+            const step = await handle.write(
+              zeros,
+              0,
+              runLength - written,
+              offset + runStart + written,
+            );
+            if (step.bytesWritten === 0) throw new Error(`Short write while wiping ${path}.`);
+            written += step.bytesWritten;
+          }
+          wrote = true;
         }
-        wrote = true;
       }
       offset += bytesRead;
     }

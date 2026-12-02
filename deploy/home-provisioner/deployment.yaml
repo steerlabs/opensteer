@@ -35,7 +35,7 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: home-provisioner
+      app: home-provisioner
   template:
     metadata:
       labels:

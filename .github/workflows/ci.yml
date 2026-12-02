@@ -185,13 +185,6 @@ jobs:
               # Package the Account app as its image does; pnpm deploy checks peers workspace-wide.
               pnpm --filter @opensteer/control-plane deploy --legacy --prod "$RUNNER_TEMP/control-plane"
             fi
-            for go_mod_dir in \
-              apps/runner/native-fs-helper \
-              apps/desktop/process-supervisor \
-              apps/desktop/personal-runtime-launcher \
-              apps/desktop/iphone-bridge; do
-              (cd "$go_mod_dir" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
-            done
           } 2>&1 | tee "$RUNNER_TEMP/evidence/build.log"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -244,6 +237,20 @@ jobs:
           set -o pipefail
           pnpm --filter @opensteer/runner test:native-fs 2>&1 | tee "$RUNNER_TEMP/evidence/native-fs.log"
           pnpm --filter @opensteer/desktop test:iphone-bridge 2>&1 | tee "$RUNNER_TEMP/evidence/iphone-bridge.log"
+      - name: Scan Go modules for vulnerabilities
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            for go_mod_dir in \
+              apps/runner/native-fs-helper \
+              apps/desktop/process-supervisor \
+              apps/desktop/personal-runtime-launcher \
+              apps/desktop/iphone-bridge; do
+              (cd "$go_mod_dir" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
+            done
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/govulncheck.log"
       - shell: bash
         run: |
           set -o pipefail

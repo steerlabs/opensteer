@@ -41,7 +41,16 @@ case "$*" in
   *"get deployment account -o json"*) echo '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"account","namespace":"opensteer-system","labels":{},"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"stale","deployment.kubernetes.io/revision":"7","kept":"yes"},"uid":"u"},"spec":{"replicas":2},"status":{}}' ;;
   *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
   *"get deployment account"*) cat "$FAKE_DIR/live" 2>/dev/null || true ;;
-  kustomize*) cat "$FAKE_DIR/kustomize-out" ;;
+  kustomize*)
+    dir="\${2:-}"
+    if [[ -n "$dir" && -f "$dir/account.env" ]]; then
+      hash=$(node -e 'const c=require("node:crypto"),f=require("node:fs");console.log(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex").slice(0,10))' "$dir/account.env")
+      printf 'configMap: account-env-%s\n' "$hash"
+      cat "$dir/account.env"
+    else
+      cat "$FAKE_DIR/kustomize-out"
+    fi
+    ;;
   "apply -f -") cat > "$FAKE_DIR/applied" ;;
   *"rollout status"*) exit ${rollout} ;;
 esac
@@ -157,6 +166,28 @@ test("substitutes environment placeholders, honors ACCOUNT_DEPLOY_DIR, and fails
     assert.equal(
       ok.applied,
       `image: "${image}"\nproject: "example-prod-project"\ndb: "postgresql://user@127.0.0.1:5432/db?sslmode=verify-full&a=1"\n`,
+    );
+
+    // Substitutes placeholders BEFORE kustomize runs so configMapGenerator hashes real values.
+    writeFileSync(
+      path.join(f.root, "deploy/account/account.env"),
+      "OPENSTEER_CONTROL_PLANE_DATABASE_URL=@ACCOUNT_DATABASE_URL@\n",
+    );
+    const first = f.run(f.newer, {
+      env: { ACCOUNT_DATABASE_URL: "postgresql://a@127.0.0.1:5432/db1" },
+    });
+    const second = f.run(f.newer, {
+      env: { ACCOUNT_DATABASE_URL: "postgresql://b@127.0.0.1:5432/db2" },
+    });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(second.status, 0, second.stderr);
+    const firstHash = first.applied.match(/^configMap: (account-env-[0-9a-f]+)$/m)?.[1];
+    const secondHash = second.applied.match(/^configMap: (account-env-[0-9a-f]+)$/m)?.[1];
+    assert.ok(firstHash && secondHash);
+    assert.notEqual(firstHash, secondHash);
+    assert.match(
+      second.applied,
+      /OPENSTEER_CONTROL_PLANE_DATABASE_URL=postgresql:\/\/b@127\.0\.0\.1:5432\/db2/,
     );
   } finally {
     f.cleanup();

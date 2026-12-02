@@ -32,22 +32,40 @@ function gcloud(args: string[], input?: Buffer): Buffer {
   }
 }
 
+function readManifestPin(manifestPath: string | URL): {
+  readonly project: string;
+  readonly version: string;
+} {
+  const manifest = readFileSync(manifestPath, "utf8");
+  const pins = [
+    ...manifest.matchAll(
+      new RegExp(`resourceName: "projects/([a-z0-9-]+)/secrets/${secret}/versions/([0-9]+)"`, "gu"),
+    ),
+  ];
+  if (pins.length !== 1) {
+    throw new Refusal(
+      `Pass --project=<gcp-project> --version=<n> (or --manifest=<path> pinning ${secret} once)`,
+    );
+  }
+  return { project: pins[0]![1]!, version: pins[0]![2]! };
+}
+
 function resolveSecretPin(argv: string[]): {
   readonly dryRun: boolean;
   readonly project: string;
   readonly version: string;
 } {
   let dryRun = false;
-  let project = process.env.ACCOUNT_GCP_PROJECT;
-  let version = process.env.ACCOUNT_RUNTIME_SECRET_VERSION;
+  let cliProject: string | undefined;
+  let cliVersion: string | undefined;
   let manifestPath: string | undefined;
   for (const arg of argv) {
     if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg.startsWith("--project=")) {
-      project = arg.slice("--project=".length);
+      cliProject = arg.slice("--project=".length);
     } else if (arg.startsWith("--version=")) {
-      version = arg.slice("--version=".length);
+      cliVersion = arg.slice("--version=".length);
     } else if (arg.startsWith("--manifest=")) {
       manifestPath = arg.slice("--manifest=".length);
     } else {
@@ -56,34 +74,31 @@ function resolveSecretPin(argv: string[]): {
       );
     }
   }
-  if (!project || !version) {
-    const manifest = readFileSync(
-      manifestPath ? manifestPath : new URL("deploy/account/account.yaml", root),
-      "utf8",
+  if (manifestPath !== undefined && (cliProject !== undefined || cliVersion !== undefined)) {
+    throw new Refusal(
+      "Pass either --manifest=<path> or --project=<gcp-project> --version=<n>, not both",
     );
-    const pins = [
-      ...manifest.matchAll(
-        new RegExp(
-          `resourceName: "projects/([a-z0-9-]+)/secrets/${secret}/versions/([0-9]+)"`,
-          "gu",
-        ),
-      ),
-    ];
-    if (pins.length !== 1) {
-      throw new Refusal(
-        `Pass --project=<gcp-project> --version=<n> (or --manifest=<path> pinning ${secret} once)`,
-      );
-    }
-    project = project ?? pins[0]![1];
-    version = version ?? pins[0]![2];
   }
-  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(project!)) {
+  let project: string | undefined;
+  let version: string | undefined;
+  if (manifestPath !== undefined) {
+    ({ project, version } = readManifestPin(manifestPath));
+  } else {
+    project = cliProject ?? process.env.ACCOUNT_GCP_PROJECT;
+    version = cliVersion ?? process.env.ACCOUNT_RUNTIME_SECRET_VERSION;
+    if (!project || !version) {
+      const fromDefault = readManifestPin(new URL("deploy/account/account.yaml", root));
+      project = project ?? fromDefault.project;
+      version = version ?? fromDefault.version;
+    }
+  }
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(project)) {
     throw new Refusal(`Invalid GCP project: ${project}`);
   }
-  if (!/^[1-9][0-9]*$/u.test(version!)) {
+  if (!/^[1-9][0-9]*$/u.test(version)) {
     throw new Refusal(`Invalid secret version: ${version}`);
   }
-  return { dryRun, project: project!, version: version! };
+  return { dryRun, project, version };
 }
 
 function main(argv: string[]) {
