@@ -192,16 +192,18 @@ insider publishes; a failed rollout blocks the insider, and
 deploys it by hand. A Host refuses, with an update instruction, an Account lacking a capability
 it needs, never falling back to a weaker path. A reasonless refusal stays retryable: an HTTP
 status alone never proves an external effect did not happen. New pods migrate at startup while the previous release serves, so add
-first and drop or rename only once no running release reads the old shape. Secrets stay in
-Secret Manager; [deploy/account](../deploy/account) holds only their names and versions.
+first and drop or rename only once no running release reads the old shape. Secrets stay in Secret Manager; [deploy/account](../deploy/account) holds only the environment-agnostic
+manifest template, while concrete project IDs, Cloud SQL instances, and pinned secret versions come
+from the GitHub `account` environment or a private `opensteer-infra` overlay.
 
 Rollback is forward-only once a release has migrated. The Account and the Host both refuse to
 start against a database that recorded a migration they do not know, so an earlier image cannot
 be redeployed over a migrated database. Roll forward with a fix, or restore the database snapshot
 taken before the migrating release together with that earlier image.
 
-Outside this repo, the GitHub environment `account` (main only) is the sole caller the Workload
-Identity provider `github-account-deployer` in `opensteer-admin`'s `github` pool admits. Its
-service account, `gha-account-deployer@opensteer-admin`, may push to the `staging` Artifact
-Registry, connect to `cell-1` and change only the Account's objects in `opensteer-system`; the
-cluster, database, edge, secrets and that Role stay in `opensteer-infra`.
+Outside this repo, the GitHub environment `account` (main only) supplies the deployment variables
+(`ACCOUNT_*`, kept out of public YAML) and is the sole caller the Workload Identity provider admits.
+Its dedicated deployer service account may push to the Account Artifact Registry, connect to the
+target GKE cluster, and change only the Account's objects in `opensteer-system`; the cluster,
+database, edge, secrets, live overlays, and IAM roles stay in the private `opensteer-infra`
+repository.

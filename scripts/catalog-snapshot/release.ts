@@ -41,7 +41,10 @@ export async function publishRelease(
   deploy: (command: readonly string[], cwd: string) => void | Promise<void> = firebaseDeploy,
 ) {
   const previous = previousChoice(values.previous, values.first ?? false);
-  const project = values.project ?? "opensteer-staging";
+  const project = values.project ?? process.env.OPENSTEER_CATALOG_GCP_PROJECT;
+  if (!project && !values.dryRun) {
+    throw new Error("Pass --project <gcp-project> or set OPENSTEER_CATALOG_GCP_PROJECT");
+  }
   const siteUrl = new URL(values.siteUrl ?? `https://${values.site}.web.app/`);
   const published = new Date();
   const repository = resolve(import.meta.dirname, "../..");
@@ -101,7 +104,7 @@ export async function publishRelease(
       "--only",
       "hosting",
       "--project",
-      project,
+      project ?? "<gcp-project>",
       "--non-interactive",
       "--message",
       `catalog ${manifest.feed.sha256.slice(0, 12)}: ${manifest.entries} entries`,

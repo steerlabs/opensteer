@@ -1,7 +1,7 @@
 /** Round E, E2: a host tool takes the signal of the step it runs for. */
 import { describe, expect, it } from "vitest";
 import { withStepSignal } from "../step-signal.js";
-import { run } from "./exec.js";
+import { run, runUntil } from "./exec.js";
 
 describe("a host tool under a step's signal", () => {
   it("is ended when its step is given up on", async () => {
@@ -33,5 +33,20 @@ describe("a host tool under a step's signal", () => {
     await expect(withStepSignal(step.signal, () => run("true", []))).rejects.toThrow(
       /not started/u,
     );
+  });
+
+  it("terminates and awaits a runUntil child when its timeout expires or its step aborts", async () => {
+    const started = Date.now();
+    await expect(runUntil("sleep", ["5"], async () => false, 80)).rejects.toThrow(
+      /did not start within 80 ms/u,
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+
+    const step = new AbortController();
+    const abortedStart = Date.now();
+    const pending = runUntil("sleep", ["5"], async () => false, 5_000, step.signal);
+    setTimeout(() => step.abort(), 50);
+    await expect(pending).rejects.toThrow(/aborted before it started/u);
+    expect(Date.now() - abortedStart).toBeLessThan(2_000);
   });
 });

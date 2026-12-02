@@ -546,7 +546,13 @@ describe("publishing over the live release", () => {
     const deployed: { command: string; manifest: string; previous: boolean }[] = [];
     const publish = (options: { previous?: string; first?: boolean }) =>
       publishRelease(
-        { dir: snapshot, site: `s-${basename(root)}`, siteUrl, ...options },
+        {
+          dir: snapshot,
+          site: `s-${basename(root)}`,
+          project: "example-project",
+          siteUrl,
+          ...options,
+        },
         () => {},
         async (command, cwd) => {
           const files = await readTree(join(cwd, "public"));
@@ -614,7 +620,7 @@ describe("publishing over the live release", () => {
     let deployed = 0;
     const publish = () =>
       publishRelease(
-        { dir: snapshot, site, siteUrl, previous },
+        { dir: snapshot, site, project: "example-project", siteUrl, previous },
         () => {},
         () => {
           deployed++;

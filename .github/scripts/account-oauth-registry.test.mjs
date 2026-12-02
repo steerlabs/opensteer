@@ -13,8 +13,8 @@ const manifest = readFileSync(path.join(root, "deploy/account/account.yaml"), "u
 const template = JSON.parse(
   readFileSync(path.join(root, "deploy/account/oauth-providers.json"), "utf8"),
 );
-const [, project, version] =
-  /projects\/([a-z0-9-]+)\/secrets\/opensteer-account-runtime\/versions\/([0-9]+)"/u.exec(manifest);
+const project = "example-account-project";
+const version = "12";
 
 // Made-up values: the keys the Account init container requires, plus the managed provider registry.
 const runtime = {
@@ -80,11 +80,16 @@ esac
   );
   const file = (name) =>
     existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name), "utf8") : "";
-  const run = (...args) => {
-    const result = spawnSync(tsx, [script, ...args], {
+  const runWithEnv = (extraEnv, ...args) => {
+    const finalArgs = args.some(
+      (arg) => arg.startsWith("--project=") || arg.startsWith("--manifest="),
+    )
+      ? args
+      : [`--project=${project}`, `--version=${version}`, ...args];
+    const result = spawnSync(tsx, [script, ...finalArgs], {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, FAKE_DIR: dir, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, ...extraEnv, FAKE_DIR: dir, PATH: `${bin}:${process.env.PATH}` },
     });
     return {
       status: result.status,
@@ -94,7 +99,8 @@ esac
       added: file("added"),
     };
   };
-  return { dir, run, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  const run = (...args) => runWithEnv({}, ...args);
+  return { dir, run, runWithEnv, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function assertNoSecrets(result, document) {
@@ -227,5 +233,41 @@ test("refuses a missing, malformed, incomplete or unknown source registry", () =
     } finally {
       f.cleanup();
     }
+  }
+});
+
+test("explicit --manifest overrides environment defaults and refuses conflicting CLI flags", () => {
+  const document = legacyDocument(registry.slice(0, 1));
+  const f = fixture(document);
+  try {
+    const manifestFile = path.join(f.dir, "prod-account.yaml");
+    writeFileSync(
+      manifestFile,
+      'resourceName: "projects/example-prod-project/secrets/opensteer-account-runtime/versions/42"\n',
+    );
+    const result = f.runWithEnv(
+      {
+        ACCOUNT_GCP_PROJECT: "example-staging-project",
+        ACCOUNT_RUNTIME_SECRET_VERSION: "7",
+      },
+      `--manifest=${manifestFile}`,
+      "--dry-run",
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.calls,
+      /^secrets versions access 42 --secret=opensteer-account-runtime --project=example-prod-project$/m,
+    );
+
+    const conflict = f.run(
+      `--manifest=${manifestFile}`,
+      "--project=example-staging-project",
+      "--version=7",
+      "--dry-run",
+    );
+    assert.equal(conflict.status, 1);
+    assert.match(conflict.stderr, /not both/);
+  } finally {
+    f.cleanup();
   }
 });

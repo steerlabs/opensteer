@@ -86,6 +86,18 @@ jobs:
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Scan repository for secrets
+        shell: bash
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" detect --source . --no-git --config .gitleaks.toml
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - shell: bash
         run: |
@@ -93,6 +105,7 @@ jobs:
           {
             pnpm format:check
             pnpm lint
+            pnpm audit --prod --audit-level=high
             node .github/scripts/ci-stable-api.mjs
             pnpm exec tsx scripts/quarantine.ts
             # Prose guards: docs-only changes run no test lane, so lint carries them.
@@ -224,6 +237,20 @@ jobs:
           set -o pipefail
           pnpm --filter @opensteer/runner test:native-fs 2>&1 | tee "$RUNNER_TEMP/evidence/native-fs.log"
           pnpm --filter @opensteer/desktop test:iphone-bridge 2>&1 | tee "$RUNNER_TEMP/evidence/iphone-bridge.log"
+      - name: Scan Go modules for vulnerabilities
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            for go_mod_dir in \
+              apps/runner/native-fs-helper \
+              apps/desktop/process-supervisor \
+              apps/desktop/personal-runtime-launcher \
+              apps/desktop/iphone-bridge; do
+              (cd "$go_mod_dir" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
+            done
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/govulncheck.log"
       - shell: bash
         run: |
           set -o pipefail

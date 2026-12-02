@@ -46,12 +46,13 @@ consent and reconnect if a pending managed refresh crosses this cutover.
 The plugin-only broker migration discards short-lived attempts and refresh results: in-flight
 consent must restart, and an uncommitted renewal whose recovery result is gone needs reconnecting.
 
-The Account runtime secret at version 11 still contains the old registry shape. Before deploying
-this Account build, run `pnpm exec tsx .github/scripts/account-oauth-registry.ts --dry-run`, then
-run it without `--dry-run` to create a version with the obsolete `oauth.identity` fields removed.
-Pin the reported secret version in `deploy/account/account.yaml` and give the SecretProviderClass
-and the Deployment's reference a fresh name. The strict registry schema rejects the old fields at
-startup. See the [operator procedure](../.agents/skills/setup/references/plugin-accounts.md).
+Before deploying an updated Account provider registry, run
+`pnpm exec tsx .github/scripts/account-oauth-registry.ts --project=<gcp-project> --version=<n> --dry-run`,
+then run it without `--dry-run` to create a new secret version. Update
+`ACCOUNT_RUNTIME_SECRET_VERSION` and `ACCOUNT_SECRET_PROVIDER_CLASS` in the GitHub `account`
+environment (or your private `opensteer-infra` overlay) so new pods pick up the fresh secret file
+set. The strict registry schema rejects stale fields at startup. See the
+[operator procedure](../.agents/skills/setup/references/plugin-accounts.md).
 
 Custom apps, dynamic registration and client metadata keep discovery, client secrets, PKCE,
 exchange and token renewal in the engine on the Host. Account relays only the authorization

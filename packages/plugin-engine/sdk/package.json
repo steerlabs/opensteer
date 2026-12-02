@@ -44,7 +44,7 @@
     "parse5": "8.0.0",
     "tailwindcss": "4.3.3",
     "tailwindcss-iso": "1.0.7",
-    "ws": "8.21.0",
+    "ws": "catalog:",
     "@effect/sql-pg": "4.1.4"
   },
   "devDependencies": {

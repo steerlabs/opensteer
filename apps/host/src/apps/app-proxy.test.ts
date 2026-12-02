@@ -106,6 +106,13 @@ it("injects HTML with exact lengths, strips connection and credential headers, r
       Authorization: "Bearer secret",
       Connection: "x-private",
       "X-Private": "secret",
+      Forwarded: "for=203.0.113.9;proto=https",
+      Via: "1.1 spoofed-proxy",
+      "X-Real-IP": "203.0.113.9",
+      "X-Forwarded-For": "203.0.113.9",
+      "X-Forwarded-Host": "evil.example",
+      "X-Forwarded-Proto": "https",
+      "X-Forwarded-Prefix": "/spoofed",
     },
     signal: AbortSignal.timeout(5_000),
   };
@@ -119,6 +126,12 @@ it("injects HTML with exact lengths, strips connection and credential headers, r
     expect(seen.cookie).toBeUndefined();
     expect(seen.authorization).toBeUndefined();
     expect(seen["x-private"]).toBeUndefined();
+    expect(seen.forwarded).toBeUndefined();
+    expect(seen.via).toBeUndefined();
+    expect(seen["x-real-ip"]).toBeUndefined();
+    expect(seen["x-forwarded-for"]).toBeUndefined();
+    expect(seen["x-forwarded-host"]).toBeUndefined();
+    expect(seen["x-forwarded-proto"]).toBeUndefined();
     expect(seen["x-forwarded-prefix"]).toBe(options.prefix);
     const redirect = await requestAppHttp({ ...options, path: "/redirect" });
     expect(redirect.headers.location).toBe(options.prefix + "/settings");
@@ -259,7 +272,14 @@ it("shows an app its loopback self so host allowlists and CSRF checks both pass"
     const valid =
       request.headers.host?.startsWith("127.0.0.1:") &&
       request.headers.origin === local &&
-      request.headers.referer === `${local}/form`;
+      request.headers.referer === `${local}/form` &&
+      request.headers.forwarded === undefined &&
+      request.headers.via === undefined &&
+      request.headers["x-real-ip"] === undefined &&
+      request.headers["x-forwarded-for"] === undefined &&
+      request.headers["x-forwarded-host"] === undefined &&
+      request.headers["x-forwarded-proto"] === undefined &&
+      request.headers["x-forwarded-prefix"] === undefined;
     response.writeHead(valid ? 200 : 403);
     response.end();
   });
@@ -278,7 +298,17 @@ it("shows an app its loopback self so host allowlists and CSRF checks both pass"
       prefix: "",
       theme: "dark",
       originMode: { origin, parents: [] },
-      headers: { origin, referer: `${origin}/form` },
+      headers: {
+        origin,
+        referer: `${origin}/form`,
+        forwarded: "for=203.0.113.9;host=evil.example",
+        via: "1.1 spoofed",
+        "x-real-ip": "203.0.113.9",
+        "x-forwarded-for": "203.0.113.9",
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-proto": "https",
+        "x-forwarded-prefix": "/spoofed",
+      },
       body: Readable.from(["form=value"]),
       signal: AbortSignal.timeout(3_000),
     });

@@ -230,13 +230,13 @@ also work, but only on Pro, and it adds a second place to manage the catalog.
 
 ### One-time setup (the lead)
 
-The project is `opensteer-staging`, as decided; `--project` chooses another (an `opensteer-prod`
-project also exists). Firebase is not yet enabled on `opensteer-staging`; billing is.
+Pass the target Google Cloud project via `--project "$PROJECT"` (or set
+`OPENSTEER_CATALOG_GCP_PROJECT`).
 
 1. Enable Firebase and Hosting on the project:
-   `pnpm dlx firebase-tools@15.34.2 projects:addfirebase opensteer-staging`.
+   `pnpm dlx firebase-tools@15.34.2 projects:addfirebase "$PROJECT"`.
 2. Create the site (the id is global, 30 characters at most):
-   `pnpm dlx firebase-tools@15.34.2 hosting:sites:create opensteer-catalog --project opensteer-staging`.
+   `pnpm dlx firebase-tools@15.34.2 hosting:sites:create opensteer-catalog --project "$PROJECT"`.
 3. Create a dedicated service account for publishing with the Firebase Hosting Admin role on the
    project, and sign in as it for deploys (Application Default Credentials). Do not deploy as a
    person's own account.

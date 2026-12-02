@@ -13,6 +13,7 @@ import {
 } from "@opensteer/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { TriggerService } from "./trigger-service.js";
+import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import type { PersonActor } from "../commands/actor.js";
 import { WebhookRateLimiter } from "./webhook-rate-limiter.js";
@@ -253,8 +254,13 @@ export function registerTriggerRoutes(
       url: "/hooks/v1/:routeKey",
       handler: async (request, reply) => {
         const routeKey = request.params.routeKey;
+        const validRouteKey = webhookRouteKeyPattern.test(routeKey);
         // Pre-DB in-memory rate limit (T7 / Y3): flooded or unknown hits never touch PostgreSQL.
-        const admitted = rateLimiter.consume(request.ip, routeKey);
+        // Group malformed route keys under one bucket so random-path sprays cannot evict real routes.
+        const admitted = rateLimiter.consume(
+          anonymousClientAddress(request),
+          validRouteKey ? routeKey : "__invalid__",
+        );
         if (!admitted.allowed) {
           return reply
             .header("retry-after", String(admitted.retryAfterSeconds))
@@ -267,7 +273,7 @@ export function registerTriggerRoutes(
               },
             });
         }
-        if (!webhookRouteKeyPattern.test(routeKey)) {
+        if (!validRouteKey) {
           return reply.status(404).send({
             error: {
               code: "not_found",

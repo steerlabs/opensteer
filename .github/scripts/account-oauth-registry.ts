@@ -1,7 +1,10 @@
 // Rebuilds the Account runtime secret's provider registry from deploy/account/oauth-providers.json,
 // keeping each provider's credentials from the pinned version, and adds the result as a new version.
 // Run it after every change to the template.
-// Usage: pnpm exec tsx .github/scripts/account-oauth-registry.ts [--dry-run]
+// Usage:
+//   pnpm exec tsx .github/scripts/account-oauth-registry.ts --project=<gcp-project> --version=<n> [--dry-run]
+//   pnpm exec tsx .github/scripts/account-oauth-registry.ts --manifest=<path-to-account.yaml> [--dry-run]
+// (ACCOUNT_GCP_PROJECT and ACCOUNT_RUNTIME_SECRET_VERSION env vars are also accepted.)
 //
 // Secret values stay in this process: they are read from and written to gcloud through pipes,
 // never printed, logged or written to disk. gcloud's own stderr passes through for diagnosis.
@@ -29,19 +32,77 @@ function gcloud(args: string[], input?: Buffer): Buffer {
   }
 }
 
-function main(argv: string[]) {
-  if (argv.some((arg) => arg !== "--dry-run")) throw new Refusal("Usage: [--dry-run]");
-  const dryRun = argv.includes("--dry-run");
-
-  // The version the Account runs now, as the manifest pins it.
-  const manifest = readFileSync(new URL("deploy/account/account.yaml", root), "utf8");
+function readManifestPin(manifestPath: string | URL): {
+  readonly project: string;
+  readonly version: string;
+} {
+  const manifest = readFileSync(manifestPath, "utf8");
   const pins = [
     ...manifest.matchAll(
       new RegExp(`resourceName: "projects/([a-z0-9-]+)/secrets/${secret}/versions/([0-9]+)"`, "gu"),
     ),
   ];
-  if (pins.length !== 1) throw new Refusal(`deploy/account/account.yaml must pin ${secret} once`);
-  const [, project, version] = pins[0]!;
+  if (pins.length !== 1) {
+    throw new Refusal(
+      `Pass --project=<gcp-project> --version=<n> (or --manifest=<path> pinning ${secret} once)`,
+    );
+  }
+  return { project: pins[0]![1]!, version: pins[0]![2]! };
+}
+
+function resolveSecretPin(argv: string[]): {
+  readonly dryRun: boolean;
+  readonly project: string;
+  readonly version: string;
+} {
+  let dryRun = false;
+  let cliProject: string | undefined;
+  let cliVersion: string | undefined;
+  let manifestPath: string | undefined;
+  for (const arg of argv) {
+    if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg.startsWith("--project=")) {
+      cliProject = arg.slice("--project=".length);
+    } else if (arg.startsWith("--version=")) {
+      cliVersion = arg.slice("--version=".length);
+    } else if (arg.startsWith("--manifest=")) {
+      manifestPath = arg.slice("--manifest=".length);
+    } else {
+      throw new Refusal(
+        "Usage: [--dry-run] [--project=<gcp-project> --version=<n> | --manifest=<path>]",
+      );
+    }
+  }
+  if (manifestPath !== undefined && (cliProject !== undefined || cliVersion !== undefined)) {
+    throw new Refusal(
+      "Pass either --manifest=<path> or --project=<gcp-project> --version=<n>, not both",
+    );
+  }
+  let project: string | undefined;
+  let version: string | undefined;
+  if (manifestPath !== undefined) {
+    ({ project, version } = readManifestPin(manifestPath));
+  } else {
+    project = cliProject ?? process.env.ACCOUNT_GCP_PROJECT;
+    version = cliVersion ?? process.env.ACCOUNT_RUNTIME_SECRET_VERSION;
+    if (!project || !version) {
+      const fromDefault = readManifestPin(new URL("deploy/account/account.yaml", root));
+      project = project ?? fromDefault.project;
+      version = version ?? fromDefault.version;
+    }
+  }
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(project)) {
+    throw new Refusal(`Invalid GCP project: ${project}`);
+  }
+  if (!/^[1-9][0-9]*$/u.test(version)) {
+    throw new Refusal(`Invalid secret version: ${version}`);
+  }
+  return { dryRun, project, version };
+}
+
+function main(argv: string[]) {
+  const { dryRun, project, version } = resolveSecretPin(argv);
 
   let document: Record<string, unknown>;
   try {

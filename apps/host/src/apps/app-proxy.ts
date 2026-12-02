@@ -69,7 +69,6 @@ export function appOriginRequestHeaders(
   const cookie = appOriginCookies(headers.cookie);
   if (cookie) forwarded.cookie = cookie;
   delete forwarded["x-opensteer-app-origin"];
-  delete forwarded["x-forwarded-prefix"];
   return forwarded;
 }
 
@@ -137,6 +136,9 @@ const hopHeaders = [
   "authorization",
   "set-cookie",
   "host",
+  "forwarded",
+  "via",
+  "x-real-ip",
 ];
 export function appProxyHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
   const entries = Object.entries(headers);
@@ -149,7 +151,8 @@ export function appProxyHeaders(headers: IncomingHttpHeaders): Record<string, st
   const forwarded: [string, string | string[]][] = [];
   for (const [name, value] of entries) {
     const normalized = name.toLowerCase();
-    if (!denied.has(normalized) && value !== undefined) forwarded.push([normalized, value]);
+    if (!denied.has(normalized) && !normalized.startsWith("x-forwarded-") && value !== undefined)
+      forwarded.push([normalized, value]);
   }
   return Object.fromEntries(forwarded);
 }

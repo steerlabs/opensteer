@@ -109,6 +109,92 @@ describe("Trigger HTTP routes (T7 / Y3 / Y11)", () => {
     });
     expect(malformed.statusCode).toBe(404);
     expect(acceptWebhook).toHaveBeenCalledTimes(2);
+
+    // Behind a loopback Cloudflare tunnel, distinct cf-connecting-ip callers get isolated buckets.
+    const fromA1 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromA2 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromA3 = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      method: "POST",
+      url: "/hooks/v1/not-a-valid-key",
+    });
+    const fromB = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.11" },
+      method: "POST",
+      url: `/hooks/v1/${routeKey}`,
+    });
+    expect(fromA1.statusCode).toBe(404);
+    expect(fromA2.statusCode).toBe(404);
+    expect(fromA3.statusCode).toBe(429);
+    expect(fromB.statusCode).toBe(404);
+    expect(acceptWebhook).toHaveBeenCalledTimes(3);
+  });
+
+  it("isolates malformed route-key sprays so they cannot evict legitimate route buckets", async () => {
+    const acceptWebhook = vi.fn(async () => ({
+      occurrence: { id: createId("triggerOccurrence") },
+      wasDuplicate: false,
+    }));
+    const app = Fastify();
+    applications.push(app);
+    registerTriggerRoutes(
+      app,
+      {} as HostAuthenticator,
+      { acceptWebhook } as unknown as TriggerService,
+      new WebhookRateLimiter({
+        maxBuckets: 2,
+        perIpLimit: 10,
+        perRouteLimit: 2,
+        windowMs: 60_000,
+      }),
+    );
+
+    const routeKey = "whk_1234567890123456789012345678901234567890123";
+    expect(
+      (
+        await app.inject({
+          headers: { "cf-connecting-ip": "203.0.113.1" },
+          method: "POST",
+          url: `/hooks/v1/${routeKey}`,
+        })
+      ).statusCode,
+    ).toBe(202);
+    expect(
+      (
+        await app.inject({
+          headers: { "cf-connecting-ip": "203.0.113.2" },
+          method: "POST",
+          url: `/hooks/v1/${routeKey}`,
+        })
+      ).statusCode,
+    ).toBe(202);
+
+    // Spray distinct malformed keys across fresh IPs: they share one invalid bucket instead of
+    // churning routeBuckets and evicting the legitimate routeKey bucket.
+    for (const bad of ["bad-1", "bad-2", "bad-3"]) {
+      await app.inject({
+        headers: { "cf-connecting-ip": `203.0.113.2${bad.slice(-1)}` },
+        method: "POST",
+        url: `/hooks/v1/${bad}`,
+      });
+    }
+
+    // The legitimate route bucket must still be present and enforce perRouteLimit=2.
+    const throttled = await app.inject({
+      headers: { "cf-connecting-ip": "203.0.113.3" },
+      method: "POST",
+      url: `/hooks/v1/${routeKey}`,
+    });
+    expect(throttled.statusCode).toBe(429);
+    expect(acceptWebhook).toHaveBeenCalledTimes(2);
   });
 
   it("returns 413 for bodies larger than 256 KiB and 429 when the 100-item pending queue is full", async () => {

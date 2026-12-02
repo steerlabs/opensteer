@@ -4,24 +4,24 @@ metadata:
   name: account
   namespace: opensteer-system
   annotations:
-    iam.gke.io/gcp-service-account: opensteer-account@opensteer-staging.iam.gserviceaccount.com
+    iam.gke.io/gcp-service-account: "@ACCOUNT_GCP_SERVICE_ACCOUNT@"
 ---
 # Rename this class whenever its secret list changes: new pods keep receiving the
 # old file set under a reused name, and the rollout fails on the missing file.
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
-  name: account-runtime-v13
+  name: "@ACCOUNT_SECRET_PROVIDER_CLASS@"
   namespace: opensteer-system
 spec:
   provider: gke
   parameters:
     secrets: |
-      - resourceName: "projects/opensteer-staging/secrets/opensteer-account-auth/versions/2"
+      - resourceName: "projects/@ACCOUNT_GCP_PROJECT@/secrets/opensteer-account-auth/versions/@ACCOUNT_AUTH_SECRET_VERSION@"
         path: "account-auth"
-      - resourceName: "projects/opensteer-staging/secrets/opensteer-account-runtime/versions/12"
+      - resourceName: "projects/@ACCOUNT_GCP_PROJECT@/secrets/opensteer-account-runtime/versions/@ACCOUNT_RUNTIME_SECRET_VERSION@"
         path: "account-runtime.json"
-      - resourceName: "projects/opensteer-staging/secrets/opensteer-account-app-review/versions/1"
+      - resourceName: "projects/@ACCOUNT_GCP_PROJECT@/secrets/opensteer-account-app-review/versions/@ACCOUNT_APP_REVIEW_SECRET_VERSION@"
         path: "account-app-review"
 ---
 apiVersion: v1
@@ -99,7 +99,7 @@ spec:
             - --http-port=9801
             - --address=127.0.0.1
             - --port=5432
-            - opensteer-staging:us-west1:cell-1-pg
+            - "@ACCOUNT_CLOUD_SQL_INSTANCE@"
           startupProbe:
             httpGet: { path: /startup, port: 9801 }
             failureThreshold: 30
@@ -267,7 +267,7 @@ spec:
           csi:
             driver: secrets-store-gke.csi.k8s.io
             readOnly: true
-            volumeAttributes: { secretProviderClass: account-runtime-v13 }
+            volumeAttributes: { secretProviderClass: "@ACCOUNT_SECRET_PROVIDER_CLASS@" }
         - { name: runtime-secrets, emptyDir: {} }
         - { name: tmp, emptyDir: {} }
 ---

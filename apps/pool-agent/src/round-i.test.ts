@@ -3,7 +3,17 @@
  * the agent, with the credential and profile modules the real driver uses on real files; only
  * the fetch, the hypervisor and `mkfs.ext4` are stood in for. Written against c351478fb.
  */
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  open as openFile,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -220,6 +230,44 @@ describe("U6: paths from configuration", () => {
     await writeFile(path, "p");
     await eraseProfile(`${root}/`, path);
     expect(await readFile(path).catch(() => null)).toBeNull();
+  });
+
+  it("wipes allocated non-zero profile bytes in place before unlinking without expanding sparse holes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-pool-wipe-"));
+    const path = profilePathFor(root, "wipe-slot");
+    const inspector = join(root, "inode-inspector");
+    // 4 MiB sparse file with non-zero bytes near the start and near the end.
+    const handle = await openFile(path, "wx", 0o600);
+    try {
+      await handle.truncate(4 * 1024 * 1024);
+      await handle.write(Buffer.from("session-cookie-secret"), 0, undefined, 4096);
+      await handle.write(Buffer.from("tail-token-secret"), 0, undefined, 3 * 1024 * 1024 + 512);
+    } finally {
+      await handle.close();
+    }
+    const blocksBefore = (await stat(path)).blocks;
+    // Keep a second link to the same inode so we can verify the underlying blocks were zeroed.
+    await link(path, inspector);
+    await eraseProfile(root, path);
+    expect(await readFile(path).catch(() => null)).toBeNull();
+    const after = await readFile(inspector);
+    expect(after.length).toBe(4 * 1024 * 1024);
+    expect(after.every((byte) => byte === 0)).toBe(true);
+    const blocksAfter = (await stat(inspector)).blocks;
+    // Sparse holes surrounding the two tiny writes must not have been materialized.
+    expect(blocksAfter).toBeLessThanOrEqual(blocksBefore + 16);
+  });
+
+  it("removes a symlink at the profile path without wiping or following its target", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-pool-symlink-"));
+    const outside = await mkdtemp(join(tmpdir(), "opensteer-pool-outside-"));
+    const target = join(outside, "untouched.txt");
+    await writeFile(target, "keep-me-intact");
+    const path = profilePathFor(root, "link-slot");
+    await symlink(target, path);
+    await eraseProfile(root, path);
+    expect(await readFile(path).catch(() => null)).toBeNull();
+    expect(await readFile(target, "utf8")).toBe("keep-me-intact");
   });
 });
 

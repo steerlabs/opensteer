@@ -1,0 +1,39 @@
+title = "Opensteer gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Gitignored build outputs and installed dependencies"
+paths = [
+  '''(^|/)(dist|out|node_modules)/''',
+]
+
+[[allowlists]]
+description = "Verified test fixtures, example files, public Chrome extension keys, and header digests"
+paths = [
+  # Unit, integration, smoke, and native test files and fixtures
+  '''(^|/)[^/]+\.(test|test-support)\.[cm]?[jt]sx?$''',
+  '''(^|/)(fixtures|test-fixtures|test-vectors|Tests)/''',
+  '''(^|/)apps/desktop/scripts/electron-.*-smoke\.ts$''',
+  '''(^|/)apps/mobile/modules/phone-display/tests/''',
+  '''(^|/)tests/''',
+  # Example env templates
+  '''(^|/)\.env\.example$''',
+  # Public Chrome extension RSA public keys (required by Chrome to keep a stable extension ID)
+  '''^apps/browser-extension/src/manifest(\.live-tabs)?\.json$''',
+  # SHA-256 digests of Node-API headers pinned for native addon compilation
+  '''^apps/desktop/native/passkeys/toolchain\.json$''',
+]
+
+[[allowlists]]
+description = "Verified non-secret matches in source and documentation"
+regexTarget = "match"
+regexes = [
+  # Fixed RFC 6455 Sec-WebSocket-Key used for local ADB loopback proof handshake
+  '''Sec-WebSocket-Key: cGhvbmUtcHJvb2YtMDAwMQ==''',
+  # Swift parameter/property reference ("key, key.utf16.count")
+  '''key, key\.utf16\.count''',
+  # Documentation prose ("key deletion, S3-compatible")
+  '''key deletion, S3-compatible''',
+]

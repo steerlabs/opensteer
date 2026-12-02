@@ -324,10 +324,45 @@ jobs:
       contents: read
       id-token: write
     env:
-      IMAGE: us-west1-docker.pkg.dev/opensteer-admin/staging/control-plane
+      ACCOUNT_ARTIFACT_IMAGE: ${{ vars.ACCOUNT_ARTIFACT_IMAGE }}
       SHA: ${{ needs.preflight.outputs.sha }}
       VERSION: ${{ needs.preflight.outputs.version }}
+      ACCOUNT_WIF_PROVIDER: ${{ vars.ACCOUNT_WIF_PROVIDER }}
+      ACCOUNT_DEPLOYER_SA: ${{ vars.ACCOUNT_DEPLOYER_SA }}
+      ACCOUNT_GKE_CLUSTER: ${{ vars.ACCOUNT_GKE_CLUSTER }}
+      ACCOUNT_GKE_LOCATION: ${{ vars.ACCOUNT_GKE_LOCATION }}
+      ACCOUNT_GCP_PROJECT: ${{ vars.ACCOUNT_GCP_PROJECT }}
+      ACCOUNT_GCP_SERVICE_ACCOUNT: ${{ vars.ACCOUNT_GCP_SERVICE_ACCOUNT }}
+      ACCOUNT_CLOUD_SQL_INSTANCE: ${{ vars.ACCOUNT_CLOUD_SQL_INSTANCE }}
+      ACCOUNT_DATABASE_URL: ${{ vars.ACCOUNT_DATABASE_URL }}
+      ACCOUNT_SECRET_PROVIDER_CLASS: ${{ vars.ACCOUNT_SECRET_PROVIDER_CLASS }}
+      ACCOUNT_AUTH_SECRET_VERSION: ${{ vars.ACCOUNT_AUTH_SECRET_VERSION }}
+      ACCOUNT_RUNTIME_SECRET_VERSION: ${{ vars.ACCOUNT_RUNTIME_SECRET_VERSION }}
+      ACCOUNT_APP_REVIEW_SECRET_VERSION: ${{ vars.ACCOUNT_APP_REVIEW_SECRET_VERSION }}
+      ACCOUNT_APNS_KEY_ID: ${{ vars.ACCOUNT_APNS_KEY_ID }}
+      ACCOUNT_APNS_TEAM_ID: ${{ vars.ACCOUNT_APNS_TEAM_ID }}
+      ACCOUNT_APPLE_SIGN_IN_KEY_ID: ${{ vars.ACCOUNT_APPLE_SIGN_IN_KEY_ID }}
+      ACCOUNT_APPLE_SIGN_IN_TEAM_ID: ${{ vars.ACCOUNT_APPLE_SIGN_IN_TEAM_ID }}
+      ACCOUNT_APP_REVIEW_EMAIL: ${{ vars.ACCOUNT_APP_REVIEW_EMAIL }}
     steps:
+      - name: Validate Account deploy environment
+        run: |
+          missing=()
+          for name in \
+            ACCOUNT_ARTIFACT_IMAGE ACCOUNT_WIF_PROVIDER ACCOUNT_DEPLOYER_SA ACCOUNT_GKE_CLUSTER \
+            ACCOUNT_GKE_LOCATION ACCOUNT_GCP_PROJECT ACCOUNT_GCP_SERVICE_ACCOUNT \
+            ACCOUNT_CLOUD_SQL_INSTANCE ACCOUNT_DATABASE_URL ACCOUNT_SECRET_PROVIDER_CLASS \
+            ACCOUNT_AUTH_SECRET_VERSION ACCOUNT_RUNTIME_SECRET_VERSION \
+            ACCOUNT_APP_REVIEW_SECRET_VERSION ACCOUNT_APNS_KEY_ID ACCOUNT_APNS_TEAM_ID \
+            ACCOUNT_APPLE_SIGN_IN_KEY_ID ACCOUNT_APPLE_SIGN_IN_TEAM_ID ACCOUNT_APP_REVIEW_EMAIL; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "Configure these variables in the GitHub 'account' environment: ${missing[*]}" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.preflight.outputs.sha }}
@@ -340,26 +375,27 @@ jobs:
       - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
-          workload_identity_provider: projects/920572344872/locations/global/workloadIdentityPools/github/providers/github-account-deployer
-          service_account: gha-account-deployer@opensteer-admin.iam.gserviceaccount.com
+          workload_identity_provider: ${{ vars.ACCOUNT_WIF_PROVIDER }}
+          service_account: ${{ vars.ACCOUNT_DEPLOYER_SA }}
       - uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395
         with:
-          cluster_name: cell-1
-          location: us-west1
-          project_id: opensteer-staging
+          cluster_name: ${{ vars.ACCOUNT_GKE_CLUSTER }}
+          location: ${{ vars.ACCOUNT_GKE_LOCATION }}
+          project_id: ${{ vars.ACCOUNT_GCP_PROJECT }}
           use_dns_based_endpoint: true
       - name: Build the Account image
         run: |
-          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          registry_host="${ACCOUNT_ARTIFACT_IMAGE%%/*}"
+          gcloud auth configure-docker "$registry_host" --quiet
           # Tags are immutable, so a rerun reuses the image already built for this commit.
-          if ! gcloud artifacts docker images describe "$IMAGE:$SHA" >/dev/null 2>&1; then
+          if ! gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" >/dev/null 2>&1; then
             docker build --file deploy/container/Containerfile --target control-plane \
               --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
-              --build-arg OPENSTEER_SOURCE_REVISION="$SHA" --tag "$IMAGE:$SHA" .
-            docker push "$IMAGE:$SHA"
+              --build-arg OPENSTEER_SOURCE_REVISION="$SHA" --tag "$ACCOUNT_ARTIFACT_IMAGE:$SHA" .
+            docker push "$ACCOUNT_ARTIFACT_IMAGE:$SHA"
           fi
-          digest=$(gcloud artifacts docker images describe "$IMAGE:$SHA" --format='value(image_summary.digest)')
-          echo "IMAGE_REF=$IMAGE@$digest" >> "$GITHUB_ENV"
+          digest=$(gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" --format='value(image_summary.digest)')
+          echo "IMAGE_REF=$ACCOUNT_ARTIFACT_IMAGE@$digest" >> "$GITHUB_ENV"
       - run: bash .github/scripts/deploy-account.sh "$IMAGE_REF" "$SHA"
   draft:
     needs: [preflight, build]
