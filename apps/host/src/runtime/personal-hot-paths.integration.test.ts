@@ -122,9 +122,32 @@ it.skipIf(Boolean(reportPath))(
   "keeps a person's own Run's MCP call to the same statements while connected agents' activity is witnessed",
   async () => {
     const database = await cloneTestDatabase("host");
+    const background = new AsyncLocalStorage<boolean>();
     let tracing: string[] | undefined;
-    const trace = traceQueries((statement) => tracing?.push(statement));
+    const trace = traceQueries((statement) => {
+      if (!background.getStore()) tracing?.push(statement);
+    });
     const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
+    const reconcile = MemoryPassService.prototype.reconcileMissing;
+    const reconciling = vi
+      .spyOn(MemoryPassService.prototype, "reconcileMissing")
+      .mockImplementation(function (this: MemoryPassService) {
+        return background.run(
+          true,
+          () => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>,
+        );
+      });
+    close.unshift(() => reconciling.mockRestore());
+    const listPending = OpensteerStore.prototype.listPendingCommands;
+    const reading = vi
+      .spyOn(OpensteerStore.prototype, "listPendingCommands")
+      .mockImplementation(function (this: OpensteerStore, ...args) {
+        return background.run(
+          true,
+          () => Reflect.apply(listPending, this, args) as ReturnType<typeof listPending>,
+        );
+      });
+    close.unshift(() => reading.mockRestore());
     try {
       const host = await startPrivateMachineHost(database.url, { logger: false });
       close.unshift(() => host.close());
@@ -183,6 +206,7 @@ it.skipIf(Boolean(reportPath))(
       };
       await read();
       const quiet = await read();
+      expect(quiet.length).toBeGreaterThan(0);
 
       // A connected agent works, and its witnessed activity flows to the owner: none of it is
       // the Run's, and none of it adds a statement to the Run's call.
