@@ -1534,6 +1534,77 @@ describe("PersonalDeploymentSupervisor", () => {
       );
     });
 
+    it("stops cleanly when quit arrives before a newly spawned Runner writes its startup receipt", async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "opensteer-runner-early-stop-"));
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+        undefined,
+        undefined,
+        undefined,
+        {
+          agentsStoppedSince: () => null,
+        },
+      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: dir });
+      fixture.host.waitForRunner.mockReturnValueOnce(new Promise(() => undefined));
+      try {
+        const starting = fixture.supervisor.start();
+        await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
+        await expect(fixture.supervisor.stop()).resolves.toBeUndefined();
+        await starting;
+        expect(fixture.supervisor.status.state).toBe("stopped");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("still requires a shutdown proof if a Runner wrote its startup receipt before stopping", async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "opensteer-runner-started-no-proof-"));
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+        undefined,
+        undefined,
+        undefined,
+        {
+          agentsStoppedSince: () => null,
+        },
+      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: dir });
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      const receiptWritten = Promise.withResolvers<void>();
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+        if (spec.component === "runner" && receipt) {
+          void mkdir(path.dirname(receipt), { recursive: true })
+            .then(() =>
+              writeFile(
+                receipt,
+                JSON.stringify({
+                  port: 43210,
+                  token: crypto.randomUUID(),
+                  earlierBootsContained: true,
+                }),
+                "utf8",
+              ),
+            )
+            .then(() => receiptWritten.resolve());
+        }
+        return originalSpawn(spec);
+      });
+      fixture.host.waitForRunner.mockReturnValueOnce(new Promise(() => undefined));
+      try {
+        const starting = fixture.supervisor.start();
+        await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
+        await receiptWritten.promise;
+        await expect(fixture.supervisor.stop()).rejects.toThrow(
+          "Personal deployment did not stop cleanly",
+        );
+        await starting;
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it("restarts only a crashed Host, on its pinned origin and credentials, while the Runner keeps running", async () => {
       const fixture = supervisorFixture(null);
       await fixture.supervisor.start();

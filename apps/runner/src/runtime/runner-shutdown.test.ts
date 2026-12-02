@@ -66,3 +66,14 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     }
   },
 );
+
+it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+  "confirms shutdown without a proof only when the runner never started and earlier boots are clean",
+  async () => {
+    const dataDirectory = join(tmpdir(), `runner-never-started-${randomUUID()}`);
+    await expect(confirmRunnerShutdown(dataDirectory, undefined)).resolves.toBe(false);
+    await expect(
+      confirmRunnerShutdown(dataDirectory, undefined, { neverStarted: true }),
+    ).resolves.toBe(true);
+  },
+);

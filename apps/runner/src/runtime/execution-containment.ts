@@ -39,7 +39,16 @@ export type RunnerShutdownProof = z.infer<typeof RunnerShutdownProofSchema>;
 export async function confirmRunnerShutdown(
   dataDirectory: string,
   proof?: Pick<RunnerShutdownProof, "bootId" | "processIdentities">,
-  options?: { readonly terminationGraceMs?: number },
+  options?: {
+    readonly terminationGraceMs?: number;
+    /**
+     * True only when the caller proved the child never reached `onStarted`
+     * (its receipt file was never created and it never connected), so this boot
+     * could not have started any execution or noted process identities. Earlier
+     * boots are still reaped and verified.
+     */
+    readonly neverStarted?: boolean;
+  },
 ): Promise<boolean> {
   const containment = new ExecutionContainment({
     bootId: proof?.bootId ?? "desktop",
@@ -49,8 +58,8 @@ export async function confirmRunnerShutdown(
       : {}),
   });
   if (!proof) {
-    await containment.reapEarlierBoots();
-    return false;
+    const earlier = await containment.reapEarlierBoots();
+    return options?.neverStarted === true && earlier === "proven";
   }
   return (await containment.reapBoot(proof.processIdentities)) === "proven";
 }
