@@ -42,6 +42,8 @@ import { NotificationTokenCipher } from "../notifications/notification-token-cip
 import { ControlPlaneStore } from "../database/store.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { googleServiceAccountVerifier } from "../cloud-computers/provisioner-verifier.js";
+import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
+import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -142,6 +144,10 @@ export async function startControlPlane(
     const notifications = new ControlPlaneNotificationStore(database, {
       cipher: new NotificationTokenCipher(config.authSecret),
     });
+    const telemetryStore = new ControlPlaneTelemetryStore(database);
+    const telemetryForwarder = config.telemetryPosthog
+      ? new PostHogTelemetryForwarder(config.telemetryPosthog)
+      : undefined;
     const apns = push?.apns ? new ApnsClient(push.apns) : undefined;
     const fcm = push?.fcm ? new FcmClient(push.fcm) : undefined;
 
@@ -189,6 +195,10 @@ export async function startControlPlane(
         portalSessions,
         store,
         accountProfiles: createAccountProfiles(auth, database, config.publicOrigin),
+        telemetry: {
+          store: telemetryStore,
+          ...(telemetryForwarder ? { forwarder: telemetryForwarder } : {}),
+        },
       },
       { logger: config.environment !== "test" },
     );
@@ -316,6 +326,7 @@ export async function startControlPlane(
         store.purgeExpiredAdoptionResults(),
         personalRemoteAccount.purgeExpired(),
         portalSessions.purgeExpired(),
+        telemetryStore.purgeExpired(new Date()),
         ...(hostedOAuthBrokerStore ? [hostedOAuthBrokerStore.purgeExpired(new Date())] : []),
       ]).catch((error) => server.log.error({ err: error }, "Operation result cleanup failed"));
     }, operationResultCleanupIntervalMilliseconds);

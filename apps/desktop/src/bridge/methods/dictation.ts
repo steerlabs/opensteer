@@ -37,6 +37,12 @@ export function dictationHandlers(
           channel,
           async (event, envelope) => {
             assertAuthorizedRenderer(context, event, envelope);
+            if (method === "start") {
+              context.options.telemetry?.record({
+                name: "feature_used",
+                properties: { feature: "dictation" },
+              });
+            }
             await service().command(
               event.sender,
               method,

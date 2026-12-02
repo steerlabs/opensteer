@@ -1,5 +1,6 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { deviceAccess } from "@opensteer/protocol";
 import { hostsDeployment, withDeviceSwitch } from "@opensteer/client/computers";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
@@ -17,11 +18,13 @@ import { SetupGroup, SwitchRow } from "./set-up-this-mac.js";
 
 export function HomeSetupStep({
   bridge,
+  emitTelemetry = true,
   onBack,
   onNext,
   progress,
 }: {
   readonly bridge: OpensteerDesktopBridge;
+  readonly emitTelemetry?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onNext: () => void;
   readonly progress: { readonly count: number; readonly index: number };
@@ -42,6 +45,18 @@ export function HomeSetupStep({
   const chromeTitleId = useId();
   const [connectingChrome, setConnectingChrome] = useState(false);
   const switchable = snapshot.devicesAvailable === true;
+  const viewedPhasesRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!emitTelemetry) return;
+    const step = phase === "choose" ? "permissions_choose" : "permissions_macos";
+    if (viewedPhasesRef.current.has(step)) return;
+    viewedPhasesRef.current.add(step);
+    recordDesktopTelemetry(
+      { name: "onboarding_step", properties: { step, action: "viewed" } },
+      bridge.telemetry,
+    );
+  }, [bridge.telemetry, emitTelemetry, phase]);
 
   async function save() {
     setSaving(true);
@@ -82,9 +97,31 @@ export function HomeSetupStep({
       }
       if (deploymentId) setDeviceNotifications(deploymentId, notifications);
       if (notifications) void bridge.testNotification().catch(() => undefined);
+      if (emitTelemetry) {
+        recordDesktopTelemetry(
+          {
+            name: "onboarding_step",
+            properties: {
+              step: "permissions_choose",
+              action: "completed",
+              ...(!apps && switchable ? { detail: "apps_disabled" as const } : {}),
+            },
+          },
+          bridge.telemetry,
+        );
+      }
       if (apps || !switchable) setPhase("macos");
       else onNext();
     } catch (reason) {
+      if (emitTelemetry) {
+        recordDesktopTelemetry(
+          {
+            name: "onboarding_step",
+            properties: { step: "permissions_choose", action: "failed", detail: "save_failed" },
+          },
+          bridge.telemetry,
+        );
+      }
       setError(failureWords(reason));
     } finally {
       setSaving(false);
@@ -98,12 +135,38 @@ export function HomeSetupStep({
         footer={
           <SetupFooter
             action={
-              <button className="btn btn--primary" onClick={onNext} type="button">
+              <button
+                className="btn btn--primary"
+                onClick={() => {
+                  if (emitTelemetry) {
+                    recordDesktopTelemetry(
+                      {
+                        name: "onboarding_step",
+                        properties: { step: "permissions_macos", action: "completed" },
+                      },
+                      bridge.telemetry,
+                    );
+                  }
+                  onNext();
+                }}
+                type="button"
+              >
                 Continue
               </button>
             }
             onBack={() => setPhase("choose")}
-            onSkip={onNext}
+            onSkip={() => {
+              if (emitTelemetry) {
+                recordDesktopTelemetry(
+                  {
+                    name: "onboarding_step",
+                    properties: { step: "permissions_macos", action: "skipped" },
+                  },
+                  bridge.telemetry,
+                );
+              }
+              onNext();
+            }}
             skipLabel="Do this later"
           />
         }

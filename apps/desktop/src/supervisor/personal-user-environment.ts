@@ -37,6 +37,7 @@ const maximumExpansionDepth = 32;
  */
 const allowedEnvironmentNames = new Set([
   "APPDATA",
+  "DO_NOT_TRACK",
   ...harnessCatalog.flatMap((entry) => entry.userEnvironmentVariables),
   "GH_CONFIG_DIR",
   "GIT_CONFIG_GLOBAL",
@@ -45,6 +46,8 @@ const allowedEnvironmentNames = new Set([
   "LC_ALL",
   "LOCALAPPDATA",
   "LOGNAME",
+  "OPENSTEER_TELEMETRY",
+  "OPENSTEER_TELEMETRY_ENABLED",
   "PATH",
   "PATHEXT",
   "SHELL",

@@ -8,7 +8,8 @@
     ".": "./src/index.ts",
     "./app-host-domain": "./src/app-host-domain.ts",
     "./cloud-computer-copy": "./src/cloud-computer-copy.ts",
-    "./broker-sealing": "./src/broker-sealing.ts"
+    "./broker-sealing": "./src/broker-sealing.ts",
+    "./telemetry": "./src/telemetry.ts"
   },
   "scripts": {
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo",

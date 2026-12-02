@@ -235,6 +235,8 @@ const AccountEnvironmentSchema = z
       .regex(/^[a-z][a-z0-9]*(?:\.[a-z0-9][a-z0-9-]*)+$/u)
       .optional(),
     OPENSTEER_FCM_SERVICE_ACCOUNT_JSON: FcmServiceAccountSchema.optional(),
+    OPENSTEER_TELEMETRY_POSTHOG_API_KEY: z.string().trim().min(1).max(256).optional(),
+    OPENSTEER_TELEMETRY_POSTHOG_HOST: BareOriginSchema.optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
   })
@@ -294,6 +296,11 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
+  /** Optional PostHog sink for validated, IP-stripped desktop telemetry batches. */
+  readonly telemetryPosthog?: {
+    readonly apiKey: string;
+    readonly host: URL;
+  };
   readonly listenHost: string;
   readonly listenPort: number;
 }
@@ -403,6 +410,9 @@ export function loadControlPlaneConfig(
     },
     nativeOAuthClients: opensteerAccountNativeOAuthClients,
     ...(pushConfig(parsed) ? { push: pushConfig(parsed)! } : {}),
+    ...(telemetryPosthogConfig(parsed)
+      ? { telemetryPosthog: telemetryPosthogConfig(parsed)! }
+      : {}),
     listenHost: parsed.OPENSTEER_CONTROL_PLANE_HOST,
     listenPort: parsed.OPENSTEER_CONTROL_PLANE_PORT,
   } satisfies ControlPlaneConfig;
@@ -506,6 +516,22 @@ function hostedOAuthConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
     encryptionPrivateKey: parsed.OPENSTEER_HOSTED_OAUTH_ENCRYPTION_KEY!,
     attemptContextEncryptionKey: parsed.OPENSTEER_HOSTED_OAUTH_STATE_KEY!,
   };
+}
+
+function telemetryPosthogConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
+  const apiKey = parsed.OPENSTEER_TELEMETRY_POSTHOG_API_KEY;
+  const host = parsed.OPENSTEER_TELEMETRY_POSTHOG_HOST;
+  if (!apiKey && !host) return undefined;
+  if (!apiKey) {
+    throw new Error(
+      "OPENSTEER_TELEMETRY_POSTHOG_HOST requires OPENSTEER_TELEMETRY_POSTHOG_API_KEY",
+    );
+  }
+  const resolvedHost = host ?? new URL("https://us.i.posthog.com");
+  if (parsed.NODE_ENV === "production" && resolvedHost.protocol !== "https:") {
+    throw new Error("OPENSTEER_TELEMETRY_POSTHOG_HOST must use HTTPS in production");
+  }
+  return { apiKey, host: resolvedHost };
 }
 
 /** Prevents direct runtime construction from drifting from the signed registry. */

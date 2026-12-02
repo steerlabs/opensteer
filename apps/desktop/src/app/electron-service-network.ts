@@ -1,5 +1,10 @@
 import { createHash, X509Certificate } from "node:crypto";
-import { session, type OnBeforeRequestListenerDetails, type Session } from "electron";
+import {
+  session,
+  type OnBeforeRequestListenerDetails,
+  type OnBeforeSendHeadersListenerDetails,
+  type Session,
+} from "electron";
 import { ServiceOriginPolicy } from "./navigation-policy.js";
 
 /**
@@ -30,7 +35,20 @@ export class ElectronServiceNetwork {
 
   fetch(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
     const url = serviceRequestUrl(input);
-    return this.#session(url).fetch(input instanceof URL ? url.toString() : input, init);
+    return this.#session(url, false).fetch(input instanceof URL ? url.toString() : input, init);
+  }
+
+  /**
+   * Sends a request through a dedicated anonymous in-memory Chromium session
+   * that never shares a cookie jar or connection pool with authenticated
+   * Account sessions and strips Cookie/Authorization headers on the wire.
+   */
+  fetchAnonymous(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
+    const url = serviceRequestUrl(input);
+    return this.#session(url, true).fetch(input instanceof URL ? url.toString() : input, {
+      ...init,
+      credentials: "omit",
+    });
   }
 
   async close(): Promise<void> {
@@ -48,19 +66,21 @@ export class ElectronServiceNetwork {
     );
   }
 
-  #session(url: URL): Session {
+  #session(url: URL, anonymous: boolean): Session {
     const origin = url.origin;
-    const existing = this.#sessions.get(origin);
+    const key = anonymous ? `anonymous:${origin}` : `service:${origin}`;
+    const existing = this.#sessions.get(key);
     if (existing) return existing;
     const fingerprint = createHash("sha256").update(origin).digest("hex").slice(0, 24);
-    const created = session.fromPartition(`opensteer-service-${fingerprint}`, { cache: false });
+    const prefix = anonymous ? "opensteer-telemetry" : "opensteer-service";
+    const created = session.fromPartition(`${prefix}-${fingerprint}`, { cache: false });
     const policy = new ServiceOriginPolicy(url);
     created.setPermissionCheckHandler(() => false);
     created.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     for (const preload of created.getPreloadScripts()) created.unregisterPreloadScript(preload.id);
     created.on("will-download", (event) => event.preventDefault());
     const pinned = this.#accountCertificate;
-    if (pinned && new URL(pinned.origin).origin === origin) {
+    if (!anonymous && pinned && new URL(pinned.origin).origin === origin) {
       const hostname = url.hostname;
       created.setCertificateVerifyProc((request, callback) => {
         // 0 accepts; -3 leaves the certificate to Chromium's own verification.
@@ -77,7 +97,21 @@ export class ElectronServiceNetwork {
         callback({ cancel: !policy.allowsNetworkRequest(details.url) });
       },
     );
-    this.#sessions.set(origin, created);
+    if (anonymous) {
+      created.webRequest.onBeforeSendHeaders(
+        { urls: ["<all_urls>"] },
+        (details: OnBeforeSendHeadersListenerDetails, callback) => {
+          const headers: Record<string, string> = {};
+          for (const [name, value] of Object.entries(details.requestHeaders)) {
+            const lower = name.toLowerCase();
+            if (lower === "cookie" || lower === "authorization") continue;
+            headers[name] = value;
+          }
+          callback({ requestHeaders: headers });
+        },
+      );
+    }
+    this.#sessions.set(key, created);
     return created;
   }
 }

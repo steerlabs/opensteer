@@ -44,6 +44,11 @@ import {
   CloudComputerViewSchema,
 } from "@opensteer/control-plane-protocol";
 import {
+  RendererTelemetryPayloadSchema,
+  type RendererTelemetryPayload,
+} from "@opensteer/control-plane-protocol/telemetry";
+export { RendererTelemetryPayloadSchema, type RendererTelemetryPayload };
+import {
   IntegrationAuthorizationAttemptIdSchema,
   IntegrationAuthorizationReturnPortSchema,
   IntegrationAuthorizationReturnProofSchema,
@@ -744,6 +749,40 @@ export interface DesktopUpdatesBridge {
   download(): Promise<void>;
   /** Quits and relaunches into the downloaded version. */
   restart(): Promise<void>;
+}
+
+/**
+ * Anonymous, coarse telemetry preference for packaged macOS builds.
+ * `available` is false in development/source builds and on non-macOS hosts,
+ * where telemetry never runs or touches the network.
+ */
+export const DesktopTelemetryEnvOverrideSchema = z.enum([
+  "DO_NOT_TRACK",
+  "OPENSTEER_TELEMETRY",
+  "OPENSTEER_TELEMETRY_ENABLED",
+]);
+export type DesktopTelemetryEnvOverride = z.infer<typeof DesktopTelemetryEnvOverrideSchema>;
+
+export const DesktopTelemetryStateSchema = z.strictObject({
+  /** True only for packaged macOS release builds with an Account origin. */
+  available: z.boolean(),
+  /** Effective sending state right now (false when unavailable or disabled by env). */
+  enabled: z.boolean(),
+  /** Set when an environment variable forces telemetry off. */
+  envDisabledBy: DesktopTelemetryEnvOverrideSchema.nullable(),
+  /** True once the person has passed onboarding Step 1 or explicitly toggled telemetry. */
+  noticeAcknowledged: z.boolean(),
+  /** Saved user toggle independent of env override; defaults to true on packaged Mac builds. */
+  preferenceEnabled: z.boolean(),
+});
+export type DesktopTelemetryState = z.infer<typeof DesktopTelemetryStateSchema>;
+
+export interface DesktopTelemetryBridge {
+  acknowledgeNotice(): Promise<DesktopTelemetryState>;
+  get(): Promise<DesktopTelemetryState>;
+  setEnabled(enabled: boolean): Promise<DesktopTelemetryState>;
+  onChanged(listener: (state: DesktopTelemetryState) => void): () => void;
+  record(payload: RendererTelemetryPayload): Promise<void>;
 }
 
 export const DesktopDeploymentUpdateStatusInputSchema = z.strictObject({
@@ -2077,6 +2116,8 @@ export interface OpensteerDesktopBridge {
   downloads?: DesktopDownloadsBridge;
   /** Present only in the desktop app. */
   updates?: DesktopUpdatesBridge;
+  /** Present only in the desktop app; `available` is true only on packaged macOS builds. */
+  telemetry?: DesktopTelemetryBridge;
   deploymentUpdates?: DesktopDeploymentUpdatesBridge;
   /** On-device dictation on this Mac. Present only in the desktop app. */
   dictation?: DictationPort;

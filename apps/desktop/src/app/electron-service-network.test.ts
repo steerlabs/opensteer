@@ -67,6 +67,41 @@ describe("ElectronServiceNetwork", () => {
     expect(created.clearCache).toHaveBeenCalledOnce();
     expect(created.clearStorageData).toHaveBeenCalledOnce();
   });
+
+  it("isolates anonymous telemetry requests in a separate partition and strips credentials", async () => {
+    const created: ReturnType<typeof serviceSession>[] = [];
+    electron.fromPartition.mockImplementation(() => {
+      const next = serviceSession();
+      created.push(next);
+      return next;
+    });
+    const network = new ElectronServiceNetwork();
+
+    await network.fetch("https://accounts.opensteer.com/v1/account/deployments");
+    await network.fetchAnonymous("https://accounts.opensteer.com/v1/telemetry/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+
+    expect(electron.fromPartition).toHaveBeenCalledTimes(2);
+    expect(electron.fromPartition.mock.calls[0]?.[0]).toMatch(/^opensteer-service-[a-f0-9]{24}$/u);
+    expect(electron.fromPartition.mock.calls[1]?.[0]).toMatch(
+      /^opensteer-telemetry-[a-f0-9]{24}$/u,
+    );
+    expect(created[1]?.fetch).toHaveBeenCalledWith(
+      "https://accounts.opensteer.com/v1/telemetry/events",
+      expect.objectContaining({ credentials: "omit", method: "POST" }),
+    );
+    expect(
+      beforeSendHeadersDecision(created[1]!, {
+        Authorization: "Bearer secret",
+        Cookie: "session=abc",
+        "Content-Type": "application/json",
+      }),
+    ).toEqual({
+      requestHeaders: { "Content-Type": "application/json" },
+    });
+  });
 });
 
 // The first-run journey's account service is served with a fixture authority's certificate. Its
@@ -159,6 +194,12 @@ function serviceSession() {
         callback: (decision: { cancel: boolean }) => void,
       ) => void)
     | undefined;
+  let beforeSendHeaders:
+    | ((
+        details: { readonly requestHeaders: Record<string, string> },
+        callback: (decision: { requestHeaders: Record<string, string> }) => void,
+      ) => void)
+    | undefined;
   return {
     clearAuthCache: vi.fn(async () => undefined),
     clearCache: vi.fn(async () => undefined),
@@ -183,9 +224,32 @@ function serviceSession() {
           beforeRequest = listener;
         },
       ),
+      onBeforeSendHeaders: vi.fn(
+        (
+          _filter: unknown,
+          listener: (
+            details: { readonly requestHeaders: Record<string, string> },
+            callback: (decision: { requestHeaders: Record<string, string> }) => void,
+          ) => void,
+        ) => {
+          beforeSendHeaders = listener;
+        },
+      ),
     },
     beforeRequest: () => beforeRequest,
+    beforeSendHeaders: () => beforeSendHeaders,
   };
+}
+
+function beforeSendHeadersDecision(
+  service: ReturnType<typeof serviceSession>,
+  requestHeaders: Record<string, string>,
+): { requestHeaders: Record<string, string> } | undefined {
+  let decision: { requestHeaders: Record<string, string> } | undefined;
+  service.beforeSendHeaders()?.({ requestHeaders }, (next) => {
+    decision = next;
+  });
+  return decision;
 }
 
 function beforeRequestDecision(

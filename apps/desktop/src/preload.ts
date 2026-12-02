@@ -43,8 +43,10 @@ import type { DictationPort } from "@opensteer/protocol/dictation";
 import type { ViewerClipboardBridge } from "@opensteer/client/editing";
 import {
   DesktopDownloadsSnapshotSchema,
+  DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
   DesktopUpdateChannelSchema,
+  RendererTelemetryPayloadSchema,
   DesktopDeploymentUpdateRequestInputSchema,
   DesktopDeploymentUpdateRequestResultSchema,
   DesktopDeploymentUpdateStatusInputSchema,
@@ -55,6 +57,7 @@ import {
   DesktopDownloadTargetSchema,
   type DesktopDownloadsBridge,
   type DesktopDeploymentUpdatesBridge,
+  type DesktopTelemetryBridge,
   type DesktopUpdatesBridge,
 } from "@opensteer/protocol/desktop";
 import { BrowserPresentationResultSchema } from "./bridge/browser-presentation-result.js";
@@ -680,6 +683,29 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     download: () => invoke<void>(desktopBridgeChannels.downloadUpdate),
     restart: () => invoke<void>(desktopBridgeChannels.restartToUpdate),
   } satisfies DesktopUpdatesBridge,
+  telemetry: {
+    get: async () =>
+      DesktopTelemetryStateSchema.parse(await invoke(desktopBridgeChannels.getTelemetry)),
+    setEnabled: async (enabled) =>
+      DesktopTelemetryStateSchema.parse(
+        await invoke(desktopBridgeChannels.setTelemetryEnabled, z.boolean().parse(enabled)),
+      ),
+    acknowledgeNotice: async () =>
+      DesktopTelemetryStateSchema.parse(
+        await invoke(desktopBridgeChannels.acknowledgeTelemetryNotice),
+      ),
+    onChanged: (listener) => {
+      const receive = (_event: Electron.IpcRendererEvent, value: unknown) =>
+        listener(DesktopTelemetryStateSchema.parse(value));
+      ipcRenderer.on(desktopBridgeChannels.telemetryChanged, receive);
+      return () => ipcRenderer.removeListener(desktopBridgeChannels.telemetryChanged, receive);
+    },
+    record: (payload) =>
+      invoke<void>(
+        desktopBridgeChannels.recordTelemetry,
+        RendererTelemetryPayloadSchema.parse(payload),
+      ),
+  } satisfies DesktopTelemetryBridge,
   deploymentUpdates: {
     status: async (input) =>
       DesktopDeploymentUpdateStatusResultSchema.parse(

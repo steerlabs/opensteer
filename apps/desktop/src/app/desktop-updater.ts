@@ -49,6 +49,12 @@ function updateFailureReason(error: unknown): "downgrade" | "other" | "signature
 export class DesktopUpdater {
   readonly #enabled: boolean;
   readonly #log: ShutdownLog;
+  readonly #onFailure:
+    | ((failure: {
+        readonly reason: "downgrade" | "other" | "signature";
+        readonly phase: "check" | "download";
+      }) => void)
+    | undefined;
   readonly #listeners = new Set<(state: DesktopUpdateState) => void>();
   #state: DesktopUpdateState;
   #operation: Promise<void> | null = null;
@@ -68,9 +74,14 @@ export class DesktopUpdater {
       channel: DesktopUpdateChannel;
       save(channel: DesktopUpdateChannel): Promise<void>;
     };
+    readonly onFailure?: (failure: {
+      readonly reason: "downgrade" | "other" | "signature";
+      readonly phase: "check" | "download";
+    }) => void;
     readonly log: ShutdownLog;
   }) {
     this.#log = options.log;
+    this.#onFailure = options.onFailure;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     this.#enabled =
       app.isPackaged &&
@@ -97,9 +108,15 @@ export class DesktopUpdater {
     // verifies and stages it; it also installs a staged bundle on quit.
     autoUpdater.autoInstallOnAppQuit = true;
     // Every check, download and native failure passes through here exactly once.
-    autoUpdater.on("error", (error: unknown) =>
-      this.#log("desktop.update.failed", { reason: updateFailureReason(error) }),
-    );
+    autoUpdater.on("error", (error: unknown) => {
+      const reason = updateFailureReason(error);
+      const phase =
+        this.#state.status === "downloading" || this.#state.status === "downloaded"
+          ? "download"
+          : "check";
+      this.#log("desktop.update.failed", { reason });
+      options.onFailure?.({ reason, phase });
+    });
     autoUpdater.on("download-progress", (progress: { readonly percent: number }) => {
       if (this.#state.status !== "downloading") return;
       const percent = Math.min(100, Math.max(0, Math.floor(progress.percent)));
@@ -360,7 +377,10 @@ export class DesktopUpdater {
       settled,
       startDeadline: () => {
         if (done) return;
-        timer = setTimeout(() => this.#failDownload(), desktopUpdateReadinessMs);
+        timer = setTimeout(() => {
+          this.#onFailure?.({ reason: "other", phase: "download" });
+          this.#failDownload();
+        }, desktopUpdateReadinessMs);
         timer.unref?.();
       },
     };

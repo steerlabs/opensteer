@@ -14,7 +14,7 @@
     <main class="page">
       <div class="wrap">
         <header class="doc__head">
-          <p class="page__eyebrow">Effective November 21, 2026</p>
+          <p class="page__eyebrow">Effective December 2, 2026</p>
           <h1>Privacy Policy</h1>
           <p class="page__lede">
             TrendUp AI, Inc. operates Opensteer. This policy explains how Opensteer handles
@@ -29,6 +29,7 @@
               <li>
                 <a href="#information-our-services-process">Information our services process</a>
               </li>
+              <li><a href="#desktop-telemetry">Mac app telemetry</a></li>
               <li><a href="#opensteer-cloud-computer">Opensteer Cloud Computer</a></li>
               <li><a href="#information-on-your-phone">Information on your phone</a></li>
               <li><a href="#optional-access-to-iphone-data">Optional access to iPhone data</a></li>
@@ -102,6 +103,37 @@
               operational errors, push delivery outcomes and cleanup failures. Authentication
               sessions can retain IP addresses and user-agent information. Infrastructure providers
               may process connection metadata to operate and secure their services.
+            </p>
+            <h2 id="desktop-telemetry">Mac app telemetry</h2>
+            <p>
+              Packaged releases of the Opensteer Mac app send anonymous setup, reliability and
+              coarse feature counts by default (including on upgrade for existing installs) to our
+              service at <code>accounts.opensteer.com/v1/telemetry/events</code>. Events are tagged
+              only with a hashed random local identifier (never linked to your Opensteer Account,
+              email, or hardware) and coarse fields such as app version, release channel, macOS
+              major.minor version, onboarding step outcomes, local startup error codes,
+              engine/provider family and coarse feature usage. Telemetry never includes prompts,
+              replies, files, paths, URLs, saved logins, stack traces or third-party auth files, and
+              we do not store IP addresses with telemetry events.
+            </p>
+            <p>
+              You can turn this off during first-run setup (on brand-new installs, no telemetry
+              packets are sent until you leave Step 1), anytime in Settings → General → Privacy, or
+              by setting <code>DO_NOT_TRACK=1</code> or <code>OPENSTEER_TELEMETRY=0</code> in your
+              process environment, via <code>launchctl setenv</code>, or in your login-shell profile
+              (<code>~/.zshenv</code>, <code>~/.zprofile</code>, <code>~/.bash_profile</code>, or
+              <code>~/.profile</code>; interactive-only files such as <code>~/.zshrc</code> or
+              <code>~/.bashrc</code> are not read by macOS GUI launches). When turned off—or in
+              source/development builds, automated tests, self-hosted team servers and the phone
+              apps—Opensteer sends no telemetry requests. Raw telemetry rows are automatically
+              purged after 180 days. See
+              <a
+                href="https://github.com/steerlabs/opensteer/blob/main/docs/telemetry.md"
+                target="_blank"
+                rel="noopener"
+                >docs/telemetry.md</a
+              >
+              for the complete event list and exact JSON schema.
             </p>
             <h2 id="opensteer-cloud-computer">Opensteer Cloud Computer</h2>
             <p>
@@ -248,7 +280,9 @@
               processes Cloud Computer payments. Google Cloud hosts Cloud Computers, S3-compatible
               object storage keeps their encrypted backups, Google Cloud Secret Manager keeps the
               backup keys, and a proxy provider carries their browsers' traffic. The website is
-              hosted on Vercel.
+              hosted on Vercel. Separately, when configured on our Account service,
+              already-validated anonymous Mac app telemetry batches may be forwarded to PostHog with
+              IP capture and GeoIP disabled.
             </p>
             <p>
               Your chosen AI and connected-service providers also process information you instruct

@@ -2,6 +2,7 @@ import type { DesktopWebLinks } from "../app/web-links.js";
 import type { DesktopPasskeyRequests } from "../passkeys/passkey-requests.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
 import type { DesktopUpdater } from "../app/desktop-updater.js";
+import type { DesktopTelemetryService } from "../telemetry/desktop-telemetry.js";
 import type { DesktopBrowserPresentationManager } from "../browser/browser-presentation.js";
 import type { IpcMain, IpcMainInvokeEvent, NativeImage, WebContents, WebFrameMain } from "electron";
 import type { DesktopUpdates } from "@opensteer/client/connections";
@@ -60,6 +61,10 @@ export interface DesktopBridgeOptions {
     /** Restarts into the downloaded version, refusing an unavailable or reserved action. */
     restart(): void | Promise<void>;
   };
+  readonly telemetry?: Pick<
+    DesktopTelemetryService,
+    "state" | "subscribe" | "setEnabled" | "acknowledgeNotice" | "record"
+  >;
   readonly deviceAsks?: {
     readonly activeAsks: () => readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[];
     readonly subscribe: (
@@ -245,6 +250,8 @@ export interface DesktopBridgeOptions {
 export interface DesktopBridgeContext {
   readonly downloadsSenders: Set<WebContents>;
   readonly updatesSenders: Set<WebContents>;
+  readonly telemetrySenders: Set<WebContents>;
+  readonly linkedAndroidDevices: Set<string>;
   readonly accessSenders: Set<WebContents>;
   readonly localExecutionSenders: Map<WebContents, DeploymentId>;
   readonly options: DesktopBridgeOptions;

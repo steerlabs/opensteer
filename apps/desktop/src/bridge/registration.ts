@@ -15,6 +15,7 @@ import { passkeyHandlers } from "./methods/passkeys.js";
 import { viewerClipboardHandlers } from "./methods/viewer-clipboard.js";
 import { downloadsHandlers } from "./methods/downloads.js";
 import { deploymentUpdatesHandlers } from "./methods/deployment-updates.js";
+import { telemetryHandlers } from "./methods/telemetry.js";
 import { updatesHandlers } from "./methods/updates.js";
 import { browserPresentationHandlers } from "./methods/browser-presentation.js";
 import { z } from "zod";
@@ -27,6 +28,7 @@ import {
   DesktopDeviceAskOpenSettingsResultSchema,
   DesktopDeviceAsksResultSchema,
   DesktopDownloadsSnapshotSchema,
+  DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
   DisplayClientDiagnosticSchema,
   RealtimeFrameDiagnosticSchema,
@@ -149,6 +151,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const context: DesktopBridgeContext = {
     downloadsSenders: new Set(),
     updatesSenders: new Set(),
+    telemetrySenders: new Set(),
+    linkedAndroidDevices: new Set(),
     accessSenders: new Set(),
     localExecutionSenders: new Map(),
     options,
@@ -168,6 +172,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     for (const sender of context.updatesSenders) {
       if (!sender.isDestroyed() && sender.mainFrame.url.startsWith("app://opensteer/")) {
         sender.send(desktopBridgeChannels.updateChanged, parsed);
+      }
+    }
+  });
+  const unsubscribeTelemetry = options.telemetry?.subscribe((state) => {
+    const parsed = DesktopTelemetryStateSchema.parse(state);
+    for (const sender of context.telemetrySenders) {
+      if (!sender.isDestroyed() && sender.mainFrame.url.startsWith("app://opensteer/")) {
+        sender.send(desktopBridgeChannels.telemetryChanged, parsed);
       }
     }
   });
@@ -282,6 +294,10 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
         errorName,
         suppressed,
       });
+      options.telemetry?.record({
+        name: "runtime_error",
+        properties: { component: "renderer", code: "error_boundary" },
+      });
     } catch {
       /* Diagnostics must not affect the page's recovery. */
     }
@@ -299,6 +315,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   for (const [channel, handler] of iphone.handlers) register(channel, handler);
   for (const [channel, handler] of downloadsHandlers(context)) register(channel, handler);
   for (const [channel, handler] of updatesHandlers(context)) register(channel, handler);
+  for (const [channel, handler] of telemetryHandlers(context)) register(channel, handler);
   for (const [channel, handler] of deploymentUpdatesHandlers(context)) register(channel, handler);
   for (const [channel, handler] of browserPresentationHandlers(context)) register(channel, handler);
 
@@ -520,6 +537,9 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     context.downloadsSenders.clear();
     unsubscribeUpdates?.();
     context.updatesSenders.clear();
+    unsubscribeTelemetry?.();
+    context.telemetrySenders.clear();
+    context.linkedAndroidDevices.clear();
     unsubscribeVisibility();
     visibilitySenders.clear();
     unsubscribeDeviceAsks?.();

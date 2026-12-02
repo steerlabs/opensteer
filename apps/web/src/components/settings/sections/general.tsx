@@ -4,6 +4,7 @@ import { Dialog } from "../../dialog.js";
 import { useDesktopPlaces } from "../../../desktop/places-context.js";
 import { PlaceMenuPlaces } from "../../places/place-menu.js";
 import { DesktopUpdatesRow } from "./desktop-updates.js";
+import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
 import { ProblemsGroup } from "./problems.js";
 import { useEffect, useState } from "react";
@@ -31,7 +32,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
   const places = useDesktopPlaces();
   const update = useDesktopUpdate();
   const [switching, setSwitching] = useState(false);
-  const { snapshot } = useShell();
+  const { desktopBridge: shellDesktopBridge, snapshot } = useShell();
   const placeDetail = settingsPlaceDetail({
     facts: view.facts,
     kind: view.kind,
@@ -60,6 +61,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
       </SettingsGroup>
       <ProblemsGroup />
       <UpdatesGroup view={view} />
+      <DesktopTelemetryGroup bridge={shellDesktopBridge?.telemetry} />
       <SettingsGroup heading="About" headingId="settings-general-about">
         <SettingsRow
           title={

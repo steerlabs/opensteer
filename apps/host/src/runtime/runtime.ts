@@ -256,6 +256,7 @@ import {
   signHostDiscovery,
 } from "../identity/host-keys.js";
 import { DefaultIntegrationAuthAttemptLifecycle } from "../access/integration-auth-attempt-service.js";
+import { PersonalTelemetryRelay, emitRunFinishedTelemetry } from "../access/personal-telemetry.js";
 import { AccessRequests } from "../devices/access-requests.js";
 import { DeviceService, endSessionComputerWork } from "../devices/device-service.js";
 import { LocalServerService } from "../local-servers/local-server-service.js";
@@ -992,6 +993,7 @@ export async function createHostRuntime(
         })
       : undefined;
     const personalRemoteAccess = exposurePolicy.personalRemoteAccess ? personalAccount : undefined;
+    const personalTelemetry = personalRemoteAccess ? new PersonalTelemetryRelay() : undefined;
     await homeAddresses.refresh();
     const managedHomeClaim =
       config.managedHome && accountGrantVerifier
@@ -1289,6 +1291,7 @@ export async function createHostRuntime(
           store.recordComputerUseStop({ runId, deviceId: DeviceIdSchema.parse(deviceId) }),
       },
       onPlaceActivity: (input) => {
+        if (!input.ended) personalTelemetry?.emitFeature("computer_use");
         void (async () => {
           const deviceId = DeviceIdSchema.parse(input.place.machineId);
           let query = database
@@ -1430,7 +1433,10 @@ export async function createHostRuntime(
         if (stateChanged) announceResources("tab");
       },
       tabPlaces: {
-        write: (input) => store.recordRunTabPlace(input),
+        write: (input) => {
+          personalTelemetry?.emitFeature("browser");
+          return store.recordRunTabPlace(input);
+        },
         notice: (owner, notice) => realtime.sendToUsers([owner], notice),
       },
       onSessionsChanged: (_sessionIds, options) =>
@@ -1564,7 +1570,12 @@ export async function createHostRuntime(
       sign: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
       store: new BrowserSourceStore(database),
       requests: store.requests,
-      log: (event, fields) => logBrowserSourceEvent(event, fields),
+      log: (event, fields) => {
+        logBrowserSourceEvent(event, fields);
+        if (event === "browser_source.paired" || event === "browser_source.connected") {
+          personalTelemetry?.emitFeature("chrome_connect");
+        }
+      },
       onError: (error) => reportBrowserSignInError(error),
     });
     const savedLogins = new SavedLoginService({
@@ -2136,6 +2147,14 @@ export async function createHostRuntime(
           liveText.finish(reaction, syncHead);
           realtime.wake(syncHead, new Set(["authority"]));
           if (reaction.attemptOnly) break;
+          if (personalTelemetry?.hasListeners()) {
+            void emitRunFinishedTelemetry(
+              database,
+              personalTelemetry,
+              reaction.runId,
+              reaction.outcome,
+            ).catch(() => undefined);
+          }
           reconcileMemoryPasses?.();
           notificationDispatcher?.dispatch(reaction);
           void toolActivity
@@ -4238,6 +4257,7 @@ export async function createHostRuntime(
         ...(personalRemoteAccess
           ? { personalRemoteAccess: { service: personalRemoteAccess } }
           : {}),
+        ...(personalTelemetry ? { personalTelemetry } : {}),
         ...(personalAccount ? { personalAccountLink: { service: personalAccount } } : {}),
         ...(managedHomeClaim ? { managedHomeClaim } : {}),
         ...(managedBrowserPool

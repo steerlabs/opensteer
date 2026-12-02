@@ -22,7 +22,7 @@ const steps = [
     title: "Your AI",
     // The footer's own Skip, offered when the step passes it `onSkip`.
     draws: (move: string, text: string) =>
-      text.includes("onSkip={onNext}") &&
+      /onSkip=\{(?!undefined\b)[^}]+\}/u.test(text) &&
       source("first-run/setup-frame.tsx").includes(`skipLabel = "${move}"`),
   },
 ] as const;

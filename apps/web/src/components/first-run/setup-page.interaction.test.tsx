@@ -1139,3 +1139,86 @@ describe("Connect your Chrome, on Your agent on this Mac", () => {
     expect(chromeCalls()).toEqual([]);
   });
 });
+
+it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on leave, and does not re-emit on re-entry", async () => {
+  let telemetryState = {
+    available: true,
+    enabled: true,
+    envDisabledBy: null as null,
+    preferenceEnabled: true,
+    noticeAcknowledged: false,
+  };
+  const telemetryListeners = new Set<(next: typeof telemetryState) => void>();
+  const recorded: unknown[] = [];
+  const setEnabled = vi.fn(async (enabled: boolean) => {
+    telemetryState = {
+      ...telemetryState,
+      enabled,
+      preferenceEnabled: enabled,
+      noticeAcknowledged: true,
+    };
+    for (const listener of telemetryListeners) listener(telemetryState);
+    return telemetryState;
+  });
+  const acknowledgeNotice = vi.fn(async () => {
+    telemetryState = { ...telemetryState, noticeAcknowledged: true };
+    for (const listener of telemetryListeners) listener(telemetryState);
+    return telemetryState;
+  });
+  const { access, bridge } = desktopBridge();
+  const bridgeWithTelemetry = {
+    ...bridge,
+    telemetry: {
+      get: vi.fn(async () => telemetryState),
+      setEnabled,
+      acknowledgeNotice,
+      onChanged: (listener: (next: typeof telemetryState) => void) => {
+        telemetryListeners.add(listener);
+        return () => telemetryListeners.delete(listener);
+      },
+      record: vi.fn(async (payload: unknown) => {
+        recorded.push(payload);
+      }),
+    },
+  };
+  onThisMac(bridgeWithTelemetry, access);
+  shell.placements = [placement({})];
+
+  await mount();
+  const privacySwitch = container.querySelector<HTMLInputElement>('input[role="switch"]');
+  expect(privacySwitch).not.toBeNull();
+  expect(privacySwitch?.checked).toBe(true);
+  expect(container.textContent).toContain("Help improve Opensteer");
+
+  await act(async () => {
+    privacySwitch?.click();
+  });
+  expect(setEnabled).toHaveBeenCalledWith(false);
+  expect(privacySwitch?.checked).toBe(false);
+
+  await act(async () => button("Continue").click());
+  for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
+  expect(acknowledgeNotice).toHaveBeenCalled();
+  expect(container.textContent).toContain("Task home");
+
+  expect(recorded).toEqual([
+    { name: "onboarding_step", properties: { step: "ai", action: "viewed" } },
+    { name: "onboarding_step", properties: { step: "ai", action: "completed" } },
+    {
+      name: "onboarding_finished",
+      properties: {
+        aiReadyCountBucket: "1",
+        permissionsGrantedCount: 0,
+        phoneMode: "skipped",
+        phonePaired: false,
+      },
+    },
+  ]);
+
+  // Re-opening Setup from the computer menu after finishing must not re-fire funnel events.
+  recorded.length = 0;
+  await mount();
+  await act(async () => button("Continue").click());
+  for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
+  expect(recorded).toEqual([]);
+});
