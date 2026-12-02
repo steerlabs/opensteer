@@ -3,7 +3,7 @@
   "license": "MIT",
   "version": "0.1.219",
   "private": true,
-  "description": "Private agents on your computer, shared chat and knowledge on your team server.",
+  "description": "The operating system for AI agents.",
   "type": "module",
   "packageManager": "pnpm@10.29.3",
   "engines": {
