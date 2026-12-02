@@ -76,6 +76,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getCurrentTest } from "vitest/suite";
 import { prepareHarnessProviderState } from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
+import { loadAgentSkillBundle } from "../skills/agent-skills.js";
 import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
 import { RunnerRuntime, harnessProcessEnvironment, type RunnerMessageSink } from "./runtime.js";
 import { warmEngineKey, WarmEnginePool } from "./warm-engine-pool.js";
@@ -9833,5 +9834,79 @@ it("emits runner.run-working after session-bound, gates on Host support, and rep
     gate.resolve();
     releaseSecond.resolve();
     await runtime.close();
+  }
+});
+
+it("seeds memory pass prompts on Agent home attach, preserves edits, and re-seeds when deleted", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "runner-memory-prompts-")));
+  const homePath = join(root, "home");
+  const privateDir = join(root, "private");
+  await mkdir(homePath, { recursive: true });
+  await mkdir(privateDir, { recursive: true });
+  const environmentId = createId("environment");
+  const registry = new HarnessRegistry();
+  const realBundle = await loadAgentSkillBundle(
+    fileURLToPath(new URL("../../agent-skills", import.meta.url)),
+  );
+  const runtime = runtimeWithLeaseGrants({
+    agentHome: {
+      folder: async ({ path }) => path,
+      prepare: async () => ({
+        path: homePath,
+        instructions: undefined,
+      }),
+    },
+    agentSkills: realBundle,
+    bootId: "boot-memory-prompts",
+    browserHarnessExecutable: testBrowserHarnessExecutable,
+    dataDirectory: privateDir,
+    deploymentShape: testPersonalDeploymentShape,
+    environmentId,
+    harnesses: registry,
+    maxConcurrentRuns: 1,
+    mode: "development",
+    nativeFsHelperBinary: testNativeFsHelperBinary,
+    nodeExecutable: process.execPath,
+    plugins: noPlugins,
+    privateStateDirectory: privateDir,
+    projectContinuationIdentity,
+  });
+  try {
+    const controller = new AbortController();
+    const home = {
+      agentHome: {
+        computerId: createId("runner"),
+        path: homePath,
+      },
+      signal: controller.signal,
+    };
+    await runtime.observeAgentHomeSettings(async () => undefined, home);
+    const bundledLight = await readFile(
+      join(realBundle.paths["opensteer:memory"], "references/light-pass.md"),
+      "utf8",
+    );
+    const bundledNightly = await readFile(
+      join(realBundle.paths["opensteer:memory"], "references/nightly.md"),
+      "utf8",
+    );
+    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(bundledLight);
+    expect(await readFile(join(homePath, "memory/prompts/nightly.md"), "utf8")).toBe(
+      bundledNightly,
+    );
+
+    // Custom edits survive subsequent syncs.
+    await writeFile(join(homePath, "memory/prompts/light.md"), "# Custom light pass\n", "utf8");
+    await runtime.observeAgentHomeSettings(async () => undefined, home);
+    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(
+      "# Custom light pass\n",
+    );
+
+    // Deleting a customized file resets it to the bundled default on the next sync.
+    await rm(join(homePath, "memory/prompts/light.md"));
+    await runtime.observeAgentHomeSettings(async () => undefined, home);
+    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(bundledLight);
+  } finally {
+    await runtime.close();
+    await rm(root, { force: true, recursive: true });
   }
 });

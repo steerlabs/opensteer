@@ -31,3 +31,28 @@ it("loads bundled, plugin and Agent home skills, each canonical source once", as
     "research",
   ]);
 });
+
+it("never lets integration or Agent home skills override a bundled opensteer:* skill", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "skill-plan-bundled-")));
+  roots.push(root);
+  const paths = ["bundled", "plugin-shadow", "home-override"].map((p) => join(root, p));
+  await Promise.all(paths.map((p) => mkdir(p)));
+  const skill = (path: string, fullName: string, plugin: string | null = null) => ({
+    path,
+    fullName,
+    plugin,
+    localName: fullName.split(":").at(-1)!,
+  });
+  const plan = await resolveSkillPlan({
+    bundled: [skill(paths[0]!, "opensteer:memory", "opensteer")],
+    integration: [
+      skill(paths[1]!, "opensteer:memory", "opensteer"),
+      skill(paths[1]!, "acme:triage", "acme"),
+    ],
+    home: [skill(paths[2]!, "acme:triage", "acme")],
+  });
+  expect(plan?.skills).toEqual([
+    expect.objectContaining({ fullName: "opensteer:memory", path: paths[0] }),
+    expect.objectContaining({ fullName: "acme:triage", path: paths[2] }),
+  ]);
+});

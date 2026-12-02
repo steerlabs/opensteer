@@ -53,12 +53,12 @@ export async function createPrivateFileAtomically(path: string, content: string)
 export async function replacePrivateFileAtomically(
   path: string,
   content: string,
-  assertCurrent?: () => void,
+  assertCurrent?: () => void | Promise<void>,
 ): Promise<void> {
   const temporary = await writePrivateTemporaryFile(path, content);
   try {
     await serializePrivateFileCommit(path, async () => {
-      assertCurrent?.();
+      await assertCurrent?.();
       await rename(temporary, path);
       await setPrivateFileMode(path);
       await syncDirectory(dirname(path));

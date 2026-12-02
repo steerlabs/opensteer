@@ -6,16 +6,18 @@ interface SkillPlanLayers {
   readonly integration: readonly HarnessSkill[];
   readonly home: readonly HarnessSkill[];
 }
-/** Later layers override earlier names; one canonical source appears only once. */
+/** Bundled Opensteer skills stay authoritative; home skills override integration skills. */
 export async function resolveSkillPlan(
   layers: SkillPlanLayers,
 ): Promise<HarnessSkillPlan | undefined> {
+  const bundledNames = new Set(layers.bundled.map((skill) => skill.fullName));
   const selected = new Map<string, HarnessSkill>();
   const ordered = [...layers.bundled, ...layers.integration, ...layers.home];
   for (const skill of ordered) {
     const expected = skill.plugin === null ? skill.localName : `${skill.plugin}:${skill.localName}`;
     if (skill.localName.includes(":") || skill.fullName !== expected)
       throw new Error(`Invalid Agent Skill identity ${skill.fullName}`);
+    if (selected.has(skill.fullName) && bundledNames.has(skill.fullName)) continue;
     selected.set(
       skill.fullName,
       Object.freeze({
