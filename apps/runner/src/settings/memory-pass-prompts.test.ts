@@ -1,7 +1,18 @@
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { serializePrivateFileCommit } from "@opensteer/shared/atomicPrivateFile";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import { afterEach, expect, it, vi } from "vitest";
 import { syncMemoryPassPrompts } from "./memory-pass-prompts.js";
 
 const dirs: string[] = [];
@@ -179,4 +190,133 @@ it("preserves pre-existing files when Runner state is absent and no-ops when tem
     preserved: [],
     skipped: ["light", "nightly"],
   });
+});
+
+it("follows in-home AGENTS.md symlinks for Memory: off and fails closed on unsafe AGENTS.md", async () => {
+  // Symlink inside Agent home whose target says Memory: off must suppress prompt writes.
+  const linkedOff = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  await mkdir(join(linkedOff.agentHomePath, "docs"), { recursive: true });
+  await writeFile(
+    join(linkedOff.agentHomePath, "docs/agent-instructions.md"),
+    "# Agent home\n\n## Memory\nMemory: off at the person's request.\n",
+    "utf8",
+  );
+  await symlink(
+    join(linkedOff.agentHomePath, "docs/agent-instructions.md"),
+    join(linkedOff.agentHomePath, "AGENTS.md"),
+  );
+  expect(await syncMemoryPassPrompts(linkedOff)).toEqual({
+    seeded: [],
+    updated: [],
+    unchanged: [],
+    preserved: [],
+    skipped: ["light", "nightly"],
+  });
+  await expect(
+    readFile(join(linkedOff.agentHomePath, "memory/prompts/light.md"), "utf8"),
+  ).rejects.toThrow();
+
+  // Updating the linked in-home file to turn memory back on allows seeding.
+  await writeFile(
+    join(linkedOff.agentHomePath, "docs/agent-instructions.md"),
+    "# Agent home\n\n## Memory\nMemory: on again from 2026-11-20T00:00:00Z.\n",
+    "utf8",
+  );
+  expect(await syncMemoryPassPrompts(linkedOff)).toEqual({
+    seeded: ["light", "nightly"],
+    updated: [],
+    unchanged: [],
+    preserved: [],
+    skipped: [],
+  });
+
+  // Symlink pointing outside Agent home fails closed.
+  const outsideLink = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  const externalFile = join(outsideLink.root, "outside-agents.md");
+  await writeFile(externalFile, "# Agent home\n", "utf8");
+  await symlink(externalFile, join(outsideLink.agentHomePath, "AGENTS.md"));
+  expect(await syncMemoryPassPrompts(outsideLink)).toEqual({
+    seeded: [],
+    updated: [],
+    unchanged: [],
+    preserved: [],
+    skipped: ["light", "nightly"],
+  });
+
+  // Dangling AGENTS.md symlink fails closed.
+  const dangling = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  await symlink(
+    join(dangling.agentHomePath, "missing.md"),
+    join(dangling.agentHomePath, "AGENTS.md"),
+  );
+  expect(await syncMemoryPassPrompts(dangling)).toEqual({
+    seeded: [],
+    updated: [],
+    unchanged: [],
+    preserved: [],
+    skipped: ["light", "nightly"],
+  });
+
+  // Invalid UTF-8 AGENTS.md fails closed.
+  const invalidUtf8 = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  await writeFile(join(invalidUtf8.agentHomePath, "AGENTS.md"), Buffer.from([0xff, 0xfe, 0x00]));
+  expect(await syncMemoryPassPrompts(invalidUtf8)).toEqual({
+    seeded: [],
+    updated: [],
+    unchanged: [],
+    preserved: [],
+    skipped: ["light", "nightly"],
+  });
+});
+
+it("does not erase an edit saved between reading v1 and committing a v2 upgrade", async () => {
+  const f = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  await syncMemoryPassPrompts(f);
+
+  // Ship v2 templates while holding the commit lane for light.md so the upgrade
+  // finishes hashing v1 and writing its temp file, then a concurrent user edit lands
+  // before the rename runs.
+  await writeFile(join(f.memorySkillPath, "references/light-pass.md"), "# Light v2\n", "utf8");
+  await writeFile(join(f.memorySkillPath, "references/nightly.md"), "# Nightly v2\n", "utf8");
+
+  const lightPath = join(f.agentHomePath, "memory/prompts/light.md");
+  let releaseCommitLane!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseCommitLane = resolve;
+  });
+  let laneHeld!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    laneHeld = resolve;
+  });
+  const hold = serializePrivateFileCommit(lightPath, async () => {
+    laneHeld();
+    await withTimeout(gate, 2_000, {
+      timeoutError: () => new Error("Timed out waiting to release prompt commit lane"),
+    });
+    await writeFile(lightPath, "# User edited during upgrade\n", "utf8");
+  });
+  await withTimeout(entered, 2_000, {
+    timeoutError: () => new Error("Timed out waiting to enter prompt commit lane"),
+  });
+
+  const upgrading = syncMemoryPassPrompts(f);
+  // Wait deterministically until syncOnce has read v1, written its temp file, and queued behind the commit lane.
+  await vi.waitFor(async () => {
+    const names = await readdir(join(f.agentHomePath, "memory/prompts"));
+    expect(names.some((name) => name.startsWith("light.md.tmp-"))).toBe(true);
+  });
+  releaseCommitLane();
+  await hold;
+
+  expect(await upgrading).toEqual({
+    seeded: [],
+    updated: ["nightly"],
+    unchanged: [],
+    preserved: ["light"],
+    skipped: [],
+  });
+  expect(await readFile(lightPath, "utf8")).toBe("# User edited during upgrade\n");
+  expect(await readFile(join(f.agentHomePath, "memory/prompts/nightly.md"), "utf8")).toBe(
+    "# Nightly v2\n",
+  );
 });

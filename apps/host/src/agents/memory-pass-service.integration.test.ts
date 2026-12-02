@@ -904,7 +904,11 @@ describeStore("managed memory passes", (it) => {
       }),
     ).rejects.toThrow(MANAGED_MEMORY_REFUSAL);
     // T13: Manual run_now works on active memory passes (stripping payload and bypassing the 2-hour quiet skip).
-    const manualOcc = await f.triggers.enqueueManual({ ...common, payload: { ignored: true } });
+    const manualOcc = await f.triggers.enqueueManual({
+      ...common,
+      idempotencyKey: "manual-run-before-pause",
+      payload: { ignored: true },
+    });
     expect(manualOcc.status).toBe("pending");
     expect(manualOcc.event.payload).toBeNull();
     await f.triggers.cancelPendingOccurrences(base.userId, common);
@@ -966,6 +970,13 @@ describeStore("managed memory passes", (it) => {
       ...common,
       status: "paused",
     });
+    // Retrying an earlier idempotency key after pause still replays its saved occurrence.
+    const replayedManual = await f.triggers.enqueueManual({
+      ...common,
+      idempotencyKey: "manual-run-before-pause",
+    });
+    expect(replayedManual.id).toBe(manualOcc.id);
+    // A fresh manual firing while paused is refused cleanly.
     await expect(f.triggers.enqueueManual(common)).rejects.toThrow(
       "Resume this memory pass before running it now.",
     );

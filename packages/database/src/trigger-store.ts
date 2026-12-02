@@ -2197,10 +2197,6 @@ export class TriggerStore {
         throw conflict("Watch automations run continuously and cannot create occurrences");
       }
       await requireTriggerExecutionAuthority(transaction, trigger);
-      // T13: Manual run_now works on active memory passes as well as user automations.
-      if (trigger.systemRole && trigger.status !== "active") {
-        throw conflict("Resume this memory pass before running it now.");
-      }
       const sourceKey =
         input.idempotencyKey === undefined
           ? `manual:${globalThis.crypto.randomUUID()}`
@@ -2215,6 +2211,10 @@ export class TriggerStore {
           .where("triggerOccurrences.sourceKey", "=", sourceKey)
           .executeTakeFirst();
         if (existing) return occurrenceFromRow(existing);
+      }
+      // T13: Manual run_now works on active memory passes as well as user automations.
+      if (trigger.systemRole && trigger.status !== "active") {
+        throw conflict("Resume this memory pass before running it now.");
       }
       // Y11: Manual run_now is refused while a firing is already pending or running.
       const activeOccurrence = await transaction

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
-import { join } from "node:path";
-import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
+import {
+  createPrivateFileAtomically,
+  replacePrivateFileAtomically,
+} from "@opensteer/shared/atomicPrivateFile";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
@@ -25,6 +28,12 @@ const maximumPromptBytes = 256 * 1024;
 const maximumStateBytes = 256 * 1024;
 const stateFileName = "memory-prompts-state.json";
 const memoryOffPattern = /^Memory: off at the person's request/mu;
+
+class PromptChangedBeforePublishError extends Error {
+  constructor() {
+    super("Memory pass prompt changed before publication");
+  }
+}
 
 const PromptStateEntrySchema = z.object({
   light: z
@@ -59,7 +68,8 @@ const syncQueues = new Map<string, Promise<unknown>>();
  * Ensures `<Agent home>/memory/prompts/{light,nightly}.md` exist from the
  * Runner's bundled defaults. Untouched defaults auto-update on Opensteer
  * upgrades (tracked by SHA-256 in the Runner's private state directory);
- * customized files are never overwritten; nothing is written while Memory is off.
+ * customized files are never overwritten; nothing is written while Memory is off
+ * or while AGENTS.md cannot be read safely.
  */
 export function syncMemoryPassPrompts(
   input: SyncMemoryPassPromptsInput,
@@ -81,7 +91,7 @@ async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPa
   const preserved: MemoryPassPromptRole[] = [];
   const skipped: MemoryPassPromptRole[] = [];
 
-  if (await isMemoryOff(input.agentHomePath)) {
+  if ((await readMemoryOffState(input.agentHomePath)) !== "on") {
     return { seeded, updated, unchanged, preserved, skipped: [...memoryPassPromptRoles] };
   }
 
@@ -130,10 +140,21 @@ async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPa
     const targetPath = join(promptsDir, `${role}.md`);
     const targetStat = await optionalLstat(targetPath);
     if (!targetStat) {
-      await replacePrivateFileAtomically(targetPath, template.text);
-      entry[role] = template.sha256;
-      stateChanged = true;
-      seeded.push(role);
+      await createPrivateFileAtomically(targetPath, template.text);
+      const publishedStat = await optionalLstat(targetPath);
+      if (!publishedStat || publishedStat.isSymbolicLink() || !publishedStat.isFile()) {
+        skipped.push(role);
+        continue;
+      }
+      const publishedBytes = await readRegularOptional(targetPath, maximumPromptBytes);
+      if (publishedBytes && sha256Hex(publishedBytes) === template.sha256) {
+        entry[role] = template.sha256;
+        stateChanged = true;
+        seeded.push(role);
+      } else {
+        // Another writer created this prompt concurrently; keep their version untouched.
+        preserved.push(role);
+      }
       continue;
     }
     if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
@@ -155,11 +176,16 @@ async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPa
       unchanged.push(role);
       continue;
     }
-    if (entry[role] !== undefined && existingSha256 === entry[role]) {
-      await replacePrivateFileAtomically(targetPath, template.text);
-      entry[role] = template.sha256;
-      stateChanged = true;
-      updated.push(role);
+    const expectedSha256 = entry[role];
+    if (expectedSha256 !== undefined && existingSha256 === expectedSha256) {
+      const outcome = await replacePromptIfUnchanged(targetPath, expectedSha256, template.text);
+      if (outcome === "replaced") {
+        entry[role] = template.sha256;
+        stateChanged = true;
+        updated.push(role);
+      } else {
+        preserved.push(role);
+      }
       continue;
     }
     preserved.push(role);
@@ -173,14 +199,46 @@ async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPa
   return { seeded, updated, unchanged, preserved, skipped };
 }
 
-async function isMemoryOff(agentHomePath: string): Promise<boolean> {
-  const bytes = await readRegularOptional(
-    join(agentHomePath, "AGENTS.md"),
-    maximumAgentInstructionsBytes,
-  );
-  if (!bytes) return false;
+async function replacePromptIfUnchanged(
+  targetPath: string,
+  expectedSha256: string,
+  content: string,
+): Promise<"replaced" | "changed"> {
+  try {
+    await replacePrivateFileAtomically(targetPath, content, async () => {
+      const currentBytes = await readRegularOptional(targetPath, maximumPromptBytes);
+      if (!currentBytes || sha256Hex(currentBytes) !== expectedSha256) {
+        throw new PromptChangedBeforePublishError();
+      }
+    });
+    return "replaced";
+  } catch (error) {
+    if (error instanceof PromptChangedBeforePublishError) return "changed";
+    throw error;
+  }
+}
+
+/**
+ * Mirrors AgentHomeManager's AGENTS.md resolution: allows a symlink to a
+ * regular file inside Agent home, and fails closed ("unsafe") whenever
+ * AGENTS.md exists but resolves outside Agent home or cannot be read safely.
+ */
+async function readMemoryOffState(agentHomePath: string): Promise<"on" | "off" | "unsafe"> {
+  const canonicalHome = await realpath(agentHomePath).catch(() => null);
+  if (!canonicalHome) return "unsafe";
+  const instructionsPath = join(canonicalHome, "AGENTS.md");
+  const linkStat = await optionalLstat(instructionsPath).catch(() => null);
+  if (linkStat === null) return "unsafe";
+  if (linkStat === undefined) return "on";
+  const source = await realpath(instructionsPath).catch(() => null);
+  if (!source) return "unsafe";
+  const inside = relative(canonicalHome, source);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return "unsafe";
+  const bytes = await readRegularOptional(source, maximumAgentInstructionsBytes);
+  if (!bytes) return "unsafe";
   const text = decodeUtf8(bytes);
-  return text !== null && memoryOffPattern.test(text);
+  if (text === null) return "unsafe";
+  return memoryOffPattern.test(text) ? "off" : "on";
 }
 
 async function ensureRealDirectory(directory: string): Promise<boolean> {
