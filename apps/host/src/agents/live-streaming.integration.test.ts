@@ -1,12 +1,30 @@
-import { HttpHostClient, type MessageEntry, type WebSocketClient } from "@opensteer/client/host";
+import {
+  HttpHostClient,
+  groupTranscriptEntries,
+  liveTurnWords,
+  type MessageEntry,
+  type RunEntry,
+  type WebSocketClient,
+} from "@opensteer/client/host";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { ModelSelectionSchema, type RunId, type ThreadId } from "@opensteer/core";
+import {
+  ModelSelectionSchema,
+  harnessMinimumVersion,
+  type MessageId,
+  type RunId,
+  type ThreadId,
+} from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
+import {
+  ClaudeHarnessDriver,
+  type ClaudeAgentSdk,
+  type ClaudeQueryHandle,
+} from "@opensteer/harness-claude";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -425,6 +443,192 @@ integration("live streaming across the deployment", () => {
       .execute();
     expect(healthyMessages).toHaveLength(messages);
   }, 180_000);
+  it("transitions client transcript cards from Starting to Working on runner.run-working before run.started and reuses cached ready catalogs across turns", async () => {
+    const turnGates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+    const sdk: ClaudeAgentSdk = {
+      inspectModels: async () => ({
+        account: { email: "person@example.test", subscriptionType: "max" },
+        models: [
+          {
+            description: "Test model",
+            displayName: "Claude Working Test",
+            resolvedModel: "claude-working-1",
+            supportsEffort: false,
+            value: "default",
+          },
+        ] as never,
+      }),
+      query: (parameters) => {
+        const sessionId = parameters.options.resume ?? parameters.options.sessionId ?? "session";
+        const abort = parameters.options.abortController ?? new AbortController();
+        const message = (value: Record<string, unknown>) => ({
+          session_id: sessionId,
+          uuid: randomUUID(),
+          ...value,
+        });
+        async function* turns() {
+          let turnIndex = 0;
+          for await (const _prompt of parameters.prompt as AsyncIterable<unknown>) {
+            const current = turnIndex;
+            turnIndex += 1;
+            if (current === 0) {
+              yield message({
+                apiKeySource: "user",
+                capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1"],
+                claude_code_version: harnessMinimumVersion("claude"),
+                cwd: "/workspace",
+                fast_mode_state: "off",
+                mcp_servers: [{ name: "opensteer", source: "dynamic", status: "connected" }],
+                model: "claude-working-1",
+                output_style: "default",
+                permissionMode: "default",
+                plugins: [],
+                skills: [],
+                slash_commands: [],
+                subtype: "init",
+                tools: [],
+                type: "system",
+              });
+            }
+            await turnGates[current]?.promise;
+            const text = `Reply ${current + 1}`;
+            yield message({
+              message: {
+                content: [{ text, type: "text" }],
+                id: `msg_${randomUUID()}`,
+                model: "claude-working-1",
+                role: "assistant",
+                stop_reason: "end_turn",
+                stop_sequence: null,
+                type: "message",
+                usage: { input_tokens: 1, output_tokens: 1 },
+              },
+              parent_tool_use_id: null,
+              type: "assistant",
+            });
+            yield message({
+              duration_api_ms: 5,
+              duration_ms: 10,
+              is_error: false,
+              modelUsage: {},
+              num_turns: 1,
+              permission_denials: [],
+              result: text,
+              stop_reason: "end_turn",
+              subtype: "success",
+              total_cost_usd: 0,
+              type: "result",
+              usage: {},
+            });
+          }
+        }
+        const generator = turns();
+        const handle: ClaudeQueryHandle = {
+          [Symbol.asyncIterator]: () => generator as never,
+          close: () => {
+            abort.abort();
+            for (const gate of turnGates) gate.resolve();
+          },
+          interrupt: () => Promise.resolve(undefined),
+          stopTask: async () => undefined,
+        };
+        return handle;
+      },
+    };
+    const driver = new ClaudeHarnessDriver({ executable: process.execPath, sdk });
+    const inspectSpy = vi.spyOn(driver, "inspect");
+    const harnesses = new HarnessRegistry();
+    harnesses.registerDriver(driver);
+    stack = await startVerticalStack({
+      catalogTimeoutMs: 30_000,
+      databaseUrl: databaseUrl!,
+      harnessInstance: {
+        config: {},
+        driverKind: "claude",
+        sourceId: "anthropic",
+        stateKind: "isolated",
+      },
+      harnesses,
+      runTimeoutMs: 60_000,
+    });
+    const active = stack;
+    const model = active.catalog.models[0]!;
+    const threadId = await active.createThread({
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: model.modelId,
+        options: {},
+        providerId: model.providerId,
+      }),
+      title: "Working transition",
+    });
+    const client = await viewer(threadId);
+    const inspectCallsAfterBoot = inspectSpy.mock.calls.length;
+
+    const assertWorkingBeforeStart = async (
+      runId: RunId,
+      messageId: MessageId,
+      gateIndex: 0 | 1,
+    ) => {
+      await waitFor(
+        () => {
+          const currentEntries = entries(client, threadId);
+          const runCard = currentEntries.find(
+            (entry): entry is RunEntry => entry.kind === "run" && entry.runId === runId,
+          );
+          return (
+            runCard?.status === "running" &&
+            liveTurnWords(groupTranscriptEntries(currentEntries)) === "Working"
+          );
+        },
+        15_000,
+        `client sees Working for turn ${gateIndex + 1} before run.started`,
+      );
+
+      // Durable backend state remains starting & claimed until post-dispatch model activity arrives.
+      await expect(
+        active.host.store.database
+          .selectFrom("runs")
+          .select(["status", "startedAt"])
+          .where("id", "=", runId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ startedAt: null, status: "starting" });
+      await expect(
+        active.host.store.database
+          .selectFrom("threadInputs")
+          .select("state")
+          .where("messageId", "=", messageId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ state: "claimed" });
+      // Cached ready catalog satisfied dispatch with zero Runner re-inspections.
+      expect(inspectSpy.mock.calls.length).toBe(inspectCallsAfterBoot);
+
+      turnGates[gateIndex].resolve();
+      await waitFor(
+        async () => (await runStatus(runId)).status === "completed",
+        15_000,
+        `turn ${gateIndex + 1} completed`,
+      );
+      await expect(
+        active.host.store.database
+          .selectFrom("threadInputs")
+          .select("state")
+          .where("messageId", "=", messageId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ state: "delivered" });
+    };
+
+    try {
+      const first = await active.queueMessage({ text: "Cold turn", threadId });
+      expect(first.runId).toBeTruthy();
+      await assertWorkingBeforeStart(first.runId!, first.messageId, 0);
+
+      const second = await active.queueMessage({ text: "Warm turn", threadId });
+      expect(second.runId).toBeTruthy();
+      await assertWorkingBeforeStart(second.runId!, second.messageId, 1);
+    } finally {
+      for (const gate of turnGates) gate.resolve();
+    }
+  }, 60_000);
 });
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
