@@ -50,6 +50,45 @@ export const cloudComputersMigration: Migration = {
       create unique index cloud_computer_one_open_checkout
       on public.cloud_computer_checkouts (account_id) where status = 'open'
     `.execute(database);
+    // Older Account databases created before 0001_baseline was regenerated may still carry the
+    // retired pre-baseline fleet `cloud_computers` table (without `stripe_subscription_id`).
+    // Preserve it and any foreign-key dependents under `retired_fleet_cloud_computers` and rename
+    // its indexes out of the way before creating the new table.
+    await sql`
+      do $retired$
+      declare
+        idx record;
+        idx_n integer := 0;
+      begin
+        if to_regclass('public.cloud_computers') is not null
+          and not exists (
+            select 1
+            from information_schema.columns
+            where table_schema = 'public'
+              and table_name = 'cloud_computers'
+              and column_name = 'stripe_subscription_id'
+          )
+        then
+          alter table public.cloud_computers rename to retired_fleet_cloud_computers;
+          for idx in
+            select c.relname
+            from pg_index i
+            join pg_class c on c.oid = i.indexrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where i.indrelid = 'public.retired_fleet_cloud_computers'::regclass
+              and n.nspname = 'public'
+            order by c.relname
+          loop
+            idx_n := idx_n + 1;
+            execute format(
+              'alter index public.%I rename to %I',
+              idx.relname,
+              format('retired_fleet_%s_%s', idx_n, left(idx.relname, 44))
+            );
+          end loop;
+        end if;
+      end $retired$;
+    `.execute(database);
     await sql`
       create table public.cloud_computers (
         id text primary key,

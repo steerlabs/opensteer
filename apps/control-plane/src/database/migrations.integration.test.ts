@@ -937,3 +937,85 @@ integration("problem reports (0039_problem_reports)", () => {
     ]);
   });
 });
+
+integration("retired pre-baseline cloud_computers table (0026_cloud_computers)", () => {
+  const databaseName = `opensteer_retired_cc_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  let maintenance: Pool;
+  let database: Kysely<ControlPlaneDatabaseSchema>;
+  const urlForDatabase = (name: string) => {
+    const url = new URL(databaseUrl ?? "postgres://unconfigured");
+    url.pathname = `/${name}`;
+    return url.toString();
+  };
+
+  beforeAll(async () => {
+    maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
+    await maintenance.query(`drop database if exists ${databaseName}`);
+    await maintenance.query(`create database ${databaseName}`);
+    database = createControlPlaneDatabase({
+      connectionString: urlForDatabase(databaseName),
+      maxConnections: 2,
+    });
+    await migrateControlPlaneTo(database, "0024_plugin_oauth_only_broker");
+  });
+
+  afterAll(async () => {
+    await database?.destroy();
+    await maintenance?.query(`drop database if exists ${databaseName}`);
+    await maintenance?.end();
+  });
+
+  it("preserves a retired fleet cloud_computers table and its dependents before creating the new schema", async () => {
+    await sql`
+      create table public.cloud_computers (
+        id text primary key,
+        account_id text not null,
+        hostname text not null unique,
+        created_at timestamptz not null default now()
+      );
+      create index cloud_computers_owner on public.cloud_computers (account_id, created_at desc);
+      create table public.cloud_computer_attachments (
+        id text primary key,
+        computer_id text not null references public.cloud_computers(id)
+      );
+      insert into public.cloud_computers (id, account_id, hostname)
+        values ('legacy-1', 'acct-legacy', 'legacy.example.test');
+      insert into public.cloud_computer_attachments (id, computer_id)
+        values ('att-1', 'legacy-1');
+    `.execute(database);
+
+    await migrateControlPlaneToLatest(database);
+
+    const legacy = await sql<{ id: string; hostname: string }>`
+      select id, hostname from public.retired_fleet_cloud_computers
+    `.execute(database);
+    expect(legacy.rows).toEqual([{ id: "legacy-1", hostname: "legacy.example.test" }]);
+
+    const attachments = await sql<{ id: string; computerId: string }>`
+      select id, computer_id as "computerId" from public.cloud_computer_attachments
+    `.execute(database);
+    expect(attachments.rows).toEqual([{ id: "att-1", computerId: "legacy-1" }]);
+    await sql`
+      insert into public.cloud_computer_attachments (id, computer_id)
+        values ('att-2', 'legacy-1')
+    `.execute(database);
+    await expect(
+      sql`
+        insert into public.cloud_computer_attachments (id, computer_id)
+          values ('att-bad', 'missing-computer')
+      `.execute(database),
+    ).rejects.toThrow(/foreign key/iu);
+
+    const newColumns = await sql<{ columnName: string }>`
+      select column_name as "columnName"
+      from information_schema.columns
+      where table_schema = 'public' and table_name = 'cloud_computers'
+    `.execute(database);
+    expect(newColumns.rows.map((row) => row.columnName)).toContain("stripe_subscription_id");
+
+    const count = await sql<{ count: string }>`
+      select count(*)::text as count from public.cloud_computers
+    `.execute(database);
+    expect(count.rows).toEqual([{ count: "0" }]);
+  });
+});
