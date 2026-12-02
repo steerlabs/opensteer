@@ -88,8 +88,8 @@ vi.mock("./page-stage.js", () => ({
     };
     visible = false;
     focused = false;
-    update = vi.fn((bounds: unknown, front: boolean) => {
-      this.visible = Boolean(bounds && front);
+    update = vi.fn((bounds: unknown, mode: "hidden" | "covered" | "front") => {
+      this.visible = Boolean(bounds && mode === "front");
     });
     orderViews = vi.fn((views: readonly unknown[]) => {
       const children = this.window.contentView.children;
@@ -1230,7 +1230,7 @@ it("updates PageStage bounds immediately when a focused pane resizes ahead of le
 
   // PageStage follows the new native bounds immediately without waiting on ledger follow,
   // while the renderer "placed" event still waits for the matching geometry revision.
-  expect(stage.update).toHaveBeenLastCalledWith(resized, true);
+  expect(stage.update).toHaveBeenLastCalledWith(resized, "front");
   expect(
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
   ).toEqual([]);
@@ -1243,4 +1243,101 @@ it("updates PageStage bounds immediately when a focused pane resizes ahead of le
   expect(
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
   ).toEqual([expect.objectContaining({ type: "placed", geometryRevision: 2, bounds: resized })]);
+});
+
+it("keeps PageStage front and PageGlass visible for ambient overlays, intercepts outside clicks, and switches to covered on upgrade", async () => {
+  onPlatform("darwin");
+  glass.update.mockClear();
+  const f = fixture();
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  const stage = stages.at(-1)!;
+  const scene = {
+    croppedBottom: false,
+    croppedRight: true,
+    cursors: [],
+    geometryRevision: 0,
+    reducedMotion: true,
+  };
+  f.manager.setGlass(f.sender, { ...target, scene });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+
+  // Ambient overlay (e.g. model picker or task menu in the chat pane) never hides PageStage or glass.
+  const overlayId = "00000000-0000-4000-8000-000000000010";
+  f.manager.acquireOverlay(f.sender, { overlayId, mode: "ambient" });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+
+  // Clicking inside the live PageStage intercepts the click and notifies the renderer to dismiss.
+  f.contents.send.mockClear();
+  const preventDown = vi.fn();
+  f.native.view.webContents.emit(
+    "before-mouse-event",
+    { preventDefault: preventDown },
+    { type: "mouseDown" },
+  );
+  expect(preventDown).toHaveBeenCalledOnce();
+  expect(f.contents.send).toHaveBeenCalledWith(expect.any(String), {
+    type: "overlay-outside-pointer",
+  });
+  const preventUp = vi.fn();
+  f.native.view.webContents.emit(
+    "before-mouse-event",
+    { preventDefault: preventUp },
+    { type: "mouseUp" },
+  );
+  expect(preventUp).toHaveBeenCalledOnce();
+
+  // Upgrading the same overlay to "cover" transitions PageStage to "covered" (not "hidden") and hides glass.
+  f.manager.acquireOverlay(f.sender, { overlayId, mode: "cover" });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "covered");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, false);
+
+  // Releasing restores PageStage to "front" and restores glass.
+  f.manager.releaseOverlay(f.sender, { overlayId });
+  expect(stage.update).toHaveBeenLastCalledWith(rect, "front");
+  expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+});
+
+it("captures a JPEG overlay backing frame on PageStage and returns null on Linux or empty captures", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  (
+    f.native.view.webContents as unknown as {
+      capturePage?: () => Promise<{
+        isEmpty: () => boolean;
+        getSize: () => { width: number; height: number };
+        toJPEG: (quality: number) => Buffer;
+      }>;
+    }
+  ).capturePage = vi.fn(async () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 1280, height: 800 }),
+    toJPEG: () => jpegBytes,
+  }));
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+
+  const backing = await f.manager.captureOverlayBacking(f.sender);
+  expect(backing).toEqual({
+    bytes: Uint8Array.from(jpegBytes),
+    height: 800,
+    mimeType: "image/jpeg",
+    presentationId: target.presentationId,
+    revision: target.revision,
+    surfaceId: f.request.surfaceId,
+    width: 1280,
+  });
+
+  // On Linux there is no PageStage child window, so no backing snapshot is needed.
+  onPlatform("linux");
+  const linux = fixture();
+  linux.socket("admitted");
+  await linux.manager.present(linux.sender, linux.request);
+  await Promise.resolve();
+  expect(await linux.manager.captureOverlayBacking(linux.sender)).toBeNull();
 });

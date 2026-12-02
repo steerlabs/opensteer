@@ -8,6 +8,8 @@ const windows = vi.hoisted(
       events: EventEmitter;
       bounds: { x: number; y: number; width: number; height: number };
       setBounds: ReturnType<typeof vi.fn>;
+      setOpacity: ReturnType<typeof vi.fn>;
+      setIgnoreMouseEvents: ReturnType<typeof vi.fn>;
       showInactive: ReturnType<typeof vi.fn>;
       moveAbove: ReturnType<typeof vi.fn>;
       hide: ReturnType<typeof vi.fn>;
@@ -26,6 +28,8 @@ vi.mock("electron", () => ({
     setBounds = vi.fn((next: { x: number; y: number; width: number; height: number }) => {
       this.bounds = { ...next };
     });
+    setOpacity = vi.fn();
+    setIgnoreMouseEvents = vi.fn();
     showInactive = vi.fn();
     moveAbove = vi.fn();
     hide = vi.fn();
@@ -44,6 +48,8 @@ vi.mock("electron", () => ({
         events: this.events,
         bounds: this.bounds,
         setBounds: this.setBounds,
+        setOpacity: this.setOpacity,
+        setIgnoreMouseEvents: this.setIgnoreMouseEvents,
         showInactive: this.showInactive,
         moveAbove: this.moveAbove,
         hide: this.hide,
@@ -66,14 +72,15 @@ function onPlatform(platform: NodeJS.Platform): void {
 }
 
 describe("PageStage", () => {
-  it("matches exact screen bounds relative to parent content origin and uses moveAbove when backgrounded on macOS", () => {
+  it("matches exact screen bounds relative to parent content origin and transitions cleanly across front, covered, and hidden", () => {
     onPlatform("darwin");
     windows.length = 0;
     let origin = { x: 100, y: 80, width: 1200, height: 800 };
     let groupFocused = false;
+    let parentVisible = true;
     const parent = Object.assign(new EventEmitter(), {
       isDestroyed: () => false,
-      isVisible: () => true,
+      isVisible: () => parentVisible,
       isMinimized: () => false,
       isFocused: () => groupFocused,
       getContentBounds: () => origin,
@@ -106,12 +113,13 @@ describe("PageStage", () => {
     });
 
     // While backgrounded on macOS, never call showInactive (would raise group over active app).
-    stage.update({ x: 260, y: 48, width: 900, height: 700 }, true);
+    stage.update({ x: 260, y: 48, width: 900, height: 700 }, "front");
     expect(win.setBounds).toHaveBeenCalledWith({ x: 360, y: 128, width: 900, height: 700 });
     expect(win.showInactive).not.toHaveBeenCalled();
     expect(win.moveAbove).toHaveBeenCalledWith("window:42:0");
     expect(onOrdered).toHaveBeenCalledOnce();
     expect(stage.isVisible()).toBe(true);
+    expect(stage.mode()).toBe("front");
 
     // Moving parent updates screen coordinates cleanly.
     origin = { x: 200, y: 120, width: 1200, height: 800 };
@@ -124,9 +132,45 @@ describe("PageStage", () => {
     expect(win.showInactive).toHaveBeenCalledOnce();
     expect(onOrdered).toHaveBeenCalledTimes(2);
 
-    // Overlay hiding hides the stage window.
-    stage.update({ x: 260, y: 48, width: 900, height: 700 }, false);
+    // Covering overlay switches to opacity 0 + click-through WITHOUT hiding the OS window
+    // so document.visibilityState stays "visible" and outerWidth === innerWidth stays intact.
+    stage.update({ x: 260, y: 48, width: 900, height: 700 }, "covered");
+    expect(win.hide).not.toHaveBeenCalled();
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+    expect(win.setOpacity).toHaveBeenLastCalledWith(0);
+    expect(stage.isVisible()).toBe(false);
+    expect(stage.mode()).toBe("covered");
+    stage.focus();
+    expect(win.focus).not.toHaveBeenCalled();
+
+    // Bounds keep syncing while covered.
+    stage.update({ x: 260, y: 48, width: 800, height: 650 }, "covered");
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 460, y: 168, width: 800, height: 650 });
+
+    // Restoring to front flips opacity back to 1 and restores mouse events without re-showing.
+    stage.update({ x: 260, y: 48, width: 800, height: 650 }, "front");
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+    expect(win.setOpacity).toHaveBeenLastCalledWith(1);
+    expect(win.showInactive).toHaveBeenCalledOnce();
+    expect(onOrdered).toHaveBeenCalledTimes(3);
+    expect(stage.isVisible()).toBe(true);
+
+    // Parent hiding truly hides the stage window, and restoring while covered stays opacity 0.
+    stage.update({ x: 260, y: 48, width: 800, height: 650 }, "covered");
+    parentVisible = false;
+    parent.emit("hide");
     expect(win.hide).toHaveBeenCalledOnce();
+    expect(stage.mode()).toBe("hidden");
+
+    parentVisible = true;
+    parent.emit("show");
+    expect(stage.mode()).toBe("covered");
+    expect(win.setOpacity).toHaveBeenLastCalledWith(0);
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+
+    // Explicit hidden mode hides the stage window.
+    stage.update(null, "hidden");
+    expect(win.hide).toHaveBeenCalledTimes(2);
     expect(stage.isVisible()).toBe(false);
 
     // Focus/blur on stage notifies owner.

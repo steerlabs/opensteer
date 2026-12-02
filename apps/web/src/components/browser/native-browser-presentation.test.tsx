@@ -32,6 +32,7 @@ vi.mock("../../desktop/desktop-bridge.js", () => ({
 vi.mock("../native-browser-overlays.js", () => ({
   nativeBrowserPresented: vi.fn(),
   nativeBrowserPresentationPending: () => () => {},
+  notifyNativeBrowserOutsidePointer: vi.fn(),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;

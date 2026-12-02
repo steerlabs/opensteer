@@ -2,6 +2,19 @@ import { BaseWindow, type WebContentsView } from "electron";
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
 
 /**
+ * - `"hidden"`: no active page, or the parent window is hidden/minimized —
+ *   the stage window is hidden to save GPU/compositor work.
+ * - `"covered"`: an overlapping app overlay needs `appView` painted and
+ *   interactive above the browser pane — the stage stays ordered at exact pane
+ *   bounds with `opacity: 0` and `ignoreMouseEvents: true` so the page keeps
+ *   `window.outerWidth === window.innerWidth` and `document.visibilityState === "visible"`
+ *   without firing `visibilitychange` or detaching its compositor surface, while
+ *   revealing the crisp backing frame painted in `appView` underneath.
+ * - `"front"`: active live browser page in front of the parent window.
+ */
+export type PageStageMode = "hidden" | "covered" | "front";
+
+/**
  * Hosts the active browser page's `WebContentsView` inside a frameless child
  * `BaseWindow` matched to the exact pane bounds on macOS and Windows.
  *
@@ -18,9 +31,13 @@ export class PageStage {
   readonly #onOrdered: () => void;
   readonly #dispose: (() => void)[] = [];
   #bounds: DesktopWindowRect | null = null;
-  #front = false;
+  #requestedMode: PageStageMode = "hidden";
   #appliedBounds: DesktopWindowRect | null = null;
-  #visible = false;
+  #mode: PageStageMode = "hidden";
+  /** Whether the OS stage window is currently ordered on screen (`front` or `covered`). */
+  #shown = false;
+  /** Whether `setIgnoreMouseEvents(true)` + `setOpacity(0)` are currently applied. */
+  #covered = false;
   /** Whether the shown stage is attached as its parent's child window. */
   #attached = false;
 
@@ -87,12 +104,17 @@ export class PageStage {
     return !this.window.isDestroyed() && this.window.isFocused();
   }
 
+  /** True only while the stage is visibly in front and taking input (not hidden or covered). */
   isVisible(): boolean {
-    return this.#visible;
+    return this.#mode === "front";
+  }
+
+  mode(): PageStageMode {
+    return this.#mode;
   }
 
   focus(): void {
-    if (!this.window.isDestroyed() && this.#visible) this.window.focus();
+    if (!this.window.isDestroyed() && this.#mode === "front") this.window.focus();
   }
 
   orderViews(views: readonly WebContentsView[]): void {
@@ -103,9 +125,9 @@ export class PageStage {
     }
   }
 
-  update(bounds: DesktopWindowRect | null, front: boolean): void {
+  update(bounds: DesktopWindowRect | null, mode: PageStageMode): void {
     this.#bounds = bounds;
-    this.#front = front;
+    this.#requestedMode = mode;
     this.#sync();
   }
 
@@ -121,16 +143,18 @@ export class PageStage {
   #sync(): void {
     if (this.window.isDestroyed() || this.#parent.isDestroyed()) return;
     const bounds = this.#bounds;
-    const visible = !!(
+    const effective: PageStageMode =
       bounds &&
-      this.#front &&
+      this.#requestedMode !== "hidden" &&
       this.#parent.isVisible() &&
       !this.#parent.isMinimized()
-    );
-    if (!visible || !bounds) {
-      if (this.#visible) this.window.hide();
-      this.#visible = false;
+        ? this.#requestedMode
+        : "hidden";
+    if (effective === "hidden" || !bounds) {
+      if (this.#shown) this.window.hide();
+      this.#shown = false;
       this.#attached = false;
+      this.#mode = "hidden";
       return;
     }
     const origin = this.#parent.getContentBounds();
@@ -151,19 +175,31 @@ export class PageStage {
       this.window.setBounds(target);
       this.#appliedBounds = target;
     }
+    // Apply opacity and mouse passthrough BEFORE ordering a hidden window in so
+    // restoring into `"covered"` never flashes opaque for a single frame.
+    const covered = effective === "covered";
+    if (covered !== this.#covered) {
+      this.window.setIgnoreMouseEvents(covered);
+      this.window.setOpacity(covered ? 0 : 1);
+      this.#covered = covered;
+    }
     // AppKit orders a child window's whole group front on showInactive(), which
     // would raise a background Opensteer window above the user's active app.
     // Until the window group is focused, order the stage just above the parent.
+    let ordered = false;
     if (process.platform !== "darwin" || this.#isGroupFocused()) {
       if (!this.#attached) {
         this.window.showInactive();
-        this.#onOrdered();
+        ordered = true;
       }
       this.#attached = true;
-    } else if (!this.#visible) {
+    } else if (!this.#shown) {
       this.window.moveAbove(this.#parent.getMediaSourceId());
-      this.#onOrdered();
+      ordered = true;
     }
-    this.#visible = true;
+    const becameFront = effective === "front" && this.#mode !== "front";
+    this.#shown = true;
+    this.#mode = effective;
+    if (effective === "front" && (ordered || becameFront)) this.#onOrdered();
   }
 }

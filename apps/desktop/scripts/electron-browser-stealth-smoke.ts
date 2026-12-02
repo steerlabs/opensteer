@@ -242,7 +242,7 @@ async function run(): Promise<void> {
     { x: 260, y: 60, width: 900, height: 650 },
     (placement) => {
       stage.orderViews([presentation.view]);
-      stage.update(placement.bounds, true);
+      stage.update(placement.bounds, "front");
       placed = true;
     },
     false,
@@ -496,6 +496,24 @@ async function run(): Promise<void> {
     }, "page inner/outer parity after PageStage resize");
     assert.equal(stage.window.isResizable(), false, "PageStage became resizable after setBounds");
     assert.equal(wc.debugger.isAttached(), false, "Debugger attached during PageStage resize");
+
+    // 6b. Covering overlay mode keeps outerWidth === innerWidth and visibilityState === "visible".
+    stage.update({ x: 260, y: 60, width: 720, height: 650 }, "covered");
+    const coveredState = (await wc.executeJavaScript(
+      "({ dims: [window.innerWidth, window.innerHeight, window.outerWidth, window.outerHeight], vis: document.visibilityState })",
+    )) as { dims: number[]; vis: string };
+    assert.deepEqual(
+      coveredState.dims,
+      [720, 650, 720, 650],
+      "outer/inner parity broke while covered",
+    );
+    assert.equal(coveredState.vis, "visible", "visibilityState became hidden while covered");
+    stage.update({ x: 260, y: 60, width: 720, height: 650 }, "front");
+    assert.equal(
+      wc.debugger.isAttached(),
+      false,
+      "Debugger attached during covered overlay toggle",
+    );
 
     // 7. Agent attach WITHOUT Runtime.enable + auto-detach on close!
     const agent = await binding.page.agentCdp();

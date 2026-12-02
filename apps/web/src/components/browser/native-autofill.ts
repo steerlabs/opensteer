@@ -21,7 +21,7 @@ export function useNativeAutofill(
   placement: NativeBrowserPlacement | null,
 ): boolean {
   const bridge = desktopBridge()?.browserPresentation;
-  const { raised } = useNativeBrowserLayer();
+  const { overlayOpen } = useNativeBrowserLayer();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const autofill = useSyncExternalStore<BrowserEditingState["autofill"]>(
     target?.subscribe ?? noSubscription,
@@ -31,7 +31,7 @@ export function useNativeAutofill(
   useAutofillResultNotice(target);
   const shown =
     !!placement &&
-    !raised &&
+    !overlayOpen &&
     !!autofill &&
     autofill.open &&
     autofill.pending === null &&
