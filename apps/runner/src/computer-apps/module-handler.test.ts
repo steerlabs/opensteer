@@ -422,13 +422,14 @@ function setup(
     readonly phoneScreens?: FakePhoneScreenDriver;
     readonly computerUse?: ComputerUseHandler;
     readonly screenDrivers?: 1;
+    readonly screenDriverStandby?: 1;
     readonly stopped?: true;
     readonly info?: (message: string, details?: Readonly<Record<string, unknown>>) => void;
     readonly inspect?: ComputerAppProvider["inspect"];
     readonly invoke?: ComputerAppProvider["invoke"];
   } = {},
 ) {
-  const first = createStream(options.screenDrivers);
+  const first = createStream(options.screenDrivers, options.screenDriverStandby);
   const provider = {
     definitionId: "apple-messages",
     inspect:
@@ -452,7 +453,7 @@ function setup(
     handler,
     /** Supersedes the attached stream the way a reconnect does. */
     openStream: () => {
-      const next = createStream(options.screenDrivers);
+      const next = createStream(options.screenDrivers, options.screenDriverStandby);
       handler.attach(next.stream);
       return next;
     },
@@ -473,7 +474,10 @@ function readyInspection(): readonly ComputerAppOperationInspection[] {
   }));
 }
 
-function createStream(screenDrivers?: 1): {
+function createStream(
+  screenDrivers?: 1,
+  screenDriverStandby?: 1,
+): {
   readonly events: IntegrationsModuleEvent[];
   readonly stream: RunnerModuleStream;
 } {
@@ -482,6 +486,7 @@ function createStream(screenDrivers?: 1): {
     events,
     stream: {
       ...(screenDrivers === 1 ? { screenDrivers } : {}),
+      ...(screenDriverStandby === 1 ? { screenDriverStandby } : {}),
       browserAttachPublicKeys: undefined,
       fence,
       send: vi.fn(async (frame: Buffer | string) => {
@@ -1003,5 +1008,107 @@ describe("assigned phone screens", () => {
         (event) => event.deviceId === undefined && event.driverGeneration === undefined,
       ),
     ).toBe(true);
+  });
+
+  it("strips transport, identityHash, presence and probe frames when Host did not negotiate screenDriverStandby", async () => {
+    const identityHash = "c".repeat(64);
+    const oldScreens = new FakePhoneScreenDriver();
+    const oldHost = setup({ phoneScreens: oldScreens, screenDrivers: 1 });
+    await oldHost.handle(assignments([phoneAssignment]));
+    const oldConn = oldScreens.connections[0]!;
+    await oldConn.options.emit({
+      deviceId: phoneAssignment.deviceId,
+      driverGeneration: phoneAssignment.generation,
+      type: "runner.integrations.device-status",
+      definitionId: "iphone-screen",
+      availability: { state: "ready", reason: null },
+      operations: [],
+      navigationButtons: [],
+      actions: ["tap"],
+      wake: false,
+      lock: null,
+      transport: "wifi",
+      identityHash,
+      displayVersion: 1,
+      ownerViewVersion: 1,
+      inputVersion: 1,
+      powerVersion: null,
+    });
+    await oldConn.options.emit({
+      deviceId: phoneAssignment.deviceId,
+      driverGeneration: phoneAssignment.generation,
+      type: "runner.integrations.device-presence",
+      definitionId: "iphone-screen",
+      present: true,
+      transport: "usb",
+    });
+    const oldStatuses = oldHost.events.filter(
+      (event) => event.type === "runner.integrations.device-status",
+    );
+    expect(oldStatuses.length).toBeGreaterThan(0);
+    for (const status of oldStatuses) {
+      expect("transport" in status).toBe(false);
+      expect("identityHash" in status).toBe(false);
+    }
+    expect(
+      oldHost.events.some((event) => event.type === "runner.integrations.device-presence"),
+    ).toBe(false);
+
+    // When Host DOES negotiate screenDriverStandby: 1, transport, identityHash, and presence flow through.
+    const modernScreens = new FakePhoneScreenDriver();
+    const modernHost = setup({
+      phoneScreens: modernScreens,
+      screenDrivers: 1,
+      screenDriverStandby: 1,
+    });
+    const standbyPhone = { ...phoneAssignment, deviceId: createId("device") };
+    await modernHost.handle({
+      type: "host.integrations.device-drivers",
+      drivers: [phoneAssignment],
+      standby: [standbyPhone],
+    });
+    const modernConn = modernScreens.connections[0]!;
+    await modernConn.options.emit({
+      deviceId: phoneAssignment.deviceId,
+      driverGeneration: phoneAssignment.generation,
+      type: "runner.integrations.device-status",
+      definitionId: "iphone-screen",
+      availability: { state: "ready", reason: null },
+      operations: [],
+      navigationButtons: [],
+      actions: ["tap"],
+      wake: false,
+      lock: null,
+      transport: "wifi",
+      identityHash,
+      displayVersion: 1,
+      ownerViewVersion: 1,
+      inputVersion: 1,
+      powerVersion: null,
+    });
+    await modernConn.options.emit({
+      deviceId: standbyPhone.deviceId,
+      driverGeneration: standbyPhone.generation,
+      type: "runner.integrations.device-presence",
+      definitionId: "iphone-screen",
+      present: true,
+      transport: "usb",
+    });
+    expect(modernHost.events).toContainEqual(
+      expect.objectContaining({
+        type: "runner.integrations.device-status",
+        deviceId: phoneAssignment.deviceId,
+        transport: "wifi",
+        identityHash,
+      }),
+    );
+    expect(modernHost.events).toContainEqual(
+      expect.objectContaining({
+        type: "runner.integrations.device-presence",
+        deviceId: standbyPhone.deviceId,
+        present: true,
+        transport: "usb",
+      }),
+    );
   });
 });

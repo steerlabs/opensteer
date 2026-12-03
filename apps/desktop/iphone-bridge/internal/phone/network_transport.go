@@ -148,6 +148,9 @@ func (m *Manager) withdrawWifi(ctx context.Context, params *wire.ForgetBindingPa
 	state := m.wifi[identity]
 	state.Enabled = false
 	state.Pair = nil
+	if params.KeepPhoneWifiSetting {
+		state.Changed = false
+	}
 	m.wifi[identity] = state
 	err := m.saveWifi()
 	m.mu.Unlock()
@@ -159,6 +162,9 @@ func (m *Manager) withdrawWifi(ctx context.Context, params *wire.ForgetBindingPa
 	}
 	if err := m.reconcile(); err != nil {
 		return err
+	}
+	if params.KeepPhoneWifiSetting {
+		return nil
 	}
 	m.mu.Lock()
 	if phone == nil || phone.entry.DeviceID == 0 {
@@ -507,6 +513,44 @@ func (m *Manager) preemptWifi(ref wire.PhoneRef) (wire.PhoneRef, error) {
 	}
 	return ref, nil
 }
+func (m *Manager) probeWifi(ctx context.Context, candidateID string) (wire.WifiProbeResult, error) {
+	m.mu.Lock()
+	p := m.phones[candidateID]
+	if p == nil || p.entry.DeviceID == 0 {
+		m.mu.Unlock()
+		return wire.WifiProbeResult{Reachable: false}, nil
+	}
+	if p.entry.DeviceID > 0 {
+		transport := "wifi"
+		if p.entry.Properties.ConnectionType == "USB" {
+			transport = "usb"
+		}
+		m.mu.Unlock()
+		return wire.WifiProbeResult{Reachable: true, Transport: &transport}, nil
+	}
+	state := m.wifi[p.identity]
+	browse := m.browse
+	m.mu.Unlock()
+	if !state.Enabled || !state.Pair.Valid() {
+		return wire.WifiProbeResult{Reachable: false}, nil
+	}
+	candidates, err := browse(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return wire.WifiProbeResult{}, Classify(err, wire.DeadlineExceeded)
+		}
+		if failure := networkFailure(err); failure.Code == wire.LocalNetworkPermissionRequired {
+			return wire.WifiProbeResult{}, failure
+		}
+		return wire.WifiProbeResult{Reachable: false}, nil
+	}
+	if _, err := selectRemoteCandidate(candidates, state.Pair.PeerIRK, time.Now()); err != nil {
+		return wire.WifiProbeResult{Reachable: false}, nil
+	}
+	transport := "wifi"
+	return wire.WifiProbeResult{Reachable: true, Transport: &transport}, nil
+}
+
 func (m *Manager) restoreWifi(ref wire.PhoneRef) {
 	defer m.wg.Done()
 	defer func() { m.mu.Lock(); delete(m.restoring, ref.LocalPhoneID); m.mu.Unlock() }()

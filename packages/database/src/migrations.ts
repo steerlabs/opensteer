@@ -1,5 +1,10 @@
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
+import {
+  MULTI_MAC_SCREEN_DRIVERS_SQL,
+  multiMacScreenDriversMigrationName,
+} from "./multi-mac-screen-drivers-migration.js";
+export { multiMacScreenDriversMigrationName } from "./multi-mac-screen-drivers-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1220,6 +1225,11 @@ export function migrationProvider(options?: {
               [deviceFactsAndSetupMigrationName]: { up: applyDeviceFactsAndSetup },
               [runAttemptWorkingMigrationName]: { up: applyRunAttemptWorking },
               [toolStepsMigrationName]: { up: applyToolSteps },
+              [multiMacScreenDriversMigrationName]: {
+                async up(database) {
+                  await sql.raw(MULTI_MAC_SCREEN_DRIVERS_SQL).execute(database);
+                },
+              },
             }
           : {}),
       };

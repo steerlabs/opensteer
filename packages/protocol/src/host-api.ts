@@ -420,6 +420,10 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
   type: z.literal("iphone.screen.attach"),
   idempotencyKey: idempotencyKeySchema,
   driverRunnerId: RunnerIdSchema,
+  identityHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
     z.strictObject({
@@ -435,6 +439,7 @@ export const IphoneScreenDetachCommandSchema = z.strictObject({
   idempotencyKey: idempotencyKeySchema,
   deviceId: DeviceIdSchema,
   expectedGeneration: DeviceDriverGenerationSchema,
+  driverRunnerId: RunnerIdSchema.optional(),
 });
 export type IphoneScreenDetachCommand = z.infer<typeof IphoneScreenDetachCommandSchema>;
 export const IphoneScreenAttachResultSchema = z.object({
@@ -447,6 +452,7 @@ export const IphoneScreenDetachResultSchema = z.object({
   type: z.literal("iphone.screen.detach"),
   deviceId: DeviceIdSchema,
   generation: DeviceDriverGenerationSchema,
+  remainingDrivers: z.number().int().min(0).optional(),
 });
 export type IphoneScreenDetachResult = z.infer<typeof IphoneScreenDetachResultSchema>;
 export const DeviceMachineRevokeCommandSchema = z.strictObject({

@@ -167,8 +167,13 @@ export class ComputerAppModuleHandler {
   readonly #phoneScreens: PhoneScreenDriver | undefined;
   #screenConnection: PhoneScreenDriverConnection | undefined;
   readonly #assignments = new Map<DeviceDriverTarget["deviceId"], DeviceScreenDriverAssignment>();
+  readonly #standbyAssignments = new Map<
+    DeviceDriverTarget["deviceId"],
+    DeviceScreenDriverAssignment
+  >();
   readonly #screenInFlight = new Map<string, InFlightInvoke>();
   readonly #screenStatus = new Map<string, string>();
+  readonly #screenPresence = new Map<string, string>();
   readonly #videoTransport: RunnerTransportPolicy | undefined;
   #video: MacWindowVideoRelay | undefined;
   readonly #localMcp: LocalMcpServers | undefined;
@@ -390,6 +395,9 @@ export class ComputerAppModuleHandler {
       throw new Error("Screen drivers were not negotiated on this stream");
     this.#assignments.clear();
     for (const driver of message.drivers) this.#assignments.set(driver.deviceId, driver);
+    this.#standbyAssignments.clear();
+    for (const driver of message.standby ?? [])
+      this.#standbyAssignments.set(driver.deviceId, driver);
     for (const [key, work] of this.#screenInFlight) {
       if (
         work.target &&
@@ -409,7 +417,22 @@ export class ComputerAppModuleHandler {
       )
         this.#screenStatus.delete(key);
     }
-    this.#screenConnection.replaceAssignments(message.drivers, message.retainedDeviceIds);
+    for (const key of this.#screenPresence.keys()) {
+      if (
+        !(message.standby ?? []).some(
+          (driver) =>
+            key ===
+            screenTargetKey({ deviceId: driver.deviceId, driverGeneration: driver.generation }),
+        )
+      )
+        this.#screenPresence.delete(key);
+    }
+    this.#screenConnection.replaceAssignments(
+      message.drivers,
+      message.retainedDeviceIds,
+      message.standby,
+      message.preserveWifiDeviceIds,
+    );
   }
 
   #assigned(target: DeviceDriverTarget): boolean {
@@ -420,13 +443,46 @@ export class ComputerAppModuleHandler {
     );
   }
 
+  #standbyAssigned(target: DeviceDriverTarget): boolean {
+    return (
+      this.#stream?.screenDrivers === 1 &&
+      this.#screenConnection !== undefined &&
+      this.#standbyAssignments.get(target.deviceId)?.generation === target.driverGeneration
+    );
+  }
+
   async #sendScreenEvent(stream: RunnerModuleStream, event: PhoneScreenDriverEvent): Promise<void> {
-    if (this.#stream !== stream || !this.#assigned(event)) return;
-    if (event.type === "runner.integrations.device-status") {
+    if (this.#stream !== stream) return;
+    if (event.type === "runner.integrations.device-presence") {
+      if (stream.screenDriverStandby !== 1 || !this.#standbyAssigned(event)) return;
       const key = screenTargetKey(event);
       const fingerprint = JSON.stringify(event);
+      if (this.#screenPresence.get(key) === fingerprint) return;
+      this.#screenPresence.set(key, fingerprint);
+      await this.#send(stream, event);
+      return;
+    }
+    if (event.type === "runner.integrations.device-probe-result") {
+      if (
+        stream.screenDriverStandby !== 1 ||
+        (!this.#standbyAssigned(event) && !this.#assigned(event))
+      )
+        return;
+      await this.#send(stream, event);
+      return;
+    }
+    if (!this.#assigned(event)) return;
+    if (event.type === "runner.integrations.device-status") {
+      const outbound =
+        stream.screenDriverStandby === 1
+          ? event
+          : (({ transport: _transport, identityHash: _identityHash, ...rest }) => rest)(event);
+      const key = screenTargetKey(outbound);
+      const fingerprint = JSON.stringify(outbound);
       if (this.#screenStatus.get(key) === fingerprint) return;
       this.#screenStatus.set(key, fingerprint);
+      await this.#send(stream, outbound);
+      return;
     }
     await this.#send(stream, event);
   }
@@ -441,6 +497,20 @@ export class ComputerAppModuleHandler {
     const stream = this.#stream;
     if (!stream) return;
     const connection = this.#screenConnection;
+    if (message.type === "host.integrations.device-probe") {
+      if (!connection?.probe || (!this.#standbyAssigned(message) && !this.#assigned(message))) {
+        await this.#send(stream, {
+          ...messageTarget(message)!,
+          type: "runner.integrations.device-probe-result",
+          requestId: message.requestId,
+          reachable: false,
+          transport: null,
+        });
+        return;
+      }
+      connection.probe(message);
+      return;
+    }
     if (!connection || !this.#assigned(message)) {
       if (message.type === "host.integrations.computer-use")
         await this.#sendComputerUseResult(
@@ -1270,7 +1340,9 @@ export class ComputerAppModuleHandler {
 
   #stopAttachedStream(): void {
     this.#assignments.clear();
+    this.#standbyAssignments.clear();
     this.#screenStatus.clear();
+    this.#screenPresence.clear();
     for (const work of this.#screenInFlight.values())
       work.abort.abort(new Error("Screen stream detached"));
     this.#screenInFlight.clear();

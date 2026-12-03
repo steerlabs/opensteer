@@ -1007,6 +1007,8 @@ export interface HostSnapshot {
   iphoneAppsAvailable: boolean;
   /** The Host serves `devices-v1`: device setup choices, session binding and the Browser and Apps switches. */
   devicesAvailable?: boolean;
+  /** The Host serves `multi-mac-screen-drivers-v1`: one iPhone can pair with multiple Macs. */
+  multiMacScreenDriversAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
   /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
   voiceAvailable?: boolean;
@@ -1550,6 +1552,7 @@ export interface HostClient extends TabsClient {
   ): Promise<import("@opensteer/protocol").IphoneScreenAttachResult>;
   detachIphoneScreen(input: {
     readonly deviceId: string;
+    readonly driverRunnerId?: string;
     readonly expectedGeneration: number;
     readonly idempotencyKey?: string;
   }): Promise<import("@opensteer/protocol").IphoneScreenDetachResult>;

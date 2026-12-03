@@ -3852,6 +3852,8 @@
     "plugins.webhook.setup.complete state": "same class",
     "plugins.webhook.setup.complete secret": "secret path, the person's to type; omitted: same class, the engine's saved signing secret is used (packages/plugin-engine/sdk/src/implementation/webhooks.ts:1273)",
     "iphone.screen.attach target.kind": "same class (asks: needs the person's session)",
+    "iphone.screen.attach identityHash": "same class (asks: needs the person's session)",
+    "iphone.screen.detach driverRunnerId": "same class; omitted: detaches all attached screen drivers for the device",
     "thread.create accessMode": "ownWork: a mode above the caller's asks; omitted: the parent's or the caller's mode (apps/host/src/threads/thread-service.ts:94-120)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
     "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",

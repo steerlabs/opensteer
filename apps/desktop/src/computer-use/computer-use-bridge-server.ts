@@ -1545,6 +1545,7 @@ function iphoneFailureDetail(code: string): {
     case "phone-disconnected":
     case "candidate-gone":
     case "wifi-phone-not-found":
+    case "tunnel-failed":
       return {
         code: "device-offline",
         message:
@@ -1565,7 +1566,6 @@ function iphoneFailureDetail(code: string): {
         message:
           "This iPhone's screen is off. Wake it or ask the person to wake it, then observe again.",
       };
-    case "tunnel-failed":
     case "deadline-exceeded":
     case "not-initialized":
     case "native-service-failed":

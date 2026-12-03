@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { DisplayInputRefusalSchema, displayDataTicketTtlMs } from "@opensteer/protocol";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import {
   iphoneNativeDisplayInputResultSchema,
   iphoneNativeDisplayPowerResultSchema,
   iphoneNativeDisplayStartResultSchema,
+  iphoneNativeWifiProbeResultSchema,
   type IphoneMediaAttachment,
   type IphoneNativeMessage,
   iphoneScreenshotHiddenReason,
@@ -88,7 +89,12 @@ export type DesktopIphoneRunnerPort = Omit<IphoneRunnerPort, "connect"> & {
   connect(...args: Parameters<IphoneRunnerPort["connect"]>): DesktopIphoneRunnerConnection;
 };
 
-type Slot = { owner: IphoneRunnerOwner; assignments: readonly Assignment[]; key: SessionOwner };
+type Slot = {
+  owner: IphoneRunnerOwner;
+  assignments: readonly Assignment[];
+  standby: readonly Assignment[];
+  key: SessionOwner;
+};
 type DisplayParams = Extract<IphoneRunnerParams<IphoneRunnerMethod>, { streamId: string }>;
 type DisplayStream = {
   key: SessionOwner;
@@ -401,12 +407,14 @@ export class IphoneService {
     if (this.#wifiWork.has(record.udid)) throw new IphoneServiceError("phone-in-use");
     const work = Promise.withResolvers<void>();
     this.#wifiWork.set(record.udid, work.promise);
+    let acquiredBinding = false;
     try {
       const native = await this.#connect();
       if (action === "disable") {
         await native.request("setup.withdrawWifi", this.#privateBindingRef(record), empty);
       } else {
         await this.#binding(record, signal);
+        acquiredBinding = true;
         await native.request(
           action === "enable" ? "setup.enableWifi" : "setup.pairWifi",
           this.#ref(record),
@@ -443,6 +451,16 @@ export class IphoneService {
         ).request("setup.withdrawWifi", this.#privateBindingRef(record), empty);
       throw error;
     } finally {
+      if (acquiredBinding && record.phase === "bound") {
+        const slot = this.#slots.get(record.deploymentId);
+        const activeAssigned =
+          slot !== undefined &&
+          sameOwner(record, slot.owner) &&
+          slot.assignments.some(
+            (a) => a.deviceId === record.deviceId && a.generation === record.driverGeneration,
+          );
+        if (!activeAssigned) this.#cleanup(this.#release(record, false));
+      }
       this.#wifiWork.delete(record.udid);
       work.resolve();
     }
@@ -565,10 +583,22 @@ export class IphoneService {
   pendingDetaches(owner: IphoneRunnerOwner): IphoneMapping[] {
     return this.#records.filter((r) => sameOwner(r, owner) && r.phase === "pending-detach");
   }
+  identityHash(record: Pick<IphoneMapping, "deploymentId" | "udid">): string {
+    return createHash("sha256").update(`${record.deploymentId}:${record.udid}`).digest("hex");
+  }
+  isAssigned(deploymentId: string, deviceId: string, driverGeneration: number): boolean {
+    const slot = this.#slots.get(deploymentId);
+    if (!slot) return false;
+    return (
+      slot.assignments.some((a) => a.deviceId === deviceId && a.generation === driverGeneration) ||
+      slot.standby.some((a) => a.deviceId === deviceId && a.generation === driverGeneration)
+    );
+  }
   async confirmDetach(
     owner: IphoneRunnerOwner,
     deviceId: string,
     idempotencyKey?: string,
+    options?: { readonly keepPhoneWifiSetting?: boolean },
   ): Promise<void> {
     const record = this.#records.find(
       (r) => sameOwner(r, owner) && r.deviceId === deviceId && r.phase === "pending-detach",
@@ -576,6 +606,22 @@ export class IphoneService {
     if (!record || (idempotencyKey !== undefined && record.detachKey !== idempotencyKey))
       throw new IphoneServiceError("no-session");
     try {
+      if (record.wifiEnabledByOpensteer && !this.#stopped) {
+        await this.#wifiWork.get(record.udid);
+        await (
+          await this.#connect()
+        )
+          .request(
+            "setup.withdrawWifi",
+            {
+              ...this.#privateBindingRef(record),
+              ...(options?.keepPhoneWifiSetting ? { keepPhoneWifiSetting: true } : {}),
+            },
+            empty,
+            { timeoutMs: 2000 },
+          )
+          .catch(() => undefined);
+      }
       await this.#release(record, true);
     } catch (error) {
       if (!(error instanceof IphoneServiceError) || error.code !== "owned-by-another-deployment")
@@ -583,6 +629,35 @@ export class IphoneService {
     }
     await this.store.remove(record);
     this.#records = await this.store.records();
+  }
+  standbyTargets(
+    deploymentId: string,
+  ): NonNullable<IphoneRunnerResult<"iphone.targets">["standby"]> {
+    const slot = this.#slots.get(deploymentId);
+    if (!slot) return [];
+    return this.#records
+      .filter(
+        (r) =>
+          r.phase === "bound" &&
+          sameOwner(r, slot.owner) &&
+          slot.standby.some(
+            (a) => a.deviceId === r.deviceId && a.generation === r.driverGeneration,
+          ),
+      )
+      .map((r) => {
+        const candidate = this.#roster.find((c) => c.localPhoneId === r.localPhoneId);
+        const present =
+          candidate !== undefined &&
+          (candidate.seenOnWire === true ||
+            (candidate.seenOnWire === undefined &&
+              (candidate.transport === "usb" || candidate.reason !== "wifi-phone-not-found")));
+        return {
+          deviceId: r.deviceId!,
+          driverGeneration: r.driverGeneration!,
+          present,
+          transport: present ? candidate.transport : null,
+        };
+      });
   }
   async targets(deploymentId: string): Promise<IphoneRunnerResult<"iphone.targets">["targets"]> {
     const slot = this.#slots.get(deploymentId);
@@ -609,6 +684,8 @@ export class IphoneService {
                 ? null
                 : (candidate.capabilities?.observe ?? "not-initialized")))
             : "phone-disconnected",
+          transport: candidate?.transport ?? null,
+          identityHash: this.identityHash(r),
           ...(candidate?.capabilities ? { capabilities: candidate.capabilities } : {}),
         };
       });
@@ -650,6 +727,7 @@ export class IphoneService {
               this.#slots.set(deploymentId, {
                 owner,
                 assignments: update.assignments,
+                standby: update.standby ?? [],
                 key,
               });
               for (const record of this.#records.filter((r) => r.deploymentId === deploymentId)) {
@@ -671,10 +749,19 @@ export class IphoneService {
                     record.deviceId &&
                     !update.retainedDeviceIds.includes(record.deviceId)
                   ) {
+                    const keepPhoneWifiSetting =
+                      update.preserveWifiDeviceIds?.includes(record.deviceId) === true;
                     await this.#wifiWork.get(record.udid);
                     await (
                       await this.#connect()
-                    ).request("setup.withdrawWifi", this.#privateBindingRef(record), empty);
+                    ).request(
+                      "setup.withdrawWifi",
+                      {
+                        ...this.#privateBindingRef(record),
+                        ...(keepPhoneWifiSetting ? { keepPhoneWifiSetting: true } : {}),
+                      },
+                      empty,
+                    );
                     await this.#release(record, true);
                     await this.store.remove(record);
                     this.#records = await this.store.records();
@@ -694,8 +781,10 @@ export class IphoneService {
                 this.#cleanup(this.#probe(record));
               this.#syncMacWatch();
               for (const listener of this.#changed) listener();
+              const standby = this.standbyTargets(deploymentId);
               return iphoneRunnerResults[method].parse({
                 targets: await this.targets(deploymentId),
+                ...(standby.length ? { standby } : {}),
               }) as IphoneRunnerResult<M>;
             }
             const result = await this.#runtime(deploymentId, key, method, params, options);
@@ -733,6 +822,36 @@ export class IphoneService {
   ): Promise<unknown> {
     if (!("deviceId" in params)) throw new IphoneServiceError("no-session");
     const slot = this.#slots.get(deploymentId);
+    if (method === "iphone.probe") {
+      const record = this.#records.find(
+        (r) =>
+          slot &&
+          sameOwner(r, slot.owner) &&
+          r.phase === "bound" &&
+          r.deviceId === params.deviceId &&
+          r.driverGeneration === params.driverGeneration &&
+          (slot.assignments.some(
+            (a) => a.deviceId === r.deviceId && a.generation === r.driverGeneration,
+          ) ||
+            slot.standby.some(
+              (a) => a.deviceId === r.deviceId && a.generation === r.driverGeneration,
+            )),
+      );
+      if (!record || slot?.key !== key) throw new IphoneServiceError("no-session");
+      const timeoutMs = Math.min(30000, Math.floor(options.deadline - Date.now()));
+      if (timeoutMs <= 0 || options.signal?.aborted)
+        throw new IphoneServiceError("deadline-exceeded");
+      const native = await this.#connect();
+      return native.request(
+        "wifi.probe",
+        { candidateId: record.localPhoneId },
+        iphoneNativeWifiProbeResultSchema,
+        {
+          timeoutMs,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+      );
+    }
     const record = this.#records.find(
       (r) =>
         slot &&
@@ -1549,12 +1668,15 @@ export class IphoneService {
     for (const record of probe) this.#cleanup(this.#probe(record));
     this.#syncMacWatch();
     const generation = this.#nativeGeneration;
-    for (const slot of this.#slots.keys())
+    for (const slot of this.#slots.keys()) {
+      for (const params of this.standbyTargets(slot))
+        this.#emit(slot, { kind: "event", event: "iphone.standbyPresence", params });
       void this.targets(slot).then((targets) => {
         if (this.#stopped || generation !== this.#nativeGeneration) return;
         for (const params of targets)
           this.#emit(slot, { kind: "event", event: "iphone.targetsChanged", params });
       });
+    }
   }
   async #connect(): Promise<IphoneNativeTransport> {
     if (this.#stopped || this.#suspended) throw new IphoneServiceError("cancelled");

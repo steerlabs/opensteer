@@ -92,13 +92,18 @@ type IdentityParams struct {
 type IdentityResult struct {
 	UDID string `json:"udid"`
 }
+type WifiProbeResult struct {
+	Reachable bool    `json:"reachable"`
+	Transport *string `json:"transport"`
+}
 type ForgetBindingParams struct {
-	UDID             string `json:"udid"`
-	DeploymentID     string `json:"deploymentId"`
-	HostInstanceID   string `json:"hostInstanceId"`
-	RunnerID         string `json:"runnerId"`
-	DeviceID         string `json:"deviceId"`
-	DriverGeneration uint64 `json:"driverGeneration"`
+	UDID                 string `json:"udid"`
+	DeploymentID         string `json:"deploymentId"`
+	HostInstanceID       string `json:"hostInstanceId"`
+	RunnerID             string `json:"runnerId"`
+	DeviceID             string `json:"deviceId"`
+	DriverGeneration     uint64 `json:"driverGeneration"`
+	KeepPhoneWifiSetting bool   `json:"keepPhoneWifiSetting,omitempty"`
 }
 type PhoneRef struct {
 	LocalPhoneID string `json:"localPhoneId"`
@@ -171,6 +176,7 @@ type Candidate struct {
 	OSVersion    string        `json:"osVersion"`
 	Build        string        `json:"build"`
 	Transport    string        `json:"transport"`
+	SeenOnWire   *bool         `json:"seenOnWire,omitempty"`
 	Reason       *Reason       `json:"reason"`
 	Capabilities *Capabilities `json:"capabilities,omitempty"`
 }
@@ -210,7 +216,7 @@ func Params(r Request) (interface{}, error) {
 	// Wi-Fi setup is main-process-only and always names an epoch-fenced phone.
 	case "setup.enableWifi", "setup.disableWifi", "setup.pairWifi":
 		v = &PhoneRef{}
-	case "phone.identity":
+	case "phone.identity", "wifi.probe":
 		v = &IdentityParams{}
 	case "binding.forget", "setup.withdrawWifi":
 		v = &ForgetBindingParams{}

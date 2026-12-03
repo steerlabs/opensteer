@@ -5,6 +5,7 @@ import {
   ComputerUseDataAppIdSchema,
   ComputerUseDataGrantSchema,
   type MachineSummary,
+  type PhoneScreenDriverSummary,
 } from "@opensteer/protocol";
 import {
   computerGlyph,
@@ -20,8 +21,11 @@ import {
 } from "@opensteer/client/host";
 import {
   ownsComputerApps,
+  phoneScreenAttachedMacs,
   phoneScreenDisconnectCopy,
   phoneScreenMac,
+  phoneScreenMacStatusLabel,
+  phoneScreenMaxGeneration,
   phoneScreenRemovalCopy,
   phoneScreenStatus,
 } from "@opensteer/client/integrations";
@@ -245,9 +249,30 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const home = hostsDeployment(machine);
   const phone = Boolean(machine.phoneDisplay);
   const screenMac = phoneScreenMac(machine);
+  const attachedMacs = phoneScreenAttachedMacs(machine);
+  const hereDriver =
+    desktopBridge !== null && hereId !== null
+      ? (attachedMacs.find((driver) => driver.runnerId === hereId) ?? null)
+      : null;
   const screen = phoneScreenStatus(machine);
-  const screenMacHere = desktopBridge !== null && screenMac?.runnerId === hereId;
+  const screenMacHere = hereDriver !== null;
+  const thisMac = hereId
+    ? (snapshot.machines.find((candidate) => candidate.id === hereId) ?? null)
+    : null;
   const deploymentId = DeploymentIdSchema.safeParse(snapshot.deploymentId);
+  const canAddThisMac =
+    snapshot.multiMacScreenDriversAvailable === true &&
+    screenMac !== null &&
+    attachedMacs.length > 0 &&
+    hereDriver === null &&
+    desktopBridge !== null &&
+    hostClient.iphoneSetup !== undefined &&
+    deploymentId.success &&
+    thisMac !== null &&
+    thisMac.device?.platform === "macos" &&
+    thisMac.allowedModules.includes("integrations") &&
+    (thisMac.ownership === "mine" || thisMac.kind === "home");
+  const showPairedMacs = screenMac !== null && (attachedMacs.length > 1 || canAddThisMac);
   const workspace = useOptionalWorkspace();
   const leavesHere = here && !home && device !== null;
   const homeName = snapshot.machines.find(hostsDeployment)?.name ?? deploymentName;
@@ -259,11 +284,18 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const [renaming, setRenaming] = useState(false);
   const [savingName, setSavingName] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<"remove" | "disconnect" | null>(null);
+  const [confirming, setConfirming] = useState<
+    | { readonly kind: "remove" }
+    | { readonly kind: "disconnect"; readonly driver: PhoneScreenDriverSummary }
+    | null
+  >(null);
   const [removing, setRemoving] = useState(false);
   const [permissionReview, setPermissionReview] = useState(false);
   const [pluggingIn, setPluggingIn] = useState(false);
-  const [settingUpAgain, setSettingUpAgain] = useState<ExistingIphoneTarget | null>(null);
+  const [settingUpAgain, setSettingUpAgain] = useState<{
+    readonly target: ExistingIphoneTarget;
+    readonly addingMac: boolean;
+  } | null>(null);
   const removalTitleId = useId();
   useEffect(() => setName(machine.name), [machine.name]);
 
@@ -274,8 +306,16 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     lentByThisDesktop: here && !home,
   });
   const switches = deviceSwitches(machine, snapshot.devicesAvailable === true);
+  const otherMacNamesFor = (runnerId: string) =>
+    attachedMacs
+      .filter((driver) => driver.runnerId !== runnerId)
+      .map((driver) => driver.runnerName);
   const removal = screenMac
-    ? phoneScreenRemovalCopy(machine.name, screenMac.name)
+    ? phoneScreenRemovalCopy(
+        machine.name,
+        attachedMacs[0]?.runnerName ?? screenMac.name,
+        attachedMacs.slice(1).map((driver) => driver.runnerName),
+      )
     : {
         label: leavesHere ? "Sign out and remove this Mac" : "Remove",
         ...deviceRemovalCopy({
@@ -284,10 +324,20 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           profiles: snapshot.browserProfiles,
         }),
       };
-  const disconnect = screenMac?.attached
-    ? phoneScreenDisconnectCopy(machine.name, screenMac.name)
+  const singleAttachedMac = attachedMacs.length === 1 ? attachedMacs[0]! : null;
+  const disconnect = singleAttachedMac
+    ? phoneScreenDisconnectCopy(machine.name, singleAttachedMac.runnerName)
     : null;
-  const confirmation = confirming === "disconnect" ? disconnect : confirming ? removal : null;
+  const confirmation =
+    confirming?.kind === "disconnect"
+      ? phoneScreenDisconnectCopy(
+          machine.name,
+          confirming.driver.runnerName,
+          otherMacNamesFor(confirming.driver.runnerId),
+        )
+      : confirming?.kind === "remove"
+        ? removal
+        : null;
   const asleepDetail = deviceAsleepDetail(machine);
   const statusTone =
     screen?.tone ??
@@ -299,21 +349,26 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           ? "offline"
           : "waiting");
   const appsSwitch = switches.find((item) => item.capability === "apps");
-  const driverGeneration = machine.phoneDisplay?.driver?.generation;
+  const maxDriverGeneration = phoneScreenMaxGeneration(machine);
+  const driverGeneration =
+    maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;
   // A disconnected iPhone can be set up again on any of the person's Macs; one
   // that needs setup is fixed on the Mac that drives it, without detaching it.
   const fixSetup =
     screenMac &&
     screen?.needsSetup &&
-    (!screenMac.attached || screenMacHere) &&
+    (attachedMacs.length === 0 || (desktopBridge !== null && screenMac.runnerId === hereId)) &&
     driverGeneration !== undefined &&
     hostClient.iphoneSetup &&
     deploymentId.success
       ? () =>
           setSettingUpAgain({
-            kind: "existing",
-            deviceId: DeviceIdSchema.parse(machine.id),
-            expectedGeneration: driverGeneration,
+            target: {
+              kind: "existing",
+              deviceId: DeviceIdSchema.parse(machine.id),
+              expectedGeneration: driverGeneration,
+            },
+            addingMac: false,
           })
       : null;
 
@@ -330,9 +385,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
       .catch((reason: unknown) => setError(failureWords(reason)));
   }
 
-  async function disconnectScreen() {
-    const generation = machine.phoneDisplay?.driver?.generation;
-    if (generation === undefined) return;
+  async function disconnectScreen(target: PhoneScreenDriverSummary) {
     setRemoving(true);
     setError(null);
     try {
@@ -340,7 +393,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         hostClient,
         { label: "remove this screen", done: "removed", happened: "this screen was removed" },
         () =>
-          hostClient.detachIphoneScreen({ deviceId: machine.id, expectedGeneration: generation }),
+          hostClient.detachIphoneScreen({
+            deviceId: machine.id,
+            driverRunnerId: target.runnerId,
+            expectedGeneration: target.generation,
+          }),
       );
       await hostClient.refresh();
       setConfirming(null);
@@ -490,12 +547,12 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         onPlugIn={() => setPluggingIn(true)}
         onFixSetup={fixSetup}
         wifiRow={
-          screenMacHere && screenMac?.attached && hostClient.iphoneSetup && deploymentId.success ? (
+          screenMacHere && hereDriver && hostClient.iphoneSetup && deploymentId.success ? (
             <IphoneWifiRow
               deploymentId={deploymentId.data}
               deploymentName={deploymentName}
               deviceId={machine.id}
-              macName={screenMac.name}
+              macName={hereDriver.runnerName}
               port={hostClient.iphoneSetup}
               revision={snapshot.machineRevision}
             />
@@ -677,6 +734,87 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {screenMac ? (
           <>
             {appsEditor}
+            {showPairedMacs ? (
+              <section aria-labelledby="device-paired-macs-title" className="settings-group">
+                <h2 className="settings-group__title" id="device-paired-macs-title">
+                  Paired Macs
+                </h2>
+                <div className="card">
+                  {attachedMacs.map((driver) => (
+                    <div className="card__row" key={driver.runnerId}>
+                      <span className="card__row-glyph">
+                        <Icon name="laptop" />
+                      </span>
+                      <span className="card__row-body">
+                        <span className="card__row-title">
+                          {driver.runnerName}
+                          {hereId === driver.runnerId ? (
+                            <>
+                              {" "}
+                              <HerePin />
+                            </>
+                          ) : null}
+                        </span>
+                        <span className="card__row-detail">
+                          {phoneScreenMacStatusLabel(driver)}
+                        </span>
+                      </span>
+                      {attachedMacs.length > 1 ? (
+                        <span className="card__row-actions">
+                          <button
+                            aria-label={`Disconnect ${driver.runnerName}`}
+                            className="btn btn--small"
+                            disabled={removing}
+                            onClick={() => setConfirming({ kind: "disconnect", driver })}
+                            type="button"
+                          >
+                            Disconnect
+                          </button>
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                  {canAddThisMac && driverGeneration !== undefined ? (
+                    <div className="card__row">
+                      <span className="card__row-glyph">
+                        <Icon name="plus" />
+                      </span>
+                      <span className="card__row-body">
+                        <span className="card__row-title">Add this Mac</span>
+                        <span className="card__row-detail card__row-detail--wrap">
+                          Plug {machine.name} into this Mac once so it automatically connects when
+                          plugged in or on this Mac’s Wi‑Fi.
+                        </span>
+                      </span>
+                      <span className="card__row-actions">
+                        <button
+                          className="btn btn--small btn--primary"
+                          onClick={() =>
+                            setSettingUpAgain({
+                              target: {
+                                kind: "existing",
+                                deviceId: DeviceIdSchema.parse(machine.id),
+                                expectedGeneration: driverGeneration,
+                              },
+                              addingMac: true,
+                            })
+                          }
+                          type="button"
+                        >
+                          Add this Mac
+                        </button>
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+                {attachedMacs.length > 1 ? (
+                  <p className="settings-footnote">
+                    Automatically connects through whichever paired Mac is plugged in or on the same
+                    Wi‑Fi.
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
             {access.notice ? <DeviceAccessNotice notice={access.notice} /> : null}
           </>
         ) : (
@@ -734,11 +872,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           </>
         ) : machine.revocable || leavesHere ? (
           <section aria-label="Remove" className="device-remove">
-            {disconnect ? (
+            {disconnect && singleAttachedMac ? (
               <button
                 className="btn"
                 disabled={removing}
-                onClick={() => setConfirming("disconnect")}
+                onClick={() => setConfirming({ kind: "disconnect", driver: singleAttachedMac })}
                 type="button"
               >
                 {disconnect.label}
@@ -747,7 +885,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
             <button
               className="btn btn--danger"
               disabled={removing}
-              onClick={() => setConfirming("remove")}
+              onClick={() => setConfirming({ kind: "remove" })}
               type="button"
             >
               {removal.label}
@@ -756,7 +894,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         ) : null}
         <SettingsError message={error} />
       </div>
-      {confirmation ? (
+      {confirmation && confirming ? (
         <Dialog
           footer={
             <>
@@ -771,11 +909,15 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
               <button
                 className="btn btn--danger"
                 disabled={removing}
-                onClick={() => void (confirming === "disconnect" ? disconnectScreen() : remove())}
+                onClick={() =>
+                  void (confirming.kind === "disconnect"
+                    ? disconnectScreen(confirming.driver)
+                    : remove())
+                }
                 type="button"
               >
                 {removing
-                  ? confirming === "disconnect"
+                  ? confirming.kind === "disconnect"
                     ? "Disconnecting…"
                     : "Removing…"
                   : confirmation.confirm}
@@ -791,10 +933,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
       ) : null}
       {settingUpAgain && hostClient.iphoneSetup && deploymentId.success ? (
         <AddIphoneDialog
+          addingMac={settingUpAgain.addingMac}
           client={hostClient}
           deploymentId={deploymentId.data}
           deploymentName={deploymentName}
-          existing={settingUpAgain}
+          existing={settingUpAgain.target}
           onClose={() => setSettingUpAgain(null)}
           port={hostClient.iphoneSetup}
         />

@@ -99,6 +99,7 @@ export function iphoneHandlers(context: DesktopBridgeContext): {
         idempotencyKey: record.detachKey,
         deviceId: record.deviceId,
         expectedGeneration: record.driverGeneration,
+        driverRunnerId: record.runnerId,
       },
     });
   const slotOwner = (deploymentId: string) => {
@@ -170,6 +171,7 @@ export function iphoneHandlers(context: DesktopBridgeContext): {
             slotOwner(input.deploymentId),
             input.result.deviceId,
             input.idempotencyKey,
+            { keepPhoneWifiSetting: (input.result.remainingDrivers ?? 0) > 0 },
           );
         }),
       ],

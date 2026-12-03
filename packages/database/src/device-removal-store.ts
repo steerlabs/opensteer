@@ -61,6 +61,13 @@ export async function lockDeviceRemovalInTransaction(
   const deviceIds = [
     ...new Set([...slots, ...allSlots].map((s) => s.deviceId).concat(removedDeviceIds)),
   ].sort();
+  let lockedDrivers: {
+    deviceId: DeviceId;
+    role: "self" | "screen";
+    runnerId: RunnerId;
+    generation: string;
+    detachedAt: Date | null;
+  }[] = [];
   if (deviceIds.length) {
     await transaction
       .selectFrom("devices")
@@ -69,25 +76,38 @@ export async function lockDeviceRemovalInTransaction(
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-    await transaction
+    lockedDrivers = await transaction
       .selectFrom("deviceDrivers")
-      .select(["deviceId", "role"])
+      .select(["deviceId", "role", "runnerId", "generation", "detachedAt"])
       .where("deviceId", "in", deviceIds)
       .orderBy("deviceId")
       .orderBy("role")
+      .orderBy("runnerId")
       .forNoKeyUpdate()
       .execute();
   }
+  const maxGeneration = new Map<string, number>();
+  for (const row of lockedDrivers) {
+    const key = `${row.deviceId}:${row.role}`;
+    maxGeneration.set(key, Math.max(maxGeneration.get(key) ?? 0, Number(row.generation)));
+  }
+  const bumpGeneration = (deviceId: DeviceId, role: "self" | "screen"): number => {
+    const key = `${deviceId}:${role}`;
+    const next = (maxGeneration.get(key) ?? 0) + 1;
+    maxGeneration.set(key, next);
+    return next;
+  };
   const detachedDeviceBindings: DeviceDriverIdentity[] = [];
   for (const slot of slots
     .filter((s) => s.role === "screen" && !removedDeviceIds.includes(s.deviceId))
-    .sort((a, b) => a.deviceId.localeCompare(b.deviceId))) {
-    const generation = Number(slot.generation) + 1;
+    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.runnerId.localeCompare(b.runnerId))) {
+    const generation = bumpGeneration(slot.deviceId, slot.role);
     await transaction
       .updateTable("deviceDrivers")
       .set({ generation, detachedAt: new Date(), updatedAt: new Date() })
       .where("deviceId", "=", slot.deviceId)
       .where("role", "=", slot.role)
+      .where("runnerId", "=", slot.runnerId)
       .execute();
     detachedDeviceBindings.push({
       deviceId: slot.deviceId,
@@ -103,12 +123,18 @@ export async function lockDeviceRemovalInTransaction(
       .where("id", "=", id)
       .where("removedAt", "is", null)
       .execute();
-    await transaction
-      .updateTable("deviceDrivers")
-      .set({ generation: sql`generation + 1`, detachedAt: new Date(), updatedAt: new Date() })
-      .where("deviceId", "=", id)
-      .where("detachedAt", "is", null)
-      .execute();
+    for (const row of lockedDrivers.filter(
+      (entry) => entry.deviceId === id && entry.detachedAt === null,
+    )) {
+      const generation = bumpGeneration(id, row.role);
+      await transaction
+        .updateTable("deviceDrivers")
+        .set({ generation, detachedAt: new Date(), updatedAt: new Date() })
+        .where("deviceId", "=", id)
+        .where("role", "=", row.role)
+        .where("runnerId", "=", row.runnerId)
+        .execute();
+    }
   }
   return { removedDeviceIds, detachedDeviceBindings };
 }

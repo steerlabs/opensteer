@@ -838,6 +838,7 @@ export class ComputerUseHandler {
   #receiveEvent(event: ComputerUseBridgeEvent): void {
     if (
       event.event === "iphone.targetsChanged" ||
+      event.event === "iphone.standbyPresence" ||
       event.event === "iphone.sessionEnded" ||
       event.event === "iphone.displayState"
     ) {

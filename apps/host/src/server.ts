@@ -1494,20 +1494,61 @@ export async function createHostServer(
             !entry.computer.blockedAt &&
             isPhoneDisplayDefinitionId(entry.definitionId),
         );
-        const screenDriver = bindings.find(
-          (binding) => binding.role === "screen" && !binding.detachedAt,
+        const selfBinding = bindings.find((binding) => binding.role === "self");
+        const screenBindings = bindings.filter((binding) => binding.role === "screen");
+        const activeScreenId = dependencies.computerApps.activeScreenRunnerId(device.id);
+        const primaryScreen =
+          screenBindings.find(
+            (binding) => binding.runnerId === activeScreenId && binding.detachedAt === null,
+          ) ??
+          screenBindings.find((binding) => binding.detachedAt === null) ??
+          [...screenBindings].sort((a, b) => b.generation - a.generation)[0];
+        const primaryDrivers = [
+          ...(selfBinding ? [selfBinding] : []),
+          ...(primaryScreen ? [primaryScreen] : []),
+        ];
+        const attachedScreenBindings = screenBindings.filter(
+          (binding) => binding.detachedAt === null,
         );
+        const visibleScreenBindings = (
+          attachedScreenBindings.length > 0
+            ? attachedScreenBindings
+            : primaryScreen
+              ? [primaryScreen]
+              : []
+        )
+          .sort(
+            (a, b) =>
+              Number(b.runnerId === activeScreenId) - Number(a.runnerId === activeScreenId) ||
+              a.generation - b.generation,
+          )
+          .slice(0, 16);
+        const screenDrivers = visibleScreenBindings.map((binding) => {
+          const live = dependencies.computerApps.screenDriverLiveState(device.id, binding.runnerId);
+          return {
+            runnerId: binding.runnerId,
+            runnerName: runnerNames.get(binding.runnerId) ?? "Computer",
+            generation: binding.generation,
+            attached: binding.detachedAt === null,
+            active: binding.detachedAt === null && live.active,
+            online: live.online,
+            transport: live.transport,
+            ...(live.availability ? { availability: live.availability } : {}),
+          };
+        });
+        const screenDriver = primaryScreen?.detachedAt === null ? primaryScreen : undefined;
         const screenGeneration = screenDriver && activeDrivers.get(screenDriver.runnerId);
         return {
           device,
           selfRunnerId,
-          drivers: bindings.map((binding) => ({
+          drivers: primaryDrivers.map((binding) => ({
             role: binding.role,
             runnerId: binding.runnerId,
             generation: binding.generation,
             attached: binding.detachedAt === null,
             runnerName: runnerNames.get(binding.runnerId) ?? "Computer",
           })),
+          ...(screenDrivers.length ? { screenDrivers } : {}),
           screenAsleep:
             !!screenDriver &&
             screenGeneration !== undefined &&
@@ -3433,7 +3474,9 @@ export function advertisedCapabilities(
 ): readonly HostCapability[] {
   return [
     "devices-v1",
-    ...(dependencies.deviceDrivers ? ["device-drivers-v1" as const] : []),
+    ...(dependencies.deviceDrivers
+      ? ["device-drivers-v1" as const, "multi-mac-screen-drivers-v1" as const]
+      : []),
     "automatic-models-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",

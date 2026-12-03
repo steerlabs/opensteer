@@ -1228,3 +1228,170 @@ it.each(["slot close", "device detach", "bridge crash"] as const)(
     }
   },
 );
+
+it("keeps standby phones passive without opening tunnels, reports presence, answers wifi.probe, and preserves phone Wi-Fi on detach", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  f.native.calls.length = 0;
+  const events: IphoneRunnerEvent[] = [];
+  const connection = f.service.forSlot(ownerA).connect((event) => events.push(event));
+  const assignment = {
+    deviceId: f.deviceId,
+    generation: 1,
+    role: "screen" as const,
+    definitionId: "iphone-screen" as const,
+  };
+
+  // Start directly in standby: local mapping is kept, no binding.acquire or binding.probe is called.
+  const initial = await connection.request(
+    "iphone.targets",
+    { assignments: [], standby: [assignment], retainedDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  expect(initial.targets).toEqual([]);
+  expect(initial.standby).toEqual([
+    { deviceId: f.deviceId, driverGeneration: 1, present: true, transport: "usb" },
+  ]);
+  expect(f.native.calls.some(({ method }) => method === "binding.acquire")).toBe(false);
+  expect(f.native.calls.some(({ method }) => method === "binding.probe")).toBe(false);
+  expect(f.service.isAssigned(ownerA.deploymentId, f.deviceId, 1)).toBe(true);
+
+  // Roster departure emits standbyPresence(present: false); re-appearance emits present: true.
+  const savedCandidate = f.native.roster.candidates[0]!;
+  f.native.roster = { revision: f.native.roster.revision + 1, candidates: [] };
+  f.native.publish();
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({
+      kind: "event",
+      event: "iphone.standbyPresence",
+      params: { deviceId: f.deviceId, driverGeneration: 1, present: false, transport: null },
+    }),
+  );
+
+  // On-demand probe queries native wifi.probe without acquiring a binding.
+  const probeMiss = await connection.request(
+    "iphone.probe",
+    { deviceId: f.deviceId, driverGeneration: 1 },
+    f.options(),
+  );
+  expect(probeMiss).toEqual({ reachable: false, transport: null });
+  expect(f.native.calls.some(({ method }) => method === "wifi.probe")).toBe(true);
+  expect(f.native.calls.some(({ method }) => method === "binding.acquire")).toBe(false);
+
+  // Phone returns on USB -> emits standbyPresence(present: true) and probe reports reachable.
+  f.native.roster = { revision: f.native.roster.revision + 1, candidates: [savedCandidate] };
+  f.native.publish();
+  await vi.waitFor(() =>
+    expect(events.at(-1)).toEqual({
+      kind: "event",
+      event: "iphone.standbyPresence",
+      params: { deviceId: f.deviceId, driverGeneration: 1, present: true, transport: "usb" },
+    }),
+  );
+  const probeHit = await connection.request(
+    "iphone.probe",
+    { deviceId: f.deviceId, driverGeneration: 1 },
+    f.options(),
+  );
+  expect(probeHit).toEqual({ reachable: true, transport: "usb" });
+
+  // Promote to active -> acquires binding and includes identityHash on targets; demote back to standby -> releases with forget: false!
+  const promoted = await connection.request(
+    "iphone.targets",
+    { assignments: [assignment], retainedDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  expect(promoted.targets[0]?.identityHash).toMatch(/^[0-9a-f]{64}$/u);
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "binding.acquire")).toBe(true),
+  );
+  await connection.request(
+    "iphone.targets",
+    { assignments: [], standby: [assignment], retainedDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "binding.release")).toBe(true),
+  );
+  expect(f.native.calls.some(({ method }) => method === "binding.forget")).toBe(false);
+  expect((await f.store.records()).length).toBe(1);
+
+  // Enabling Wi-Fi on a standby Mac acquires a temporary binding and releases it when finished (L7).
+  const releasesBeforeWifi = f.native.calls.filter(
+    ({ method }) => method === "binding.release",
+  ).length;
+  await f.service.configureWifi(ownerA, f.deviceId, "enable");
+  await vi.waitFor(() =>
+    expect(
+      f.native.calls.filter(({ method }) => method === "binding.release").length,
+    ).toBeGreaterThan(releasesBeforeWifi),
+  );
+
+  // Detaching this Mac while other Macs remain passes keepPhoneWifiSetting: true.
+  await f.service.detach(ownerA, f.deviceId);
+  await f.service.confirmDetach(ownerA, f.deviceId, undefined, { keepPhoneWifiSetting: true });
+  const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
+  expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
+  connection.close();
+});
+
+it("restores the phone Wi-Fi setting when detaching the last or only Mac", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  f.native.calls.length = 0;
+  const connection = f.service.forSlot(ownerA).connect(() => {});
+  const assignment = {
+    deviceId: f.deviceId,
+    generation: 1,
+    role: "screen" as const,
+    definitionId: "iphone-screen" as const,
+  };
+  await connection.request(
+    "iphone.targets",
+    { assignments: [assignment], retainedDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  await f.service.configureWifi(ownerA, f.deviceId, "enable");
+  await f.service.detach(ownerA, f.deviceId);
+  await f.service.confirmDetach(ownerA, f.deviceId, undefined, { keepPhoneWifiSetting: false });
+  const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
+  expect(withdrawCall).toBeDefined();
+  expect(withdrawCall?.params).not.toHaveProperty("keepPhoneWifiSetting");
+  connection.close();
+});
+
+it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiDeviceIds", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  f.native.calls.length = 0;
+  const connection = f.service.forSlot(ownerA).connect(() => {});
+  const assignment = {
+    deviceId: f.deviceId,
+    generation: 1,
+    role: "screen" as const,
+    definitionId: "iphone-screen" as const,
+  };
+  await connection.request(
+    "iphone.targets",
+    { assignments: [assignment], retainedDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  await f.service.configureWifi(ownerA, f.deviceId, "enable");
+  f.native.calls.length = 0;
+
+  // Remote per-Mac disconnect while another Mac stays attached: deviceId drops out of
+  // retainedDeviceIds and is listed in preserveWifiDeviceIds -> local mapping is cleaned up
+  // while setup.withdrawWifi passes keepPhoneWifiSetting: true.
+  await connection.request(
+    "iphone.targets",
+    { assignments: [], retainedDeviceIds: [], preserveWifiDeviceIds: [f.deviceId] },
+    f.options(),
+  );
+  const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
+  expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
+  expect(await f.store.records()).toEqual([]);
+  connection.close();
+});

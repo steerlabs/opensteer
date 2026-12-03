@@ -71,6 +71,18 @@ export function mockIphoneScreenDevice(
     phoneDisplay: {
       definitionId: "iphone-screen",
       driver,
+      drivers: [
+        {
+          runnerId: driver.runnerId,
+          runnerName: driver.runnerName,
+          generation: driver.generation,
+          attached: driver.attached,
+          active: true,
+          online: state !== "driver-offline" && state !== "detached",
+          transport: state === "ready" ? "usb" : null,
+          availability,
+        },
+      ],
       control: availability,
       view: state === "apps-off" ? ready : availability,
       input:

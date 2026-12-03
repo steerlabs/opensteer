@@ -3,6 +3,7 @@ import { deviceSwitchOn } from "@opensteer/client/computers";
 import { type HostClient, type HostSnapshot, type IphoneSetupPort } from "@opensteer/client/host";
 import {
   iphoneScreenKeepAwakeTip,
+  phoneScreenAttachedMacs,
   phoneScreenMac,
   phoneUseView,
 } from "@opensteer/client/integrations";
@@ -51,6 +52,7 @@ const ignore = () => undefined;
  * name; the Host keeps its approvals, tab and Stops.
  */
 export function AddIphoneDialog({
+  addingMac = false,
   client,
   deploymentId,
   deploymentName,
@@ -58,6 +60,7 @@ export function AddIphoneDialog({
   onClose,
   port,
 }: {
+  readonly addingMac?: boolean;
   readonly client: HostClient;
   readonly deploymentId: DeploymentId;
   readonly deploymentName: string;
@@ -80,8 +83,10 @@ export function AddIphoneDialog({
   // Named once: setting it up again attaches it, which mustn't retitle the dialog midway.
   const [reattaching] = useState(() => {
     const prior = existing ? machines.find((machine) => machine.id === existing.deviceId) : null;
-    return prior ? phoneScreenMac(prior)?.attached === false : false;
+    if (!prior) return false;
+    return phoneScreenAttachedMacs(prior).length === 0 && phoneScreenMac(prior)?.attached === false;
   });
+  const [pairingAdditionalMac] = useState(() => Boolean(existing && addingMac));
   const phoneName = status?.phone?.name || "your iPhone";
   const added = status?.deviceId
     ? (machines.find((machine) => machine.id === status.deviceId) ?? null)
@@ -146,7 +151,12 @@ export function AddIphoneDialog({
     switch (status.state) {
       case "working":
         return {
-          ...working(status, { againName: again ? againName : null, deploymentName, phoneName }),
+          ...working(status, {
+            addingMac: pairingAdditionalMac,
+            againName: again ? againName : null,
+            deploymentName,
+            phoneName,
+          }),
           after: needs,
           body: notice,
           step,
@@ -315,17 +325,27 @@ export function AddIphoneDialog({
                   disabled={busy || (!again && !shownName.trim())}
                   type="submit"
                 >
-                  {again ? "Connect it again" : "Add iPhone"}
+                  {pairingAdditionalMac
+                    ? "Add this Mac"
+                    : again
+                      ? "Connect it again"
+                      : "Add iPhone"}
                 </button>
               </div>
             </form>
           ),
-          detail: again
-            ? `This Mac can see its screen. ${againName} keeps its name, approvals and tab.`
-            : "This Mac can see its screen. This is the name you and your agent will see.",
+          detail: pairingAdditionalMac
+            ? `This Mac can see its screen. ${againName} automatically uses whichever paired Mac is nearby, keeping its name, approvals and tab.`
+            : again
+              ? `This Mac can see its screen. ${againName} keeps its name, approvals and tab.`
+              : "This Mac can see its screen. This is the name you and your agent will see.",
           icon: "eye",
           step,
-          title: again ? `Connect ${againName} again` : "Name your iPhone",
+          title: pairingAdditionalMac
+            ? `Add this Mac for ${againName}`
+            : again
+              ? `Connect ${againName} again`
+              : "Name your iPhone",
           tone: "you",
         };
       case "done": {
@@ -350,8 +370,16 @@ export function AddIphoneDialog({
                 </p>
               </div>
             ) : null,
-          detail: again ? `${reach} Agents can use it as you allowed before.` : reach,
-          title: again ? `${shown} is set up again` : `${shown} is added`,
+          detail: pairingAdditionalMac
+            ? `${reach} ${shown} automatically switches between your paired Macs when nearby.`
+            : again
+              ? `${reach} Agents can use it as you allowed before.`
+              : reach,
+          title: pairingAdditionalMac
+            ? `This Mac is added for ${shown}`
+            : again
+              ? `${shown} is set up again`
+              : `${shown} is added`,
           tone: "done",
         };
       }
@@ -372,9 +400,11 @@ export function AddIphoneDialog({
         <span id="add-iphone-title">
           {!again
             ? "Add an iPhone"
-            : reattaching
-              ? `Set up ${againName} again`
-              : `Fix setup for ${againName}`}
+            : pairingAdditionalMac
+              ? `Add this Mac for ${againName}`
+              : reattaching
+                ? `Set up ${againName} again`
+                : `Fix setup for ${againName}`}
         </span>
       }
     >
@@ -502,6 +532,7 @@ function needMarks(status: Status): NeedMarks {
 function working(
   status: Status,
   names: {
+    readonly addingMac?: boolean;
     readonly againName: string | null;
     readonly deploymentName: string;
     readonly phoneName: string;
@@ -535,9 +566,12 @@ function working(
     case "add":
     case "done":
       return {
-        title: names.againName
-          ? `Connecting ${names.againName} again`
-          : `Adding it to ${names.deploymentName}`,
+        title:
+          names.addingMac && names.againName
+            ? `Adding this Mac for ${names.againName}`
+            : names.againName
+              ? `Connecting ${names.againName} again`
+              : `Adding it to ${names.deploymentName}`,
         tone: "working",
       };
   }

@@ -27,6 +27,7 @@ import {
 } from "@opensteer/protocol";
 import {
   ComputerAppModuleHandler,
+  ComputerUseBridgeError,
   type PhoneScreenDriver,
   type PhoneScreenDriverConnection,
   type PhoneScreenContext,
@@ -68,11 +69,19 @@ function observation(): IphoneScreenObservation {
     truncated: false,
   };
 }
-function fakeScreenPort() {
+function fakeScreenPort(options: { readonly autoReady?: boolean } = {}) {
+  const autoReady = options.autoReady ?? true;
   let sink: Parameters<PhoneScreenDriver["connect"]>[0] | undefined;
   const assignments = new Map<DeviceId, DeviceScreenDriverAssignment>();
+  const standby = new Map<DeviceId, DeviceScreenDriverAssignment>();
   const observes: PhoneScreenContext[] = [];
   const liveStatus = new Map<DeviceId, IphoneScreenStatus>();
+  const observeFailures = new Map<DeviceId, { readonly code: string; readonly message: string }>();
+  const probeReplies = new Map<
+    DeviceId,
+    { readonly reachable: boolean; readonly transport: "usb" | "wifi" | null }
+  >();
+  const probes: DeviceId[] = [];
   const actions: PhoneScreenContext[] = [];
   const displays: PhoneScreenDisplayFrame[] = [];
   const recorded: Parameters<PhoneScreenDriverConnection["stopRecorded"]>[0][] = [];
@@ -81,6 +90,8 @@ function fakeScreenPort() {
     availability: RunnerIntegrationsDeviceStatus["availability"] = { state: "ready", reason: null },
     inputVersion: 1 | null = 1,
     viewVersion: 1 | null = 1,
+    transport?: "usb" | "wifi" | null,
+    identityHash?: string,
   ) => {
     const assignment = assignments.get(deviceId);
     if (!sink || !assignment) throw new Error("Screen port has no assigned Device");
@@ -96,6 +107,8 @@ function fakeScreenPort() {
         state: availability.state === "ready" ? "ready" : "unavailable",
       })),
       availability,
+      ...(transport !== undefined ? { transport } : {}),
+      ...(identityHash !== undefined ? { identityHash } : {}),
       navigationButtons: [{ id: "home", label: "Home" }],
       actions: ["tap", "navigate", "launch", "wait"],
       wake: false,
@@ -106,17 +119,43 @@ function fakeScreenPort() {
       powerVersion: null,
     });
   };
+  const presence = async (
+    deviceId: DeviceId,
+    present: boolean,
+    transport: "usb" | "wifi" | null,
+  ) => {
+    const assignment = standby.get(deviceId);
+    if (!sink || !assignment) throw new Error("Screen port has no standby Device");
+    await sink.emit({
+      type: "runner.integrations.device-presence",
+      deviceId,
+      driverGeneration: assignment.generation,
+      definitionId: "iphone-screen",
+      present,
+      transport,
+    });
+  };
   const driver: PhoneScreenDriver = {
-    connect: (options) => {
-      sink = options;
+    connect: (connectOptions) => {
+      sink = connectOptions;
       return {
-        replaceAssignments: (next) => {
+        replaceAssignments: (next, _retained, nextStandby) => {
           assignments.clear();
+          standby.clear();
           for (const assignment of next) assignments.set(assignment.deviceId, assignment);
-          for (const assignment of next) void status(assignment.deviceId);
+          for (const assignment of nextStandby ?? []) standby.set(assignment.deviceId, assignment);
+          if (autoReady)
+            for (const assignment of next) void status(assignment.deviceId).catch(() => undefined);
         },
         observe: async (context) => {
           observes.push(context);
+          const failure = observeFailures.get(context.deviceId);
+          if (failure) {
+            throw new ComputerUseBridgeError(
+              failure.code as import("@opensteer/protocol").ComputerUseErrorCode,
+              failure.message,
+            );
+          }
           const state = liveStatus.get(context.deviceId);
           return state ? { observation: null, status: state } : { observation: observation() };
         },
@@ -138,12 +177,28 @@ function fakeScreenPort() {
         display: (frame) => {
           displays.push(frame);
         },
+        probe: (frame) => {
+          probes.push(frame.deviceId);
+          const reply = probeReplies.get(frame.deviceId) ?? {
+            reachable: false,
+            transport: null,
+          };
+          void sink?.emit({
+            type: "runner.integrations.device-probe-result",
+            deviceId: frame.deviceId,
+            driverGeneration: frame.driverGeneration,
+            requestId: frame.requestId,
+            reachable: reply.reachable,
+            transport: reply.transport,
+          });
+        },
         cancel: () => undefined,
         stopRecorded: (frame) => {
           recorded.push(frame);
         },
         detach: () => {
           assignments.clear();
+          standby.clear();
         },
       };
     },
@@ -152,12 +207,17 @@ function fakeScreenPort() {
   return {
     driver,
     assignments,
+    standby,
     observes,
     liveStatus,
+    observeFailures,
+    probeReplies,
+    probes,
     actions,
     displays,
     recorded,
     status,
+    presence,
     stop: async (context: PhoneScreenContext) => {
       if (!sink) throw new Error("Screen port is not connected");
       await sink.emit({
@@ -696,5 +756,360 @@ integration("iPhone screen routing on an authenticated Mac", () => {
     expect(await host.store.activeComputerUseStops()).toEqual([
       { runId: run.runId, deviceId: first.deviceId },
     ]);
+  }, 60_000);
+
+  it("roams one iPhone seamlessly between two paired Macs on disconnect, not-connected, and stale observe", async () => {
+    await resetMachineAccessDatabase(database.url);
+    const host = await startMachineAccessWireHost(database.url, {
+      remoteAccess: true,
+      manualRunner: true,
+    });
+    closers.push(() => host.close());
+    const caller = await connectCallerMachine(host, {
+      name: "Hosting computer",
+      token: host.hostingRunnerEnrollmentToken,
+      computerTool: 1,
+    });
+    closers.unshift(() => caller.close());
+
+    const connectMac = async (name: string) => {
+      const macId = createId("runner");
+      const primary = await connectPrimary(
+        host.hostPort,
+        RunnerDescriptorSchema.parse({
+          bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+          capabilities: [],
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              screenDrivers: 1,
+              screenDriverStandby: 1,
+            },
+          },
+          device: { platform: "macos", form: "desktop", app: "opensteer" },
+          name,
+          runnerId: macId,
+          runnerKind: "local",
+          runtimeVersion: "integration",
+        }),
+        {
+          token: await enrollmentToken(host, {
+            allowedModules: ["integrations"],
+            idempotencyKey: randomUUID(),
+            name,
+          }),
+        },
+      );
+      closers.unshift(async () => {
+        primary.socket.close();
+        await closed(primary.socket);
+      });
+      const { socket, fence, welcome } = await openAuxiliaryStream(
+        host.hostPort,
+        primary,
+        "integrations",
+      );
+      expect(welcome.screenDrivers).toBe(1);
+      expect(welcome.screenDriverStandby).toBe(1);
+      const port = fakeScreenPort();
+      const handler = new ComputerAppModuleHandler({
+        phoneScreens: port.driver,
+        providers: [],
+        logger: { error() {}, info() {} },
+        statusIntervalMs: 60_000,
+      });
+      handler.attach({
+        fence,
+        screenDrivers: welcome.screenDrivers!,
+        ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 as const } : {}),
+        browserAttachPublicKeys: undefined,
+        send: (frame, binary) =>
+          new Promise<void>((resolve, reject) =>
+            socket.send(frame, { binary }, (error) => (error ? reject(error) : resolve())),
+          ),
+      });
+      socket.on("message", (bytes: WebSocket.RawData, binary: boolean) => {
+        const frame = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes as ArrayBuffer);
+        if (!binary && JSON.parse(frame.toString()).type.startsWith("host.auxiliary.")) return;
+        void handler.handleFrame(frame, binary);
+      });
+      socket.once("close", () => handler.detach());
+      closers.unshift(async () => {
+        socket.close();
+        await closed(socket);
+      });
+      return { macId, port, socket };
+    };
+
+    const macA = await connectMac("MacBook A");
+    const macB = await connectMac("MacBook B");
+    const { computerApps } = host.runtime;
+    const hashA = "a".repeat(64);
+    const hashOther = "b".repeat(64);
+
+    // Pair the iPhone on Mac A WITHOUT identityHash (legacy Device) first, prove adding Mac B is refused
+    // until Mac A passively backfills its identityHash over device-status!
+    const first = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "iphone.screen.attach",
+        idempotencyKey: randomUUID(),
+        driverRunnerId: macA.macId,
+        target: { kind: "new", name: "Roaming iPhone" },
+      },
+      { headers: host.ownerHeaders },
+    );
+    if (first.type !== "iphone.screen.attach") throw new Error("Expected attach result");
+    await vi.waitFor(() => expect(macA.port.assignments.get(first.deviceId)?.generation).toBe(1), {
+      timeout: 5_000,
+    });
+
+    // Adding Mac B while legacy Device's screen_identity_hash is NULL must be refused.
+    await expect(
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "iphone.screen.attach",
+          idempotencyKey: randomUUID(),
+          driverRunnerId: macB.macId,
+          identityHash: hashA,
+          target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).rejects.toThrow(/already-paired Mac/i);
+
+    // Mac A emits device-status with its identityHash -> Host backfills screen_identity_hash in DB.
+    await macA.port.status(first.deviceId, { state: "ready", reason: null }, 1, 1, "wifi", hashA);
+    await vi.waitFor(
+      async () =>
+        expect((await host.store.getDevice(first.deviceId))?.screenIdentityHash).toBe(hashA),
+      { timeout: 5_000 },
+    );
+
+    // Different iPhone plugged into Mac B is refused.
+    await expect(
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "iphone.screen.attach",
+          idempotencyKey: randomUUID(),
+          driverRunnerId: macB.macId,
+          identityHash: hashOther,
+          target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).rejects.toThrow(/different iPhone/i);
+
+    const second = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "iphone.screen.attach",
+        idempotencyKey: randomUUID(),
+        driverRunnerId: macB.macId,
+        identityHash: hashA,
+        target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
+      },
+      { headers: host.ownerHeaders },
+    );
+    if (second.type !== "iphone.screen.attach") throw new Error("Expected second attach result");
+    expect(second).toEqual({
+      type: "iphone.screen.attach",
+      deviceId: first.deviceId,
+      generation: 2,
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(macA.port.assignments.get(first.deviceId)?.generation).toBe(1);
+        expect(macB.port.standby.get(first.deviceId)?.generation).toBe(2);
+        expect(computerApps.deviceStatus(first.deviceId)?.availability.state).toBe("ready");
+      },
+      { timeout: 5_000 },
+    );
+
+    // Approve screen access and grant to the agent run.
+    const platform = new IntegrationPlatformStore(host.store.database);
+    const definition = getDeviceDefinition("iphone-screen")!;
+    const installationId = createIntegrationId("installation");
+    await platform.install({
+      actorUserId: host.ownerId,
+      requestId: randomUUID(),
+      installation: {
+        id: installationId,
+        name: definition.id,
+        title: definition.name,
+        description: definition.description,
+        manifest: { definition: integrationDefinitionSummary(definition) },
+        provenance: {
+          definitionId: definition.id,
+          definitionDigest: integrationDefinitionDigest(definition),
+          maintainedBy: "opensteer",
+        },
+        sourceKind: "built-in",
+        trust: "built-in",
+        status: "active",
+        version: "integration",
+      },
+      servers: [
+        {
+          id: createIntegrationId("server"),
+          name: "default",
+          status: "active",
+          statusDetail: null,
+          connectionRequirement: { kind: "computer", definitionId: definition.id },
+          transport: { type: "computer", definitionId: definition.id },
+          catalog: { definitions: {}, tools: [] },
+        },
+      ],
+    });
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "machine.access.update",
+        deviceId: first.deviceId,
+        expectedRevision: 1,
+        policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
+        idempotencyKey: randomUUID(),
+      },
+      { headers: host.ownerHeaders },
+    );
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "integration.computer.setup.set",
+        idempotencyKey: randomUUID(),
+        input: {
+          kind: "app",
+          deviceId: first.deviceId,
+          definitionId: "iphone-screen",
+          access: "read-write",
+          app: null,
+        },
+      },
+      { headers: host.ownerHeaders },
+    );
+    const approved = await testRpcData(
+      host.origin,
+      "integrations.get",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const connection = approved.connections.find(
+      ({ computer }) => computer && "deviceId" in computer && computer.deviceId === first.deviceId,
+    )!;
+    await platform.createGrant({
+      access: "read-write",
+      alias: "Roaming iPhone",
+      connectionId: connection.id,
+      createdBy: host.ownerId,
+      installationId,
+      isDefault: true,
+      ownerUserId: host.ownerId,
+    });
+
+    // Verify machines.list projects both Macs in phoneDisplay.drivers while keeping drivers[] at length 1.
+    const listed = await testRpcData(
+      host.origin,
+      "machines.list",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const phoneSummary = listed.machines.find(({ id }) => id === first.deviceId)!;
+    expect(phoneSummary.drivers).toHaveLength(1);
+    expect(phoneSummary.phoneDisplay?.drivers).toMatchObject([
+      { runnerId: macA.macId, generation: 1, active: true, attached: true, online: true },
+      { runnerId: macB.macId, generation: 2, active: false, attached: true, online: true },
+    ]);
+
+    // 1) Initial observe routes to Mac A.
+    const run = await dispatchCallerRun(host, caller, {
+      key: "roam-run",
+      title: "Roam between Macs",
+    });
+    closers.unshift(() => run.complete());
+    const obs1 = await callMcpTool(host.origin, run.toolsToken, "computer_use", {
+      code: `globalThis.iphone = await phone(${JSON.stringify(first.deviceId)}); return (await iphone.observe()).locked`,
+    });
+    expect(obs1.isError, JSON.stringify(obs1)).toBeUndefined();
+    expect(macA.port.observes).toHaveLength(1);
+    expect(macB.port.observes).toHaveLength(0);
+
+    // 2) Phone leaves Mac A's Wi-Fi (`not-connected`) and joins Mac B's Wi-Fi -> Host probes Mac B and promotes it!
+    macB.port.probeReplies.set(first.deviceId, { reachable: true, transport: "wifi" });
+    await macA.port.status(first.deviceId, {
+      state: "unavailable",
+      reason: { kind: "not-connected" },
+    });
+    await vi.waitFor(
+      () => {
+        expect(macB.port.probes).toContain(first.deviceId);
+        expect(macB.port.assignments.get(first.deviceId)?.generation).toBe(2);
+        expect(macA.port.standby.get(first.deviceId)?.generation).toBe(1);
+        expect(computerApps.deviceStatus(first.deviceId)?.driverGeneration).toBe(2);
+      },
+      { timeout: 5_000 },
+    );
+    const obs2 = await callMcpTool(host.origin, run.toolsToken, "computer_use", {
+      code: `return (await iphone.observe()).locked`,
+    });
+    expect(obs2.isError, JSON.stringify(obs2)).toBeUndefined();
+    expect(macB.port.observes).toHaveLength(1);
+
+    // 3) Stale-socket transparent failover: Mac B still reports ready, fails observe with device-offline,
+    //    while Mac A is reachable on Wi-Fi -> single observe() transparently fails over to Mac A and succeeds!
+    macB.port.observeFailures.set(first.deviceId, {
+      code: "device-offline",
+      message: "iPhone: phone-disconnected.",
+    });
+    macA.port.probeReplies.set(first.deviceId, { reachable: true, transport: "wifi" });
+    const obs3 = await callMcpTool(host.origin, run.toolsToken, "computer_use", {
+      code: `return (await iphone.observe()).locked`,
+    });
+    expect(obs3.isError, JSON.stringify(obs3)).toBeUndefined();
+    expect(macA.port.observes).toHaveLength(2);
+    expect(computerApps.activeScreenRunnerId(first.deviceId)).toBe(macA.macId);
+
+    // 4) Disconnecting Mac B reports remainingDrivers: 1, hides detached Mac B from phoneDisplay.drivers, and leaves Mac A ready!
+    const detachedB = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "iphone.screen.detach",
+        deviceId: first.deviceId,
+        driverRunnerId: macB.macId,
+        expectedGeneration: 2,
+        idempotencyKey: randomUUID(),
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(detachedB).toEqual({
+      type: "iphone.screen.detach",
+      deviceId: first.deviceId,
+      generation: 3,
+      remainingDrivers: 1,
+    });
+    expect(await host.store.listDeviceDrivers({ deviceId: first.deviceId })).toMatchObject([
+      { runnerId: macA.macId, generation: 1, detachedAt: null },
+    ]);
+    const listedAfterDetach = await testRpcData(
+      host.origin,
+      "machines.list",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const phoneAfterDetach = listedAfterDetach.machines.find(({ id }) => id === first.deviceId)!;
+    expect(phoneAfterDetach.phoneDisplay?.drivers).toMatchObject([
+      { runnerId: macA.macId, generation: 1, active: true, attached: true, online: true },
+    ]);
+    expect(computerApps.deviceStatus(first.deviceId)?.availability.state).toBe("ready");
   }, 60_000);
 });

@@ -49,6 +49,7 @@ import type {
   PhoneScreenDriverEvent,
   PhoneScreenDisplayFrame,
   PhoneScreenOwnerView,
+  PhoneScreenProbeFrame,
   PhoneScreenCancel,
   PhoneScreenStopRecorded,
 } from "./phone-screen-driver.js";
@@ -220,7 +221,12 @@ function nativeError(code: string, effect: string) {
               ? ("app-not-found" as const)
               : code === "stale-native-epoch"
                 ? ("stale-observation" as const)
-                : ("failed" as const),
+                : code === "phone-disconnected" ||
+                    code === "candidate-gone" ||
+                    code === "wifi-phone-not-found" ||
+                    code === "tunnel-failed"
+                  ? ("device-offline" as const)
+                  : ("failed" as const),
     message:
       effect !== "not-started"
         ? "iPhone input may have been sent; observe before continuing."
@@ -296,6 +302,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
   readonly #now: () => number;
   readonly #options: ConnectOptions;
   readonly #phones = new Map<string, Phone>();
+  readonly #standby = new Map<string, DeviceScreenDriverAssignment>();
   readonly #displays = new Map<DisplayStreamId, DisplayEntry>();
   readonly #cleanup = new Set<Promise<unknown>>();
   readonly #unsub: (() => void)[];
@@ -304,6 +311,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
   #alive = true;
   #assignmentRevision = 0;
   #retainedDeviceIds: readonly string[] | undefined;
+  #preserveWifiDeviceIds: readonly string[] | undefined;
   #sync: Promise<void> = Promise.resolve();
   constructor(
     bridge: IphoneScreenBridge,
@@ -336,9 +344,14 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
   replaceAssignments(
     assignments: readonly DeviceScreenDriverAssignment[],
     retainedDeviceIds?: readonly string[],
+    standby?: readonly DeviceScreenDriverAssignment[],
+    preserveWifiDeviceIds?: readonly string[],
   ) {
     if (!this.#alive) return;
     this.#retainedDeviceIds = retainedDeviceIds;
+    this.#preserveWifiDeviceIds = preserveWifiDeviceIds;
+    this.#standby.clear();
+    for (const item of standby ?? []) this.#standby.set(item.deviceId, item);
     const wanted = new Map<string, DeviceScreenDriverAssignment>(
       assignments.map((a) => [a.deviceId, a]),
     );
@@ -376,8 +389,12 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
             "iphone.targets",
             {
               assignments: [...this.#phones.values()].map((p) => p.assignment),
+              ...(this.#standby.size ? { standby: [...this.#standby.values()] } : {}),
               ...(this.#retainedDeviceIds
                 ? { retainedDeviceIds: [...this.#retainedDeviceIds] }
+                : {}),
+              ...(this.#preserveWifiDeviceIds?.length
+                ? { preserveWifiDeviceIds: [...this.#preserveWifiDeviceIds] }
                 : {}),
             },
             { deadline: this.#now() + 5000 },
@@ -398,6 +415,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
             void this.#status(phone, "phone-disconnected");
           }
           for (const target of result.targets) this.#target(target);
+          for (const presence of result.standby ?? []) this.#standbyPresence(presence);
         } catch {
           if (this.#alive && revision === this.#assignmentRevision)
             for (const phone of this.#phones.values()) {
@@ -1373,6 +1391,53 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         if (phone.session && sameSession(phone.session, work.context)) this.#cancelSession(phone);
       }
   }
+  probe(frame: PhoneScreenProbeFrame) {
+    if (!this.#alive) return;
+    const deadline = this.#now() + frame.timeoutMs;
+    const work = (async () => {
+      await this.#sync;
+      if (!this.#alive) return;
+      const assigned =
+        this.#standby.get(frame.deviceId)?.generation === frame.driverGeneration ||
+        this.#phones.get(frame.deviceId)?.assignment.generation === frame.driverGeneration;
+      if (!assigned) {
+        void this.#emit({
+          type: "runner.integrations.device-probe-result",
+          deviceId: frame.deviceId,
+          driverGeneration: frame.driverGeneration,
+          requestId: frame.requestId,
+          reachable: false,
+          transport: null,
+        });
+        return;
+      }
+      try {
+        const result = await this.#bridge.iphoneRequest(
+          "iphone.probe",
+          { deviceId: frame.deviceId, driverGeneration: frame.driverGeneration },
+          { deadline },
+        );
+        void this.#emit({
+          type: "runner.integrations.device-probe-result",
+          deviceId: frame.deviceId,
+          driverGeneration: frame.driverGeneration,
+          requestId: frame.requestId,
+          reachable: result.reachable,
+          transport: result.transport,
+        });
+      } catch {
+        void this.#emit({
+          type: "runner.integrations.device-probe-result",
+          deviceId: frame.deviceId,
+          driverGeneration: frame.driverGeneration,
+          requestId: frame.requestId,
+          reachable: false,
+          transport: null,
+        });
+      }
+    })();
+    this.#track(work);
+  }
   stopRecorded(frame: PhoneScreenStopRecorded) {
     this.#phone(frame);
   }
@@ -1384,6 +1449,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     for (const entry of this.#displays.values()) this.#stopDisplay(entry);
     for (const phone of this.#phones.values()) this.#invalidate(phone, true);
     this.#phones.clear();
+    this.#standby.clear();
     this.#sync = this.#assignments.tail
       .catch(() => undefined)
       .then(async () => {
@@ -1487,10 +1553,26 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     phone.target = target;
     void this.#status(phone, target.ready ? null : target.reason);
   }
+  #standbyPresence(presence: NonNullable<IphoneRunnerResult<"iphone.targets">["standby"]>[number]) {
+    const entry = this.#standby.get(presence.deviceId);
+    if (!entry || entry.generation !== presence.driverGeneration) return;
+    void this.#emit({
+      type: "runner.integrations.device-presence",
+      deviceId: entry.deviceId,
+      driverGeneration: entry.generation,
+      definitionId: "iphone-screen",
+      present: presence.present,
+      transport: presence.transport,
+    });
+  }
   #event(event: IphoneRunnerEvent) {
     if (!this.#alive) return;
     if (event.event === "iphone.targetsChanged") {
       this.#target(event.params);
+      return;
+    }
+    if (event.event === "iphone.standbyPresence") {
+      this.#standbyPresence(event.params);
       return;
     }
     if (event.event === "iphone.displayState") {
@@ -1652,6 +1734,8 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       actions,
       wake: wakeSupported,
       lock: wakeSupported ? true : null,
+      ...(phone.target?.transport !== undefined ? { transport: phone.target.transport } : {}),
+      ...(phone.target?.identityHash ? { identityHash: phone.target.identityHash } : {}),
       displayVersion: liveVideoSupported ? 1 : null,
       ownerViewVersion: liveVideoSupported ? 1 : null,
       inputVersion: liveVideoSupported && inputSupported ? 1 : null,

@@ -99,3 +99,50 @@ it("admits overlapping Device sets in stable order and locks repeated Devices on
   );
   expect(completed).toEqual(["first", "second"]);
 });
+
+it("keeps the default active screen Mac sticky across repairs and drops detached Macs when another remains attached", async () => {
+  const deviceId = DeviceIdSchema.parse(createId("device"));
+  const macA = createId("runner");
+  const macB = createId("runner");
+  let rows: Array<{
+    deviceId: typeof deviceId;
+    runnerId: typeof macA;
+    role: "screen";
+    generation: number;
+    detachedAt: Date | null;
+  }> = [
+    { deviceId, runnerId: macA, role: "screen", generation: 1, detachedAt: null },
+    { deviceId, runnerId: macB, role: "screen", generation: 2, detachedAt: null },
+  ];
+  const resolver = new DeviceDriverResolver({
+    store: {
+      getDevice: async () => ({ id: deviceId, removedAt: null, platform: "ios", kind: "phone" }),
+      listDeviceDrivers: async (input) =>
+        input?.includeDetached ? rows : rows.filter((row) => row.detachedAt === null),
+    },
+  });
+  await resolver.refresh();
+  // First resolution pins Mac A.
+  expect(resolver.activeScreenRunner(deviceId)).toBe(macA);
+
+  // Repairing Mac A bumps its generation past Mac B's; Mac A stays active instead of handing off.
+  rows = [
+    { deviceId, runnerId: macB, role: "screen", generation: 2, detachedAt: null },
+    { deviceId, runnerId: macA, role: "screen", generation: 3, detachedAt: null },
+  ];
+  await resolver.refresh();
+  expect(resolver.activeScreenRunner(deviceId)).toBe(macA);
+
+  // Detaching Mac B while Mac A stays attached drops deviceId from Mac B's retainedDeviceIds
+  // and marks it in preserveWifiScreenDeviceIds so Mac B does not disable global phone Wi-Fi.
+  rows = [
+    { deviceId, runnerId: macB, role: "screen", generation: 4, detachedAt: new Date() },
+    { deviceId, runnerId: macA, role: "screen", generation: 3, detachedAt: null },
+  ];
+  await resolver.refresh();
+  expect(resolver.retainedScreenDeviceIds(macB)).toEqual([]);
+  expect(resolver.preserveWifiScreenDeviceIds(macB)).toEqual([deviceId]);
+  expect(resolver.retainedScreenDeviceIds(macA)).toEqual([deviceId]);
+  expect(resolver.preserveWifiScreenDeviceIds(macA)).toEqual([]);
+  resolver.close();
+});

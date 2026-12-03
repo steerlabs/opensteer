@@ -57,7 +57,12 @@ interface Options {
     ComputerAppHub,
     "ownerViewReported" | "ownerViewSupported" | "withRunnerAdmission" | "attached"
   > &
-    Partial<Pick<ComputerAppHub, "withDeviceAdmission" | "captureRoute" | "routeCurrent">> & {
+    Partial<
+      Pick<
+        ComputerAppHub,
+        "withDeviceAdmission" | "captureRoute" | "routeCurrent" | "ensureScreenDriverReachable"
+      >
+    > & {
       sendComputerView(input: {
         runnerId: ComputerTargetId;
         route?: DeviceDriverRoute | undefined;
@@ -241,6 +246,10 @@ export class ComputerViewService {
   }
 
   async command(owner: UserId, command: ViewCommand): Promise<ComputerView> {
+    if (command.type === "tab.view.open" && command.target.kind === "phone")
+      await this.#options.hub.ensureScreenDriverReachable?.(command.machineId, {
+        waitForReadyMs: 8_000,
+      });
     const held = command.type === "tab.view.open" ? null : this.#views.get(command.viewId);
     const phone =
       command.type === "tab.view.open"

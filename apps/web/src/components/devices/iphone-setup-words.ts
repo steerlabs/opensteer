@@ -186,6 +186,15 @@ export function iphoneSetupWords(
         title: "That’s a different iPhone",
         yours: false,
       };
+    case "different-phone":
+      return {
+        cue: "On the iPhone",
+        detail:
+          "Another iPhone is already paired under this device on another Mac. Plug in that same iPhone, or add this one as a separate device.",
+        recovery: "restart",
+        title: "A different iPhone is plugged in",
+        yours: true,
+      };
     case "wifi-not-enabled":
       return {
         detail: "Keep it unlocked and plugged into this Mac, then try again.",

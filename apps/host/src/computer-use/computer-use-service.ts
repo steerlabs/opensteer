@@ -306,6 +306,7 @@ function agentSessionAuthority(
  */
 export interface ComputerUseDispatch {
   readonly sessionId: ComputerUseSessionId;
+  readonly routeRunnerId?: import("@opensteer/core").RunnerId | undefined;
   readonly settle: () => Promise<ComputerUseDispatchResult>;
   /** Receipts only: never revives a session or emits a late observation. */
   readonly audit?: Promise<readonly string[]>;
@@ -403,7 +404,14 @@ export interface ComputerUseServiceOptions {
     | "withRunnerAdmission"
   > &
     Partial<
-      Pick<ComputerAppHub, "captureRoute" | "routeCurrent" | "deviceStatus" | "withDeviceAdmission">
+      Pick<
+        ComputerAppHub,
+        | "captureRoute"
+        | "routeCurrent"
+        | "deviceStatus"
+        | "withDeviceAdmission"
+        | "ensureScreenDriverReachable"
+      >
     >;
   /**
    * Every computer this person may own that serves computer apps, with the
@@ -670,6 +678,14 @@ export class ComputerUseService {
       // a second Run told the Mac is busy can be told whose Thread has it.
       await session.titleReady;
       await this.#authorizeSession(session, context);
+      if (!session.route) {
+        const parsedDevice = DeviceIdSchema.safeParse(session.deviceId);
+        if (parsedDevice.success)
+          await this.#hub.ensureScreenDriverReachable?.(parsedDevice.data, {
+            ignoreRunId: context.runId,
+            waitForReadyMs: 8_000,
+          });
+      }
       if (!this.#holds(session))
         throw new ComputerUseError(
           "failed",
@@ -680,6 +696,23 @@ export class ComputerUseService {
       throw error;
     }
     return lease;
+  }
+
+  /**
+   * Attempts to fail over an iPhone screen to another authorized Mac after a
+   * read-only observe fails on a stale connection. Returns true only when
+   * another Mac was promoted (and waited to become ready, if requested).
+   */
+  async failoverPhoneScreen(
+    deviceId: DeviceId,
+    options?: {
+      readonly excludeRunnerId?: import("@opensteer/core").RunnerId | undefined;
+      readonly ignoreRunId?: RunId | undefined;
+      readonly waitForReadyMs?: number | undefined;
+    },
+  ): Promise<boolean> {
+    if (this.#closed || this.#removedDevices.has(deviceId)) return false;
+    return (await this.#hub.ensureScreenDriverReachable?.(deviceId, options)) ?? false;
   }
 
   /**
@@ -1121,6 +1154,7 @@ export class ComputerUseService {
     const auditReceipts = audit.catch(() => []);
     return {
       sessionId: session.sessionId,
+      routeRunnerId: session.route?.role === "screen" ? session.route.runnerId : undefined,
       audit: auditReceipts,
       settle: async () => {
         let outcome;
@@ -1128,6 +1162,23 @@ export class ComputerUseService {
           outcome = await sent.outcome;
         } finally {
           session.inFlight -= 1;
+        }
+        if (
+          operation === "observe" &&
+          target.kind === "display" &&
+          target.definitionId === iphoneScreenDefinitionId &&
+          outcome.kind === "error" &&
+          (outcome.code === "offline" || outcome.code === "device-offline") &&
+          session.route?.role === "screen"
+        ) {
+          const parsedDevice = DeviceIdSchema.safeParse(session.deviceId);
+          if (parsedDevice.success)
+            void this.#hub
+              .ensureScreenDriverReachable?.(parsedDevice.data, {
+                excludeRunnerId: session.route.runnerId,
+                ignoreRunId: session.runId,
+              })
+              .catch(() => undefined);
         }
         let result = this.#settle(
           session,
@@ -1524,6 +1575,10 @@ export class ComputerUseService {
     const parsed = isPhoneDisplayDefinitionId(definitionId)
       ? PhoneDisplayInstalledAppsParamsSchema.parse(params)
       : params;
+    if (definitionId === iphoneScreenDefinitionId)
+      await this.#hub.ensureScreenDriverReachable?.(DeviceIdSchema.parse(deviceId), {
+        waitForReadyMs: 8_000,
+      });
     const outcome = await this.#send(
       {
         access: null,
@@ -1900,10 +1955,10 @@ export class ComputerUseService {
     this.#scheduleSweep();
   }
 
-  forgetDriver(binding: DeviceDriverIdentity): void {
+  forgetDriver(binding: DeviceDriverIdentity, authorityRevoked = true): void {
     for (const session of [...this.#snapshot(), ...this.#undeliveredCloses])
       if (sameDeviceDriver(session.route, binding)) {
-        this.#onAuthorityRevoked?.(session.authority);
+        if (authorityRevoked) this.#onAuthorityRevoked?.(session.authority);
         this.#loseSession(session);
       }
     this.#scheduleSweep();
@@ -2247,6 +2302,23 @@ export class ComputerUseService {
               this.#actingWindowMs,
         ),
       );
+  }
+
+  /** Whether any Run (other than an optional caller Run) has a live session or in-flight call on this Device. */
+  hasActiveWorkForDevice(
+    deviceId: ComputerTargetId,
+    options?: {
+      readonly ignoreRunId?: RunId | undefined;
+      readonly inFlightOnly?: boolean | undefined;
+    },
+  ): boolean {
+    for (const session of this.#sessions.values()) {
+      if (session.deviceId !== deviceId) continue;
+      if (options?.ignoreRunId && session.runId === options.ignoreRunId) continue;
+      if (session.inFlight > 0) return true;
+      if (!options?.inFlightOnly && session.confirmed && holdsAnything(session)) return true;
+    }
+    return false;
   }
 
   // ---- internals -------------------------------------------------------

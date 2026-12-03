@@ -119,6 +119,12 @@ export const HostCapabilitySchema = z.enum([
   /** Device setup and switches, plus explicit opt-in to device-access Request reads. */
   "devices-v1",
   "device-drivers-v1",
+  /**
+   * One iPhone Device can be paired with multiple Mac screen drivers:
+   * `iphone.screen.attach` accepts `identityHash`, `iphone.screen.detach`
+   * accepts `driverRunnerId` and reports `remainingDrivers`.
+   */
+  "multi-mac-screen-drivers-v1",
   "automatic-models-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
