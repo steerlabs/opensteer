@@ -5,7 +5,13 @@ import {
   appFrameReadinessScript,
   appFrameReady,
   isAppNavigation,
+  isAppOriginUrl,
 } from "@opensteer/shared/appFrame";
+import {
+  appFrameErrorReport,
+  appUiActionRequest,
+  type AppUiAction,
+} from "@opensteer/shared/appSdk";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
@@ -44,10 +50,14 @@ export function AppFrame(props: {
   readonly appId: string;
   readonly kind?: "app" | "plugin";
   readonly client: HostClient | null;
+  readonly nonIsolatedFallback?: ReactNode;
   readonly onTitle?: (title: string) => void;
+  readonly onUiAction?: (action: AppUiAction) => void;
   readonly tab?: AppTabFrame;
+  /** False while the hosting screen is unfocused, preventing background UI actions. */
+  readonly uiActionsEnabled?: boolean;
 }): ReactNode {
-  const { onTitle, tab } = props;
+  const { nonIsolatedFallback, onTitle, onUiAction, tab, uiActionsEnabled = true } = props;
   const { view, failed, retry } = useAppView(
     props.client,
     props.appId,
@@ -58,11 +68,36 @@ export function AppFrame(props: {
   useEffect(() => {
     if (view) onTitle?.(view.title);
   }, [view, onTitle]);
+  if (
+    nonIsolatedFallback !== undefined &&
+    view &&
+    !isAppOriginUrl(view.url) &&
+    props.client?.handleAppBridgeMock === undefined
+  ) {
+    return nonIsolatedFallback;
+  }
   if (tab !== undefined)
-    return <TabFrame failed={failed} retry={retry} tab={tab} url={view?.url ?? null} />;
+    return (
+      <TabFrame
+        failed={failed}
+        onUiAction={onUiAction}
+        retry={retry}
+        tab={tab}
+        uiActionsEnabled={uiActionsEnabled}
+        url={view?.url ?? null}
+      />
+    );
   if (failed) return <AppFailure retry={retry} />;
   if (!view) return <ActivityIndicator accessibilityLabel="Loading app" style={styles.notice} />;
-  return <CardDocument key={view.url} url={view.url} retry={retry} />;
+  return (
+    <CardDocument
+      key={view.url}
+      onUiAction={onUiAction}
+      retry={retry}
+      uiActionsEnabled={uiActionsEnabled}
+      url={view.url}
+    />
+  );
 }
 
 function AppFailure(props: {
@@ -142,12 +177,23 @@ function isolation(url: string, open: (url: string) => void): WebViewProps {
  * failed when it never does. A page's messages carry no native authority, so
  * each is parsed for exactly what it may say.
  */
+const uiActionTouchWindowMs = 1_500;
+
 function useAppLoad(
   webView: RefObject<WebView<object> | null>,
   onMessage: (message: unknown) => void,
+  onUiAction?: (action: AppUiAction) => void,
+  uiActionsEnabled = true,
 ) {
   const [loadFailed, setLoadFailed] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const ready = useRef(false);
+  const lastTouchAt = useRef(0);
+  const uiActionsEnabledRef = useRef(uiActionsEnabled);
+  uiActionsEnabledRef.current = uiActionsEnabled;
+  const noteTouch = () => {
+    lastTouchAt.current = Date.now();
+  };
   const android = Platform.OS === "android";
   const settle = () => {
     if (!ready.current) setLoadFailed(true);
@@ -167,11 +213,31 @@ function useAppLoad(
       if (appFrameReady(message)) {
         ready.current = true;
         setLoadFailed(false);
+        setRuntimeError(null);
+      }
+      const reportedError = appFrameErrorReport(message);
+      if (reportedError !== null) {
+        setRuntimeError(reportedError);
+        return;
+      }
+      const action = appUiActionRequest(message);
+      if (action !== null) {
+        // Native gesture gate: because app JS can call ReactNativeWebView.postMessage directly,
+        // accept at most one UI action within the touch window while this screen is focused.
+        if (
+          uiActionsEnabledRef.current &&
+          Date.now() - lastTouchAt.current <= uiActionTouchWindowMs
+        ) {
+          lastTouchAt.current = 0;
+          onUiAction?.(action);
+        }
+        return;
       }
       onMessage(message);
     },
     onLoadStart: () => {
       ready.current = false;
+      setRuntimeError(null);
     },
     onLoad: () => {
       // The Android load event can overtake the bootstrap's ready message.
@@ -185,17 +251,33 @@ function useAppLoad(
     },
     ...(android ? { onRenderProcessGone: () => setLoadFailed(true) } : { onLoadEnd: settle }),
   };
-  return { events, loadFailed };
+  return {
+    events,
+    loadFailed,
+    noteTouch,
+    runtimeError,
+    clearRuntimeError: () => setRuntimeError(null),
+  };
 }
 
-function CardDocument(props: { readonly url: string; readonly retry: () => void }) {
+function CardDocument(props: {
+  readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
+  readonly uiActionsEnabled: boolean;
+  readonly url: string;
+  readonly retry: () => void;
+}) {
   const [height, setHeight] = useState(280);
   const webView = useRef<WebView<object>>(null);
   const open = useAppLinks();
-  const { events, loadFailed } = useAppLoad(webView, (message) => {
-    const reported = appContentHeight(message);
-    if (reported !== null) setHeight(reported);
-  });
+  const { events, loadFailed, noteTouch, runtimeError, clearRuntimeError } = useAppLoad(
+    webView,
+    (message) => {
+      const reported = appContentHeight(message);
+      if (reported !== null) setHeight(reported);
+    },
+    props.onUiAction,
+    props.uiActionsEnabled,
+  );
   if (loadFailed) return <AppFailure retry={props.retry} />;
   const frameStyle = {
     height: Math.max(160, Math.min(640, height)),
@@ -203,15 +285,31 @@ function CardDocument(props: { readonly url: string; readonly retry: () => void 
     backgroundColor: "transparent",
   };
   return (
-    <WebView
-      {...isolation(props.url, open)}
-      {...events}
-      ref={webView}
-      style={frameStyle}
-      containerStyle={frameStyle}
-      startInLoadingState
-      renderLoading={() => <ActivityIndicator accessibilityLabel="Loading app" />}
-    />
+    <View onTouchEnd={noteTouch} onTouchStart={noteTouch}>
+      {runtimeError ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            clearRuntimeError();
+            props.retry();
+          }}
+          style={styles.errorBanner}
+        >
+          <AppText numberOfLines={2} role="caption" tone="danger">
+            App error: {runtimeError} · Tap to reload
+          </AppText>
+        </Pressable>
+      ) : null}
+      <WebView
+        {...isolation(props.url, open)}
+        {...events}
+        ref={webView}
+        style={frameStyle}
+        containerStyle={frameStyle}
+        startInLoadingState
+        renderLoading={() => <ActivityIndicator accessibilityLabel="Loading app" />}
+      />
+    </View>
   );
 }
 
@@ -225,8 +323,10 @@ const waitShown = 400;
  */
 function TabFrame(props: {
   readonly failed: boolean;
+  readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly retry: () => void;
   readonly tab: AppTabFrame;
+  readonly uiActionsEnabled: boolean;
   readonly url: string | null;
 }): ReactNode {
   const { chrome } = props.tab;
@@ -275,8 +375,10 @@ function TabFrame(props: {
               key={props.url}
               onGround={setGround}
               onReady={() => setReady(true)}
+              onUiAction={props.onUiAction}
               reloadRef={props.tab.reloadRef}
               retry={props.retry}
+              uiActionsEnabled={props.uiActionsEnabled}
               url={props.url}
             />
           )}
@@ -293,11 +395,13 @@ function TabDocument(props: {
   readonly failureStyle: StyleProp<ViewStyle>;
   readonly onGround: (ground: string) => void;
   readonly onReady: () => void;
+  readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly reloadRef: RefObject<(() => void) | null>;
   readonly retry: () => void;
+  readonly uiActionsEnabled: boolean;
   readonly url: string;
 }): ReactNode {
-  const { chrome, onGround, onReady, reloadRef, retry } = props;
+  const { chrome, onGround, onReady, onUiAction, reloadRef, retry, uiActionsEnabled } = props;
   const webView = useRef<WebView<object>>(null);
   const open = useAppLinks();
   useEffect(() => {
@@ -312,17 +416,22 @@ function TabDocument(props: {
   // `withTiming` honours Reduce Motion, which shows the app at once.
   const opacity = useSharedValue(0);
   const reveal = useAnimatedStyle(() => ({ opacity: opacity.value }));
-  const { events, loadFailed } = useAppLoad(webView, (message) => {
-    if (appFrameReady(message)) {
-      opacity.value = withTiming(1, { duration: revealDuration });
-      onReady();
-    }
-    const ground = appGround(message);
-    if (ground !== null) onGround(ground);
-  });
+  const { events, loadFailed, noteTouch } = useAppLoad(
+    webView,
+    (message) => {
+      if (appFrameReady(message)) {
+        opacity.value = withTiming(1, { duration: revealDuration });
+        onReady();
+      }
+      const ground = appGround(message);
+      if (ground !== null) onGround(ground);
+    },
+    onUiAction,
+    uiActionsEnabled,
+  );
   if (loadFailed) return <AppFailure retry={props.retry} style={props.failureStyle} />;
   return (
-    <Animated.View style={[styles.fill, reveal]}>
+    <Animated.View onTouchEnd={noteTouch} onTouchStart={noteTouch} style={[styles.fill, reveal]}>
       <WebView
         {...isolation(props.url, open)}
         {...events}
@@ -367,6 +476,11 @@ function appGround(value: unknown): string | null {
 }
 
 const styles = StyleSheet.create({
+  errorBanner: {
+    backgroundColor: color.surface,
+    paddingHorizontal: space[12],
+    paddingVertical: space[8],
+  },
   fill: { flex: 1, backgroundColor: "transparent" },
   notice: { padding: space[12] },
   status: { alignItems: "center", flex: 1, justifyContent: "center", padding: space[24] },

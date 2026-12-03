@@ -76,6 +76,7 @@ import {
   MessageContentSchema,
   MessageAuthorSchema,
   nonTerminalRunStatuses,
+  normalizeThreadFolder,
   ModelSelectionSchema,
   OpensteerError,
   ReplyTargetSchema,
@@ -5717,6 +5718,14 @@ export async function delegateThreadInTransaction(
     : null;
   const listedNow = reusedRow !== null && !reusedRow.listed && listed && !managedAnchor;
   const unreadBeforeListing = listedNow ? await unreadTaskContribution(transaction, threadId) : 0;
+  const normalizedFolder =
+    input.folder !== undefined ? normalizeThreadFolder(input.folder) : undefined;
+  if (input.folder !== undefined && !normalizedFolder) {
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Folder must be a valid relative subfolder or absolute path",
+    });
+  }
   const threadRow = reusedRow
     ? listedNow
       ? await transaction
@@ -5747,6 +5756,7 @@ export async function delegateThreadInTransaction(
         titleSource: input.titleSource ?? "chosen",
         icon: null,
         iconSource: "provisional",
+        ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       });
   // A new worker in a lineage without the person's personal context never has a personal
   // session, not even its first (none is queried for the person's own work).

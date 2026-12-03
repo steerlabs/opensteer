@@ -3,6 +3,7 @@ import { HarnessIdSchema, ModelSelectionSchema } from "./models.js";
 import { HarnessInstanceIdSchema } from "./ids.js";
 import { harnessKinds } from "./harness-catalog.js";
 import { ModelEffortSchema, type ModelEffort } from "./model-effort.js";
+import { UiThemeSettingSchema, type UiThemeId } from "./ui-theme.js";
 
 export const BackgroundModelRoleSchema = z.enum(["naming", "light", "deep"]);
 export type BackgroundModelRole = z.infer<typeof BackgroundModelRoleSchema>;
@@ -32,8 +33,22 @@ export const AgentHomeSettingsSchema = z.strictObject({
       excludedAccounts: z.array(HarnessInstanceIdSchema).max(256).optional(),
     })
     .optional(),
+  /** Optional custom style/format instructions appended to the task-naming prompt. */
+  taskTitleInstructions: z.string().trim().max(2_000).optional(),
+  /** Active theme ID from `<Agent home>/themes/<id>.json`, or `"default"` / `null` for stock. */
+  theme: UiThemeSettingSchema.optional(),
 });
 export type AgentHomeSettings = z.infer<typeof AgentHomeSettingsSchema>;
+
+export function taskTitleInstructionsFrom(settings: AgentHomeSettings): string | undefined {
+  const trimmed = settings.taskTitleInstructions?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function activeUiThemeIdFrom(settings: AgentHomeSettings): UiThemeId | null {
+  if (!settings.theme || settings.theme === "default") return null;
+  return settings.theme;
+}
 export const agentHomeSettingsFileName = "settings.json";
 export const AutomaticModelRankSchema = z.discriminatedUnion("kind", [
   z.strictObject({

@@ -1,4 +1,13 @@
-import type { App, AppId, Tab, TabId } from "@opensteer/core";
+import type {
+  App,
+  AppApiGrantAccess,
+  AppId,
+  AppUiSlot,
+  AppVersionSummary,
+  Tab,
+  TabId,
+  UiSurfaceBinding,
+} from "@opensteer/core";
 import type {
   AppCommand,
   AppCommandResult,
@@ -24,6 +33,13 @@ export interface TabsClientPort {
   ): Promise<TabCommandResult | AppCommandResult>;
   listApps(query?: string): Promise<App[]>;
   getApp(appId: AppId): Promise<App>;
+  listAppVersions?(appId: AppId): Promise<AppVersionSummary[]>;
+  grantAppApiAccess?(appId: AppId, version: number, access: AppApiGrantAccess): Promise<App>;
+  revokeAppApiAccess?(appId: AppId, version?: number): Promise<App>;
+  rollbackApp?(appId: AppId, version: number): Promise<App>;
+  listUiSurfaces?(): Promise<UiSurfaceBinding[]>;
+  bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
+  resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
   readonly store: TabStore;
   /** The page session the Host bound for this device's view of a tab. */
   activated?(tab: Tab, viewer: TabViewer, wake: boolean): void;
@@ -135,5 +151,30 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       return (await send({ type: "app.access.revoke", appId, ...(accessId ? { accessId } : {}) }))
         .revoked;
     },
+    ...(port.listAppVersions
+      ? { listAppVersions: (appId: AppId) => port.listAppVersions!(appId) }
+      : {}),
+    ...(port.grantAppApiAccess
+      ? {
+          grantAppApiAccess: (appId: AppId, version: number, access: AppApiGrantAccess) =>
+            port.grantAppApiAccess!(appId, version, access),
+        }
+      : {}),
+    ...(port.revokeAppApiAccess
+      ? {
+          revokeAppApiAccess: (appId: AppId, version?: number) =>
+            port.revokeAppApiAccess!(appId, version),
+        }
+      : {}),
+    ...(port.rollbackApp
+      ? { rollbackApp: (appId: AppId, version: number) => port.rollbackApp!(appId, version) }
+      : {}),
+    ...(port.listUiSurfaces ? { listUiSurfaces: () => port.listUiSurfaces!() } : {}),
+    ...(port.bindUiSurface
+      ? { bindUiSurface: (slot: AppUiSlot, appId: AppId) => port.bindUiSurface!(slot, appId) }
+      : {}),
+    ...(port.resetUiSurface
+      ? { resetUiSurface: (slot: AppUiSlot) => port.resetUiSurface!(slot) }
+      : {}),
   };
 }

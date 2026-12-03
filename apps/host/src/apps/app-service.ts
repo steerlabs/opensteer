@@ -1,22 +1,30 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import {
   AppIdSchema,
   AppPublishInputSchema,
   OpensteerError,
+  appBundleMaxBytes,
+  appBundleMaxFileBytes,
+  appBundleMaxFiles,
   appFolderSegments,
   appMaxBytes,
   type App,
   type AppAccessGrantor,
   type AppAccessView,
+  type AppApiGrantAccess,
+  type AppBundleManifest,
   type AppId,
   type AppListItem,
   type AppPublishInput,
   type AppServerSpec,
+  type AppUiSlot,
+  type AppVersionSummary,
   type ComputerFolder,
   type RunnerId,
+  type UiSurfaceBinding,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -27,7 +35,9 @@ import {
   resolveResourceAccess,
   lineageAllowsPersonalContext,
   type AppAccessRecord,
+  type AppApiStatus,
   type AppAuthorization,
+  type AppKvEntry,
   type AppRecord,
   type AppStore,
   type AppVisitorAdmission,
@@ -55,6 +65,7 @@ import type { AgentHomeFiles } from "../threads/agent-home-files.js";
 import {
   appCorsHeaders,
   appOriginHeaders,
+  appRequestPath,
   requestAppHttp,
   type AppHttpResponse,
   type AppOriginMode,
@@ -123,6 +134,37 @@ const unavailable = () =>
   new OpensteerError({ code: "not_found", message: "App content is unavailable" });
 const missing = () => new OpensteerError({ code: "not_found", message: "App not found" });
 const startTimeoutMs = 30_000;
+const blobGcGraceMs = 10 * 60 * 1_000;
+const bundleMaxDepth = 10;
+
+const bundleMimeTypes: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+function bundleContentType(relativePath: string): string | null {
+  const dot = relativePath.lastIndexOf(".");
+  if (dot < 0 || dot < relativePath.lastIndexOf("/")) return null;
+  return bundleMimeTypes[relativePath.slice(dot).toLowerCase()] ?? null;
+}
 
 function joinComputerPath(root: string, segments: readonly string[]): string {
   if (segments.length === 0) return root;
@@ -137,14 +179,17 @@ export class AppService {
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<AppId, Actual>();
   readonly #revocations = new Set<(appId: AppId, accessIds?: readonly string[]) => void>();
+  readonly #bridgeRevocations = new Set<(appId: AppId) => void>();
   readonly #directory: string;
+  readonly #blobsDirectory: string;
   readonly #options: AppServiceOptions;
   constructor(options: AppServiceOptions) {
     this.#options = options;
     this.#directory = join(options.dataDirectory, "apps");
+    this.#blobsDirectory = join(this.#directory, "blobs");
   }
 
-  /** Publishes HTML, or starts and verifies a server on its fixed port before committing. */
+  /** Publishes HTML, a static bundle folder, or starts and verifies a server on its fixed port. */
   async publish(
     scopeOrActor: RunToolScope | { readonly kind: "program"; readonly caller: ProgramCaller },
     operationKey: string,
@@ -152,6 +197,12 @@ export class AppService {
     lifetime: AppCallLifetime = {},
   ): Promise<{ appId: AppId; version: number }> {
     input = AppPublishInputSchema.parse(input);
+    if (input.static && input.start !== undefined)
+      throw new OpensteerError({
+        code: "bad_request",
+        message:
+          "Use either static: true for a static bundle folder or start for a server, not both",
+      });
     const actor: AppPublishActor =
       "kind" in scopeOrActor ? scopeOrActor : { kind: "run", claims: scopeOrActor };
     const scope = actor.kind === "run" ? runScope(actor.claims) : programScope(actor.caller);
@@ -168,9 +219,8 @@ export class AppService {
         ? await this.#options.apps.get(scope.userId, input.appId)
         : undefined;
       const result =
-        input.start === undefined
-          ? await this.#publishHtml(actor, scope, publishKey, input, previous, lifetime)
-          : await this.#publishServer(
+        input.start !== undefined
+          ? await this.#publishServer(
               actor,
               scope,
               publishKey,
@@ -179,9 +229,14 @@ export class AppService {
               agentHome,
               previous,
               lifetime,
-            );
+            )
+          : input.static
+            ? await this.#publishBundle(actor, scope, publishKey, input, previous, lifetime)
+            : await this.#publishHtml(actor, scope, publishKey, input, previous, lifetime);
       // A server version made the app private: its visitors' open responses end now.
       if (result.revokedAccess.length) this.#endVisits(result.appId, result.revokedAccess);
+      // A new version drops active API access until approved: end existing bridge SSE streams.
+      this.#endBridge(result.appId);
       this.#options.changed(scope.userId, [result.appId]);
       return { appId: result.appId, version: result.version };
     });
@@ -236,7 +291,7 @@ export class AppService {
     if (previous) this.#options.changed(run.userId, [previous.id]);
     const spec: AppRuntimeSpec = {
       appId: reservation.appId,
-      version: (previous?.version.version ?? 0) + 1,
+      version: (previous?.latestVersion ?? 0) + 1,
       generation: reservation.generation,
       port: reservation.port,
       folder: server.folder,
@@ -409,8 +464,204 @@ export class AppService {
     return result;
   }
 
-  /** Retires abandoned reservations, then deletes HTML bytes no version references. */
-  async collectGarbage(): Promise<void> {
+  async #publishBundle(
+    actor: AppPublishActor,
+    scope: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    publishKey: string,
+    input: AppPublishInput,
+    previous: PublishedApp | undefined,
+    lifetime: AppCallLifetime,
+  ) {
+    let segments: string[];
+    try {
+      segments = appFolderSegments(input.path);
+    } catch {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Use a static bundle folder inside Agent home, without traversal",
+      });
+    }
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(60_000),
+      ...(lifetime.signal ? [lifetime.signal] : []),
+    ]);
+    let rootKey = "";
+    let rootScope: string | undefined;
+    for (const name of segments) {
+      let cursor: string | undefined;
+      let found = false;
+      do {
+        const page = await this.#options.files.list(
+          {
+            parentKey: rootKey,
+            limit: 500,
+            ...(cursor ? { cursor } : {}),
+            ...(rootScope ? { expectedRootScope: rootScope } : {}),
+          },
+          signal,
+        );
+        rootScope ??= page.rootScope;
+        const entry = page.entries.find((candidate) => candidate.name === name);
+        if (entry) {
+          if (entry.kind !== "directory")
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "Static bundle path must be a folder containing index.html",
+            });
+          rootKey = entry.key;
+          found = true;
+          break;
+        }
+        cursor = page.cursor ?? undefined;
+      } while (cursor);
+      if (!found) throw unavailable();
+    }
+
+    const collected: Array<{
+      readonly relPath: string;
+      readonly key: string;
+      readonly revision: string;
+      readonly contentType: string;
+    }> = [];
+    const walk = async (dirKey: string, prefix: string, depth: number): Promise<void> => {
+      if (depth > bundleMaxDepth)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: `Static bundle exceeds maximum folder depth (${bundleMaxDepth})`,
+        });
+      let cursor: string | undefined;
+      do {
+        const page = await this.#options.files.list(
+          {
+            parentKey: dirKey,
+            limit: 500,
+            ...(cursor ? { cursor } : {}),
+            ...(rootScope ? { expectedRootScope: rootScope } : {}),
+          },
+          signal,
+        );
+        rootScope ??= page.rootScope;
+        for (const entry of page.entries) {
+          if (entry.name.startsWith(".")) continue;
+          if (entry.name === "node_modules" || (depth === 0 && entry.name === "package.json"))
+            throw new OpensteerError({
+              code: "bad_request",
+              message:
+                "Publish the built static output folder (such as dist/), not a source project containing package.json or node_modules",
+            });
+          const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.kind === "directory") {
+            await walk(entry.key, relPath, depth + 1);
+          } else if (entry.kind === "file") {
+            if (collected.length >= appBundleMaxFiles)
+              throw new OpensteerError({
+                code: "bad_request",
+                message: `Static bundle exceeds the ${appBundleMaxFiles}-file limit`,
+              });
+            const contentType = bundleContentType(relPath);
+            if (!contentType)
+              throw new OpensteerError({
+                code: "bad_request",
+                message: `Unsupported file type in static bundle: ${relPath}`,
+              });
+            if (!entry.revision)
+              throw new OpensteerError({
+                code: "conflict",
+                reason: "unsupported-runner",
+                message: "Update the hosting computer to publish apps from Agent home.",
+              });
+            collected.push({ relPath, key: entry.key, revision: entry.revision, contentType });
+          }
+        }
+        cursor = page.cursor ?? undefined;
+      } while (cursor);
+    };
+    await walk(rootKey, "", 0);
+    if (!collected.some((file) => file.relPath === "index.html"))
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Static bundle folder must contain index.html at its root",
+      });
+
+    const manifest: Record<
+      string,
+      { readonly sha256: string; readonly sizeBytes: number; readonly contentType: string }
+    > = {};
+    let totalBytes = 0;
+    for (const file of collected) {
+      const response = await this.#options.files
+        .download(file.key, signal, "app-html", file.revision)
+        .catch((error) => {
+          if (error instanceof OpensteerError && error.reason === "file-too-large")
+            throw new OpensteerError({
+              code: "bad_request",
+              message: `File ${file.relPath} exceeds the 5 MiB per-file limit`,
+            });
+          throw error;
+        });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw unavailable();
+      }
+      const bytes = await readBoundedResponse(response, {
+        maximumBytes: appBundleMaxFileBytes,
+        signal,
+        sizeError: () =>
+          new OpensteerError({
+            code: "bad_request",
+            message: `File ${file.relPath} exceeds the 5 MiB per-file limit`,
+          }),
+      });
+      totalBytes += bytes.byteLength;
+      if (totalBytes > appBundleMaxBytes)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Static bundle exceeds the 20 MiB total limit",
+        });
+      if (file.relPath === "index.html") {
+        if (bytes.byteLength === 0)
+          throw new OpensteerError({ code: "bad_request", message: "Bundle index.html is empty" });
+        try {
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Bundle index.html must be UTF-8",
+          });
+        }
+      }
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const blobPath = join(this.#blobsDirectory, sha256);
+      await createPrivateFileAtomically(blobPath, bytes);
+      const touched = new Date();
+      await utimes(blobPath, touched, touched).catch(() => undefined);
+      manifest[file.relPath] = {
+        sha256,
+        sizeBytes: bytes.byteLength,
+        contentType: file.contentType,
+      };
+    }
+
+    await this.#admit(actor, lifetime, false);
+    const result = await this.#options.apps.commit(
+      {
+        scope,
+        ...(previous ? { appId: previous.id } : {}),
+        name: input.name,
+        publishKey,
+        bundle: { manifest, totalBytes },
+      },
+      this.#authorize(actor, lifetime),
+    );
+    if (previous && result.retiredServer)
+      await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
+        () => undefined,
+      );
+    return result;
+  }
+
+  /** Retires abandoned reservations, then deletes HTML and bundle blobs no version references. */
+  async collectGarbage(graceMs = blobGcGraceMs): Promise<void> {
     for (const reservation of await this.#options.apps.abandonedReservations()) {
       if (reservation.deleting) continue;
       await this.#options.apps.markDeleting(
@@ -419,11 +670,29 @@ export class AppService {
         this.#options.tabs.removeTabs,
       );
     }
+    const cutoff = Date.now() - graceMs;
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    const referenced = new Set(await this.#options.apps.referencedDigests());
+    const referencedHtml = new Set(await this.#options.apps.referencedDigests());
     for (const name of await readdir(this.#directory)) {
-      if (/^[0-9a-f]{64}$/u.test(name) && !referenced.has(name))
-        await rm(join(this.#directory, name), { force: true });
+      if (!/^[0-9a-f]{64}$/u.test(name) || referencedHtml.has(name)) continue;
+      const target = join(this.#directory, name);
+      const info = await stat(target).catch(() => null);
+      if (info && info.mtimeMs <= cutoff) await rm(target, { force: true });
+    }
+    let blobNames: string[];
+    try {
+      blobNames = await readdir(this.#blobsDirectory);
+    } catch {
+      blobNames = [];
+    }
+    if (blobNames.length > 0) {
+      const referencedBlobs = new Set(await this.#options.apps.referencedBundleDigests());
+      for (const name of blobNames) {
+        if (!/^[0-9a-f]{64}$/u.test(name) || referencedBlobs.has(name)) continue;
+        const target = join(this.#blobsDirectory, name);
+        const info = await stat(target).catch(() => null);
+        if (info && info.mtimeMs <= cutoff) await rm(target, { force: true });
+      }
     }
   }
 
@@ -464,9 +733,20 @@ export class AppService {
    * refusal. A visitor never reaches a server, nor learns what state one is in.
    */
   async visitorResponse(input: AppVisitorRequest): Promise<AppHttpResponse> {
-    if (input.path.split("?")[0] !== "/" || !["GET", "HEAD"].includes(input.method))
-      throw unavailable();
-    const html = await this.#content(input.admission.version, "light", true);
+    if (!["GET", "HEAD"].includes(input.method)) throw unavailable();
+    if (input.admission.version.bundle) {
+      return this.#bundleResponse({
+        bundle: input.admission.version.bundle,
+        path: input.path,
+        method: input.method,
+        accept: input.headers?.accept,
+        theme: "light",
+        originMode: input.originMode,
+        visitor: true,
+      });
+    }
+    if (input.path.split("?")[0] !== "/") throw unavailable();
+    const html = await this.#content(input.admission.version, "light", true, true);
     return {
       status: 200,
       headers: {
@@ -537,18 +817,23 @@ export class AppService {
     ownerId: UserId,
     apps: readonly App[],
   ): Promise<Array<App & { access: AppAccessView }>> {
-    const records = await this.#options.apps.access(
-      ownerId,
-      apps.map((app) => app.appId),
-    );
+    const appIds = apps.map((app) => app.appId);
+    const [records, boundSlots] = await Promise.all([
+      this.#options.apps.access(ownerId, appIds),
+      this.#options.apps.boundSlotsByApp
+        ? this.#options.apps.boundSlotsByApp(ownerId, appIds)
+        : Promise.resolve(new Map<AppId, AppUiSlot[]>()),
+    ]);
     const links = this.#options.shareLinks;
     const byApp = new Map<AppId, AppAccessRecord[]>();
     for (const record of records)
       byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
     return apps.map((app) => {
       const entries = byApp.get(app.appId) ?? [];
+      const slots = boundSlots.get(app.appId);
       return {
         ...app,
+        ...(slots && slots.length > 0 ? { boundSlots: [...slots] } : {}),
         shared: entries.length > 0,
         access: {
           available: links !== undefined,
@@ -571,6 +856,95 @@ export class AppService {
   /** Ended entries: their visitors' open responses end now. */
   #endVisits(appId: AppId, accessIds: readonly string[]): void {
     for (const listener of this.#revocations) listener(appId, accessIds);
+  }
+
+  #endBridge(appId: AppId): void {
+    for (const listener of this.#bridgeRevocations) listener(appId);
+  }
+
+  /** Subscribes to targeted App Bridge revocations (grant revoke, rollback, republish, delete). */
+  onBridgeRevoked(listener: (appId: AppId) => void): () => void {
+    this.#bridgeRevocations.add(listener);
+    return () => this.#bridgeRevocations.delete(listener);
+  }
+
+  async listVersions(ownerId: UserId, appId: string): Promise<AppVersionSummary[]> {
+    return this.#options.apps.listVersions(ownerId, appId);
+  }
+
+  async grantApiAccess(
+    ownerId: UserId,
+    appId: string,
+    version: number,
+    access: AppApiGrantAccess,
+  ): Promise<App & { access: AppAccessView }> {
+    const id = parseAppId(appId);
+    await this.#options.apps.grantApiAccess(ownerId, id, version, access);
+    this.#endBridge(id);
+    this.#options.changed(ownerId, [id]);
+    return this.read(ownerId, id);
+  }
+
+  async revokeApiAccess(
+    ownerId: UserId,
+    appId: string,
+    version?: number,
+  ): Promise<App & { access: AppAccessView }> {
+    const id = parseAppId(appId);
+    await this.#options.apps.revokeApiAccess(ownerId, id, version);
+    this.#endBridge(id);
+    this.#options.changed(ownerId, [id]);
+    return this.read(ownerId, id);
+  }
+
+  async checkApiAccess(ownerId: UserId, appId: string): Promise<AppApiStatus> {
+    return this.#options.apps.checkApiAccess(ownerId, appId);
+  }
+
+  async rollback(
+    ownerId: UserId,
+    appId: string,
+    version: number,
+  ): Promise<App & { access: AppAccessView }> {
+    const id = parseAppId(appId);
+    const { app, retiredServer } = await this.#options.apps.rollback(ownerId, id, version);
+    if (retiredServer)
+      await this.#halt(app.computerId, app.id, retiredServer.generation).catch(() => undefined);
+    this.#endBridge(id);
+    this.#options.changed(ownerId, [id]);
+    return this.read(ownerId, id);
+  }
+
+  kvGet(ownerId: UserId, appId: string, key: string): Promise<AppKvEntry | null> {
+    return this.#options.apps.kvGet(ownerId, appId, key);
+  }
+
+  kvList(ownerId: UserId, appId: string, prefix?: string): Promise<AppKvEntry[]> {
+    return this.#options.apps.kvList(ownerId, appId, prefix);
+  }
+
+  kvSet(ownerId: UserId, appId: string, key: string, value: unknown): Promise<AppKvEntry> {
+    return this.#options.apps.kvSet(ownerId, appId, key, value);
+  }
+
+  kvDelete(ownerId: UserId, appId: string, key: string): Promise<boolean> {
+    return this.#options.apps.kvDelete(ownerId, appId, key);
+  }
+
+  listSurfaces(ownerId: UserId): Promise<UiSurfaceBinding[]> {
+    return this.#options.apps.listSurfaces(ownerId);
+  }
+
+  async bindSurface(ownerId: UserId, slot: AppUiSlot, appId: string): Promise<UiSurfaceBinding[]> {
+    const { surfaces, affectedAppIds } = await this.#options.apps.bindSurface(ownerId, slot, appId);
+    if (affectedAppIds.length > 0) this.#options.changed(ownerId, [...affectedAppIds]);
+    return surfaces;
+  }
+
+  async resetSurface(ownerId: UserId, slot: AppUiSlot): Promise<UiSurfaceBinding[]> {
+    const { surfaces, affectedAppIds } = await this.#options.apps.resetSurface(ownerId, slot);
+    if (affectedAppIds.length > 0) this.#options.changed(ownerId, [...affectedAppIds]);
+    return surfaces;
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
@@ -764,12 +1138,20 @@ export class AppService {
       : await this.authorizeView(input.appId, input.token ?? "");
     const wantsHtml = input.headers.accept?.includes("text/html") ?? input.path === "/";
     if (!app.version.server) {
-      if (
-        (input.originMode ? input.path.split("?")[0] : input.path) !== "/" ||
-        !["GET", "HEAD"].includes(input.method)
-      )
-        throw unavailable();
-      const html = await this.#content(app.version, input.theme, !!input.originMode);
+      if (!["GET", "HEAD"].includes(input.method)) throw unavailable();
+      if (app.version.bundle) {
+        return this.#bundleResponse({
+          bundle: app.version.bundle,
+          path: input.path,
+          method: input.method,
+          accept: input.headers.accept,
+          theme: input.theme,
+          originMode: input.originMode,
+          visitor: false,
+        });
+      }
+      if ((input.originMode ? input.path.split("?")[0] : input.path) !== "/") throw unavailable();
+      const html = await this.#content(app.version, input.theme, !!input.originMode, false);
       return {
         status: 200,
         headers: {
@@ -858,10 +1240,19 @@ export class AppService {
       : !this.#computers.has(app.computerId)
         ? "offline"
         : this.#actualState(app.id, server.generation, server.desiredState, server.lastError);
+    const kind = server ? "server" : "html";
+    const approvedVersion = app.approvedVersion ?? null;
+    const access = kind === "server" ? "none" : app.version.apiAccess;
+    const stale =
+      kind === "html" &&
+      access === "none" &&
+      approvedVersion !== null &&
+      approvedVersion !== app.version.version;
+    const bundleFileCount = app.version.bundle ? Object.keys(app.version.bundle).length : undefined;
     return {
       appId: app.id,
       name: app.name,
-      kind: server ? "server" : "html",
+      kind,
       state,
       ...(server && app.version.server
         ? {
@@ -873,6 +1264,13 @@ export class AppService {
       computerId: app.computerId,
       taskId: app.threadId,
       version: app.version.version,
+      ...(app.latestVersion !== app.version.version ? { latestVersion: app.latestVersion } : {}),
+      ...(bundleFileCount !== undefined ? { bundleFileCount } : {}),
+      apiGrant: {
+        access,
+        approvedVersion,
+        stale,
+      },
       server: server
         ? {
             desiredState: server.desiredState,
@@ -1150,6 +1548,7 @@ export class AppService {
         this.#tokensByPair.delete(`${appId}:${view.userId}`);
       }
     this.#options.tunnels.close(appId);
+    this.#endBridge(appId);
     for (const listener of this.#revocations) listener(appId);
   }
 
@@ -1165,6 +1564,7 @@ export class AppService {
           `<title>App unavailable</title><body><p>${message}</p></body>`,
           theme,
           !!originMode,
+          { bridgeAvailable: false },
         )
       : message;
     return {
@@ -1180,10 +1580,76 @@ export class AppService {
     };
   }
 
+  async #bundleResponse(input: {
+    readonly bundle: AppBundleManifest;
+    readonly path: string;
+    readonly method: string;
+    readonly accept: string | undefined;
+    readonly theme: AppTheme;
+    readonly originMode?: AppOriginMode | undefined;
+    readonly visitor: boolean;
+  }): Promise<AppHttpResponse> {
+    const clean = appRequestPath(input.path.split("?")[0] || "/");
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(clean);
+    } catch {
+      throw unavailable();
+    }
+    const normalized = decoded.replace(/^\/+/u, "");
+    if (normalized.split("/").some((segment) => segment === "." || segment === ".."))
+      throw unavailable();
+    let key =
+      normalized === "" || normalized.endsWith("/") ? `${normalized}index.html` : normalized;
+    let entry = Object.hasOwn(input.bundle, key) ? input.bundle[key] : undefined;
+    if (!entry) {
+      const lastSegment = normalized.slice(normalized.lastIndexOf("/") + 1);
+      const wantsHtml = input.accept?.includes("text/html") ?? false;
+      if (wantsHtml && !lastSegment.includes(".") && Object.hasOwn(input.bundle, "index.html")) {
+        key = "index.html";
+        entry = input.bundle["index.html"];
+      }
+    }
+    if (!entry) throw unavailable();
+    const blobPath = join(this.#blobsDirectory, entry.sha256);
+    if ((await stat(blobPath)).size !== entry.sizeBytes) throw unavailable();
+    const bytes = await readFile(blobPath);
+    if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw unavailable();
+    const isHtml = entry.contentType.startsWith("text/html");
+    const payload = isHtml
+      ? Buffer.from(
+          prepareAppHtml(
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+            input.theme,
+            Boolean(input.originMode),
+            { bridgeAvailable: Boolean(input.originMode) && !input.visitor },
+          ),
+          "utf8",
+        )
+      : bytes;
+    const baseHeaders = input.originMode
+      ? {
+          ...appOriginHeaders(input.originMode),
+          "cache-control": "private, no-store",
+        }
+      : { ...appFrameHeaders(), ...appCorsHeaders };
+    return {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        "content-type": entry.contentType,
+        "x-content-type-options": "nosniff",
+        "content-length": String(payload.byteLength),
+      },
+      body: Readable.from(input.method === "HEAD" ? [] : [payload]),
+    };
+  }
+
   async #content(
     version: { sha256: string | null; sizeBytes: number | null },
     theme: AppTheme,
     realOrigin: boolean,
+    visitor = false,
   ): Promise<string> {
     if (!version.sha256 || !version.sizeBytes) throw unavailable();
     const file = join(this.#directory, version.sha256);
@@ -1194,13 +1660,27 @@ export class AppService {
       new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       theme,
       realOrigin,
+      { bridgeAvailable: realOrigin && !visitor },
     );
   }
 }
 
 /** The agent-sized list entry: no server detail beyond what calling it needs, and never a link. */
-export function appListItem(app: App & { readonly access?: unknown }): AppListItem {
-  const { server: _server, createdAt: _createdAt, access: _access, ...item } = app;
+export function appListItem(
+  app: App & {
+    readonly access?: unknown;
+    readonly apiGrant?: unknown;
+    readonly boundSlots?: unknown;
+  },
+): AppListItem {
+  const {
+    server: _server,
+    createdAt: _createdAt,
+    access: _access,
+    apiGrant: _apiGrant,
+    boundSlots: _boundSlots,
+    ...item
+  } = app;
   return item;
 }
 

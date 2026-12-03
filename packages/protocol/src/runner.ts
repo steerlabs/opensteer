@@ -7,9 +7,13 @@ import {
 } from "./apps.js";
 import { RunMaintenanceSchema, isLoopbackHostname } from "@opensteer/core";
 import { DelegationModelChoiceSchema } from "@opensteer/core";
-import { ComputerFolderSchema } from "@opensteer/core";
+import { ComputerFolderSchema, ThreadFolderSchema } from "@opensteer/core";
 import { RunnerSkillMetadataReportSchema } from "./runner-skill-metadata.js";
-import { RunnerSettingsReportSchema } from "./runner-agent-home-settings.js";
+import {
+  HostSetUiThemeSchema,
+  RunnerSetUiThemeResultSchema,
+  RunnerSettingsReportSchema,
+} from "./runner-agent-home-settings.js";
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
 import {
@@ -284,6 +288,8 @@ export const runExecuteInputsMax = 32;
 const ExecuteRunSchema = runnerCommandBase.extend({
   type: z.literal("run.execute"),
   agentHome: ComputerFolderSchema,
+  /** Optional working folder for this thread (relative to agentHome, or absolute). */
+  folder: ThreadFolderSchema.optional(),
   context: RunExecutionContextSchema,
   inputs: z
     .array(HarnessInputSchema)
@@ -2032,6 +2038,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerBackgroundTextResultSchema,
   RunnerSkillMetadataReportSchema,
   RunnerSettingsReportSchema,
+  RunnerSetUiThemeResultSchema,
   RunnerAgentHomeReportSchema,
   RunnerAppResultSchema,
   RunnerAppStateSchema,
@@ -2574,6 +2581,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     userId: UserIdSchema,
     command: RunnerVoiceCommandSchema,
   }),
+  HostSetUiThemeSchema,
   z.strictObject({
     type: z.literal("host.error"),
     error: ProtocolErrorSchema,

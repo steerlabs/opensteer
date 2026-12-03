@@ -114,4 +114,75 @@ describe("Agent home", () => {
       /large/,
     );
   });
+
+  it("auto-creates relative task folders inside Agent home and combines AGENTS.md instructions", async () => {
+    const f = await fixture();
+    await writeFile(join(f.agentHome.path, "AGENTS.md"), "GLOBAL_HOME_RULES");
+    const first = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: "taxes-2026/receipts",
+      signal: signal(),
+    });
+    expect(first.path).toBe(f.agentHome.path);
+    expect(first.workingDirectory).toBe(join(f.agentHome.path, "taxes-2026", "receipts"));
+    expect(first.instructions).toContain("GLOBAL_HOME_RULES");
+
+    await writeFile(
+      join(f.agentHome.path, "taxes-2026", "receipts", "AGENTS.md"),
+      "TAX_FOLDER_RULES",
+    );
+    const second = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: "taxes-2026/receipts",
+      signal: signal(),
+    });
+    expect(second.instructions).toContain("GLOBAL_HOME_RULES");
+    expect(second.instructions).toContain("TAX_FOLDER_RULES");
+
+    // Shared messaging ignores taskFolder completely.
+    const shared = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: "taxes-2026/receipts",
+      personalContext: false,
+      signal: signal(),
+    });
+    expect(shared.workingDirectory).toBe(f.agentHome.path);
+    expect(shared.instructions).toBeUndefined();
+  });
+
+  it("refuses symlink escapes in relative folders and refuses missing folders outside Agent home", async () => {
+    const f = await fixture();
+    const outside = join(f.root, "external-repo");
+    await mkdir(outside);
+    await writeFile(join(outside, "AGENTS.md"), "REPO_RULES");
+
+    // Existing absolute folder outside Agent home succeeds and loads its AGENTS.md.
+    const external = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: outside,
+      signal: signal(),
+    });
+    expect(external.workingDirectory).toBe(outside);
+    expect(external.instructions).toContain("REPO_RULES");
+
+    // Missing absolute folder outside Agent home is NOT auto-created.
+    const missingOutside = join(f.root, "never-created");
+    await expect(
+      f.manager.prepare({
+        agentHome: f.agentHome,
+        taskFolder: missingOutside,
+        signal: signal(),
+      }),
+    ).rejects.toThrow(/does not exist/);
+
+    // Relative folder traversing through a symlink outside Agent home is refused.
+    await symlink(outside, join(f.agentHome.path, "sneaky"));
+    await expect(
+      f.manager.prepare({
+        agentHome: f.agentHome,
+        taskFolder: "sneaky/sub",
+        signal: signal(),
+      }),
+    ).rejects.toThrow(/outside Agent home/);
+  });
 });

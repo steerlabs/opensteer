@@ -140,7 +140,7 @@ export function SettingsShell() {
   }
 
   return (
-    <div className="settings-layout">
+    <div className="settings-layout" data-slot="settings">
       {mobile && navigationOpen ? (
         <button
           className="settings-navigation__scrim"

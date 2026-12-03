@@ -97,6 +97,7 @@ import type {
 import { BrowserSessionIdSchema } from "@opensteer/core";
 import type { PersonalTabLineage } from "../host/client.js";
 import { MockTabCatalog, seedMockApps } from "./mock-tabs.js";
+import { MockProgrammableApps } from "./mock-programmable-apps.js";
 import { placeList as tabPlaceList } from "../host/places.js";
 import type { WindowId } from "@opensteer/core";
 import { createTabsClient, type TabsClientPort } from "../host/tabs-client.js";
@@ -2623,17 +2624,19 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "apps.list": async ({ query }) =>
       rpcSuccess({
-        apps: client.apps.filter(
-          (app) =>
-            !query ||
-            app.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ||
-            app.folder?.includes(query) === true,
-        ),
+        apps: client.apps
+          .filter(
+            (app) =>
+              !query ||
+              app.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ||
+              app.folder?.includes(query) === true,
+          )
+          .map((app) => client.programmableApps.decorate(app)),
       }),
     "apps.get": async ({ appId }) => {
       const app = client.apps.find((value) => value.appId === appId);
       return app
-        ? rpcSuccess(app)
+        ? rpcSuccess(client.programmableApps.decorate(app))
         : mockRefusal(
             new HostClientRequestError({
               code: "not_found",
@@ -2641,6 +2644,54 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
               message: "This app is no longer published.",
             }),
           );
+    },
+    "apps.versions": async ({ appId }) => {
+      const app = client.apps.find((value) => value.appId === appId);
+      if (!app)
+        return mockRefusal(
+          new HostClientRequestError({
+            code: "not_found",
+            status: 404,
+            message: "This app is no longer published.",
+          }),
+        );
+      return rpcSuccess({ versions: client.programmableApps.listVersions(app) });
+    },
+    "apps.api.grant": async ({ appId, version, access }) => {
+      try {
+        return rpcSuccess(client.grantAppApiAccessMock(appId, version, access));
+      } catch (error) {
+        return mockRefusal(error);
+      }
+    },
+    "apps.api.revoke": async ({ appId, version }) => {
+      try {
+        return rpcSuccess(client.revokeAppApiAccessMock(appId, version));
+      } catch (error) {
+        return mockRefusal(error);
+      }
+    },
+    "apps.rollback": async ({ appId, version }) => {
+      try {
+        return rpcSuccess(client.rollbackAppMock(appId, version));
+      } catch (error) {
+        return mockRefusal(error);
+      }
+    },
+    "apps.surfaces.list": async () =>
+      rpcSuccess({ surfaces: client.programmableApps.listSurfaces() }),
+    "apps.surface.bind": async ({ slot, appId }) => {
+      try {
+        return rpcSuccess({ surfaces: client.bindUiSurfaceMock(slot, appId) });
+      } catch (error) {
+        return mockRefusal(error);
+      }
+    },
+    "apps.surface.reset": async ({ slot }) =>
+      rpcSuccess({ surfaces: client.resetUiSurfaceMock(slot) }),
+    "ui.theme.set": async ({ theme }) => {
+      client.setUiThemeMock(theme);
+      return rpcSuccess({ theme });
     },
     "channel.connection.check": async (input) =>
       client
@@ -3164,6 +3215,7 @@ async function executeMockCommand(
       const thread = await client.createThread({
         accessMode: command.accessMode ?? parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
         environmentId: command.environmentId,
+        ...(command.folder ? { folder: command.folder } : {}),
         harnessInstanceId: command.harnessInstanceId,
         modelSelection: command.modelSelection,
         ...(command.generateTitle ? { generateTitle: true } : {}),
@@ -3902,6 +3954,7 @@ function mockThread(thread: ThreadSummary): Thread {
     createdAt: thread.createdAt,
     createdBy: mockUserId,
     environmentId: thread.environmentId,
+    ...(thread.folder ? { folder: thread.folder } : {}),
     harnessInstanceId: thread.harnessInstanceId,
     id: thread.id,
     inputQueuePaused: thread.inputQueuePaused,
@@ -4235,6 +4288,13 @@ export class MockHostClient implements HostClient {
   readonly deleteApp: TabsClient["deleteApp"];
   readonly shareApp: TabsClient["shareApp"];
   readonly unshareApp: TabsClient["unshareApp"];
+  readonly listAppVersions: NonNullable<TabsClient["listAppVersions"]>;
+  readonly grantAppApiAccess: NonNullable<TabsClient["grantAppApiAccess"]>;
+  readonly revokeAppApiAccess: NonNullable<TabsClient["revokeAppApiAccess"]>;
+  readonly rollbackApp: NonNullable<TabsClient["rollbackApp"]>;
+  readonly listUiSurfaces: NonNullable<TabsClient["listUiSurfaces"]>;
+  readonly bindUiSurface: NonNullable<TabsClient["bindUiSurface"]>;
+  readonly resetUiSurface: NonNullable<TabsClient["resetUiSurface"]>;
 
   readonly renewComputerView: HostClient["renewComputerView"];
   readonly listComputerAppWindows: HostClient["listComputerAppWindows"];
@@ -4443,6 +4503,22 @@ export class MockHostClient implements HostClient {
       listApps: async (query) =>
         unwrapRpcResult(await this.rpc["apps.list"](query ? { query } : {})).apps as App[],
       getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
+      listAppVersions: async (appId) =>
+        unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
+      grantAppApiAccess: async (appId, version, access) =>
+        unwrapRpcResult(await this.rpc["apps.api.grant"]({ appId, version, access })) as App,
+      revokeAppApiAccess: async (appId, version) =>
+        unwrapRpcResult(
+          await this.rpc["apps.api.revoke"](version === undefined ? { appId } : { appId, version }),
+        ) as App,
+      rollbackApp: async (appId, version) =>
+        unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
+      listUiSurfaces: async () =>
+        unwrapRpcResult(await this.rpc["apps.surfaces.list"]({})).surfaces,
+      bindUiSurface: async (slot, appId) =>
+        unwrapRpcResult(await this.rpc["apps.surface.bind"]({ slot, appId })).surfaces,
+      resetUiSurface: async (slot) =>
+        unwrapRpcResult(await this.rpc["apps.surface.reset"]({ slot })).surfaces,
       activated: (tab, viewer, wake) => {
         this.#viewers.set(tab.tabId, viewer, this.#state.getSnapshot().machines);
         // Only the person's explicit Open may wake a phone, and only once.
@@ -4471,6 +4547,13 @@ export class MockHostClient implements HostClient {
     this.deleteApp = tabs.deleteApp;
     this.shareApp = tabs.shareApp;
     this.unshareApp = tabs.unshareApp;
+    this.listAppVersions = tabs.listAppVersions!;
+    this.grantAppApiAccess = tabs.grantAppApiAccess!;
+    this.revokeAppApiAccess = tabs.revokeAppApiAccess!;
+    this.rollbackApp = tabs.rollbackApp!;
+    this.listUiSurfaces = tabs.listUiSurfaces!;
+    this.bindUiSurface = tabs.bindUiSurface!;
+    this.resetUiSurface = tabs.resetUiSurface!;
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
@@ -4906,11 +4989,45 @@ export class MockHostClient implements HostClient {
     return { title: pluginId, url };
   }
   async viewApp(
-    _appId: string,
-    _theme: "light" | "dark",
-    _signal?: AbortSignal,
+    appId: string,
+    theme: "light" | "dark",
+    signal?: AbortSignal,
   ): Promise<{ title: string; url: string }> {
-    throw new Error("Published apps are unavailable in this preview.");
+    signal?.throwIfAborted();
+    const app = this.#state.apps.find((entry) => entry.appId === appId);
+    if (!app) {
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    }
+    if (app.kind !== "html") {
+      throw new Error("Published server apps are unavailable in this preview.");
+    }
+    return {
+      title: app.name,
+      url: this.#state.programmableApps.viewUrl(app, theme),
+    };
+  }
+  async handleAppBridgeMock(
+    appId: App["appId"],
+    kind: "info" | "rpc",
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    const app = this.#state.apps.find((entry) => entry.appId === appId);
+    if (!app) {
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    }
+    return this.#state.programmableApps.handleBridge(app, kind, payload, {
+      snapshot: this.#state.publishedSnapshot(),
+      apps: this.#state.apps,
+      nowIso: new Date().toISOString(),
+    });
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment> {
@@ -5611,6 +5728,10 @@ export class MockHostClient implements HostClient {
       }),
     );
     if (result.type !== "viewer.quietTasks.update") throw new Error("Setting command mismatch.");
+  }
+
+  async setUiTheme(theme: import("@opensteer/core").UiThemeId | null): Promise<void> {
+    unwrapRpcResult(await this.rpc["ui.theme.set"]({ theme }));
   }
 
   async rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences> {
@@ -6327,6 +6448,7 @@ class MockHostState {
       }
       case "app.delete":
         this.apps = this.apps.filter((held) => held.appId !== app.appId);
+        this.programmableApps.onAppDeleted(app.appId);
         this.tabCatalog.removeApp(app.appId);
         this.appsChanged();
         return { type: command.type, appId: app.appId, deleted: true };
@@ -7100,6 +7222,7 @@ class MockHostState {
                     askedAt: result.thread.askedAt ?? result.thread.createdAt,
                     icon: result.thread.icon ?? null,
                     color: result.thread.color ?? null,
+                    folder: result.thread.folder ?? null,
                   },
                   result.asOfSequence,
                   thread,
@@ -7549,7 +7672,131 @@ class MockHostState {
   readonly tabCatalog = new MockTabCatalog();
   /** The person's published apps, as the mock Host keeps them. */
   apps: App[] = [];
+  readonly programmableApps = new MockProgrammableApps();
   #appAccessCount = 0;
+
+  grantAppApiAccessMock(
+    appId: App["appId"],
+    version: number,
+    access: import("@opensteer/core").AppApiGrantAccess,
+  ): App {
+    this.#requireOwner();
+    const app = this.apps.find((entry) => entry.appId === appId);
+    if (!app)
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    const next = this.programmableApps.grantApiAccess(
+      app,
+      version,
+      access,
+      this.now().toISOString(),
+    );
+    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
+    this.snapshot = {
+      ...this.snapshot,
+      appVersions: {
+        ...this.snapshot.appVersions,
+        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
+      },
+    };
+    this.appsChanged();
+    return next;
+  }
+
+  revokeAppApiAccessMock(appId: App["appId"], version?: number): App {
+    this.#requireOwner();
+    const app = this.apps.find((entry) => entry.appId === appId);
+    if (!app)
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    const next = this.programmableApps.revokeApiAccess(app, version, this.now().toISOString());
+    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
+    this.snapshot = {
+      ...this.snapshot,
+      appVersions: {
+        ...this.snapshot.appVersions,
+        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
+      },
+    };
+    this.appsChanged();
+    return next;
+  }
+
+  rollbackAppMock(appId: App["appId"], version: number): App {
+    this.#requireOwner();
+    const app = this.apps.find((entry) => entry.appId === appId);
+    if (!app)
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    const next = this.programmableApps.rollback(app, version, this.now().toISOString());
+    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
+    this.snapshot = {
+      ...this.snapshot,
+      appVersions: {
+        ...this.snapshot.appVersions,
+        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
+      },
+    };
+    this.appsChanged();
+    return next;
+  }
+
+  bindUiSurfaceMock(
+    slot: import("@opensteer/core").AppUiSlot,
+    appId: App["appId"],
+  ): import("@opensteer/core").UiSurfaceBinding[] {
+    this.#requireOwner();
+    const app = this.apps.find((entry) => entry.appId === appId);
+    if (!app)
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "This app is no longer published.",
+      });
+    const surfaces = this.programmableApps.bindSurface(slot, app, this.now().toISOString());
+    this.appsChanged();
+    return surfaces;
+  }
+
+  resetUiSurfaceMock(
+    slot: import("@opensteer/core").AppUiSlot,
+  ): import("@opensteer/core").UiSurfaceBinding[] {
+    this.#requireOwner();
+    const surfaces = this.programmableApps.resetSurface(slot);
+    this.appsChanged();
+    return surfaces;
+  }
+  setUiThemeMock(theme: import("@opensteer/core").UiThemeId | null): void {
+    this.#requireOwner();
+    const current = this.snapshot.uiTheme ?? { active: null, available: [] };
+    const nextUiTheme =
+      theme === null
+        ? { ...current, active: null }
+        : (() => {
+            const found = current.available.find((item) => item.id === theme);
+            return {
+              ...current,
+              active: found
+                ? {
+                    id: found.id,
+                    name: found.name,
+                    appearance: found.appearance,
+                    revision: `mock-${found.id}`,
+                  }
+                : current.active,
+            };
+          })();
+    this.update({ ...this.snapshot, uiTheme: nextUiTheme });
+  }
   publishedSnapshot(): PublicHostSnapshot {
     if (!this.#published) this.publishBrowser();
     return this.#published!;
@@ -8154,7 +8401,10 @@ class MockHostState {
   #seedTabs(world: MockPlacesWorld): void {
     const home = this.snapshot.machines.find((machine) => machine.id === mockMessagesRunnerId);
     const thread = this.snapshot.threads[0]?.id ?? null;
-    this.apps = seedMockApps({ computerId: mockMessagesRunnerId, taskId: thread, now: this.now() });
+    this.apps = this.programmableApps.seed(
+      seedMockApps({ computerId: mockMessagesRunnerId, taskId: thread, now: this.now() }),
+      this.now().toISOString(),
+    );
     this.emit();
     if (!home) return;
     const at = this.now().toISOString();
@@ -13120,6 +13370,7 @@ class MockHostState {
       continuationIdentity: null,
       providerSessionId: createId("providerSession"),
       environmentId: placement.environmentId,
+      ...(input.folder ? { folder: input.folder } : {}),
       harnessInstanceId: placement.harnessInstanceId,
       harnessLabel: placement.accountName,
       modelLabel: input.modelSelection.modelId,
@@ -16034,6 +16285,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
 
     tabReopenAvailable: true,
     browserProfileManageAvailable: true,
+    programmableAppsAvailable: true,
     searchSuggestionsAvailable: true,
     iphoneAppsAvailable: true,
     devicesAvailable: true,

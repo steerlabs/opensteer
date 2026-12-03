@@ -26,7 +26,10 @@ export function TasksHome({
   readonly onSuggestion: (text: string) => void;
 }) {
   return (
-    <div className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}>
+    <div
+      className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}
+      data-slot="home"
+    >
       {header}
       <div className="tasks-home__scroll">
         <div className="tasks-home__inner">

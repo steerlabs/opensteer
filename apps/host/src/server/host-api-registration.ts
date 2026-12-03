@@ -138,6 +138,14 @@ export const hostApiScopes = {
   "references.resolve": "session",
   "triggers.get": "session",
   "triggers.list": "session",
+  "apps.versions": "session",
+  "apps.api.grant": "mutation",
+  "apps.api.revoke": "mutation",
+  "apps.rollback": "mutation",
+  "apps.surfaces.list": "session",
+  "apps.surface.bind": "mutation",
+  "apps.surface.reset": "mutation",
+  "ui.theme.set": "mutation",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 
 export function registerHostApi(

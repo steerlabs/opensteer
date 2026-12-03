@@ -116,6 +116,7 @@ import {
   type Size,
 } from "../layout.js";
 import { AppFrame } from "../thread/app-frame.js";
+import { useAppUiActionHandler } from "../thread/app-ui-actions.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
@@ -1230,6 +1231,10 @@ const AppTab = memo(function AppTab(props: {
 }): ReactNode {
   const { appId, hostClient, onTyping, pair } = props;
   const focused = useIsFocused();
+  const handleAppUiAction = useAppUiActionHandler(
+    hostClient.getSnapshot().deploymentId ?? "",
+    hostClient,
+  );
   const insets = useContentInsets();
   const headerHeight = useHeaderHeight();
   const known = useHostSelector(hostClient, (snapshot) => snapshot.deploymentShape !== null);
@@ -1277,7 +1282,7 @@ const AppTab = memo(function AppTab(props: {
           <TabStatus title="Closing…" waiting />
         </View>
       ) : (
-        <AppFrame appId={appId} client={hostClient} tab={tab} />
+        <AppFrame appId={appId} client={hostClient} onUiAction={handleAppUiAction} tab={tab} />
       )}
       {props.closeFailure === null ? null : (
         <View

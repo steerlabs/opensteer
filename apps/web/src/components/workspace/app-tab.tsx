@@ -2,6 +2,7 @@ import { useLocation } from "react-router";
 import type { ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useApp, useAppView } from "@opensteer/client/react";
+import { AppControlsFor } from "../apps/app-access-controls.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
 import { AppShareFor } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
@@ -57,7 +58,9 @@ export function AppTab({
         </div>
       ) : view ? (
         <AppFrame
+          appId={appId}
           fill
+          hostClient={hostClient}
           key={view.url}
           retry={retry}
           reopen={reopen}
@@ -102,6 +105,7 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
+      {place.tab.appId ? <AppControlsFor appId={place.tab.appId} hostClient={hostClient} /> : null}
       {place.tab.appId ? <AppShareFor appId={place.tab.appId} hostClient={hostClient} /> : null}
       <button
         aria-label="Close tab"

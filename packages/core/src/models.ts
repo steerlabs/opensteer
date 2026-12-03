@@ -354,6 +354,60 @@ export function threadAccessModeAtMost(mode: ThreadAccessMode, ceiling: ThreadAc
 }
 export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "full-access";
 
+export const threadFolderMaxBytes = 1_024;
+const windowsDrivePathPattern = /^[A-Za-z]:[\\/]/u;
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function isAbsoluteThreadFolder(value: string): boolean {
+  return value.startsWith("/") || value.startsWith("\\") || windowsDrivePathPattern.test(value);
+}
+
+/**
+ * Normalizes a thread working folder path:
+ * - Relative paths use forward slashes, collapse duplicate slashes, and forbid `.` / `..` segments.
+ * - Absolute paths are trimmed without altering OS root syntax (the Runner canonicalizes them).
+ */
+export function normalizeThreadFolder(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || hasControlCharacter(trimmed)) return null;
+  if (new TextEncoder().encode(trimmed).byteLength > threadFolderMaxBytes) return null;
+  if (isAbsoluteThreadFolder(trimmed)) return trimmed;
+  const parts = trimmed
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  if (parts.length === 0 || parts.some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
+  const normalized = parts.join("/");
+  return new TextEncoder().encode(normalized).byteLength <= threadFolderMaxBytes
+    ? normalized
+    : null;
+}
+
+export const ThreadFolderSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(threadFolderMaxBytes)
+  .refine(
+    (value) => normalizeThreadFolder(value) !== null,
+    "Folder must be a valid relative subfolder or absolute path without control characters or '..' traversal",
+  );
+export type ThreadFolder = z.infer<typeof ThreadFolderSchema>;
+
+export const RelativeThreadFolderSchema = ThreadFolderSchema.refine(
+  (value) => !isAbsoluteThreadFolder(value),
+  "Folder must be a relative subfolder inside Agent home",
+);
+
 export const ThreadSchema = z.object({
   returnHint: CompactionReturnHintSchema.nullable().optional(),
   accessMode: ThreadAccessModeSchema,
@@ -368,6 +422,8 @@ export const ThreadSchema = z.object({
   /** Who marked the task Done: the person, an agent/automation, or quiet auto-close. */
   doneBy: ThreadDoneBySchema.nullable().optional(),
   environmentId: EnvironmentIdSchema,
+  /** Optional working directory for this task (relative to Agent home, or absolute). Null uses Agent home. */
+  folder: ThreadFolderSchema.nullable().optional(),
   harnessInstanceId: HarnessInstanceIdSchema,
   id: ThreadIdSchema,
   lineageRootThreadId: ThreadIdSchema,
@@ -396,6 +452,7 @@ export const ThreadViewSchema = z.object({
   color: MarkColorSchema.optional().catch(undefined),
   doneReason: ThreadDoneReasonSchema.nullable().default(null).catch(null),
   doneBy: ThreadDoneBySchema.nullable().optional().catch(null),
+  folder: ThreadFolderSchema.nullable().optional().catch(null),
   continuationIdentity: ProviderContinuationIdentityViewSchema.nullable(),
   modelSelection: ModelSelectionViewSchema,
 });

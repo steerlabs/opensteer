@@ -1,5 +1,12 @@
 import { sql } from "kysely";
-import { agentGrantAccess, commandAgentStatus, RunnerIdSchema, utf8Prefix } from "@opensteer/core";
+import {
+  agentGrantAccess,
+  commandAgentStatus,
+  isAbsoluteThreadFolder,
+  normalizeThreadFolder,
+  RunnerIdSchema,
+  utf8Prefix,
+} from "@opensteer/core";
 import { requestResult } from "../request-result.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
@@ -1434,12 +1441,28 @@ export class ProductToolHandlers {
     if (existing) return { thread: existing };
     const expected =
       harnessRevision === undefined ? {} : { expectedHarnessRevision: harnessRevision };
+    const normalizedFolder =
+      input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
+    if (input.folder !== undefined && !normalizedFolder) {
+      throw badRequest("Folder must be a valid relative subfolder or absolute path");
+    }
+    if (
+      normalizedFolder &&
+      isAbsoluteThreadFolder(normalizedFolder) &&
+      caller.accessMode !== "full-access"
+    ) {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Folders outside Agent home require full access",
+      });
+    }
     const create = {
       type: "thread.create" as const,
       environmentId,
       harnessInstanceId,
       modelSelection,
       accessMode: caller.accessMode,
+      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
@@ -1457,12 +1480,28 @@ export class ProductToolHandlers {
       placement.harnessRevision === undefined
         ? {}
         : { expectedHarnessRevision: placement.harnessRevision };
+    const normalizedFolder =
+      input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
+    if (input.folder !== undefined && !normalizedFolder) {
+      throw badRequest("Folder must be a valid relative subfolder or absolute path");
+    }
+    if (
+      normalizedFolder &&
+      isAbsoluteThreadFolder(normalizedFolder) &&
+      caller.accessMode !== "full-access"
+    ) {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Folders outside Agent home require full access",
+      });
+    }
     const create = {
       type: "thread.create" as const,
       environmentId: environment.id,
       harnessInstanceId: placement.harnessInstanceId,
       modelSelection: placement.modelSelection,
       accessMode: caller.accessMode,
+      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
@@ -1582,6 +1621,21 @@ export class ProductToolHandlers {
           input,
           operationKey,
         });
+        const normalizedFolder =
+          input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
+        if (input.folder !== undefined && !normalizedFolder) {
+          throw badRequest("Folder must be a valid relative subfolder or absolute path");
+        }
+        if (
+          normalizedFolder &&
+          isAbsoluteThreadFolder(normalizedFolder) &&
+          caller.accessMode !== "full-access"
+        ) {
+          throw new OpensteerError({
+            code: "forbidden",
+            message: "Folders outside Agent home require full access",
+          });
+        }
         const delegateInput = {
           ...(placement.harnessRevision === undefined
             ? {}
@@ -1594,6 +1648,7 @@ export class ProductToolHandlers {
           ...(existingThread ? { threadId: existingThread.id } : {}),
           createdBy: claims.requestedBy,
           environmentId: environment.id,
+          ...(normalizedFolder && !existingThread ? { folder: normalizedFolder } : {}),
           harnessInstanceId: placement.harnessInstanceId,
           idempotencyKey: idempotencyKey(caller, requestId, "delegate"),
           modelSelection: placement.modelSelection,

@@ -1252,8 +1252,9 @@ export interface AppVisitorAdmission {
   readonly ownerId: UserId;
   readonly version: {
     readonly version: number;
-    readonly sha256: string;
-    readonly sizeBytes: number;
+    readonly sha256: string | null;
+    readonly sizeBytes: number | null;
+    readonly bundle?: import("@opensteer/core").AppBundleManifest;
   };
 }
 
@@ -1288,16 +1289,22 @@ export async function admitAppVisitor(
     and apps.deleting = false
     and apps.latest_version > 0
     and app_versions.app_id = apps.id
-    and app_versions.version = apps.latest_version
+    and app_versions.version = coalesce(case when apps.active_version_base = apps.latest_version then apps.active_version else null end, apps.latest_version)
     and app_versions.server is null
-    and app_versions.sha256 is not null
-    and app_versions.size_bytes is not null
+    and ((app_versions.sha256 is not null and app_versions.size_bytes is not null) or app_versions.bundle is not null)
     and personal_settings.owner_id = apps.owner_id
     and users.id = apps.owner_id
     and users.disabled_at is null`;
   const answered = sql`apps.owner_id as "ownerId", app_versions.version as "version",
-    app_versions.sha256 as "sha256", app_versions.size_bytes as "sizeBytes"`;
-  type Row = { ownerId: UserId; version: number; sha256: string; sizeBytes: number };
+    app_versions.sha256 as "sha256", app_versions.size_bytes as "sizeBytes",
+    app_versions.bundle as "bundle"`;
+  type Row = {
+    ownerId: UserId;
+    version: number;
+    sha256: string | null;
+    sizeBytes: number | null;
+    bundle: import("@opensteer/core").AppBundleManifest | null;
+  };
   const { rows } = await (
     input.use
       ? sql<Row>`update app_access set last_used_at = ${at}
@@ -1310,7 +1317,12 @@ export async function admitAppVisitor(
   return row
     ? {
         ownerId: row.ownerId,
-        version: { version: row.version, sha256: row.sha256, sizeBytes: Number(row.sizeBytes) },
+        version: {
+          version: row.version,
+          sha256: row.sha256,
+          sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
+          ...(row.bundle ? { bundle: row.bundle } : {}),
+        },
       }
     : null;
 }

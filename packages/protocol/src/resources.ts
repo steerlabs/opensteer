@@ -3,6 +3,7 @@ import {
   ExecutionPreferencesViewSchema,
   QuietTaskDaysSchema,
   TabIdSchema,
+  UiThemeStateSchema,
   utf8ByteLength,
 } from "@opensteer/core";
 import { z } from "zod";
@@ -108,6 +109,7 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     settings: PersonalSettingsViewSchema,
     quietTaskDays: QuietTaskDaysSchema,
     executionPreferences: ExecutionPreferencesViewSchema,
+    uiTheme: UiThemeStateSchema.optional(),
   }),
   z.object({ kind: z.literal("identity"), identity: IdentityConfigViewSchema }),
   z.object({

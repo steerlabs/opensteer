@@ -82,6 +82,7 @@ type ThreadReadRow = {
   readonly title: string;
   readonly icon: Thread["icon"];
   readonly color: NonNullable<Thread["color"]>;
+  readonly folder?: string | null;
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly modelSelection: ModelSelection;
@@ -108,6 +109,7 @@ function threadValueFromRow(row: ThreadReadRow) {
     doneAt: row.doneAt?.toISOString() ?? null,
     doneReason: row.doneReason ?? null,
     ...(row.doneBy === undefined ? {} : { doneBy: row.doneBy }),
+    ...(row.folder === undefined ? {} : { folder: row.folder }),
     pendingRequests: row.pendingRequests,
     ...(startedByOther ? { startedByOther: true } : {}),
     updatedAt: row.updatedAt.toISOString(),

@@ -631,8 +631,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       viewerId: command.requestedBy,
     });
     const readsOrigin = identity.capabilities.includes("message-origin-v1");
-    const settingsFile = context.personalContext
-      ? (await this.#store.getAgentHomeSettings(context.run.requestedBy)).file
+    const homeSettings = context.personalContext
+      ? await this.#store.getAgentHomeSettings(context.run.requestedBy)
       : null;
     const browserGranted = !grantFamilies || grantFamilies.has("browser");
     const toolsPlan = agentToolsPlanForRun({
@@ -649,7 +649,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         apps: context.personalContext && !selectedGrant,
       },
       ...(lineageGrant ? { grant: lineageGrant } : {}),
-      settingsError: settingsFile?.error,
+      settingsError: homeSettings?.file.error,
+      themeError: homeSettings?.uiTheme.error,
       voiceCall: Boolean(context.voiceCall),
       token: toolsToken,
       url: this.#agentToolsUrl,
@@ -807,6 +808,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             : SequenceSchema.parse(context.reports.throughSequence),
       },
       agentHome: context.agentHome,
+      ...(context.thread.folder ? { folder: context.thread.folder } : {}),
       type: "run.execute",
     });
     // The reachable-computer list shares one size budget with the Thread

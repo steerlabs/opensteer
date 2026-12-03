@@ -135,7 +135,7 @@ export const ClientToHostMessageSchema = z.discriminatedUnion("type", [
   /**
    * Names the one subagent whose own events this subscriber also receives, or
    * none. A subscriber otherwise receives only what a subagent's card shows.
-   * Requires `node-detail-v1`.
+   * Supported unconditionally since Host API v64.
    */
   z.strictObject({
     ...clientMessageBase,
@@ -280,7 +280,7 @@ export type ThreadEventPage = z.infer<typeof ThreadEventPageSchema>;
 
 /**
  * One subagent's own events, oldest first within a page and paged newest
- * first: what it said, thought and called. Needs `node-detail-v1`.
+ * first: what it said, thought and called. Supported since Host API v64.
  */
 export const NodeEventPageSchema = z.object({
   events: ThreadEventPageSchema.shape.events,

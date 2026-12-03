@@ -148,6 +148,11 @@ export const HostCapabilitySchema = z.enum([
    */
   "integration-app-finish-v1",
   /**
+   * Static multi-file app bundles, version history & rollback, same-origin
+   * App Bridge SDK (`/__opensteer/*`), per-app KV, and swappable UI surfaces.
+   */
+  "programmable-apps-v1",
+  /**
    * `integration.*.authorization.begin` accepts `appReturnPort`, so a desktop
    * app's listener can receive that proof without a click.
    */

@@ -8,7 +8,14 @@ import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
 import { ProblemsGroup } from "./problems.js";
 import { useEffect, useState } from "react";
-import { QuietTaskDaysSchema, type QuietTaskDays } from "@opensteer/core";
+import {
+  QuietTaskDaysSchema,
+  UiThemeIdSchema,
+  uiThemeErrorText,
+  type QuietTaskDays,
+  type UiThemeId,
+} from "@opensteer/core";
+import { setCustomThemePaused, useCustomThemePaused } from "../../theme/ui-theme-controller.js";
 import {
   requestNotificationPermission,
   resolveNotificationAvailability,
@@ -59,6 +66,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
         <SearchSuggestionsRow />
         <NotificationsRow />
       </SettingsGroup>
+      <AppearanceGroup />
       <ProblemsGroup />
       <UpdatesGroup view={view} />
       <DesktopTelemetryGroup bridge={shellDesktopBridge?.telemetry} />
@@ -91,6 +99,111 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
         </Dialog>
       ) : null}
     </>
+  );
+}
+
+/** This app's own updates on Desktop, or the hosting computer's when opened remotely. */
+function AppearanceGroup() {
+  const { hostClient, snapshot } = useShell();
+  const uiTheme = snapshot.uiTheme ?? null;
+  const paused = useCustomThemePaused();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const active = uiTheme?.active ?? null;
+  const available = uiTheme?.available ?? [];
+
+  const applyTheme = async (next: UiThemeId | null) => {
+    if (!hostClient.setUiTheme || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await act(
+        hostClient,
+        {
+          label: next ? `switch to theme ${next}` : "reset to the default theme",
+          done: next ? "switched" : "reset",
+          happened: next ? `theme changed to ${next}` : "theme reset to default",
+        },
+        () => hostClient.setUiTheme!(next),
+      );
+      if (next !== null && paused) setCustomThemePaused(false);
+    } catch (caught) {
+      setError(failureWords(caught) ?? "Could not update theme.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SettingsGroup heading="Appearance" headingId="settings-general-appearance">
+      <SettingsRow
+        action={
+          <div className="appearance-actions">
+            {available.length > 0 && hostClient.setUiTheme ? (
+              <select
+                aria-label="Active UI theme"
+                className="btn"
+                disabled={saving}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "") {
+                    void applyTheme(null);
+                    return;
+                  }
+                  const parsed = UiThemeIdSchema.safeParse(value);
+                  if (parsed.success) void applyTheme(parsed.data);
+                }}
+                value={active?.id ?? ""}
+              >
+                <option value="">Default (Opensteer)</option>
+                {available.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} ({item.appearance})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            {(active || uiTheme?.error) && hostClient.setUiTheme ? (
+              <button
+                className="btn"
+                disabled={saving}
+                onClick={() => void applyTheme(null)}
+                type="button"
+              >
+                Reset to default
+              </button>
+            ) : null}
+          </div>
+        }
+        detail={
+          active
+            ? `${active.name} (${active.appearance}) — from themes/${active.id}.json in Agent home`
+            : available.length > 0
+              ? "Default Opensteer theme"
+              : "Ask an agent to restyle Opensteer, or add themes/<id>.json in Agent home"
+        }
+        title="Theme"
+      />
+      {active || paused ? (
+        <SettingsRow
+          action={
+            <SettingsSwitch
+              checked={paused}
+              label="Pause custom theme on this device"
+              onChange={(checked) => setCustomThemePaused(checked)}
+            />
+          }
+          detail="Temporarily shows the stock Opensteer look on this device (shortcut: Cmd/Ctrl+Alt+Shift+T)"
+          title="Pause custom theme here"
+        />
+      ) : null}
+      {uiTheme?.error ? (
+        <SettingsError
+          message={`Active theme file is invalid: ${uiThemeErrorText(uiTheme.error)}`}
+        />
+      ) : null}
+      {error ? <SettingsError message={error} /> : null}
+    </SettingsGroup>
   );
 }
 

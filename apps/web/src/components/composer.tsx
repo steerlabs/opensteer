@@ -902,6 +902,7 @@ export function Composer({
       className="composer__input"
       fieldAttributes={{
         "aria-label": "Message",
+        "data-slot": "composer-input",
         "aria-autocomplete": picks ? "list" : undefined,
         "aria-controls": picker.expanded ? "composer-mention-list" : undefined,
         "aria-expanded": picks ? String(picker.expanded) : undefined,
@@ -992,6 +993,7 @@ export function Composer({
   return (
     <div
       ref={rootRef}
+      data-slot="composer"
       className={[
         "composer",
         variant === "conversation" ? "composer--conversation" : "",

@@ -1,12 +1,14 @@
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useClientConnectionEverReady } from "@opensteer/client/react";
-import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useClientConnectionEverReady, useUiSurfaces } from "@opensteer/client/react";
+import { lazy, Suspense, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
 import { useHostValue, useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
+
+const HomeSurfacePane = lazy(() => import("./home-surface.js"));
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NeedsYouCard, needsYouShown } from "./needs-you.js";
@@ -87,6 +89,22 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     useHostValue(hostClient, needsYouShown, false) && hostClient !== null ? (
       <NeedsYouCard client={hostClient} deploymentId={deploymentId} />
     ) : null;
+  const surfaces = useUiSurfaces(live ? hostClient : null, live);
+  const homeBinding = surfaces.surfaces.find((binding) => binding.slot === "home");
+  const defaultHome = live ? (
+    <NewTaskPane
+      autoFocus={false}
+      avoidKeyboard
+      deploymentId={deploymentId}
+      hostClient={hostClient}
+      key={deploymentId}
+      onStarted={onStarted}
+      savedUserId={savedUserId}
+      topInset={topInset}
+      voice
+      waiting={waiting}
+    />
+  ) : null;
   return (
     <Gated
       gate={
@@ -97,18 +115,21 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     >
       {live ? (
         <Screen edgeToEdge>
-          <NewTaskPane
-            autoFocus={false}
-            avoidKeyboard
-            deploymentId={deploymentId}
-            hostClient={hostClient}
-            key={deploymentId}
-            onStarted={onStarted}
-            savedUserId={savedUserId}
-            topInset={topInset}
-            voice
-            waiting={waiting}
-          />
+          {homeBinding && hostClient ? (
+            <Suspense fallback={null}>
+              <HomeSurfacePane
+                binding={homeBinding}
+                deploymentId={deploymentId}
+                fallback={defaultHome}
+                hostClient={hostClient}
+                onReset={() => void surfaces.reset("home")}
+                resetPending={surfaces.pendingSlot === "home"}
+                topInset={topInset}
+              />
+            </Suspense>
+          ) : (
+            defaultHome
+          )}
         </Screen>
       ) : held !== null ? (
         <Screen edgeToEdge>

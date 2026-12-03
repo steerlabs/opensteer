@@ -231,3 +231,229 @@
     justify-content: flex-start;
   }
 }
+
+/* Programmable app controls & runtime recovery */
+.app-frame__error-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-bottom: 1px solid var(--line);
+  background: var(--fill-plate);
+  color: var(--red-text);
+  font-size: var(--text-md);
+}
+
+.app-frame__error-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-frame__error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.app-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.app-controls__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.app-controls__heading {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  color: var(--text);
+}
+
+.app-controls__slots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.app-controls__slot-row,
+.app-controls__version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+}
+
+.app-controls__slot-info,
+.app-controls__version-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.app-controls__slot-name,
+.app-controls__version-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+
+.app-controls__versions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Custom UI surfaces (Home & Sidebar) inside Trusted Chrome */
+.surface-host {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.surface-chrome {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-height: calc(var(--control-height) + var(--space-8));
+  padding: var(--space-4) var(--space-10);
+  border-bottom: 1px solid var(--line);
+  background: var(--fill-plate);
+  font-size: var(--text-sm);
+}
+
+.surface-chrome__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  color: var(--muted);
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.surface-chrome__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.surface-host__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-host__body > .app-frame--fill {
+  flex: 1;
+  min-height: 0;
+}
+
+.surface-host__recovery {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-8);
+}
+
+.sidebar--custom {
+  padding: 0;
+  overflow: hidden;
+}
+
+.task-folder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  margin-bottom: var(--space-8);
+  font-size: var(--text-sm);
+}
+
+.task-folder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 100%;
+  padding: var(--space-4) var(--space-10);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-full);
+  background: var(--fill-plate);
+  color: var(--text-soft);
+}
+
+.task-folder-pill__label {
+  color: var(--muted);
+}
+
+.task-folder-pill__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text);
+}
+
+.task-folder-pill__clear {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.task-folder-pill__clear:hover {
+  background: var(--fill-quiet);
+  color: var(--text);
+}
+
+.task-folder-bar__confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--amber-text);
+  cursor: pointer;
+}
+
+.appearance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.conv-header__folder {
+  font-family: var(--font-mono);
+}

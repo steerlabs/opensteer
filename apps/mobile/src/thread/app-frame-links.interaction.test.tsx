@@ -26,7 +26,14 @@ vi.mock("react-native", () => ({
     absoluteFill: {},
     hairlineWidth: 1,
   },
-  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  View: (props: { children?: ReactNode; onTouchStart?: () => void; onTouchEnd?: () => void }) => (
+    <div
+      data-touch-wrapper={props.onTouchStart ? "true" : undefined}
+      onMouseDown={() => props.onTouchStart?.()}
+    >
+      {props.children}
+    </div>
+  ),
 }));
 vi.mock("react-native-webview", () => ({
   WebView: (props: WebViewProps) => {
@@ -225,4 +232,53 @@ it("lets what stands over the screen give way before a link's tab opens under it
   expect(closeSheet).toHaveBeenCalledOnce();
   expect(closeSheet.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
   await tabOpened();
+});
+
+it("gates mobile UI actions on native focus and one action per native touch", () => {
+  const onUiAction = vi.fn();
+  const host = new MockHostClient({ latencyMs: 0 });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const payload = JSON.stringify({
+    action: "navigate",
+    target: { taskId: "thr_00000000-0000-4000-8000-000000000001" },
+  });
+
+  act(() =>
+    root.render(<AppFrame appId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled />),
+  );
+  const view = webViews.at(-1)!;
+  const post = () =>
+    act(() =>
+      view.onMessage!({ nativeEvent: { data: payload } } as Parameters<
+        NonNullable<WebViewProps["onMessage"]>
+      >[0]),
+    );
+
+  // Without a native touch, JS calling ReactNativeWebView.postMessage directly is ignored.
+  post();
+  expect(onUiAction).not.toHaveBeenCalled();
+
+  // After one native touch, exactly one action is accepted; a second looped call is ignored.
+  const wrapper = container.querySelector("[data-touch-wrapper='true']") as HTMLElement;
+  act(() => {
+    wrapper.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  });
+  post();
+  post();
+  expect(onUiAction).toHaveBeenCalledTimes(1);
+
+  // While unfocused (uiActionsEnabled=false), even a touched frame ignores UI actions.
+  act(() =>
+    root.render(
+      <AppFrame appId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled={false} />,
+    ),
+  );
+  act(() => {
+    wrapper.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  });
+  post();
+  expect(onUiAction).toHaveBeenCalledTimes(1);
 });

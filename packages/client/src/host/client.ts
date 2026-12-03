@@ -235,6 +235,7 @@ export interface ThreadSummary {
   doneReason: ThreadDoneReason | null;
   icon: IconName | null;
   color: MarkColor | null;
+  folder?: string | null;
   providerSessionId: string | null;
   accessMode: ThreadAccessMode;
   continuationIdentity: ProviderContinuationIdentity | null;
@@ -948,6 +949,7 @@ export interface HostSnapshot {
 
   deploymentShape: DeploymentShape | null;
   personalSettings: import("@opensteer/core").PersonalSettings | null;
+  uiTheme?: import("@opensteer/core").UiThemeState | null;
   can: {
     readonly createTasks: boolean;
     readonly useVoice: boolean;
@@ -1019,6 +1021,8 @@ export interface HostSnapshot {
   tabReopenAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
+  /** The Host serves `programmable-apps-v1`: static bundles, API bridge grants, rollback, and UI surfaces. */
+  programmableAppsAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   iphoneAppsAvailable: boolean;
   /** The Host serves `devices-v1`: device setup choices, session binding and the Browser and Apps switches. */
@@ -1052,6 +1056,7 @@ export interface TranscriptFixtureSnapshot extends HostSnapshot {
 export interface CreateThreadInput {
   accessMode: ThreadAccessMode;
   environmentId: string;
+  folder?: string;
   harnessInstanceId: string;
   /**
    * The key a caller holds across attempts, so a creation whose answer was
@@ -1357,6 +1362,7 @@ export interface HostClient extends TabsClient {
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setQuietTaskDays(days: QuietTaskDays): Promise<void>;
+  setUiTheme?(theme: import("@opensteer/core").UiThemeId | null): Promise<void>;
   /** False when the Account already had a newer name, which the snapshot then shows. */
   setOwnerName(
     name: PersonName | null,
@@ -1576,6 +1582,12 @@ export interface HostClient extends TabsClient {
     readonly idempotencyKey?: string;
   }): Promise<import("@opensteer/protocol").IphoneScreenDetachResult>;
   updateMachineAccess(input: MachineAccessUpdateInput): Promise<MachineAccessUpdateOutcome>;
+  /** Dev mock preview only: executes a `window.opensteer` bridge call against a mock client. */
+  handleAppBridgeMock?(
+    appId: import("@opensteer/core").AppId,
+    kind: "info" | "rpc",
+    payload: Record<string, unknown>,
+  ): Promise<unknown>;
 }
 
 export class HostClientRequestError extends Error {
@@ -1634,6 +1646,7 @@ export const resourceBackedFields = {
   quietTaskDays: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
+  uiTheme: ["settings"],
   identityConfig: ["identity"],
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],

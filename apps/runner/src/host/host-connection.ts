@@ -1679,6 +1679,7 @@ export const stoppedWorkAllowed = {
   "host.run-file.send": false,
   "host.runs.revoked": true,
   "host.thread.stop.recheck": true,
+  "host.ui-theme.set": true,
   "host.voice": false,
 } satisfies Record<
   Exclude<
@@ -1864,6 +1865,26 @@ export class AgentsWorkSession implements RunnerWorkSession {
               attemptId: message.attemptId,
               result,
             }),
+          )
+          .catch(() => undefined);
+        return;
+      case "host.ui-theme.set":
+        void this.#options.agents.runtime
+          .setUiTheme(message.agentHome, message.theme, this.#signal)
+          .then(
+            () =>
+              this.#options.sink.send({
+                type: "runner.ui-theme.set-result",
+                requestId: message.requestId,
+                ok: true,
+              }),
+            (error: unknown) =>
+              this.#options.sink.send({
+                type: "runner.ui-theme.set-result",
+                requestId: message.requestId,
+                ok: false,
+                error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+              }),
           )
           .catch(() => undefined);
         return;
@@ -2601,7 +2622,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
 
   #settingsSequence = 0;
   async #reportSettings(
-    result: import("@opensteer/protocol").RunnerSettingsReport["result"],
+    snapshot: import("../settings/agent-home-settings.js").AgentHomeSettingsSnapshot,
   ): Promise<void> {
     if (this.#signal.aborted) return;
     await this.#options.sink.send({
@@ -2610,7 +2631,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
       type: "runner.settings.report",
       readSequence: ++this.#settingsSequence,
       readAt: new Date().toISOString(),
-      result,
+      result: snapshot.result,
+      themeState: snapshot.themeState,
     });
   }
 
@@ -2660,6 +2682,14 @@ function reachOnlyWorkSession(
             type: "runner.background-text-result",
             attemptId: message.attemptId,
             result: { ok: false, failure: "unavailable" },
+          });
+          return;
+        case "host.ui-theme.set":
+          await sink.send({
+            type: "runner.ui-theme.set-result",
+            requestId: message.requestId,
+            ok: false,
+            error: notRunningAgents,
           });
           return;
         case "host.reconcile-harnesses":

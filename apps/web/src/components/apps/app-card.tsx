@@ -15,6 +15,7 @@ import { Icon } from "../icon.js";
 import { useToast } from "../toast.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
+import { AppControlsFor } from "./app-access-controls.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "./app-frame.js";
 import { AppShareFor } from "./app-share.js";
 
@@ -153,6 +154,7 @@ function LiveApp({
     <>
       <header className="app-card__header">
         <span>{title}</span>
+        {client ? <AppControlsFor appId={entry.appId} hostClient={client} /> : null}
         {client ? <AppShareFor appId={entry.appId} hostClient={client} /> : null}
         {client && workspace ? (
           <button
@@ -180,6 +182,8 @@ function LiveApp({
         <AppLoadFailure retry={retry} />
       ) : view ? (
         <AppFrame
+          appId={entry.appId}
+          hostClient={client}
           key={view.url}
           url={view.url}
           title={title}

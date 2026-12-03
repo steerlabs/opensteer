@@ -34,10 +34,14 @@ export const appTunnelMaxFrameBytes = 64 * 1_024;
 
 import {
   AppAccessIdSchema,
+  AppApiGrantAccessSchema,
   AppServerSchema,
   AppSchema,
+  AppUiSlotSchema,
+  AppVersionSummarySchema,
   AppIdSchema as PublishedAppIdSchema,
   AppNameSchema,
+  UiSurfaceBindingSchema,
 } from "@opensteer/core";
 
 const request = { requestId: z.uuid(), fence: TaskRuntimeFenceSchema };
@@ -150,6 +154,33 @@ export const AppsListInputSchema = z.strictObject({
   query: z.string().trim().min(1).max(200).optional(),
 });
 export const AppsListResultSchema = z.object({ apps: z.array(AppViewSchema).max(500) });
+export const AppsVersionsInputSchema = z.strictObject({ appId: AppIdSchema });
+export const AppsVersionsResultSchema = z.object({
+  versions: z.array(AppVersionSummarySchema).max(200),
+});
+export const AppApiGrantInputSchema = z.strictObject({
+  appId: AppIdSchema,
+  version: z.number().int().positive(),
+  access: AppApiGrantAccessSchema,
+});
+export const AppApiRevokeInputSchema = z.strictObject({
+  appId: AppIdSchema,
+  version: z.number().int().positive().optional(),
+});
+export const AppRollbackInputSchema = z.strictObject({
+  appId: AppIdSchema,
+  version: z.number().int().positive(),
+});
+export const UiSurfacesListResultSchema = z.object({
+  surfaces: z.array(UiSurfaceBindingSchema).max(16),
+});
+export const UiSurfaceBindInputSchema = z.strictObject({
+  slot: AppUiSlotSchema,
+  appId: AppIdSchema,
+});
+export const UiSurfaceResetInputSchema = z.strictObject({
+  slot: AppUiSlotSchema,
+});
 export const HostAppsChangedSchema = z.object({
   type: z.literal("host.apps.changed"),
   appIds: z.array(AppIdSchema).max(500),

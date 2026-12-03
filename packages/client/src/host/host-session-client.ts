@@ -641,6 +641,21 @@ export class HttpHostClient {
     listApps: async (query) =>
       unwrapRpcResult(await this.rpc["apps.list"](query ? { query } : {})).apps as App[],
     getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
+    listAppVersions: async (appId) =>
+      unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
+    grantAppApiAccess: async (appId, version, access) =>
+      unwrapRpcResult(await this.rpc["apps.api.grant"]({ appId, version, access })) as App,
+    revokeAppApiAccess: async (appId, version) =>
+      unwrapRpcResult(
+        await this.rpc["apps.api.revoke"](version === undefined ? { appId } : { appId, version }),
+      ) as App,
+    rollbackApp: async (appId, version) =>
+      unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
+    listUiSurfaces: async () => unwrapRpcResult(await this.rpc["apps.surfaces.list"]({})).surfaces,
+    bindUiSurface: async (slot, appId) =>
+      unwrapRpcResult(await this.rpc["apps.surface.bind"]({ slot, appId })).surfaces,
+    resetUiSurface: async (slot) =>
+      unwrapRpcResult(await this.rpc["apps.surface.reset"]({ slot })).surfaces,
     activated: (tab, viewer, wake) => {
       // A tab the stream closed while its activation was answering stays closed;
       // one a still-loading list has not reached yet is bound as answered.
@@ -676,6 +691,13 @@ export class HttpHostClient {
   readonly deleteApp = this.#tabsClient.deleteApp;
   readonly shareApp = this.#tabsClient.shareApp;
   readonly unshareApp = this.#tabsClient.unshareApp;
+  readonly listAppVersions = this.#tabsClient.listAppVersions!;
+  readonly grantAppApiAccess = this.#tabsClient.grantAppApiAccess!;
+  readonly revokeAppApiAccess = this.#tabsClient.revokeAppApiAccess!;
+  readonly rollbackApp = this.#tabsClient.rollbackApp!;
+  readonly listUiSurfaces = this.#tabsClient.listUiSurfaces!;
+  readonly bindUiSurface = this.#tabsClient.bindUiSurface!;
+  readonly resetUiSurface = this.#tabsClient.resetUiSurface!;
   /** A person's own view of a window or phone, opened by activating its tab. */
   #acceptOwnerView(view: import("@opensteer/protocol").ComputerView, wake: boolean): void {
     this.#update({
@@ -1011,6 +1033,7 @@ export class HttpHostClient {
       tabReopenAvailable: this.#capabilities?.includes("tab-reopen-v1") === true,
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
+      programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
@@ -2205,6 +2228,7 @@ export class HttpHostClient {
               title: row.title,
               ...(row.icon === undefined ? {} : { icon: row.icon }),
               ...(row.color === undefined ? {} : { color: row.color }),
+              ...(row.folder === undefined ? {} : { folder: row.folder }),
               status: row.status,
               doneAt: row.doneAt,
               doneReason: row.doneReason,
@@ -2669,6 +2693,7 @@ export class HttpHostClient {
           quietTaskDays: data.quietTaskDays,
           executionPreferences: data.executionPreferences,
           voiceThreadId: data.settings?.voiceThreadId ?? null,
+          ...(data.uiTheme !== undefined ? { uiTheme: data.uiTheme } : {}),
         };
       case "identity":
         return { ...snapshot, identityConfig: data.identity };
@@ -3650,6 +3675,7 @@ export class HttpHostClient {
         type: "thread.create",
         accessMode: input.accessMode,
         environmentId: input.environmentId,
+        ...(input.folder ? { folder: input.folder } : {}),
         harnessInstanceId: input.harnessInstanceId,
         idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("thread"),
         modelSelection: input.modelSelection,
@@ -4387,6 +4413,9 @@ export class HttpHostClient {
     if (result.type === "viewer.quietTasks.update")
       this.#update({ ...this.#snapshot, quietTaskDays: result.quietTaskDays });
   }
+  async setUiTheme(theme: import("@opensteer/core").UiThemeId | null): Promise<void> {
+    unwrapRpcResult(await this.rpc["ui.theme.set"]({ theme }));
+  }
 
   loadEarlierTasks(): Promise<void> {
     this.#openDepth = Math.max(
@@ -4837,6 +4866,7 @@ export class HttpHostClient {
       agentImagesAvailable: capabilities.includes("agent-images-v1"),
       tabReopenAvailable: capabilities.includes("tab-reopen-v1"),
       browserProfileManageAvailable: capabilities.includes("browser-profile-manage-v1"),
+      programmableAppsAvailable: capabilities.includes("programmable-apps-v1"),
       searchSuggestionsAvailable: capabilities.includes("browser-search-suggestions-v1"),
       iphoneAppsAvailable: capabilities.includes("iphone-apps-v1"),
       devicesAvailable: capabilities.includes("devices-v1"),
@@ -5618,6 +5648,7 @@ export class HttpHostClient {
       tabReopenAvailable: this.#capabilities?.includes("tab-reopen-v1") === true,
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
+      programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
@@ -5673,6 +5704,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     tabs,
     appsRevision: 0,
     personalSettings: null,
+    uiTheme: null,
     can: null,
     needsYou: null,
     threadRenameAvailable: false,
@@ -5802,6 +5834,7 @@ function compactThread(
     parentThreadId: null,
     icon: row.icon ?? null,
     color: row.color ?? null,
+    ...(row.folder ? { folder: row.folder } : {}),
   };
 }
 
@@ -5840,6 +5873,7 @@ function toThreadSummary(
     title: thread.title,
     icon: thread.icon ?? null,
     color: thread.color ?? null,
+    ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,
   };

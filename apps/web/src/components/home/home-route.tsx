@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useNavigate, useSearchParams } from "react-router";
-import type { ThreadAccessMode } from "@opensteer/core";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import {
+  isAbsoluteThreadFolder,
+  normalizeThreadFolder,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import {
   accessModeConflict,
   accountGettingReady,
@@ -11,9 +15,10 @@ import {
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useClientConnection } from "@opensteer/client/react";
+import { useClientConnection, useUiSurfaces } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
+import { isSafeModeSearch, SurfaceFrame } from "../apps/surface-frame.js";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
@@ -33,19 +38,43 @@ import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
   const { hostClient, snapshot } = useShell();
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const draftId = useTaskDraftId();
+  const draftId = params.get("draft") ?? homeDraftId;
+  const rawFolderParam = params.get("folder");
+  const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
+  const safeMode = isSafeModeSearch(location.search);
+  const bypassHomeSurface =
+    safeMode || params.has("draft") || params.get("compose") === "1" || initialFolder !== null;
+  const surfaces = useUiSurfaces(hostClient, !bypassHomeSurface);
+  const homeBinding = bypassHomeSurface
+    ? undefined
+    : surfaces.surfaces.find((binding) => binding.slot === "home");
   const [suggestion, setSuggestion] = useState<{
     readonly key: number;
     readonly text: string;
   } | null>(null);
+  const clearFolderParam = () => {
+    const next = new URLSearchParams(params);
+    next.delete("folder");
+    setParams(next, { replace: true });
+  };
   const firstRun =
     !(snapshot.tasks?.entries.some(({ thread }) => !isConnectedAgentTask(thread)) ?? false) &&
     !snapshot.activeTasks.some(({ thread }) => !isConnectedAgentTask(thread));
-  return (
+  const defaultHome = (
     <TasksHome
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
-      composer={<NewTaskComposer draftId={draftId} key={draftId} suggestion={suggestion} />}
+      composer={
+        <NewTaskComposer
+          draftId={draftId}
+          folder={initialFolder}
+          key={draftId}
+          onClearFolder={clearFolderParam}
+          suggestion={suggestion}
+        />
+      }
       firstRun={firstRun}
       header={<AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />}
       // Unknown until the first accounts read lands; none connected only after it says so.
@@ -54,16 +83,19 @@ export function HomeRoute() {
       onSuggestion={(text) => setSuggestion((current) => ({ key: (current?.key ?? 0) + 1, text }))}
     />
   );
-}
-
-/**
- * Which draft this page writes: Home keeps one unsent draft of its own and
- * shows it again on every return; there is no list of drafts. An address may
- * still name another.
- */
-function useTaskDraftId(): string {
-  const [params] = useSearchParams();
-  return params.get("draft") ?? homeDraftId;
+  if (homeBinding) {
+    return (
+      <SurfaceFrame
+        binding={homeBinding}
+        fallback={defaultHome}
+        hostClient={hostClient}
+        onReset={() => surfaces.reset("home")}
+        resetPending={surfaces.pendingSlot === "home"}
+        slot="home"
+      />
+    );
+  }
+  return defaultHome;
 }
 
 function placeholderFor(
@@ -82,9 +114,13 @@ function placeholderFor(
 
 function NewTaskComposer({
   draftId,
+  folder,
+  onClearFolder,
   suggestion,
 }: {
   readonly draftId: string;
+  readonly folder: string | null;
+  readonly onClearFolder: () => void;
   readonly suggestion: { readonly key: number; readonly text: string } | null;
 }) {
   const { nav } = useWorkspace();
@@ -166,6 +202,14 @@ function NewTaskComposer({
     () => (selection ? placementForSelection(placements, selection) : null),
     [placements, selection],
   );
+  const agentHomePath = snapshot.personalSettings?.agentHome.path ?? null;
+  const folderOutsideHome = Boolean(
+    folder &&
+    isAbsoluteThreadFolder(folder) &&
+    (!agentHomePath || (folder !== agentHomePath && !folder.startsWith(`${agentHomePath}/`))),
+  );
+  const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
+  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folder;
   const canCreateThread = resume || (canCreate && selection !== null);
   const inputRef = useRef<HTMLElement | null>(null);
   const accessConflict = selectedPlacement
@@ -174,7 +218,9 @@ function NewTaskComposer({
   const sendBlocked = hostMessageOutbox(hostClient)
     ? resume
       ? null
-      : accessConflict
+      : needsOutsideConfirm
+        ? "Confirm running this task in the folder outside Agent home."
+        : accessConflict
     : presentClientIssue({ code: "storage-unavailable" }).title;
   const attachmentTarget =
     draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
@@ -220,6 +266,7 @@ function NewTaskComposer({
             draftKey,
             confirmLegacy: legacyStart,
             draftRevision,
+            ...(folder ? { folder } : {}),
             scope: submittingScope,
           }),
       );
@@ -247,55 +294,88 @@ function NewTaskComposer({
       {previousLogin ? (
         <p role="status">This draft belongs to your previous sign-in.</p>
       ) : (
-        <Composer
-          attachments={attachmentTarget}
-          autoFocus
-          dictationScope={`${deploymentId}/${userId}/new-task`}
-          disabled={!canCreateThread}
-          draftKey={draftKey}
-          footerExtras={
-            <ExecutionControls
-              access={{
-                engine: selectedPlacement,
-                mode: accessMode,
-                onApply: (mode) => {
-                  setAccessMode(mode);
-                  rememberExecution({ accessMode: mode });
-                },
-              }}
-              blocked={blocked}
-              onApply={(next) => {
-                setChosen(next);
-                rememberExecution({ selection: next });
-              }}
-              onAuthenticate={openHarnessAuthentication ?? undefined}
-              onRefresh={refreshHarnessCatalog}
-              placements={placements}
-              preferences={executionPreferences}
-              selection={selection}
-            />
-          }
-          inputRef={inputRef}
-          key={`${editorVersion}/${suggestion?.key ?? 0}`}
-          onReloadDraft={() => {
-            if (draftKey) setAsideStagedFiles(draftKey).forget();
-            context.reset();
-            const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
-            if (saved) context.restore(saved);
-            setEditorVersion((version) => version + 1);
-          }}
-          connection={hostClient.connection}
-          onSend={startThread}
-          placeContext={placeContext}
-          placeholder={
-            resume
-              ? "Finish starting this task…"
-              : placeholderFor(selection !== null, blockedPlacement, canCreate)
-          }
-          references={(query) => personalReferenceCandidates(hostClient, query)}
-          sendBlocked={sendBlocked}
-          sendLabel={resume ? "Resume task" : "Start task"}
-        />
+        <>
+          {folder ? (
+            <div className="task-folder-bar" role="region" aria-label="Task folder">
+              <span className="task-folder-pill" title={folder}>
+                <span className="task-folder-pill__label">Folder:</span>
+                <code className="task-folder-pill__path">{folder}</code>
+                <button
+                  aria-label="Clear folder and use Agent home"
+                  className="task-folder-pill__clear"
+                  onClick={() => {
+                    setConfirmedOutsideFolder(null);
+                    onClearFolder();
+                  }}
+                  type="button"
+                >
+                  ×
+                </button>
+              </span>
+              {folderOutsideHome ? (
+                <label className="task-folder-bar__confirm">
+                  <input
+                    checked={confirmedOutsideFolder === folder}
+                    onChange={(event) =>
+                      setConfirmedOutsideFolder(event.target.checked ? folder : null)
+                    }
+                    type="checkbox"
+                  />
+                  <span>Allow running in this folder outside Agent home</span>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+          <Composer
+            attachments={attachmentTarget}
+            autoFocus
+            dictationScope={`${deploymentId}/${userId}/new-task`}
+            disabled={!canCreateThread}
+            draftKey={draftKey}
+            footerExtras={
+              <ExecutionControls
+                access={{
+                  engine: selectedPlacement,
+                  mode: accessMode,
+                  onApply: (mode) => {
+                    setAccessMode(mode);
+                    rememberExecution({ accessMode: mode });
+                  },
+                }}
+                blocked={blocked}
+                onApply={(next) => {
+                  setChosen(next);
+                  rememberExecution({ selection: next });
+                }}
+                onAuthenticate={openHarnessAuthentication ?? undefined}
+                onRefresh={refreshHarnessCatalog}
+                placements={placements}
+                preferences={executionPreferences}
+                selection={selection}
+              />
+            }
+            inputRef={inputRef}
+            key={`${editorVersion}/${suggestion?.key ?? 0}`}
+            onReloadDraft={() => {
+              if (draftKey) setAsideStagedFiles(draftKey).forget();
+              context.reset();
+              const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
+              if (saved) context.restore(saved);
+              setEditorVersion((version) => version + 1);
+            }}
+            connection={hostClient.connection}
+            onSend={startThread}
+            placeContext={placeContext}
+            placeholder={
+              resume
+                ? "Finish starting this task…"
+                : placeholderFor(selection !== null, blockedPlacement, canCreate)
+            }
+            references={(query) => personalReferenceCandidates(hostClient, query)}
+            sendBlocked={sendBlocked}
+            sendLabel={resume ? "Resume task" : "Start task"}
+          />
+        </>
       )}
       {draftKey && (generation || legacyStart) ? (
         <button

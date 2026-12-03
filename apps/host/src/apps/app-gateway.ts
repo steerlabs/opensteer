@@ -1,5 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { request as httpRequest, type IncomingMessage, type IncomingHttpHeaders } from "node:http";
+import {
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { type Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import {
@@ -24,6 +29,13 @@ import {
   prepareAppHtml,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
+import {
+  appBridgePathPrefix,
+  appBridgeRequestHeader,
+  appBridgeRpcMaxBytes,
+  appSdkDts,
+  appSdkStandaloneJs,
+} from "@opensteer/shared/appSdk";
 import { z } from "zod";
 import {
   appGatewayCookieName,
@@ -35,6 +47,7 @@ import {
   type AppHttpResponse,
   type AppOriginMode,
 } from "./app-proxy.js";
+import type { AppBridgeService } from "./app-bridge.js";
 import type { AppService } from "./app-service.js";
 import { appShareLinks, type AppShareLinks } from "./app-share.js";
 
@@ -72,6 +85,7 @@ export interface AppVisitorRequest {
   readonly originMode: AppOriginMode;
   readonly path: string;
   readonly method: string;
+  readonly headers?: IncomingHttpHeaders;
   readonly signal: AbortSignal;
 }
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
@@ -106,6 +120,102 @@ export function hasAppAuthority(
 /** A name under the app host suffix that is no app's: answered 404, never by the Home. */
 class NoAppAddress extends Error {}
 
+function bridgeSubpath(rawPath: string): string | null {
+  const pathname = rawPath.split("?", 1)[0] ?? "/";
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const lower = decoded.toLowerCase();
+  return lower === appBridgePathPrefix || lower.startsWith(`${appBridgePathPrefix}/`)
+    ? pathname
+    : null;
+}
+
+function bridgeErrorStatus(code: string): number {
+  switch (code) {
+    case "bad_request":
+      return 400;
+    case "unauthorized":
+      return 401;
+    case "forbidden":
+      return 403;
+    case "not_found":
+      return 404;
+    case "conflict":
+      return 409;
+    case "resource_exhausted":
+      return 429;
+    default:
+      return 500;
+  }
+}
+
+async function readBoundedJsonBody(request: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const declared = request.headers["content-length"];
+  if (declared !== undefined) {
+    if (!/^\d+$/u.test(String(declared)) || Number(declared) > maxBytes) {
+      throw Object.assign(new Error("App API request body is too large."), { statusCode: 413 });
+    }
+  }
+  const body = await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+      request.off("aborted", onAborted);
+    };
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        settled = true;
+        cleanup();
+        request.pause();
+        reject(Object.assign(new Error("App API request body is too large."), { statusCode: 413 }));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onAborted = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Request aborted."));
+    };
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onError);
+    request.once("aborted", onAborted);
+  });
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "App API request body must be valid JSON.",
+    });
+  }
+}
+
 /**
  * Where an entry goes once its ticket is spent: the path it named, if a browser reads it as an
  * address of this app (cleaned as every app path is, `appRequestPath`); else the app's root. A
@@ -122,6 +232,8 @@ function ownPath(path: string, origin: string): string {
 
 interface AppGatewayOptions {
   apps: Pick<AppService, "get" | "response" | "connect" | "onRevoked">;
+  /** Same-origin owner API bridge (`/__opensteer/*`). Absent disables bridge endpoints. */
+  bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   /** The one decision for anyone other than the owner (`admitAppVisitor`); none lets no one in. */
   visitors?: {
     /** `use`: a link being redeemed, whose use is recorded in the same statement. */
@@ -255,6 +367,19 @@ export class AppGateway {
       });
       try {
         const mode = this.#authority(request.headers);
+        if (request.headers["service-worker"] !== undefined) {
+          const body = "Service workers are not permitted in Opensteer apps.";
+          reply.raw.writeHead(403, {
+            ...appOriginHeaders(mode),
+            "cache-control": "private, no-store",
+            "content-type": "text/plain; charset=utf-8",
+            "content-length": Buffer.byteLength(body),
+            connection: "close",
+          });
+          request.raw.resume();
+          reply.raw.end(request.method === "HEAD" ? undefined : body);
+          return;
+        }
         if (!this.#isolated(request.raw, mode.origin, false))
           throw new Error("App request refused");
         const { identity, admitted, cookie, path, entry } = await this.#admit(request.raw, mode);
@@ -273,6 +398,21 @@ export class AppGateway {
           });
           request.raw.resume();
           reply.raw.end();
+          return;
+        }
+        const bridgePath = bridgeSubpath(path);
+        if (bridgePath !== null) {
+          await this.#handleBridge({
+            request: request.raw,
+            reply: reply.raw,
+            method: request.method,
+            pathname: bridgePath,
+            mode,
+            identity,
+            admitted,
+            cookie,
+            controller,
+          });
           return;
         }
         this.#recheck(identity, controller, request.raw.socket);
@@ -306,7 +446,7 @@ export class AppGateway {
         const html =
           this.#options.appHostSuffix !== undefined
             ? `<!doctype html><meta charset="utf-8">${refusal}`
-            : prepareAppHtml(refusal, "light", true);
+            : prepareAppHtml(refusal, "light", true, { bridgeAvailable: false });
         reply.raw.writeHead(
           error && typeof error === "object" && "statusCode" in error && error.statusCode === 413
             ? 413
@@ -357,6 +497,7 @@ export class AppGateway {
       const mode = this.#authority(request.headers);
       if (!this.#isolated(request, mode.origin, true)) throw new Error("App upgrade refused");
       const { identity, admitted, cookie, path, entry } = await this.#admit(request, mode);
+      if (bridgeSubpath(path) !== null) throw new Error("App bridge does not accept upgrades");
       // Only the owner's app has sockets: a plugin page has none, and a visitor opens only pages.
       if (identity.kind !== "app" || admitted.kind !== "owner")
         throw new Error("Only an owner's app uses app tunnels");
@@ -485,6 +626,208 @@ export class AppGateway {
       (["GET", "HEAD"].includes(request.method ?? "") &&
         request.headers["sec-fetch-mode"] === "navigate")
     );
+  }
+  /** Stricter same-origin Fetch Metadata check for `/__opensteer/api/*`. */
+  #isolatedBridge(request: IncomingMessage, origin: string): boolean {
+    const site = request.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin") return false;
+    const dest = request.headers["sec-fetch-dest"];
+    if (dest !== undefined && dest !== "empty") return false;
+    if (request.headers["sec-fetch-mode"] === "navigate") return false;
+    if (request.headers.origin !== undefined && request.headers.origin !== origin) return false;
+    if (
+      site === undefined &&
+      typeof request.headers.referer === "string" &&
+      request.headers.referer !== origin &&
+      !request.headers.referer.startsWith(`${origin}/`)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  async #handleBridge(input: {
+    readonly request: IncomingMessage;
+    readonly reply: ServerResponse;
+    readonly method: string;
+    readonly pathname: string;
+    readonly mode: AppOriginMode & { appId: string };
+    readonly identity: AppIdentity;
+    readonly admitted: Admitted;
+    readonly cookie: string | undefined;
+    readonly controller: AbortController;
+  }): Promise<void> {
+    const baseHeaders: Record<string, string | string[]> = {
+      ...appOriginHeaders(input.mode),
+      "cache-control": "private, no-store",
+      ...(input.cookie ? { "set-cookie": input.cookie } : {}),
+    };
+    const sendJson = (status: number, body: unknown, extraHeaders?: Record<string, string>) => {
+      const payload = JSON.stringify(body);
+      input.reply.writeHead(status, {
+        ...baseHeaders,
+        ...extraHeaders,
+        "content-type": "application/json; charset=utf-8",
+        "content-length": Buffer.byteLength(payload),
+      });
+      if (extraHeaders?.connection !== "close") input.request.resume();
+      input.reply.end(input.method === "HEAD" ? undefined : payload);
+    };
+    const sendText = (status: number, contentType: string, text: string) => {
+      input.reply.writeHead(status, {
+        ...baseHeaders,
+        "content-type": contentType,
+        "content-length": Buffer.byteLength(text),
+      });
+      input.request.resume();
+      input.reply.end(input.method === "HEAD" ? undefined : text);
+    };
+
+    // Never expose the bridge to visitors, plugin pages, or Hosts without a bridge configured.
+    if (input.identity.kind !== "app" || input.admitted.kind !== "owner" || !this.#options.bridge) {
+      sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
+      return;
+    }
+    const bridge = this.#options.bridge;
+    const { pathname, method } = input;
+    const ownerId = input.admitted.userId;
+    const appId = input.identity.appId;
+
+    if (pathname === `${appBridgePathPrefix}/sdk.js` && (method === "GET" || method === "HEAD")) {
+      sendText(200, "application/javascript; charset=utf-8", appSdkStandaloneJs);
+      return;
+    }
+    if (pathname === `${appBridgePathPrefix}/sdk.d.ts` && (method === "GET" || method === "HEAD")) {
+      sendText(200, "text/plain; charset=utf-8", appSdkDts);
+      return;
+    }
+
+    if (
+      pathname !== `${appBridgePathPrefix}/api/info` &&
+      pathname !== `${appBridgePathPrefix}/api/rpc` &&
+      pathname !== `${appBridgePathPrefix}/api/events`
+    ) {
+      sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
+      return;
+    }
+
+    if (!this.#isolatedBridge(input.request, input.mode.origin)) {
+      sendJson(403, {
+        ok: false,
+        error: { code: "forbidden", message: "App API requests must be same-origin fetch calls." },
+      });
+      return;
+    }
+
+    try {
+      if (pathname === `${appBridgePathPrefix}/api/info`) {
+        if (method !== "GET" && method !== "HEAD") {
+          sendJson(405, {
+            ok: false,
+            error: { code: "bad_request", message: "Method not allowed" },
+          });
+          return;
+        }
+        const info = await bridge.info(ownerId, appId, input.identity.theme);
+        if (input.controller.signal.aborted) return;
+        sendJson(200, info);
+        return;
+      }
+
+      if (pathname === `${appBridgePathPrefix}/api/rpc`) {
+        if (method !== "POST") {
+          sendJson(405, {
+            ok: false,
+            error: { code: "bad_request", message: "App RPC calls must use POST." },
+          });
+          return;
+        }
+        if (input.request.headers[appBridgeRequestHeader] !== "1") {
+          sendJson(403, {
+            ok: false,
+            error: { code: "forbidden", message: "Missing Opensteer app request header." },
+          });
+          return;
+        }
+        const contentType = String(input.request.headers["content-type"] ?? "");
+        if (!/^application\/json(?:\s*;|$)/iu.test(contentType.trim())) {
+          sendJson(415, {
+            ok: false,
+            error: { code: "bad_request", message: "App RPC calls must send application/json." },
+          });
+          return;
+        }
+        const body = await readBoundedJsonBody(input.request, appBridgeRpcMaxBytes);
+        if (input.controller.signal.aborted) return;
+        const result = await bridge.rpc(ownerId, appId, body);
+        if (input.controller.signal.aborted) return;
+        sendJson(200, { ok: true, result });
+        return;
+      }
+
+      // GET /__opensteer/api/events (SSE)
+      if (method !== "GET") {
+        sendJson(405, {
+          ok: false,
+          error: { code: "bad_request", message: "Event stream must use GET." },
+        });
+        return;
+      }
+      this.#recheck(input.identity, input.controller, input.request.socket);
+      let headersWritten = false;
+      await bridge.openEvents({
+        userId: ownerId,
+        appId,
+        sessionId: input.identity.sessionId,
+        signal: input.controller.signal,
+        write: (chunk) => {
+          if (input.reply.writableEnded || input.controller.signal.aborted) return;
+          if (!headersWritten) {
+            headersWritten = true;
+            input.reply.writeHead(200, {
+              ...baseHeaders,
+              "content-type": "text/event-stream; charset=utf-8",
+              "cache-control": "private, no-cache, no-transform",
+              connection: "keep-alive",
+              "x-accel-buffering": "no",
+            });
+          }
+          input.reply.write(chunk);
+        },
+        end: () => {
+          if (headersWritten && !input.reply.writableEnded) input.reply.end();
+        },
+      });
+    } catch (error) {
+      if (input.controller.signal.aborted || input.reply.headersSent) return;
+      if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 413) {
+        sendJson(
+          413,
+          {
+            ok: false,
+            error: { code: "bad_request", message: "App API request body exceeds 256 KiB limit." },
+          },
+          { connection: "close" },
+        );
+        return;
+      }
+      if (error instanceof OpensteerError) {
+        sendJson(bridgeErrorStatus(error.code), {
+          ok: false,
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.reason ? { reason: error.reason } : {}),
+            ...(error.next ? { next: error.next } : {}),
+            retryable: error.retryable,
+          },
+        });
+        return;
+      }
+      sendJson(500, {
+        ok: false,
+        error: { code: "internal", message: "App API request failed.", retryable: false },
+      });
+    }
   }
   async #admit(request: IncomingMessage, mode: AppOriginMode & { appId: string }) {
     const raw = request.url ?? "/";

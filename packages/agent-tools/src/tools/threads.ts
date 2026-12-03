@@ -10,6 +10,7 @@ import {
   ModelSelectionSchema,
   ProviderSessionIdSchema,
   PlaceContentPartSchema,
+  ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
 } from "@opensteer/core";
@@ -152,15 +153,18 @@ export const opensteer_task_delegate = defineAgentTool({
         .max(240)
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
+      folder: ThreadFolderSchema.optional().describe(
+        "New task working directory (relative to Agent home, or absolute for full-access).",
+      ),
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; omit new-task selectors.",
       ),
     })
     .superRefine((input, context) => {
-      if (input.taskId && (input.aiAccountId || input.model)) {
+      if (input.taskId && (input.aiAccountId || input.model || input.folder)) {
         context.addIssue({
           code: "custom",
-          message: "An existing task keeps its execution selection",
+          message: "An existing task keeps its execution selection and folder",
         });
       }
     })
