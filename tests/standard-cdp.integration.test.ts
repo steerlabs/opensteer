@@ -438,6 +438,66 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "keeps a working Playwright connection while the Home's store answers its authority checks too slowly, and the agent sees only delay",
+  async ({ signal }) => {
+    const { first, browser, store, clients, homeUrl, origin } = await startRelayFixture(
+      false,
+      signal,
+    );
+    const authority = { agentBindingId: `run:${first.runId}`, ownerId: first.userId };
+    const profile = await browser.createProfile({
+      homeRunnerId: first.runnerId,
+      ownerId: first.userId,
+      name: "Standard CDP slow store",
+      idempotencyKey: "standard-cdp-slow-store",
+    });
+    const { session } = await browser.openAgentSession({ ...authority, profileId: profile.id });
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: session.id,
+      mode: "whole-context",
+    });
+    const client = await chromium.connectOverCDP(homeUrl + ticket.path);
+    clients.push(client);
+    const page = client.contexts()[0]!.pages()[0]!;
+    await page.goto(origin);
+    expect(await page.evaluate(() => document.title)).toBe("Home CDP fixture");
+    // Until the test lets it answer, every read the authority check makes outlasts the check's own
+    // deadline, as on a Home under load: no check answers, none refuses.
+    const read = store.listActiveBrowserSessionsForAgentBinding.bind(store);
+    const answering = Promise.withResolvers<void>();
+    let slow = true;
+    const slowReads = vi
+      .spyOn(store, "listActiveBrowserSessionsForAgentBinding")
+      .mockImplementation(async (...args) => {
+        if (slow) await answering.promise;
+        return read(...args);
+      });
+    try {
+      // Held until a check answers, then answered once; the connection never ends.
+      const answered = page.evaluate((value) => value * 2, 21);
+      // Three checks went unanswered (each past its one-second deadline) while it waited.
+      await vi.waitFor(() => expect(slowReads.mock.calls.length).toBeGreaterThanOrEqual(3), {
+        timeout: 20_000,
+        interval: 100,
+      });
+      expect(client.isConnected()).toBe(true);
+      slow = false;
+      answering.resolve();
+      expect(await answered).toBe(42);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      slow = false;
+      answering.resolve();
+      slowReads.mockRestore();
+    }
+    for (let index = 0; index < 3; index++)
+      expect(await page.evaluate((value) => value + 1, index)).toBe(index + 1);
+    expect(client.isConnected()).toBe(true);
+  },
+);
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
   "relays a command and a full-page screenshot larger than 1 MiB through Home and a Device",
   async ({ signal }) => {
     const { first, browser, clients, homeUrl, origin } = await startRelayFixture(false, signal);

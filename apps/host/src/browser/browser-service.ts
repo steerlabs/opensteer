@@ -322,6 +322,54 @@ export class BrowserCdpConnectionEnded extends Error {
   override readonly name = "BrowserCdpConnectionEnded";
 }
 
+/**
+ * How long a CDP connection's authority may go unconfirmed (its checks unanswered, as on a Home
+ * under load or a store that stopped responding) before the connection ends. While unconfirmed no
+ * frame passes in either direction; a refusal ends the connection at once.
+ */
+export const standardCdpUnconfirmedMs = 15_000;
+/** How soon an unanswered check is asked again while a frame waits for it. */
+export const standardCdpUnconfirmedRetryMs = 250;
+
+/** A connection's authority went unconfirmed past `standardCdpUnconfirmedMs`: no check answered. */
+export class BrowserCdpAuthorityUnconfirmed extends Error {
+  override readonly name = "BrowserCdpAuthorityUnconfirmed";
+  constructor() {
+    super("This connection's browser authority could not be confirmed.");
+  }
+}
+
+/**
+ * An answer that a connection's authority is gone (refused, ended, changed), as opposed to a check
+ * that did not answer: a timeout, a cancelled query, a store error.
+ */
+export function standardCdpAuthorityRefused(error: unknown): boolean {
+  if (error instanceof BrowserCdpConnectionEnded) return true;
+  return (
+    error instanceof OpensteerError &&
+    error.code !== "timeout" &&
+    error.code !== "internal" &&
+    error.code !== "resource_exhausted"
+  );
+}
+
+/**
+ * What a command does with an authority check that failed before the command was written: a
+ * refusal is thrown at once; a check that did not answer waits a moment so the caller asks again,
+ * until `standardCdpUnconfirmedMs` from this command's first unanswered check
+ * (`BrowserCdpAuthorityUnconfirmed`). One per command.
+ */
+export function standardCdpUnansweredRetry(life: AbortSignal): (error: unknown) => Promise<void> {
+  let unconfirmedSince: number | undefined;
+  return async (error) => {
+    unconfirmedSince ??= Date.now();
+    if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
+    if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
+      throw new BrowserCdpAuthorityUnconfirmed();
+    await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
+  };
+}
+
 function browserCommandOutcomeUnknown(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
@@ -6840,8 +6888,17 @@ export class BrowserService {
           await verify(signal, Date.now() + 1_000);
         },
         send: async (frame: Buffer) => {
+          // A check that does not answer is asked again (the frame waits, unsent) until one does,
+          // within the bound from this frame's first unanswered check; only a refusal, or the
+          // bound passing, ends the connection.
+          const unanswered = standardCdpUnansweredRetry(life);
           for (;;) {
-            await verify(AbortSignal.timeout(1_000), Date.now() + 1_000);
+            try {
+              await verify(AbortSignal.timeout(1_000), Date.now() + 1_000);
+            } catch (error) {
+              await unanswered(error);
+              continue;
+            }
             const next = await this.withRunnerAdmission(record.runnerId, async () => {
               life.throwIfAborted();
               const fences = [...(this.#pendingPageCloses.get(record.id)?.values() ?? [])].flatMap(
@@ -6849,7 +6906,13 @@ export class BrowserService {
               );
               if (fences.length) return { fences };
               if (pool) {
-                await verify(AbortSignal.timeout(1_000), Date.now() + 1_000, true);
+                try {
+                  await verify(AbortSignal.timeout(1_000), Date.now() + 1_000, true);
+                } catch (error) {
+                  // Asked again outside the Runner's admission, so no other work waits on it.
+                  if (standardCdpAuthorityRefused(error)) throw error;
+                  return { unanswered: error as unknown };
+                }
                 // The live document is compared at every frame, as at attach.
                 if (
                   claims.facts.seed &&
@@ -6865,6 +6928,10 @@ export class BrowserService {
               return { work: transport.send(frame) };
             });
             if (next.work) return next.work;
+            if ("unanswered" in next) {
+              await unanswered(next.unanswered);
+              continue;
+            }
             await withTimeout(Promise.all(next.fences), agentRequestTimeoutMs, {
               signal: life,
               timeoutError: () => new BrowserCdpConnectionEnded("A browser tab is still closing."),

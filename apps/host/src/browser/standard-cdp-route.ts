@@ -4,6 +4,7 @@ import {
   standardCdpMessageMaxBytes,
 } from "@opensteer/protocol/standard-cdp";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
+import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
@@ -17,7 +18,14 @@ import {
   connectionNestedAutoAttachRefusal,
   nestsAutoAttach,
 } from "@opensteer/browser-runtime-core";
-import { BrowserCdpConnectionEnded, type BrowserService } from "./browser-service.js";
+import {
+  BrowserCdpConnectionEnded,
+  BrowserCdpAuthorityUnconfirmed,
+  standardCdpAuthorityRefused as authorityRefused,
+  standardCdpUnconfirmedMs,
+  standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
+  type BrowserService,
+} from "./browser-service.js";
 import type { ChromeSharedTabs } from "./chrome-shared-tabs.js";
 import {
   standardCdpConnectPrefix,
@@ -33,6 +41,7 @@ import {
 
 export const standardCdpRecheckMs = 2_000;
 const authorityCheckMs = standardCdpRecheckMs / 2;
+export { standardCdpUnconfirmedMs };
 const ticketParams = z.object({ ticket: z.string() });
 const replyId = z.object({
   id: z.number().int().nonnegative().optional(),
@@ -187,6 +196,43 @@ function relayStandardCdp(
       }
       socket.send(data, { binary: false }, (error) => (error ? reject(error) : resolve()));
     });
+  // The last frame from the browser to have its turn: the next is handed over only after it.
+  let delivered: Promise<void> = Promise.resolve();
+  // When the authority checks stopped being answered; undefined while the last one was.
+  let unconfirmedSince: number | undefined;
+  const unconfirmed = (now = Date.now()) => {
+    unconfirmedSince ??= now;
+    return now - unconfirmedSince >= standardCdpUnconfirmedMs;
+  };
+  /**
+   * A positive answer before anything passes: a refusal throws at once; a check that does not
+   * answer is asked again until one does, or until the connection has gone unconfirmed too long
+   * (`BrowserCdpAuthorityUnconfirmed`). Every frame and command waiting on it awaits one loop.
+   */
+  let confirming: Promise<void> | undefined;
+  const confirm = (verify: (signal?: AbortSignal) => Promise<void>): Promise<void> =>
+    (confirming ??= (async () => {
+      for (;;) {
+        try {
+          await authorize(verify);
+          unconfirmedSince = undefined;
+          return;
+        } catch (error) {
+          if (stopping.signal.aborted || authorityRefused(error)) throw error;
+          if (unconfirmed()) throw new BrowserCdpAuthorityUnconfirmed();
+        }
+        await delay(unconfirmedRetryMs, stopping.signal);
+      }
+    })().finally(() => {
+      confirming = undefined;
+    }));
+  /** The close for an authority that ended the connection, named by its cause. */
+  const endForAuthority = (error: unknown, otherwise: string) => {
+    if (error instanceof BrowserCdpAuthorityUnconfirmed)
+      end(1008, "Browser authority could not be confirmed");
+    else if (authorityRefused(error)) end(1008, "Browser authority ended");
+    else end(1008, otherwise);
+  };
   const authorize = (verify: (signal?: AbortSignal) => Promise<void>) => {
     const check = AbortSignal.timeout(authorityCheckMs);
     checking ??= withTimeout(verify(AbortSignal.any([check, stopping.signal])), authorityCheckMs, {
@@ -252,7 +298,11 @@ function relayStandardCdp(
         }
         outBytes += frame.length;
         outCount++;
-        void authorize(attached.reauthorize)
+        // Each frame waits for a positive check (joining the one in flight), and is handed to the
+        // agent only after the frame before it: a retried check never lets a later frame overtake.
+        const confirmed = confirm(attached.reauthorize);
+        const turn = delivered.then(() => confirmed);
+        void turn
           .then(async () => {
             if (stopping.signal.aborted) return;
             const { id, sessionId, result } = replyId.parse(JSON.parse(frame.toString("utf8")));
@@ -265,15 +315,27 @@ function relayStandardCdp(
               pending.delete(key);
             }
           })
-          .catch(() => end(1008, "Browser authority ended"))
+          .catch((error: unknown) => endForAuthority(error, "Browser authority ended"))
           .finally(() => {
             outBytes -= frame.length;
             outCount--;
           });
+        delivered = turn.then(
+          () => undefined,
+          () => undefined,
+        );
       });
       recheck = setInterval(() => {
         if (!stopping.signal.aborted)
-          void authorize(attached.reauthorize).catch(() => end(1008, "Browser authority ended"));
+          void authorize(attached.reauthorize).then(
+            () => {
+              unconfirmedSince = undefined;
+            },
+            (error: unknown) => {
+              if (authorityRefused(error)) end(1008, "Browser authority ended");
+              else if (unconfirmed()) end(1008, "Browser authority could not be confirmed");
+            },
+          );
       }, authorityCheckMs);
       recheck.unref();
       return attached;
@@ -377,7 +439,7 @@ function relayStandardCdp(
           }
           return;
         }
-        await authorize(attached.reauthorize);
+        await confirm(attached.reauthorize);
         // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
         if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
         const sent =
@@ -395,7 +457,7 @@ function relayStandardCdp(
             : frame;
         if (!stopping.signal.aborted) await attached.send(sent);
       })
-      .catch(() => end(1008, "Browser authority or runtime ended"));
+      .catch((error: unknown) => endForAuthority(error, "Browser authority or runtime ended"));
   });
 }
 
