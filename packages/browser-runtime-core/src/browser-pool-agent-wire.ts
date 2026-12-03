@@ -340,20 +340,18 @@ export async function callBrowserPoolAgent(
     parsed: { readonly reply: BrowserPoolAgentReply; readonly signature?: string };
   };
   for (;;) {
-    const envelope: BrowserPoolAgentEnvelope = {
-      v: 1,
-      slotId,
-      term,
-      issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
-      nonce: randomUUID(),
-      request,
-    };
-    const bytes = browserPoolAgentRequestBytes(envelope);
     try {
-      sent = {
-        bytes,
-        parsed: await post<BrowserPoolAgentReply>(endpoint, bytes, envelope, endpoint.homeKey),
-      };
+      sent = await post<BrowserPoolAgentReply>(endpoint, endpoint.homeKey, () => {
+        const envelope: BrowserPoolAgentEnvelope = {
+          v: 1,
+          slotId,
+          term,
+          issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
+          nonce: randomUUID(),
+          request,
+        };
+        return { envelope, bytes: browserPoolAgentRequestBytes(envelope) };
+      });
       break;
     } catch (error) {
       if (!undelivered(error) || attempt >= undeliveredRetries.length) throw error;
@@ -394,19 +392,19 @@ export async function callBrowserPoolAgentAdmin(
   },
   request: BrowserPoolAgentAdminRequest,
 ): Promise<Exclude<BrowserPoolAgentAdminReply, { op: "refused" }>> {
-  const envelope: BrowserPoolAgentAdminEnvelope = {
-    v: 1,
-    host: endpoint.host,
-    issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
-    nonce: randomUUID(),
-    request,
-  };
-  const bytes = browserPoolAgentAdminBytes(envelope);
-  const parsed = await post<BrowserPoolAgentAdminReply>(
+  const { bytes, parsed } = await post<BrowserPoolAgentAdminReply>(
     endpoint,
-    bytes,
-    envelope,
     endpoint.provisionerKey,
+    () => {
+      const envelope: BrowserPoolAgentAdminEnvelope = {
+        v: 1,
+        host: endpoint.host,
+        issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
+        nonce: randomUUID(),
+        request,
+      };
+      return { envelope, bytes: browserPoolAgentAdminBytes(envelope) };
+    },
   );
   const reply = parsed.reply;
   if (
@@ -473,15 +471,23 @@ function undelivered(error: unknown): boolean {
   );
 }
 
+/**
+ * One request in its turn. The envelope is made only once the turn has come: the agent refuses
+ * an envelope older than its window, so one dated when it joined the queue could be refused,
+ * unrun, after waiting behind slow calls.
+ */
 async function post<Reply>(
   endpoint: BrowserPoolAgentEndpoint,
-  bytes: Buffer,
-  envelope: unknown,
   key: KeyObject,
-): Promise<{ readonly reply: Reply; readonly signature?: string }> {
+  make: () => { readonly envelope: unknown; readonly bytes: Buffer },
+): Promise<{
+  readonly bytes: Buffer;
+  readonly parsed: { readonly reply: Reply; readonly signature?: string };
+}> {
   const done = await turn(new URL(endpoint.url).origin);
   try {
-    return await postNow<Reply>(endpoint, bytes, envelope, key);
+    const { envelope, bytes } = make();
+    return { bytes, parsed: await postNow<Reply>(endpoint, bytes, envelope, key) };
   } finally {
     done();
   }

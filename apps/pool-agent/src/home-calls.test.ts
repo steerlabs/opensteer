@@ -6,7 +6,10 @@
  */
 import { createPublicKey } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
-import { callBrowserPoolAgent } from "@opensteer/browser-runtime-core/browser-pool-agent-wire";
+import {
+  browserPoolAgentRequestsInFlight,
+  callBrowserPoolAgent,
+} from "@opensteer/browser-runtime-core/browser-pool-agent-wire";
 import { homeConnectionsPerSource } from "./server.js";
 import { homeKeyPair, startTestPoolAgent, testGuest, type TestPoolAgent } from "./test-support.js";
 
@@ -80,4 +83,33 @@ it("sends a call again when its connection was closed before any answer, and onl
     callBrowserPoolAgent({ ...endpoint, fetch: late }, slotId, 1, { op: "status" }),
   ).rejects.toThrow(/timeout/u);
   expect(attempts).toBe(1);
+});
+
+it("dates a call when its turn comes, not when it joined the queue", async () => {
+  const { slotId, endpoint } = (await slots(1))[0]!;
+  const started = Date.now();
+  let clock = started;
+  const issued: number[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // The first calls, one Home's whole share, wait at the agent; one more waits for its turn.
+  const slow: typeof fetch = async (input, init) => {
+    const envelope = JSON.parse(String(init?.body)) as { issuedAt: string };
+    issued.push(Date.parse(envelope.issuedAt));
+    if (issued.length <= browserPoolAgentRequestsInFlight) await held;
+    return fetch(input, init);
+  };
+  const calls = Array.from({ length: browserPoolAgentRequestsInFlight + 1 }, () =>
+    callBrowserPoolAgent({ ...endpoint, fetch: slow, now: () => clock }, slotId, 1, {
+      op: "status",
+    }),
+  );
+  await expect.poll(() => issued.length).toBe(browserPoolAgentRequestsInFlight);
+  clock = started + 2_000;
+  release();
+  await expect(Promise.all(calls)).resolves.toHaveLength(browserPoolAgentRequestsInFlight + 1);
+  expect(issued.slice(0, browserPoolAgentRequestsInFlight)).toEqual(
+    Array.from({ length: browserPoolAgentRequestsInFlight }, () => started),
+  );
+  expect(issued.at(-1)).toBe(started + 2_000);
 });
