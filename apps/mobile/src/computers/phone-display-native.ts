@@ -63,6 +63,37 @@ export type NativePictureView = ComponentType<
   }
 >;
 
+export interface BrowserVideoMetadata {
+  readonly epoch: number;
+  readonly seq: number;
+  readonly width: number;
+  readonly height: number;
+  readonly pts: number;
+  readonly key: boolean;
+  readonly regionWidth: number;
+  readonly regionHeight: number;
+  readonly upscale: boolean;
+  readonly cornerRadius: number;
+}
+
+export interface NativeBrowserVideo {
+  resetBrowserVideo(epoch: number): Promise<void>;
+  clearBrowserVideo(epoch: number): Promise<void>;
+  decodeBrowserVideo(bytes: Uint8Array, metadata: BrowserVideoMetadata): Promise<boolean>;
+}
+
+export type NativeBrowserVideoView = ComponentType<
+  ViewProps & {
+    ref?: Ref<NativeBrowserVideo>;
+    onFrameEnqueued?: (event: {
+      nativeEvent: { epoch: number; seq: number; width: number; height: number };
+    }) => void;
+    onDecodeError?: (event: { nativeEvent: { epoch: number; reason: string } }) => void;
+    onShown?: (event: { nativeEvent: { epoch: number } }) => void;
+    onCleared?: (event: { nativeEvent: { epoch: number } }) => void;
+  }
+>;
+
 /**
  * Whether the installed binary takes bytes rather than base64 and has the
  * picture view. A JavaScript update can run on an older binary, so this reads
@@ -75,12 +106,28 @@ export function phoneDisplayBinary(): boolean {
   return version >= 1;
 }
 
+/** Whether the installed binary includes the hardware H.264 `PhoneBrowserVideo` view. */
+export function browserVideoBinary(): boolean {
+  const version =
+    requireOptionalNativeModule<{ readonly browserVideoVersion?: number }>("PhoneDisplay")
+      ?.browserVideoVersion ?? 0;
+  return version >= 1;
+}
+
 let pictureView: NativePictureView | null = null;
 /** The browser picture surface, or null on a binary without one. */
 export function nativePictureView(): NativePictureView | null {
   if (!phoneDisplayBinary()) return null;
   pictureView ??= requireNativeView("PhoneDisplay", "PhoneDisplayPicture");
   return pictureView;
+}
+
+let browserVideoView: NativeBrowserVideoView | null = null;
+/** The hardware H.264 browser video surface, or null on an older binary. */
+export function nativeBrowserVideoView(): NativeBrowserVideoView | null {
+  if (!browserVideoBinary()) return null;
+  browserVideoView ??= requireNativeView("PhoneDisplay", "PhoneBrowserVideo");
+  return browserVideoView;
 }
 
 /** An OTA update cannot enable Mac video on an iOS decoder without recovery. */
@@ -112,4 +159,15 @@ export function pictureFunctions(instance: NativePicture | null): NativePicture 
     "clear",
     "present",
   ]) as NativePicture | null;
+}
+
+/** The browser video view's functions, called by view tag on iOS so JS never blocks on main. */
+export function browserVideoFunctions(
+  instance: NativeBrowserVideo | null,
+): NativeBrowserVideo | null {
+  return viewFunctionsOf(viewTagModule("PhoneDisplay"), instance as never, [
+    "resetBrowserVideo",
+    "clearBrowserVideo",
+    "decodeBrowserVideo",
+  ]) as NativeBrowserVideo | null;
 }

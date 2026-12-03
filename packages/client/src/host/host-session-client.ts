@@ -257,6 +257,8 @@ export interface HttpHostClientOptions {
 
   readonly prepareSocket?: () => Promise<unknown>;
   readonly webSocketFactory?: (url: string) => WebSocketClient;
+  /** Returns true when this viewer platform can decode H.264 Annex-B browser video streams. */
+  readonly browserVideo?: () => boolean;
 }
 
 // Keep thumbnails across remounts without retaining unbounded file bytes on phones.
@@ -299,6 +301,7 @@ export class HttpHostClient {
   readonly #baseUrl: URL;
   readonly #stream: ScopedPersonalStream;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
+  readonly #browserVideo: () => boolean;
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #checkingHandshake = false;
   readonly #realtimeLiveness: HttpHostClientOptions["realtimeLiveness"];
@@ -551,6 +554,7 @@ export class HttpHostClient {
       url.searchParams.set("autofill", "2");
     }
     url.searchParams.set("editing", "2");
+    if (this.#browserVideo()) url.searchParams.set("video", "h264");
     return this.#webSocketFactory(url.toString());
   }
   /** A page viewer may attach only to a listed page tab this device activated into that session. */
@@ -796,6 +800,7 @@ export class HttpHostClient {
   constructor(options: HttpHostClientOptions) {
     this.#origin = options.origin;
     this.#prepareSocket = options.prepareSocket;
+    this.#browserVideo = options.browserVideo ?? (() => false);
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
@@ -1108,6 +1113,7 @@ export class HttpHostClient {
   );
   readonly #browserPresentationScope = {};
   readonly browserFrames: BrowserFrameStore = {
+    mode: "control",
     invalidationKey: this.#targetedControl.invalidationKey,
     editing: this.#browserEditing,
     cursor: this.#browserCursor,
@@ -1121,8 +1127,15 @@ export class HttpHostClient {
       this.#targetedControl.rasterDemand(sessionId, surfaceId),
     subscribe: (sessionId, listener, surfaceId) =>
       this.#targetedControl.subscribe(sessionId, surfaceId, listener),
+    subscribeVideo: (sessionId, surfaceId, listener) =>
+      this.#targetedControl.subscribeVideo(sessionId, surfaceId, listener),
+    requestKeyframe: (sessionId, surfaceId) =>
+      this.#targetedControl.requestKeyframe(sessionId, surfaceId),
+    fallbackVideoToJpeg: (sessionId, surfaceId) =>
+      this.#targetedControl.fallbackVideoToJpeg(sessionId, surfaceId),
   };
   readonly browserWatchFrames: BrowserFrameStore = {
+    mode: "watch",
     invalidationKey: this.#targetedWatch.invalidationKey,
     scope: this.#browserPresentationScope,
     claim: (sessionId, surfaceId, token) => this.#targetedWatch.claim(sessionId, surfaceId, token),
@@ -1132,6 +1145,12 @@ export class HttpHostClient {
     rasterDemand: (sessionId, surfaceId) => this.#targetedWatch.rasterDemand(sessionId, surfaceId),
     subscribe: (sessionId, listener, surfaceId) =>
       this.#targetedWatch.subscribe(sessionId, surfaceId, listener),
+    subscribeVideo: (sessionId, surfaceId, listener) =>
+      this.#targetedWatch.subscribeVideo(sessionId, surfaceId, listener),
+    requestKeyframe: (sessionId, surfaceId) =>
+      this.#targetedWatch.requestKeyframe(sessionId, surfaceId),
+    fallbackVideoToJpeg: (sessionId, surfaceId) =>
+      this.#targetedWatch.fallbackVideoToJpeg(sessionId, surfaceId),
   };
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -3527,6 +3546,7 @@ export class HttpHostClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      readonly video?: boolean;
       readonly selected?: boolean;
       readonly connect?: boolean;
     },
@@ -3547,6 +3567,7 @@ export class HttpHostClient {
       readonly captureRegion?: boolean;
       readonly frameWindow?: boolean;
       readonly rasterDemand?: boolean;
+      readonly video?: boolean;
     },
   ): (() => void) => this.#targetedWatch.retain(sessionId, surfaceId, options);
 

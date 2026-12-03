@@ -65,6 +65,7 @@ interface PageBridgeSlot {
   readonly webContents: WebContents;
   readonly frames: Map<string, TrackedFrame>;
   mainFrameId: string | null;
+  pageScale: number;
   readonly pendingRpcs: Map<number, PendingRpc>;
   readonly titleListeners: Set<(href: string, title: string) => void>;
   readonly faviconListeners: Set<(event: "changed" | "loaded") => void>;
@@ -108,6 +109,7 @@ export class ElectronPageBridge {
     slot.frames.set(frameId, { frame, contextId, isMainFrame });
     if (isMainFrame) {
       slot.mainFrameId = frameId;
+      if (previous && previous.contextId !== contextId) slot.pageScale = 1;
       if (slot.scriptTargetWatchers.size > 0)
         this.#safeSend(frame, "opensteer:script-targets", true);
       if (slot.faviconListeners.size > 0) this.#safeSend(frame, "opensteer:favicon-watch", true);
@@ -206,6 +208,20 @@ export class ElectronPageBridge {
     for (const listener of slot.faviconListeners) listener(payload.event);
   };
 
+  readonly #onPageScale = (event: IpcMainEvent, scale: unknown): void => {
+    const slot = this.#slots.get(event.sender.id);
+    if (!slot) return;
+    if (
+      event.senderFrame &&
+      slot.webContents.mainFrame &&
+      event.senderFrame !== slot.webContents.mainFrame
+    )
+      return;
+    if (typeof scale === "number" && Number.isFinite(scale) && scale > 0) {
+      slot.pageScale = scale;
+    }
+  };
+
   constructor(ipc: IpcMain) {
     this.#ipcMain = ipc;
     ipc.on("opensteer:frame-ready", this.#onFrameReady);
@@ -214,6 +230,7 @@ export class ElectronPageBridge {
     ipc.on("opensteer:page-title", this.#onPageTitle);
     ipc.on("opensteer:script-target", this.#onScriptTarget);
     ipc.on("opensteer:favicon-event", this.#onFaviconEvent);
+    ipc.on("opensteer:page-scale", this.#onPageScale);
   }
 
   close(): void {
@@ -225,6 +242,7 @@ export class ElectronPageBridge {
     this.#ipcMain.off("opensteer:page-title", this.#onPageTitle);
     this.#ipcMain.off("opensteer:script-target", this.#onScriptTarget);
     this.#ipcMain.off("opensteer:favicon-event", this.#onFaviconEvent);
+    this.#ipcMain.off("opensteer:page-scale", this.#onPageScale);
     for (const slot of this.#slots.values()) this.#disposeSlot(slot);
     this.#slots.clear();
   }
@@ -236,6 +254,7 @@ export class ElectronPageBridge {
       webContents,
       frames: new Map(),
       mainFrameId: null,
+      pageScale: 1,
       pendingRpcs: new Map(),
       titleListeners: new Set(),
       faviconListeners: new Set(),
@@ -273,6 +292,10 @@ export class ElectronPageBridge {
     if (!slot || !slot.mainFrameId) return false;
     const tracked = slot.frames.get(slot.mainFrameId);
     return tracked !== undefined && !tracked.frame.isDestroyed();
+  }
+
+  pageScale(webContents: WebContents): number {
+    return this.#slots.get(webContents.id)?.pageScale ?? 1;
   }
 
   async layoutFence(webContents: WebContents): Promise<void> {

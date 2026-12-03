@@ -30,8 +30,13 @@ import {
   BrowserSurfaceIdSchema,
   TargetedBrowserClientMessageSchema,
 } from "@opensteer/protocol";
-import type { PictureMetadata, PictureOutcome } from "../computers/phone-display-native.js";
+import type {
+  BrowserVideoMetadata,
+  PictureMetadata,
+  PictureOutcome,
+} from "../computers/phone-display-native.js";
 import { BrowserStream, type BrowserStreamProps } from "./browser-stream.js";
+import { getBrowserLastPicture } from "@opensteer/client/host";
 
 const native = vi.hoisted(() => ({
   gestures: null as PanResponderCallbacks | null,
@@ -49,6 +54,28 @@ const native = vi.hoisted(() => ({
   geometry: "side:page@0",
   /** Which presenter the installed binary offers: Image data URIs, or the native picture view. */
   presenter: "image" as "image" | "picture",
+  /** Whether the installed binary exposes the hardware H.264 `PhoneBrowserVideo` view. */
+  videoCapable: false,
+  /** Queued native video decodes, settled by tests. */
+  videoDecoded: [] as {
+    view: number;
+    bytes: Uint8Array;
+    metadata: BrowserVideoMetadata;
+    settle: (accepted: boolean) => void;
+  }[],
+  videoResets: [] as { view: number; epoch: number }[],
+  videoClears: [] as { view: number; epoch: number }[],
+  videoHandlers: null as null | {
+    onFrameEnqueued?:
+      | ((event: {
+          nativeEvent: { epoch: number; seq: number; width: number; height: number };
+        }) => void)
+      | undefined;
+    onDecodeError?:
+      ((event: { nativeEvent: { epoch: number; reason: string } }) => void) | undefined;
+    onShown?: ((event: { nativeEvent: { epoch: number } }) => void) | undefined;
+    onCleared?: ((event: { nativeEvent: { epoch: number } }) => void) | undefined;
+  },
   /**
    * The native picture views' queues, as PictureQueue.swift holds each: per view, the delivery
    * decoding first, then at most one waiting, each settled once.
@@ -135,7 +162,52 @@ vi.mock("../computers/phone-display-native.js", async () => {
         }
         native.presented.push({ view: tag, bytes, metadata, settle });
       }),
+    resetBrowserVideoForView: async (tag: number, epoch: number) => {
+      if (native.mounted) native.videoResets.push({ view: tag, epoch });
+    },
+    clearBrowserVideoForView: async (tag: number, epoch: number) => {
+      if (native.mounted) native.videoClears.push({ view: tag, epoch });
+    },
+    decodeBrowserVideoForView: (tag: number, bytes: Uint8Array, metadata: BrowserVideoMetadata) =>
+      new Promise<boolean>((settle) => {
+        if (!native.mounted || !native.showing) {
+          settle(false);
+          return;
+        }
+        native.videoDecoded.push({ view: tag, bytes, metadata, settle });
+      }),
   };
+  const BrowserVideo = React.forwardRef(
+    (
+      props: {
+        accessibilityLabel?: string;
+        onFrameEnqueued?: (event: {
+          nativeEvent: { epoch: number; seq: number; width: number; height: number };
+        }) => void;
+        onDecodeError?: (event: { nativeEvent: { epoch: number; reason: string } }) => void;
+        onShown?: (event: { nativeEvent: { epoch: number } }) => void;
+        onCleared?: (event: { nativeEvent: { epoch: number } }) => void;
+      },
+      ref,
+    ) => {
+      native.videoHandlers = {
+        onFrameEnqueued: props.onFrameEnqueued,
+        onDecodeError: props.onDecodeError,
+        onShown: props.onShown,
+        onCleared: props.onCleared,
+      };
+      const [tag] = React.useState(() => ++tags);
+      React.useImperativeHandle(ref, () => ({
+        get nativeTag() {
+          return native.tagged ? tag : null;
+        },
+        resetBrowserVideo: () => Promise.reject(new Error("called with the view as its argument")),
+        clearBrowserVideo: () => Promise.reject(new Error("called with the view as its argument")),
+        decodeBrowserVideo: () => Promise.reject(new Error("called with the view as its argument")),
+      }));
+      return props.accessibilityLabel ? <video aria-label={props.accessibilityLabel} /> : null;
+    },
+  );
   const Picture = React.forwardRef(
     (
       props: {
@@ -175,10 +247,18 @@ vi.mock("../computers/phone-display-native.js", async () => {
     },
   );
   return {
+    browserVideoBinary: () => native.videoCapable,
     nativePictureView: () => (native.presenter === "picture" ? Picture : null),
+    nativeBrowserVideoView: () => (native.videoCapable ? BrowserVideo : null),
     // The app's adapter itself, over this binary's calls by tag.
     pictureFunctions: (instance: unknown) =>
       viewFunctionsOf(byTag, instance as never, ["clear", "present"]),
+    browserVideoFunctions: (instance: unknown) =>
+      viewFunctionsOf(byTag, instance as never, [
+        "resetBrowserVideo",
+        "clearBrowserVideo",
+        "decodeBrowserVideo",
+      ]),
   };
 });
 
@@ -251,6 +331,11 @@ afterEach(() => {
   native.layout = { height: 600, width: 400, x: 0, y: 0 };
   native.geometry = "side:page@0";
   native.presenter = "image";
+  native.videoCapable = false;
+  native.videoDecoded = [];
+  native.videoResets = [];
+  native.videoClears = [];
+  native.videoHandlers = null;
   native.presented = [];
   native.views.clear();
   native.latest = 0;
@@ -1811,5 +1896,365 @@ describe("the mock Home's page through the native picture view", () => {
     } finally {
       host.dispose();
     }
+  });
+});
+
+describe("hardware H.264 browser video surface", () => {
+  function setupVideo(interactive = true) {
+    native.presenter = "picture";
+    native.videoCapable = true;
+    let latest: BrowserFrameView | null = null;
+    const storeListeners = new Set<() => void>();
+    const videoListeners = new Set<(frame: BrowserFrameView) => void>();
+    const requestKeyframe = vi.fn();
+    const fallbackVideoToJpeg = vi.fn();
+    const frames: BrowserFrameStore = {
+      mode: interactive ? "control" : "watch",
+      invalidationKey: () => 0,
+      claim: vi.fn(),
+      get: vi.fn(() => latest),
+      subscribe: vi.fn((_sessionId, listener) => {
+        storeListeners.add(listener);
+        return () => storeListeners.delete(listener);
+      }),
+      subscribeVideo: vi.fn((_sessionId, _surfaceId, listener) => {
+        videoListeners.add(listener);
+        return () => videoListeners.delete(listener);
+      }),
+      requestKeyframe,
+      fallbackVideoToJpeg,
+    };
+    const listed = {
+      tabs: tabStoreFixture([tabFixture({ tabId: surfaceId, title: "A page" })]),
+    } as unknown as HostSnapshot;
+    const acceptBrowserWatchFrame = vi.fn();
+    const retainBrowserViewer = vi.fn(() => vi.fn());
+    const retainBrowserWatch = vi.fn(() => vi.fn());
+    const hostClient: BrowserStreamProps["hostClient"] = {
+      acceptBrowserWatchFrame,
+      getSnapshot: () => listed,
+      browserFrames: frames,
+      browserWatchFrames: frames,
+      retainBrowserViewer,
+      retainBrowserWatch,
+      sendBrowserCommand: vi.fn(),
+      browserViewerState: () => ({ frame: latest, error: null, status: "live" as const }),
+      browserWatchState: () => ({ frame: latest, error: null, status: "live" as const }),
+      subscribeBrowserViewer: (_s, _t, listener) => {
+        storeListeners.add(listener);
+        return () => storeListeners.delete(listener);
+      },
+      subscribeBrowserWatch: (_s, _t, listener) => {
+        storeListeners.add(listener);
+        return () => storeListeners.delete(listener);
+      },
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = (active = true, overrides: Partial<BrowserStreamProps> = {}) =>
+      act(() => {
+        root!.render(
+          <BrowserStream
+            active={active}
+            hostClient={hostClient}
+            interactive={interactive}
+            label="A page, example.com"
+            session={session("synchronized")}
+            tabId={surfaceId}
+            {...overrides}
+          />,
+        );
+      });
+    const emitJpeg = (frameId: number, watchToken: string) => {
+      const next: BrowserFrameView = {
+        data: Uint8Array.from([0xff, 0xd8, 0xff, frameId]).buffer,
+        header: {
+          encoding: "jpeg",
+          frameId,
+          surfaceId,
+          geometryRevision: 7,
+          watchToken,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          rasterWidth: 800,
+          rasterHeight: 600,
+        },
+      };
+      latest = next;
+      act(() => {
+        for (const listener of Array.from(storeListeners)) listener();
+      });
+      return next;
+    };
+    const emitH264 = (
+      frameId: number,
+      watchToken: string,
+      opts: { key?: boolean; generation?: number; seq?: number; pts?: number } = {},
+    ) => {
+      const next: BrowserFrameView = {
+        data: Uint8Array.from([0x00, 0x00, 0x00, 0x01, 0x65, frameId]).buffer,
+        header: {
+          encoding: "h264",
+          codec: "avc1.640033",
+          key: opts.key ?? true,
+          generation: opts.generation ?? 1,
+          seq: opts.seq ?? 1,
+          pts: opts.pts ?? frameId * 16_666,
+          frameId,
+          surfaceId,
+          geometryRevision: 7,
+          watchToken,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          rasterWidth: 800,
+          rasterHeight: 600,
+        },
+      };
+      latest = next;
+      act(() => {
+        for (const listener of Array.from(storeListeners)) listener();
+        for (const listener of Array.from(videoListeners)) listener(next);
+      });
+      return next;
+    };
+    return {
+      container,
+      frames,
+      render,
+      emitJpeg,
+      emitH264,
+      acceptBrowserWatchFrame,
+      retainBrowserViewer,
+      retainBrowserWatch,
+      requestKeyframe,
+      fallbackVideoToJpeg,
+    };
+  }
+
+  it("opts into video: true when binary supports PhoneBrowserVideo and decodes via view tag", async () => {
+    const h = setupVideo(true);
+    h.render(true);
+    expect(h.retainBrowserViewer).toHaveBeenCalledWith(
+      session("synchronized").id,
+      surfaceId,
+      expect.objectContaining({ video: true, frameWindow: true }),
+    );
+    h.emitH264(1, "tok-h264-1", { key: true, seq: 1 });
+    expect(native.videoDecoded).toHaveLength(1);
+    expect(native.presented).toHaveLength(0);
+    expect(h.acceptBrowserWatchFrame).not.toHaveBeenCalled();
+
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(true);
+    });
+    expect(h.acceptBrowserWatchFrame).toHaveBeenCalledTimes(1);
+    expect(h.acceptBrowserWatchFrame).toHaveBeenCalledWith(
+      session("synchronized").id,
+      "tok-h264-1",
+      surfaceId,
+    );
+    expect(h.container.querySelector("video")?.getAttribute("aria-label")).toBe(
+      "A page, example.com",
+    );
+  });
+
+  it("arbitrates JPEG stills and H.264 frames by unified frameId without letting stale JPEG win", async () => {
+    const h = setupVideo(true);
+    h.render(true);
+    // Initial JPEG frameId 1 begins decoding slowly.
+    h.emitJpeg(1, "tok-jpeg-1");
+    expect(native.presented).toHaveLength(1);
+    // H.264 frameId 2 arrives and completes first.
+    h.emitH264(2, "tok-h264-2", { key: true, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(true);
+    });
+    expect(h.container.querySelector("video")).not.toBeNull();
+    expect(h.container.querySelector("img")).toBeNull();
+
+    // Stale JPEG frameId 1 finishes later: H.264 frameId 2 stays visible!
+    await act(async () => {
+      native.presented.shift()!.settle("presented");
+    });
+    expect(h.container.querySelector("video")).not.toBeNull();
+    expect(h.container.querySelector("img")).toBeNull();
+
+    // Newer settle JPEG frameId 3 completes: JPEG takes over cleanly.
+    h.emitJpeg(3, "tok-jpeg-3");
+    await act(async () => {
+      native.presented.shift()!.settle("presented");
+    });
+    expect(h.container.querySelector("img")?.getAttribute("alt")).toBe("A page, example.com");
+    expect(h.container.querySelector("video")).toBeNull();
+  });
+
+  it("settles H.264 watch tokens immediately while held/inactive so Host ACK never stalls", async () => {
+    const h = setupVideo(true);
+    h.render(false, {
+      held: false,
+      session: { id: session("synchronized").id, state: "starting" },
+    });
+    // Render active=true but session not ready yet (visible=false)
+    h.render(true, { session: { id: session("synchronized").id, state: "starting" } });
+    h.emitH264(1, "tok-hidden-1", { key: true, seq: 1 });
+    expect(native.videoDecoded).toHaveLength(0);
+    expect(h.acceptBrowserWatchFrame).toHaveBeenCalledWith(
+      session("synchronized").id,
+      "tok-hidden-1",
+      surfaceId,
+    );
+  });
+
+  it("requests keyframe on foreground onShown and falls back to JPEG on 2 consecutive decode errors", async () => {
+    const h = setupVideo(true);
+    h.render(true);
+    h.emitH264(1, "tok-1", { key: true, seq: 1 });
+    const first = native.videoDecoded.shift()!;
+    await act(async () => first.settle(true));
+    const initialEpoch = first.metadata.epoch;
+
+    // Foreground return asks for a fresh IDR.
+    act(() => {
+      native.videoHandlers?.onShown?.({ nativeEvent: { epoch: initialEpoch } });
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(1);
+
+    // 1st decode error: resets decoder to newer epoch & requests keyframe, no fallback yet.
+    act(() => {
+      native.videoHandlers?.onDecodeError?.({
+        nativeEvent: { epoch: initialEpoch, reason: "corrupt-nal" },
+      });
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(2);
+    expect(h.fallbackVideoToJpeg).not.toHaveBeenCalled();
+    expect(native.videoResets.at(-1)?.epoch).toBe(initialEpoch + 1);
+
+    // Recovery frame uses the bumped epoch and is accepted into the decoder input queue
+    // (as Android MediaCodec does before async decode failure, or iOS before async layer failure).
+    // Input acceptance or immediate enqueue MUST NOT erase consecutiveErrors before sustained output.
+    h.emitH264(2, "tok-2", { key: true, generation: 2, seq: 1 });
+    const recovery = native.videoDecoded.shift()!;
+    expect(recovery.metadata.epoch).toBe(initialEpoch + 1);
+    await act(async () => recovery.settle(true));
+    act(() => {
+      native.videoHandlers?.onFrameEnqueued?.({
+        nativeEvent: { epoch: initialEpoch + 1, seq: 1, width: 800, height: 600 },
+      });
+    });
+
+    // 2nd consecutive decode error still triggers sticky fallback to JPEG!
+    act(() => {
+      native.videoHandlers?.onDecodeError?.({
+        nativeEvent: { epoch: initialEpoch + 1, reason: "decoder-failed" },
+      });
+    });
+    expect(h.fallbackVideoToJpeg).toHaveBeenCalledTimes(1);
+    expect(h.fallbackVideoToJpeg).toHaveBeenCalledWith(session("synchronized").id, surfaceId);
+  });
+
+  it("never stores H.264 frames in LastPicture cache, preserving the latest JPEG still", async () => {
+    const h = setupVideo(false);
+    h.render(true, { preserveLastFrame: true });
+    // Present a JPEG still first.
+    const jpeg = h.emitJpeg(1, "tok-jpeg-cache");
+    await act(async () => {
+      native.presented.shift()!.settle("presented");
+    });
+    expect(getBrowserLastPicture(h.frames, session("synchronized").id, surfaceId)?.frame).toBe(
+      jpeg,
+    );
+    // Then present an H.264 frame: LastPicture must keep the JPEG still, never overwrite with H.264.
+    h.emitH264(2, "tok-h264-nocache", { key: true, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(true);
+    });
+    expect(getBrowserLastPicture(h.frames, session("synchronized").id, surfaceId)?.frame).toBe(
+      jpeg,
+    );
+  });
+
+  it("avoids re-rendering on consecutive same-geometry H.264 chunks and retries a rejected IDR after 750ms", async () => {
+    vi.useFakeTimers();
+    const h = setupVideo(true);
+    h.render(true);
+    h.emitH264(1, "tok-1", { key: true, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(true);
+    });
+    const rendersAfterFirst = native.renders;
+    // Consecutive same-geometry delta frames must NOT re-render the view tree!
+    for (let i = 2; i <= 5; i += 1) {
+      h.emitH264(i, `tok-${i}`, { key: false, seq: i });
+      await act(async () => {
+        native.videoDecoded.shift()!.settle(true);
+      });
+    }
+    expect(native.renders).toBe(rendersAfterFirst);
+
+    // A periodic JPEG still with an older frameId (frame 3) arriving while H.264 already
+    // accepted frame 5 MUST NOT flash over live video!
+    h.emitJpeg(3, "tok-stale-still-3");
+    await act(async () => {
+      native.presented.shift()!.settle("presented");
+    });
+    expect(h.container.querySelector("video")).not.toBeNull();
+    expect(h.container.querySelector("img")).toBeNull();
+
+    // If a delta drops (sets needsKeyframe) and the requested IDR is itself rejected,
+    // bounded retries ask for another keyframe (max 2 retries), then stop looping.
+    h.emitH264(6, "tok-6", { key: false, seq: 6 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(false);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(1);
+
+    h.emitH264(7, "tok-7", { key: true, generation: 2, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(false);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(750);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(2);
+
+    // 2nd rejected IDR schedules the 2nd and final retry at 1500 ms.
+    h.emitH264(8, "tok-8", { key: true, generation: 3, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(false);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(3);
+
+    // 3rd rejected IDR hits the retry cap (no endless loop while offscreen/hidden).
+    h.emitH264(9, "tok-9", { key: true, generation: 4, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(false);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(3);
+
+    // Once native fires onCleared (view hidden), rejected frames do NOT request keyframes;
+    // when onShown fires, recovery resets and requests a fresh IDR immediately.
+    act(() => {
+      native.videoHandlers?.onCleared?.({ nativeEvent: { epoch: 1 } });
+    });
+    h.emitH264(10, "tok-10", { key: true, generation: 5, seq: 1 });
+    await act(async () => {
+      native.videoDecoded.shift()!.settle(false);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(3);
+    act(() => {
+      native.videoHandlers?.onShown?.({ nativeEvent: { epoch: 1 } });
+    });
+    expect(h.requestKeyframe).toHaveBeenCalledTimes(4);
   });
 });

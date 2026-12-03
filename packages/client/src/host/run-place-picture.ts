@@ -205,6 +205,7 @@ class PictureOwner {
                 captureRegion: true,
                 frameWindow: true,
                 rasterDemand: true,
+                video: true,
               }),
             );
         }

@@ -10,14 +10,76 @@ import {
 } from "@opensteer/shared/browserPresentation";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 
+let h264Supported = false;
+let h264ProbePromise: Promise<boolean> | null = null;
+
+/** Synchronous read of the Retina WebCodecs H.264 probe result (populated eagerly on load). */
+export function isBrowserH264Supported(): boolean {
+  return h264Supported;
+}
+
+/**
+ * Probes WebCodecs `VideoDecoder.isConfigSupported` against actual Retina
+ * H.264 High and Constrained Baseline profiles so browsers without hardware
+ * or Retina H.264 decode stay on JPEG without ever opting in.
+ */
+export function probeBrowserH264Support(): Promise<boolean> {
+  if (h264ProbePromise) return h264ProbePromise;
+  h264ProbePromise = (async () => {
+    if (
+      typeof VideoDecoder === "undefined" ||
+      typeof EncodedVideoChunk === "undefined" ||
+      typeof VideoDecoder.isConfigSupported !== "function"
+    ) {
+      h264Supported = false;
+      return false;
+    }
+    const probes: readonly VideoDecoderConfig[] = [
+      { codec: "avc1.640033", codedWidth: 2_560, codedHeight: 1_600, optimizeForLatency: true },
+      { codec: "avc1.640032", codedWidth: 2_560, codedHeight: 1_600, optimizeForLatency: true },
+      { codec: "avc1.42e032", codedWidth: 2_560, codedHeight: 1_600, optimizeForLatency: true },
+      { codec: "avc1.640032", codedWidth: 1_920, codedHeight: 1_080, optimizeForLatency: true },
+      { codec: "avc1.42e02a", codedWidth: 1_920, codedHeight: 1_080, optimizeForLatency: true },
+    ];
+    for (const config of probes) {
+      try {
+        const result = await VideoDecoder.isConfigSupported(config);
+        if (result?.supported) {
+          h264Supported = true;
+          return true;
+        }
+      } catch {
+        // Try next profile/level.
+      }
+    }
+    h264Supported = false;
+    return false;
+  })();
+  return h264ProbePromise;
+}
+
+if (typeof window !== "undefined") {
+  void probeBrowserH264Support();
+}
+
 interface CanvasTarget {
   readonly allowUpscale: boolean;
   readonly canvas: HTMLCanvasElement;
   readonly context: CanvasRenderingContext2D;
+  readonly eligible: boolean;
+  readonly sessionId: string;
   readonly source: BrowserFrameStore;
   readonly presented: (frame: BrowserFrameView) => void;
   readonly demand: BrowserRasterDemand | null;
   active: boolean;
+}
+interface PendingVideoEntry {
+  readonly frame: BrowserFrameView;
+  readonly generation: number;
+  readonly pts: number;
+  readonly received: number;
+  readonly settle: () => void;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 interface Picture {
   readonly frame: BrowserFrameView;
@@ -102,6 +164,14 @@ class BrowserPicturePresenter {
   #revision = -1;
   #captureRevision = -1;
   #latestId = -1;
+  #lastDrawnFrameId = -1;
+  #videoOwner: { readonly source: BrowserFrameStore; readonly sessionId: string } | null = null;
+  #videoUnsub: (() => void) | null = null;
+  #videoDecoder: VideoDecoder | null = null;
+  #videoConfiguredKey: string | null = null;
+  #videoAwaitingKey = true;
+  readonly #videoQueue: PendingVideoEntry[] = [];
+  #consecutiveVideoErrors = 0;
   constructor(surfaceId: string) {
     this.#surfaceId = surfaceId;
   }
@@ -133,6 +203,8 @@ class BrowserPicturePresenter {
       allowUpscale,
       canvas,
       context,
+      eligible: options.active !== false,
+      sessionId,
       source,
       presented: (frame) => {
         reported = frame;
@@ -142,9 +214,10 @@ class BrowserPicturePresenter {
         options.active !== false
           ? (source.rasterDemand?.(sessionId, this.#surfaceId) ?? null)
           : null,
-      active: true,
+      active: options.active !== false,
     };
     this.#targets.add(target);
+    this.#syncVideoOwner();
     const read = () => {
       const binding = {
         scope: source.scope ?? source,
@@ -167,10 +240,47 @@ class BrowserPicturePresenter {
       }
       if (options.active === false) {
         target.active = false;
+        this.#syncVideoOwner();
         return;
       }
       const frame = source.get(sessionId, this.#surfaceId);
       const token = frame?.header.watchToken;
+      // H.264 chunks are owned by the ordered `subscribeVideo` callback on the single
+      // owner source (Control > Watch). Non-owner sources ACK immediately so credit never stalls.
+      if (frame?.header.encoding === "h264") {
+        target.active = frame.header.surfaceId === this.#surfaceId;
+        this.#syncVideoOwner();
+        if (this.#videoOwner?.source !== source && token) {
+          source.accept?.(sessionId, this.#surfaceId, token);
+        }
+        // If a newly-attached canvas joins an already-live static H.264 stream,
+        // mirror an already-painted sibling canvas immediately if available.
+        if (target.active && !drawn.get(canvas)) {
+          for (const other of this.#targets) {
+            if (other === target || !other.active) continue;
+            const otherFrame = drawn.get(other.canvas);
+            if (
+              otherFrame?.header.encoding === "h264" &&
+              other.canvas.width > 0 &&
+              other.canvas.height > 0
+            ) {
+              try {
+                if (canvas.width !== other.canvas.width) canvas.width = other.canvas.width;
+                if (canvas.height !== other.canvas.height) canvas.height = other.canvas.height;
+                context.drawImage(other.canvas, 0, 0);
+                layoutBrowserCanvas(canvas, otherFrame, target.allowUpscale, target.demand);
+                drawn.set(canvas, otherFrame);
+                target.presented(otherFrame);
+                canvas.dispatchEvent(new Event(browserPicturePresentedEvent, { bubbles: true }));
+              } catch {
+                drawn.delete(canvas);
+              }
+              break;
+            }
+          }
+        }
+        return;
+      }
       if (token) source.claim?.(sessionId, this.#surfaceId, token);
       let settled = false;
       const settle = () => {
@@ -179,6 +289,7 @@ class BrowserPicturePresenter {
         if (token) source.accept?.(sessionId, this.#surfaceId, token);
       };
       target.active = frame?.header.surfaceId === this.#surfaceId;
+      this.#syncVideoOwner();
       if (!target.active || !frame) {
         if (!options.preservePixels) {
           drawn.delete(canvas);
@@ -214,6 +325,7 @@ class BrowserPicturePresenter {
       stopDensity();
       target.demand?.release();
       this.#targets.delete(target);
+      this.#syncVideoOwner();
       if (!options.preservePixels) {
         drawn.delete(canvas);
         bindings.delete(canvas);
@@ -225,6 +337,249 @@ class BrowserPicturePresenter {
         source.accept?.(sessionId, this.#surfaceId, frame.header.watchToken);
       canvas.dispatchEvent(new Event(browserPicturePresentedEvent, { bubbles: true }));
     };
+  }
+
+  #syncVideoOwner(): void {
+    let chosen: CanvasTarget | null = null;
+    for (const target of this.#targets) {
+      if (!target.eligible || !target.source.subscribeVideo) continue;
+      if (!chosen) {
+        chosen = target;
+      } else if (chosen.source.mode !== "control" && target.source.mode === "control") {
+        chosen = target;
+      }
+    }
+    if (
+      chosen &&
+      this.#videoOwner &&
+      this.#videoOwner.source === chosen.source &&
+      this.#videoOwner.sessionId === chosen.sessionId
+    ) {
+      return;
+    }
+    this.#videoUnsub?.();
+    this.#videoUnsub = null;
+    this.#videoOwner = null;
+    this.#resetVideoDecoder();
+    this.#consecutiveVideoErrors = 0;
+    if (!chosen || !chosen.source.subscribeVideo) return;
+    const subscribeVideo = chosen.source.subscribeVideo;
+    const owner = { source: chosen.source, sessionId: chosen.sessionId };
+    this.#videoOwner = owner;
+    this.#videoUnsub = subscribeVideo.call(
+      owner.source,
+      owner.sessionId,
+      this.#surfaceId,
+      (frame) => {
+        this.#receiveVideo(owner.source, owner.sessionId, frame);
+      },
+    );
+    const existing = owner.source.get(owner.sessionId, this.#surfaceId);
+    if (existing?.header.surfaceId === this.#surfaceId && existing.header.encoding === "h264") {
+      owner.source.requestKeyframe?.(owner.sessionId, this.#surfaceId);
+    }
+  }
+
+  #receiveVideo(source: BrowserFrameStore, sessionId: string, frame: BrowserFrameView): void {
+    const token = frame.header.watchToken;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      if (token) source.accept?.(sessionId, this.#surfaceId, token);
+    };
+    if (
+      this.#disposed ||
+      frame.header.encoding !== "h264" ||
+      typeof VideoDecoder === "undefined" ||
+      typeof EncodedVideoChunk === "undefined"
+    ) {
+      settle();
+      return;
+    }
+    const key = frame.header.key === true;
+    const revision = frame.header.geometryRevision ?? 0;
+    const captureRevision = frame.header.capture?.revision ?? -1;
+    if (
+      (revision === this.#revision && captureRevision < this.#captureRevision) ||
+      revision < this.#revision ||
+      (revision === this.#revision && frame.header.frameId < this.#latestId)
+    ) {
+      if (revision === this.#revision && captureRevision === this.#captureRevision && !key) {
+        // A dropped delta in the active GOP breaks reference frames; wait for a fresh IDR.
+        this.#videoAwaitingKey = true;
+        source.requestKeyframe?.(sessionId, this.#surfaceId);
+      }
+      settle();
+      return;
+    }
+    if (revision > this.#revision || captureRevision > this.#captureRevision) {
+      this.#revision = revision;
+      this.#captureRevision = captureRevision;
+      this.#lastDrawnFrameId = -1;
+      if (this.#pending) this.#settle(this.#pending);
+      this.#pending = null;
+    }
+    this.#latestId = frame.header.frameId;
+    const codec = frame.header.codec!;
+    const width = frame.header.rasterWidth;
+    const height = frame.header.rasterHeight;
+    const configKey = `${codec}:${width}x${height}`;
+    const needsConfigure =
+      !this.#videoDecoder ||
+      this.#videoDecoder.state === "closed" ||
+      this.#videoConfiguredKey !== configKey;
+    if ((needsConfigure || this.#videoAwaitingKey) && !key) {
+      this.#videoAwaitingKey = true;
+      settle();
+      source.requestKeyframe?.(sessionId, this.#surfaceId);
+      return;
+    }
+    try {
+      if (!this.#videoDecoder || this.#videoDecoder.state === "closed") {
+        this.#videoDecoder = new VideoDecoder({
+          output: (videoFrame) => this.#onVideoDecoded(videoFrame),
+          error: () => this.#onVideoDecodeError(source, sessionId),
+        });
+        this.#videoConfiguredKey = null;
+      }
+      if (this.#videoConfiguredKey !== configKey) {
+        this.#videoDecoder.configure({
+          codec,
+          codedWidth: width,
+          codedHeight: height,
+          optimizeForLatency: true,
+        });
+        this.#videoConfiguredKey = configKey;
+      }
+      this.#videoAwaitingKey = false;
+      const pts = frame.header.pts ?? 0;
+      const bytes = frame.data instanceof Uint8Array ? frame.data : new Uint8Array(frame.data);
+      // Guarantee watchToken settles and recover the decoder if it holds a chunk for 2 s without output or error.
+      const entry: PendingVideoEntry = {
+        frame,
+        generation: this.#generation,
+        pts,
+        received: performance.now(),
+        settle: () => {
+          clearTimeout(entry.timer);
+          settle();
+        },
+        timer: setTimeout(() => {
+          if (!this.#videoQueue.includes(entry)) return;
+          this.#onVideoDecodeError(source, sessionId);
+        }, 2_000),
+      };
+      this.#videoQueue.push(entry);
+      this.#videoDecoder.decode(
+        new EncodedVideoChunk({
+          type: key ? "key" : "delta",
+          timestamp: pts,
+          data: bytes,
+        }),
+      );
+    } catch {
+      const last = this.#videoQueue.at(-1);
+      if (last?.frame === frame) {
+        this.#videoQueue.pop();
+        last.settle();
+      } else {
+        settle();
+      }
+      this.#onVideoDecodeError(source, sessionId);
+    }
+  }
+
+  #onVideoDecoded(videoFrame: VideoFrame): void {
+    try {
+      this.#consecutiveVideoErrors = 0;
+      const timestamp = videoFrame.timestamp;
+      let entry: PendingVideoEntry | undefined;
+      while (this.#videoQueue.length > 0) {
+        const head = this.#videoQueue[0]!;
+        if (head.pts === timestamp) {
+          this.#videoQueue.shift();
+          entry = head;
+          break;
+        }
+        if (head.pts > timestamp) {
+          // Output timestamp precedes the queued head; leave future entries intact.
+          break;
+        }
+        this.#videoQueue.shift();
+        head.settle();
+      }
+      if (!entry) return;
+      const { frame, generation, settle } = entry;
+      const revision = frame.header.geometryRevision ?? 0;
+      const captureRevision = frame.header.capture?.revision ?? -1;
+      if (
+        this.#disposed ||
+        generation !== this.#generation ||
+        revision !== this.#revision ||
+        captureRevision !== this.#captureRevision ||
+        frame.header.frameId < this.#lastDrawnFrameId
+      ) {
+        settle();
+        return;
+      }
+      this.#lastDrawnFrameId = frame.header.frameId;
+      for (const target of this.#targets) {
+        if (!target.active || this.#disposed) continue;
+        this.#drawVideo(target, videoFrame, frame);
+      }
+      if (this.#current && this.#current.picture.frame.header.frameId < frame.header.frameId) {
+        this.#current.bitmap.close();
+        this.#current = null;
+      }
+      settle();
+    } finally {
+      videoFrame.close();
+    }
+  }
+
+  #drawVideo(target: CanvasTarget, videoFrame: VideoFrame, frame: BrowserFrameView): void {
+    const { canvas, context } = target;
+    const width = frame.header.rasterWidth;
+    const height = frame.header.rasterHeight;
+    try {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      context.drawImage(videoFrame, 0, 0, width, height);
+      layoutBrowserCanvas(canvas, frame, target.allowUpscale, target.demand);
+      drawn.set(canvas, frame);
+      target.presented(frame);
+      canvas.dispatchEvent(new Event(browserPicturePresentedEvent, { bubbles: true }));
+    } catch {
+      drawn.delete(canvas);
+    }
+  }
+
+  #onVideoDecodeError(source: BrowserFrameStore, sessionId: string): void {
+    this.#resetVideoDecoder();
+    this.#consecutiveVideoErrors += 1;
+    if (this.#consecutiveVideoErrors >= 2) {
+      source.fallbackVideoToJpeg?.(sessionId, this.#surfaceId);
+    } else {
+      source.requestKeyframe?.(sessionId, this.#surfaceId);
+    }
+  }
+
+  #resetVideoDecoder(): void {
+    const decoder = this.#videoDecoder;
+    this.#videoDecoder = null;
+    this.#videoConfiguredKey = null;
+    this.#videoAwaitingKey = true;
+    while (this.#videoQueue.length > 0) {
+      this.#videoQueue.shift()!.settle();
+    }
+    if (decoder && decoder.state !== "closed") {
+      try {
+        decoder.close();
+      } catch {
+        // Ignore decoder teardown error.
+      }
+    }
   }
 
   #receive(frame: BrowserFrameView, receiptKey: string, settle: () => void): void {
@@ -241,6 +596,7 @@ class BrowserPicturePresenter {
     if (revision > this.#revision || captureRevision > this.#captureRevision) {
       this.#revision = revision;
       this.#captureRevision = captureRevision;
+      this.#lastDrawnFrameId = -1;
       if (this.#pending) this.#settle(this.#pending);
       this.#pending = null;
     }
@@ -310,11 +666,16 @@ class BrowserPicturePresenter {
               this.#disposed ||
               generation !== this.#generation ||
               (picture.frame.header.geometryRevision ?? 0) !== this.#revision ||
-              (picture.frame.header.capture?.revision ?? -1) !== this.#captureRevision
+              (picture.frame.header.capture?.revision ?? -1) !== this.#captureRevision ||
+              picture.frame.header.frameId < this.#lastDrawnFrameId
             ) {
               bitmap.close();
               this.#settle(picture);
             } else {
+              this.#lastDrawnFrameId = Math.max(
+                this.#lastDrawnFrameId,
+                picture.frame.header.frameId,
+              );
               const previous = this.#current;
               const current = { picture, bitmap };
               this.#current = current;
@@ -400,9 +761,14 @@ class BrowserPicturePresenter {
     this.#revision = -1;
     this.#captureRevision = -1;
     this.#latestId = -1;
+    this.#lastDrawnFrameId = -1;
+    this.#resetVideoDecoder();
   }
   dispose(): void {
     this.#disposed = true;
+    this.#videoUnsub?.();
+    this.#videoUnsub = null;
+    this.#videoOwner = null;
     this.#invalidate();
     // A scheduled callback owns its bitmap and closes it even after disposal.
   }

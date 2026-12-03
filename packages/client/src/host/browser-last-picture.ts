@@ -144,7 +144,14 @@ export function rememberBrowserLastPicture(
   tabId: string,
   frame: BrowserFrameView,
 ): void {
-  if (!frames.invalidationKey || frame.header.surfaceId !== tabId) return;
+  // LastPicture renders bytes as `data:image/...` URIs; raw H.264 access units
+  // cannot be rendered by <img> and are skipped so initial/settle JPEG stills stay intact.
+  if (
+    !frames.invalidationKey ||
+    frame.header.surfaceId !== tabId ||
+    frame.header.encoding === "h264"
+  )
+    return;
   const cache = cacheFor(frames);
   const key = pictureKey(sessionId, tabId);
   if (cache.get(key)?.picture.frame === frame) return;

@@ -47,6 +47,16 @@ describe("Desktop app protocol", () => {
         }),
         scheme: "app",
       },
+      {
+        scheme: "opensteer-internal",
+        privileges: {
+          bypassCSP: false,
+          corsEnabled: false,
+          secure: true,
+          standard: true,
+          supportFetchAPI: false,
+        },
+      },
     ]);
   });
 

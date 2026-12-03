@@ -8,6 +8,9 @@ public final class PhoneDisplayModule: Module {
     // JavaScript reads this before using decodeBytes or the picture view: an
     // older binary has neither, and keeps the base64 and Image paths.
     Constant("binaryPresentationVersion") { 1 }
+    // JavaScript reads this before negotiating H.264 browser video (`?video=h264`) or
+    // mounting `PhoneBrowserVideo`. Older binaries omit it and stay on JPEG.
+    Constant("browserVideoVersion") { 1 }
     // JavaScript reads this to call the views' functions below by their tag. A function whose
     // argument is a view makes Expo resolve that view on the JavaScript thread by waiting for
     // the main thread (DynamicViewType.cast -> AppContext.findView -> DispatchQueue.main.sync),
@@ -40,6 +43,15 @@ public final class PhoneDisplayModule: Module {
       }
       view.present(bytes, metadata.request) { promise.resolve($0.rawValue) }
     }.runOnQueue(.main)
+    AsyncFunction("resetBrowserVideoForView") { (tag: Int, epoch: Int) -> Void in
+      self.view(tag, PhoneBrowserVideoView.self)?.reset(epoch)
+    }.runOnQueue(.main)
+    AsyncFunction("clearBrowserVideoForView") { (tag: Int, epoch: Int) -> Void in
+      self.view(tag, PhoneBrowserVideoView.self)?.clear(epoch)
+    }.runOnQueue(.main)
+    AsyncFunction("decodeBrowserVideoForView") { (tag: Int, bytes: Data, metadata: BrowserVideoMetadata) -> Bool in
+      self.view(tag, PhoneBrowserVideoView.self)?.decode(bytes, metadata) ?? false
+    }.runOnQueue(.main)
     // The first view stays the module's default view, which older JavaScript requires by module name.
     // Its functions are the ones above, by tag: none of ours takes a view as an argument.
     View(PhoneDisplayView.self) {
@@ -48,6 +60,10 @@ public final class PhoneDisplayModule: Module {
     View(PhoneDisplayPictureView.self) {
       ViewName("PhoneDisplayPicture")
       Events("onCleared", "onShown")
+    }
+    View(PhoneBrowserVideoView.self) {
+      ViewName("PhoneBrowserVideo")
+      Events("onFrameEnqueued", "onDecodeError", "onShown", "onCleared")
     }
   }
 
@@ -99,6 +115,23 @@ struct PictureMetadata: Record {
 
   var request: PictureRequest {
     PictureRequest(generation: generation, fence: fence, width: width, height: height, regionWidth: regionWidth, regionHeight: regionHeight, upscale: upscale, cornerRadius: cornerRadius)
+  }
+}
+
+struct BrowserVideoMetadata: Record {
+  @Field var epoch: Int = 0
+  @Field var seq: Int = 0
+  @Field var width: Int = 0
+  @Field var height: Int = 0
+  @Field var pts: Double = 0
+  @Field var key: Bool = false
+  @Field var regionWidth: Double = 0
+  @Field var regionHeight: Double = 0
+  @Field var upscale: Bool = true
+  @Field var cornerRadius: Double = 0
+
+  var layoutRequest: PictureRequest {
+    PictureRequest(generation: epoch, fence: String(epoch), width: width, height: height, regionWidth: regionWidth, regionHeight: regionHeight, upscale: upscale, cornerRadius: cornerRadius)
   }
 }
 
@@ -393,5 +426,293 @@ final class PhoneDisplayPictureView: ExpoView {
     picture.isHidden = false
     picture.frame = rect
     picture.cornerRadius = shown.radius(in: bounds.size)
+  }
+}
+
+/// Hardware-accelerated H.264 browser video surface using `AVSampleBufferDisplayLayer`.
+/// Transparent background, exact aspect-fit + rounded-corner placement matching
+/// `PhoneDisplayPictureView`, per-frame `onFrameEnqueued` / `onDecodeError` reporting,
+/// and zero spurious keyframe requests on initial mount.
+final class PhoneBrowserVideoView: ExpoView {
+  let onFrameEnqueued = EventDispatcher()
+  let onDecodeError = EventDispatcher()
+  let onShown = EventDispatcher()
+  let onCleared = EventDispatcher()
+  private let display = AVSampleBufferDisplayLayer()
+  private var epoch = 0
+  private var format: CMVideoFormatDescription?
+  private var layoutRequest: PictureRequest?
+  private var fence = KeyframeFence()
+  private var hasEnqueued = false
+  private var wasBlanked = false
+  private var statusObservation: NSKeyValueObservation?
+  private var observers: [NSObjectProtocol] = []
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    backgroundColor = .clear
+    isOpaque = false
+    clipsToBounds = true
+    display.videoGravity = .resize
+    display.masksToBounds = true
+    display.isHidden = true
+    layer.addSublayer(display)
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.blank()
+      },
+      center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.shownAgain()
+      },
+      center.addObserver(forName: .AVSampleBufferDisplayLayerFailedToDecode, object: display, queue: .main) { [weak self] _ in
+        guard let self, self.showing, self.hasEnqueued else {
+          self?.display.flush()
+          return
+        }
+        self.reportDecodeFailure("layer-failed-to-decode")
+      },
+      center.addObserver(forName: .AVSampleBufferDisplayLayerRequiresFlushToResumeDecodingDidChange, object: display, queue: .main) { [weak self] _ in
+        guard let self, self.display.requiresFlushToResumeDecoding else { return }
+        guard self.showing, self.hasEnqueued else {
+          self.display.flush()
+          return
+        }
+        self.reportDecodeFailure("requires-flush")
+      },
+    ]
+    statusObservation = display.observe(\.status, options: [.new]) { [weak self] layer, _ in
+      guard layer.status == .failed else { return }
+      DispatchQueue.main.async {
+        guard let self, self.display.status == .failed else { return }
+        guard self.showing, self.hasEnqueued else {
+          self.display.flush()
+          return
+        }
+        self.reportDecodeFailure("layer-status-failed")
+      }
+    }
+  }
+
+  deinit {
+    observers.forEach(NotificationCenter.default.removeObserver)
+  }
+
+  private var showing: Bool {
+    window != nil && UIApplication.shared.applicationState == .active
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    place()
+    CATransaction.commit()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      blank()
+    } else if wasBlanked {
+      shownAgain()
+    }
+  }
+
+  func reset(_ next: Int) {
+    guard next >= epoch else { return }
+    epoch = next
+    fence.lost()
+    format = nil
+    hasEnqueued = false
+    display.flush()
+  }
+
+  func clear(_ next: Int) {
+    guard next >= epoch else { return }
+    epoch = next
+    fence.lost()
+    format = nil
+    layoutRequest = nil
+    hasEnqueued = false
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    display.isHidden = true
+    CATransaction.commit()
+    display.flushAndRemoveImage()
+  }
+
+  private func blank() {
+    fence.lost()
+    format = nil
+    let hadPixels = hasEnqueued
+    hasEnqueued = false
+    wasBlanked = true
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    display.isHidden = true
+    CATransaction.commit()
+    display.flushAndRemoveImage()
+    if hadPixels {
+      onCleared(["epoch": epoch])
+    }
+  }
+
+  private func shownAgain() {
+    guard showing else { return }
+    let shouldNotify = wasBlanked
+    wasBlanked = false
+    if shouldNotify {
+      onShown(["epoch": epoch])
+    }
+  }
+
+  private func reportDecodeFailure(_ reason: String) {
+    let currentEpoch = epoch
+    fence.lost()
+    format = nil
+    hasEnqueued = false
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    display.isHidden = true
+    CATransaction.commit()
+    display.flushAndRemoveImage()
+    onDecodeError(["epoch": currentEpoch, "reason": reason])
+  }
+
+  func decode(_ bytes: Data, _ frame: BrowserVideoMetadata) -> Bool {
+    if frame.epoch < epoch { return false }
+    if frame.epoch > epoch {
+      // Adopt a newer epoch when an earlier reset/clear missed before the native view mounted.
+      clear(frame.epoch)
+    }
+    guard showing, bytes.count <= 4_194_306 else {
+      fence.lost()
+      return false
+    }
+    if display.status == .failed || display.requiresFlushToResumeDecoding {
+      reportDecodeFailure("layer-not-ready-failed")
+      return false
+    }
+    guard fence.allows(key: frame.key) else { return false }
+    // Clean backpressure: if the layer temporarily cannot accept more media data,
+    // drop the current GOP fence without triggering a fatal decode error.
+    guard display.isReadyForMoreMediaData else {
+      fence.lost()
+      return false
+    }
+    let loss = fence.captureLoss()
+    let admitted = bytes.withUnsafeBytes { enqueue($0, frame) }
+    if admitted {
+      fence.enqueued(key: frame.key, lossAtAdmission: loss)
+      hasEnqueued = true
+      layoutRequest = frame.layoutRequest
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      place()
+      CATransaction.commit()
+      onFrameEnqueued([
+        "epoch": epoch,
+        "seq": frame.seq,
+        "width": frame.width,
+        "height": frame.height,
+      ])
+    } else {
+      fence.lost()
+    }
+    return admitted
+  }
+
+  private func enqueue(_ bytes: UnsafeRawBufferPointer, _ frame: BrowserVideoMetadata) -> Bool {
+    let unit = H264AccessUnit(bytes)
+    if frame.key {
+      guard let sps = unit.sps, let pps = unit.pps else {
+        reportDecodeFailure("missing-sps-pps")
+        return false
+      }
+      let base = bytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
+      let pointers = [UnsafePointer(base + sps.lowerBound), UnsafePointer(base + pps.lowerBound)]
+      let sizes = [sps.count, pps.count]
+      let result = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+        allocator: kCFAllocatorDefault,
+        parameterSetCount: 2,
+        parameterSetPointers: pointers,
+        parameterSetSizes: sizes,
+        nalUnitHeaderLength: 4,
+        formatDescriptionOut: &format
+      )
+      guard result == noErr else {
+        reportDecodeFailure("format-description-failed:\(result)")
+        return false
+      }
+    }
+    guard let format, display.isReadyForMoreMediaData, display.status != .failed else { return false }
+    var size = unit.sampleLength
+    guard size > 0 else { return false }
+    var block: CMBlockBuffer?
+    guard CMBlockBufferCreateWithMemoryBlock(
+      allocator: kCFAllocatorDefault,
+      memoryBlock: nil,
+      blockLength: size,
+      blockAllocator: kCFAllocatorDefault,
+      customBlockSource: nil,
+      offsetToData: 0,
+      dataLength: size,
+      flags: kCMBlockBufferAssureMemoryNowFlag,
+      blockBufferOut: &block
+    ) == noErr, let block else { return false }
+    var pointer: UnsafeMutablePointer<CChar>?
+    var contiguous = 0
+    guard CMBlockBufferGetDataPointer(
+      block,
+      atOffset: 0,
+      lengthAtOffsetOut: &contiguous,
+      totalLengthOut: nil,
+      dataPointerOut: &pointer
+    ) == noErr, let pointer, contiguous == size else { return false }
+    unit.writeSample(from: bytes, into: UnsafeMutableRawBufferPointer(start: pointer, count: size))
+    var timing = CMSampleTimingInfo(
+      duration: .invalid,
+      presentationTimeStamp: CMTime(value: Int64(frame.pts), timescale: 1_000_000),
+      decodeTimeStamp: .invalid
+    )
+    var sample: CMSampleBuffer?
+    guard CMSampleBufferCreateReady(
+      allocator: kCFAllocatorDefault,
+      dataBuffer: block,
+      formatDescription: format,
+      sampleCount: 1,
+      sampleTimingEntryCount: 1,
+      sampleTimingArray: &timing,
+      sampleSizeEntryCount: 1,
+      sampleSizeArray: &size,
+      sampleBufferOut: &sample
+    ) == noErr, let sample else { return false }
+    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
+      let item = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+      CFDictionarySetValue(
+        item,
+        Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+        Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+      )
+    }
+    let loss = fence.captureLoss()
+    display.enqueue(sample)
+    guard loss == fence.captureLoss() else { return false }
+    guard display.status != .failed, !display.requiresFlushToResumeDecoding else {
+      reportDecodeFailure("enqueue-status-failed")
+      return false
+    }
+    return true
+  }
+
+  private func place() {
+    guard hasEnqueued, let req = layoutRequest, let rect = req.rect(in: bounds.size) else {
+      display.isHidden = true
+      return
+    }
+    display.isHidden = false
+    display.frame = rect
+    display.cornerRadius = req.radius(in: bounds.size)
   }
 }

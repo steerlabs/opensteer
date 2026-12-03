@@ -6,6 +6,7 @@ import type { Protocol } from "electron";
 export const desktopAppScheme = "app";
 export const desktopAppOrigin = "app://opensteer";
 export const desktopAppEntryUrl = `${desktopAppOrigin}/`;
+export const internalEncoderScheme = "opensteer-internal";
 
 const maximumAssetBytes = 24 * 1_024 * 1_024;
 const contentSecurityPolicy = [
@@ -57,6 +58,16 @@ export function registerDesktopAppScheme(protocol: DesktopProtocolRegistrar): vo
         supportFetchAPI: true,
       },
       scheme: desktopAppScheme,
+    },
+    {
+      scheme: internalEncoderScheme,
+      privileges: {
+        bypassCSP: false,
+        corsEnabled: false,
+        secure: true,
+        standard: true,
+        supportFetchAPI: false,
+      },
     },
   ]);
 }

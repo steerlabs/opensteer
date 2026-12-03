@@ -294,6 +294,7 @@
     "apps/host/src/browser/browser-service.ts",
     "apps/host/src/browser/browser-source-service.ts",
     "apps/host/src/browser/browser-ticket.ts",
+    "apps/host/src/browser/browser-video-pacing.ts",
     "apps/host/src/browser/browser-viewer-protocol.ts",
     "apps/host/src/browser/chrome-shared-tabs.ts",
     "apps/host/src/browser/chrome-tab-backend.ts",

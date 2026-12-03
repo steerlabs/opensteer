@@ -1546,6 +1546,20 @@ export const RunnerBrowserModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /** Runtime supports cumulative `stream.consumed` screencast flow control. */
+    streamBackpressure: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? version : undefined))
+      .optional(),
+    /** Runtime supports hardware-accelerated H.264 browser video streaming. */
+    browserVideo: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? version : undefined))
+      .optional(),
     /** Explicit top-left capture regions and capture-revision aiming. */
     captureRegion: z
       .number()

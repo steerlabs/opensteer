@@ -338,3 +338,256 @@ it("cannot draw an old authorization's pending decode after the new one uses the
     await Promise.resolve();
   }
 });
+
+it("decodes H.264 via WebCodecs with Control winning single ownership over Watch, blocks stale JPEG via unified frameId gate, and falls back after 2 decode errors", async () => {
+  const paints = new Map<number, FrameRequestCallback>();
+  let requestId = 0;
+  vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+    const id = ++requestId;
+    paints.set(id, paint);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => paints.delete(id));
+
+  const slowJpeg = Promise.withResolvers<ImageBitmap>();
+  const jpegBitmap = { width: 800, height: 600, close: vi.fn() } as unknown as ImageBitmap;
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(() => slowJpeg.promise),
+  );
+
+  const decoders: Array<{
+    output: (frame: VideoFrame) => void;
+    error: (err: Error) => void;
+    configured: unknown[];
+    decoded: unknown[];
+    state: string;
+    closed: boolean;
+  }> = [];
+  vi.stubGlobal(
+    "EncodedVideoChunk",
+    class {
+      readonly type: string;
+      readonly timestamp: number;
+      readonly data: BufferSource;
+      constructor(init: { type: string; timestamp: number; data: BufferSource }) {
+        this.type = init.type;
+        this.timestamp = init.timestamp;
+        this.data = init.data;
+      }
+    },
+  );
+  vi.stubGlobal(
+    "VideoDecoder",
+    class {
+      state = "unconfigured";
+      readonly #rec: (typeof decoders)[number];
+      constructor(init: { output: (f: VideoFrame) => void; error: (e: Error) => void }) {
+        this.#rec = {
+          output: init.output,
+          error: init.error,
+          configured: [],
+          decoded: [],
+          state: "unconfigured",
+          closed: false,
+        };
+        decoders.push(this.#rec);
+      }
+      configure(cfg: unknown) {
+        this.state = "configured";
+        this.#rec.state = "configured";
+        this.#rec.configured.push(cfg);
+      }
+      decode(chunk: unknown) {
+        this.#rec.decoded.push(chunk);
+      }
+      close() {
+        this.state = "closed";
+        this.#rec.state = "closed";
+        this.#rec.closed = true;
+      }
+    },
+  );
+
+  const drawControl = vi.fn();
+  const drawWatch = vi.fn();
+  const controlCanvas = document.createElement("canvas");
+  const watchCanvas = document.createElement("canvas");
+  document.body.append(controlCanvas, watchCanvas);
+  vi.spyOn(controlCanvas, "getContext").mockReturnValue({
+    drawImage: drawControl,
+    clearRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(watchCanvas, "getContext").mockReturnValue({
+    drawImage: drawWatch,
+    clearRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+
+  const scope = {};
+  const surfaceId = BrowserSurfaceIdSchema.parse("srf_00000000-0000-4000-8000-000000000077");
+  let watchFrame: BrowserFrameView | null = null;
+  let controlFrame: BrowserFrameView | null = null;
+  const watchListeners = new Set<() => void>();
+  const controlListeners = new Set<() => void>();
+  const watchVideoListeners = new Set<(f: BrowserFrameView) => void>();
+  const controlVideoListeners = new Set<(f: BrowserFrameView) => void>();
+
+  const watchSource: BrowserFrameStore = {
+    scope,
+    mode: "watch",
+    get: () => watchFrame,
+    subscribe: (_s, l) => {
+      watchListeners.add(l);
+      return () => watchListeners.delete(l);
+    },
+    subscribeVideo: (_s, _t, l) => {
+      watchVideoListeners.add(l);
+      return () => watchVideoListeners.delete(l);
+    },
+    accept: vi.fn(),
+    claim: vi.fn(),
+    requestKeyframe: vi.fn(),
+    fallbackVideoToJpeg: vi.fn(),
+  };
+  const controlSource: BrowserFrameStore = {
+    scope,
+    mode: "control",
+    get: () => controlFrame,
+    subscribe: (_s, l) => {
+      controlListeners.add(l);
+      return () => controlListeners.delete(l);
+    },
+    subscribeVideo: (_s, _t, l) => {
+      controlVideoListeners.add(l);
+      return () => controlVideoListeners.delete(l);
+    },
+    accept: vi.fn(),
+    claim: vi.fn(),
+    requestKeyframe: vi.fn(),
+    fallbackVideoToJpeg: vi.fn(),
+  };
+
+  const detachWatch = attachBrowserCanvas(watchSource, "sess-1", surfaceId, watchCanvas, vi.fn());
+  const detachControl = attachBrowserCanvas(
+    controlSource,
+    "sess-1",
+    surfaceId,
+    controlCanvas,
+    vi.fn(),
+  );
+  try {
+    // Control must win sole ownership of subscribeVideo over Watch.
+    expect(controlVideoListeners.size).toBe(1);
+    expect(watchVideoListeners.size).toBe(0);
+
+    // Slow JPEG frameId 1 begins decoding first.
+    controlFrame = {
+      data: new Uint8Array([0xff, 0xd8, 0xff]),
+      header: {
+        encoding: "jpeg",
+        frameId: 1,
+        surfaceId,
+        geometryRevision: 1,
+        watchToken: "tok-jpeg-1",
+        viewportWidth: 800,
+        viewportHeight: 600,
+        rasterWidth: 800,
+        rasterHeight: 600,
+      },
+    };
+    controlListeners.forEach((l) => l());
+    await Promise.resolve();
+
+    // H.264 IDR frameId 2 arrives and decodes immediately.
+    const h264: BrowserFrameView = {
+      data: new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x65]),
+      header: {
+        encoding: "h264",
+        codec: "avc1.640032",
+        key: true,
+        generation: 1,
+        seq: 1,
+        pts: 16_666,
+        frameId: 2,
+        surfaceId,
+        geometryRevision: 1,
+        watchToken: "tok-h264-2",
+        viewportWidth: 800,
+        viewportHeight: 600,
+        rasterWidth: 800,
+        rasterHeight: 600,
+      },
+    };
+    controlFrame = h264;
+    watchFrame = { ...h264, header: { ...h264.header, watchToken: "tok-watch-ignored" } };
+    controlListeners.forEach((l) => l());
+    watchListeners.forEach((l) => l());
+    controlVideoListeners.forEach((l) => l(h264));
+
+    // Non-owner Watch ACKed immediately; Control holds ACK until output fires.
+    expect(watchSource.accept).toHaveBeenCalledWith("sess-1", surfaceId, "tok-watch-ignored");
+    expect(controlSource.accept).not.toHaveBeenCalledWith("sess-1", surfaceId, "tok-h264-2");
+    expect(decoders).toHaveLength(1);
+    expect(decoders[0]!.decoded).toHaveLength(1);
+
+    const decodedVideoFrame = { timestamp: 16_666, close: vi.fn() } as unknown as VideoFrame;
+    decoders[0]!.output(decodedVideoFrame);
+    expect(drawControl).toHaveBeenCalledTimes(1);
+    expect(drawWatch).toHaveBeenCalledTimes(1);
+    expect(decodedVideoFrame.close).toHaveBeenCalledTimes(1);
+    expect(controlSource.accept).toHaveBeenCalledWith("sess-1", surfaceId, "tok-h264-2");
+
+    // Slow JPEG frameId 1 finishes AFTER H.264 frameId 2: unified lastDrawnFrameId gate MUST drop it!
+    slowJpeg.resolve(jpegBitmap);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    for (const paint of Array.from(paints.values())) paint(0);
+    paints.clear();
+    expect(drawControl).toHaveBeenCalledTimes(1);
+    expect(jpegBitmap.close).toHaveBeenCalledTimes(1);
+
+    // 1st 2 s decoder stall: settles watchToken, resets decoder, requests keyframe (no fallback yet).
+    vi.useFakeTimers();
+    try {
+      const h264Stall = {
+        ...h264,
+        header: {
+          ...h264.header,
+          frameId: 3,
+          generation: 2,
+          seq: 1,
+          pts: 33_333,
+          watchToken: "tok-h264-stall",
+        },
+      };
+      controlVideoListeners.forEach((l) => l(h264Stall));
+      expect(controlSource.accept).not.toHaveBeenCalledWith("sess-1", surfaceId, "tok-h264-stall");
+      vi.advanceTimersByTime(2_000);
+      expect(controlSource.accept).toHaveBeenCalledWith("sess-1", surfaceId, "tok-h264-stall");
+      expect(decoders[0]!.closed).toBe(true);
+      expect(controlSource.requestKeyframe).toHaveBeenCalledTimes(1);
+      expect(controlSource.fallbackVideoToJpeg).not.toHaveBeenCalled();
+
+      // 2nd consecutive failure (decode error after a stall) triggers sticky JPEG fallback instead of looping.
+      const h264Retry = {
+        ...h264,
+        header: {
+          ...h264.header,
+          frameId: 4,
+          generation: 3,
+          seq: 1,
+          pts: 50_000,
+          watchToken: "tok-h264-4",
+        },
+      };
+      controlVideoListeners.forEach((l) => l(h264Retry));
+      decoders[1]!.error(new Error("decode fail 2"));
+      expect(controlSource.fallbackVideoToJpeg).toHaveBeenCalledWith("sess-1", surfaceId);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    detachControl();
+    detachWatch();
+    await Promise.resolve();
+  }
+});

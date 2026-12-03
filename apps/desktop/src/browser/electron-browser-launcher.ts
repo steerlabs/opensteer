@@ -98,6 +98,7 @@ import {
   type BrowserSessionRequestGate,
 } from "./browser-session-policy.js";
 import { ElectronPageBridge } from "./electron-page-bridge.js";
+import { ElectronVideoEncoderHost } from "./electron-video-encoder.js";
 import {
   acquireElectronLocalProfile,
   createEmptySessionCookieMirror,
@@ -179,8 +180,11 @@ export function electronBrowserPartition(partitionKey: BrowserPartitionKey): str
 /** Electron-native BrowserEngine used only by the connected desktop composition root. */
 export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly hostCost = "partition";
+  readonly screencastFlowControl = true;
+  readonly supportsBrowserVideo = true;
   readonly #wakeSeeds: WakeSeeds;
   readonly #pageBridge: ElectronPageBridge;
+  readonly #videoEncoder: ElectronVideoEncoderHost;
   readonly #methods = new Map<number, string>();
   readonly #uploads = new Map<number, number>();
   readonly #connectionWebContents = new Set<number>();
@@ -280,6 +284,9 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     this.#views = new ElectronBrowserViewPool();
     this.#wakeSeeds = new WakeSeeds(ipcMain);
     this.#pageBridge = new ElectronPageBridge(ipcMain);
+    this.#videoEncoder = new ElectronVideoEncoderHost(
+      path.join(path.dirname(this.#pagePolicyPreloadPath), "browser-video-encoder-preload.cjs"),
+    );
   }
 
   prepare(): Promise<void> {
@@ -293,6 +300,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
 
   /** Cancels native work when the owning shutdown deadline expires. */
   close(): void {
+    void this.#videoEncoder.close().catch(() => undefined);
     this.#wakeSeeds.close();
     this.#pageBridge.close();
     this.#methods.clear();
@@ -385,6 +393,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     const context = new ElectronBrowserContext({
       wakeSeeds: this.#wakeSeeds,
       pageBridge: this.#pageBridge,
+      videoEncoder: this.#videoEncoder,
       onPageCleanupFailure: this.#onPageCleanupFailure,
       onProfileRefused: this.#onProfileRefused,
       protection: (contents) => this.#protection(contents),
@@ -422,6 +431,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     return new ElectronBrowserContext({
       wakeSeeds: this.#wakeSeeds,
       pageBridge: this.#pageBridge,
+      videoEncoder: this.#videoEncoder,
       onPageCleanupFailure: this.#onPageCleanupFailure,
       onProfileRefused: this.#onProfileRefused,
       protection: (contents) => this.#protection(contents),
@@ -838,6 +848,7 @@ interface ElectronBrowserContextOptions {
   readonly onProfileRefused?: ElectronBrowserLauncherOptions["onProfileRefused"];
   readonly wakeSeeds: WakeSeeds;
   readonly pageBridge: ElectronPageBridge;
+  readonly videoEncoder: ElectronVideoEncoderHost;
   readonly protection: (contents: WebContents) => {
     method(): string;
     uploading(): boolean;
@@ -1106,6 +1117,7 @@ class ElectronBrowserContext implements BrowserContext {
         }
       },
       this.#options.onConnectionWebContents,
+      this.#options.videoEncoder,
     );
     this.#pages.add(page);
     for (const listener of this.#handOffs) listener(page, handOffOpener);
@@ -1324,6 +1336,9 @@ class ElectronBrowserContext implements BrowserContext {
 }
 
 class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
+  readonly screencastFlowControl = true;
+  readonly video: import("@opensteer/browser-runtime-core").PageVideoPort | undefined;
+  #activeVideoSessions = 0;
   readonly #protection: { method(): string; uploading(): boolean; downloading(): boolean };
   #documentMethod = "GET";
   #mediaPlaying = false;
@@ -1518,6 +1533,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       readonly referrer?: string;
     }) => void,
     onConnectionWebContents?: (webContentsId: number, controlled: boolean) => void,
+    videoEncoder?: ElectronVideoEncoderHost,
   ) {
     this.view = view;
     this.initialLoad = initialLoad;
@@ -1531,6 +1547,14 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       view.webContents.setMaxListeners(20);
     }
     this.#pageBridge = pageBridge;
+    this.video = videoEncoder?.createPort({
+      webContents: view.webContents,
+      readPageScale: () => pageBridge.pageScale(view.webContents),
+      onActiveChanged: (delta) => {
+        this.#activeVideoSessions = Math.max(0, this.#activeVideoSessions + delta);
+        this.#syncRenderingDemand();
+      },
+    });
     this.#onPageCleanupFailure = onPageCleanupFailure;
     this.#openChild = openChild;
     this.#onConnectionWebContents = onConnectionWebContents;
@@ -2366,6 +2390,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         this.#stalledSurfaceCopies > 0 &&
         this.#activeSurfaceCopies === 0 &&
         this.#paintWaiters.size === 0 &&
+        this.#activeVideoSessions === 0 &&
         !this.#hub.isScreencasting();
       if (!wedgedInternalCapture) return "capturing";
     }
@@ -2661,7 +2686,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #syncRenderingDemand(): void {
     if (this.isClosed() || this.#restingHost.isDestroyed()) return;
     const demanded =
-      this.#renderingDemand || this.#placementDemand > 0 || this.#paintWaiters.size > 0;
+      this.#renderingDemand ||
+      this.#placementDemand > 0 ||
+      this.#paintWaiters.size > 0 ||
+      this.#activeVideoSessions > 0;
     this.#webContents.backgroundThrottling = !demanded;
     if (this.#mount?.attached) {
       if (this.#restingHost.isVisible()) this.#restingHost.hide();

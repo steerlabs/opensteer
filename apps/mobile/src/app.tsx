@@ -51,6 +51,7 @@ import {
   type MockHostClient,
 } from "@opensteer/client/mock";
 import { createNetworkHostPort } from "./client/host-port.js";
+import { browserVideoBinary } from "./computers/phone-display-native.js";
 import { createMockHostPort } from "./client/mock-host-port.js";
 import { OpenComputer } from "./screens/open-computer.js";
 import { MobileClient } from "./client/mobile-client.js";
@@ -356,6 +357,7 @@ function mobileClient(): MobileRoot {
           browserPreferencesStorage: createBrowsingChoiceStorage(
             new File(`${root}${storeName}/browsing-choices.json`),
           ),
+          browserVideo: browserVideoBinary,
           streamCache: () => personalStreamCache,
           fetch: mobileHostFetch,
           lifecycle,

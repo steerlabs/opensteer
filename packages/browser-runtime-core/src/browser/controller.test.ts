@@ -6630,6 +6630,207 @@ describe("BrowserController", () => {
       }
     });
   });
+
+  it("preserves backpressure across stream.subscribe(video: h264, backpressure: 1) so fatal video fallback holds CDP ACKs until stream.consumed", async () => {
+    let onFatal: ((reason: string) => void) | undefined;
+    (
+      page as unknown as { screencastFlowControl?: boolean; video?: unknown }
+    ).screencastFlowControl = true;
+    (page as unknown as { video?: unknown }).video = {
+      start: async (_budget: unknown, callbacks: { onFatal: (reason: string) => void }) => {
+        onFatal = callbacks.onFatal;
+        return {
+          update: async () => undefined,
+          requestKeyframe: () => undefined,
+          close: async () => undefined,
+        };
+      },
+    };
+    const controller = createController();
+    await controller.start();
+    try {
+      const surface = ledger.snapshot()[0]!;
+      await controller.handle({
+        type: "stream.subscribe",
+        surfaceId: surface.id,
+        video: "h264",
+        backpressure: 1,
+      });
+      await vi.waitFor(() => expect(onFatal).toBeDefined());
+      expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
+
+      // Video encoder dies -> controller's ScreencastController falls back to CDP JPEG WITH backpressure restored!
+      onFatal!("encoder-died");
+      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1));
+      const startCommand = command("Page.startScreencast", page);
+      expect(
+        (startCommand?.parameters as Record<string, unknown> | undefined)?.maxFramesInFlight,
+      ).toBe(1);
+      expect((startCommand?.parameters as Record<string, unknown> | undefined)?.sendLastFrame).toBe(
+        true,
+      );
+
+      page.cdpSession.emit("Page.screencastFrame", {
+        data: jpeg(1_280, 720).toString("base64"),
+        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
+        sessionId: 91,
+      });
+      await vi.waitFor(() => expect(sink.frames.length).toBeGreaterThanOrEqual(1));
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(0);
+
+      const frameId = sink.frames.at(-1)!.header.frameId;
+      await controller.handle({
+        type: "stream.consumed",
+        surfaceId: surface.id,
+        frameId,
+      });
+      await vi.waitFor(() =>
+        expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1),
+      );
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
+  it("keeps held CDP ACKs and stream.consumed in one frameId space across coalesced video stills (DRIFT-A) and unsubscribe/resubscribe (DRIFT-B)", async () => {
+    let videoCallbacks:
+      | {
+          onStill: (still: {
+            data: Buffer;
+            rasterWidth: number;
+            rasterHeight: number;
+            pageScale: number;
+          }) => void;
+          onFatal: (reason: string) => void;
+        }
+      | undefined;
+    (
+      page as unknown as { screencastFlowControl?: boolean; video?: unknown }
+    ).screencastFlowControl = true;
+    (page as unknown as { video?: unknown }).video = {
+      start: async (_budget: unknown, callbacks: NonNullable<typeof videoCallbacks>) => {
+        videoCallbacks = callbacks;
+        return {
+          update: async () => undefined,
+          requestKeyframe: () => undefined,
+          close: async () => undefined,
+        };
+      },
+    };
+    const controller = createController();
+    await controller.start();
+    try {
+      const surface = ledger.snapshot()[0]!;
+
+      // DRIFT-A: emit 3 video stills rapidly so VideoFrameStream coalesces one before send,
+      // then trigger fatal fallback to CDP JPEG. Held ACK MUST release immediately on
+      // stream.consumed(wireFrameId) without waiting for the 1 s watchdog!
+      await controller.handle({
+        type: "stream.subscribe",
+        surfaceId: surface.id,
+        video: "h264",
+        backpressure: 1,
+      });
+      await vi.waitFor(() => expect(videoCallbacks).toBeDefined());
+      const stillBytes = jpeg(1_280, 720);
+      videoCallbacks!.onStill({
+        data: stillBytes,
+        rasterWidth: 1_280,
+        rasterHeight: 720,
+        pageScale: 1,
+      });
+      videoCallbacks!.onStill({
+        data: stillBytes,
+        rasterWidth: 1_280,
+        rasterHeight: 720,
+        pageScale: 1,
+      });
+      videoCallbacks!.onStill({
+        data: stillBytes,
+        rasterWidth: 1_280,
+        rasterHeight: 720,
+        pageScale: 1,
+      });
+      await vi.waitFor(() => expect(sink.frames.length).toBeGreaterThanOrEqual(2));
+
+      videoCallbacks!.onFatal("encoder-died");
+      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1));
+
+      const beforeFallbackCount = sink.frames.length;
+      page.cdpSession.emit("Page.screencastFrame", {
+        data: stillBytes.toString("base64"),
+        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
+        sessionId: 101,
+      });
+      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeFallbackCount + 1));
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(0);
+
+      const fallbackWireId = sink.frames.at(-1)!.header.frameId;
+      // Wire ID must equal the allocator's ID (4, with still #2 coalesced — not rewritten to 3!).
+      expect(fallbackWireId).toBe(4);
+      await controller.handle({
+        type: "stream.consumed",
+        surfaceId: surface.id,
+        frameId: fallbackWireId,
+      });
+      // Released immediately on microtask without waiting for the 1,000 ms watchdog!
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1);
+      expect(command("Page.screencastFrameAck", page)?.parameters).toEqual({ sessionId: 101 });
+
+      // DRIFT-B: unsubscribe and re-subscribe creates a fresh ScreencastController whose
+      // frameIds MUST continue from the controller's monotonic wire sequence so backpressure
+      // stays active on both frame 1 and frame 2!
+      await controller.handle({ type: "stream.unsubscribe", surfaceId: surface.id });
+      await controller.handle({
+        type: "stream.subscribe",
+        surfaceId: surface.id,
+        backpressure: 1,
+      });
+      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(2));
+
+      const beforeResub1 = sink.frames.length;
+      page.cdpSession.emit("Page.screencastFrame", {
+        data: stillBytes.toString("base64"),
+        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
+        sessionId: 102,
+      });
+      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeResub1 + 1));
+      const resubWireId1 = sink.frames.at(-1)!.header.frameId;
+      expect(resubWireId1).toBeGreaterThan(fallbackWireId);
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1);
+
+      await controller.handle({
+        type: "stream.consumed",
+        surfaceId: surface.id,
+        frameId: resubWireId1,
+      });
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(2);
+
+      // 2nd frame on the fresh cast MUST STILL hold its ACK (not bypass backpressure)!
+      const beforeResub2 = sink.frames.length;
+      page.cdpSession.emit("Page.screencastFrame", {
+        data: stillBytes.toString("base64"),
+        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
+        sessionId: 103,
+      });
+      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeResub2 + 1));
+      const resubWireId2 = sink.frames.at(-1)!.header.frameId;
+      expect(resubWireId2).toBeGreaterThan(resubWireId1);
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(2);
+
+      await controller.handle({
+        type: "stream.consumed",
+        surfaceId: surface.id,
+        frameId: resubWireId2,
+      });
+      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(3);
+      expect(command("Page.screencastFrameAck", page)?.parameters).toEqual({ sessionId: 103 });
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
 });
 
 function command(method: string, page: FakePage) {

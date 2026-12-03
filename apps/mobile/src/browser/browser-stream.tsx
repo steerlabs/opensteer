@@ -60,8 +60,9 @@ import {
   nextMobileBrowserDecode,
   type MobileBrowserFrame,
 } from "./browser-frame.js";
-import { nativePictureView } from "../computers/phone-display-native.js";
+import { nativeBrowserVideoView, nativePictureView } from "../computers/phone-display-native.js";
 import { browserPictureFence, useNativeBrowserPicture } from "./native-browser-picture.js";
+import { useNativeBrowserVideo } from "./native-browser-video.js";
 import { pictureTraceEnabled, pictureWait, tracePicture } from "./picture-trace.js";
 
 export interface BrowserStreamProps {
@@ -211,7 +212,9 @@ function BrowserStreamView({
   const frames = interactive ? hostClient.browserFrames : hostClient.browserWatchFrames;
   // Fixed for the binary's lifetime, so one presenter owns this view's receipts.
   const [Picture] = useState(nativePictureView);
+  const [BrowserVideo] = useState(nativeBrowserVideoView);
   const native = Picture !== null;
+  const videoCapable = native && BrowserVideo !== null;
   const invalidation = useSyncExternalStore(
     useCallback(
       (listener) => frames.subscribe(session.id, listener, tabId),
@@ -254,12 +257,14 @@ function BrowserStreamView({
             rasterDemand: true,
             frameWindow: native,
             selected: true,
+            ...(videoCapable ? { video: true } : {}),
           })
         : awake
           ? hostClient.retainBrowserWatch(session.id, tabId, {
               captureRegion: true,
               rasterDemand: true,
               frameWindow: native,
+              ...(videoCapable ? { video: true } : {}),
             })
           : undefined;
       setLeaseError(null);
@@ -268,7 +273,18 @@ function BrowserStreamView({
       setLeaseError("This page can’t be shown.");
       return;
     }
-  }, [active, attempt, awake, hostClient, interactive, native, session.id, sharedWatch, tabId]);
+  }, [
+    active,
+    attempt,
+    awake,
+    hostClient,
+    interactive,
+    native,
+    session.id,
+    sharedWatch,
+    tabId,
+    videoCapable,
+  ]);
   // Held apart from the picture, so the picture coming and going reuses this socket. Off screen
   // it is still a viewer to the Home, which keeps the browser awake for it, so once nobody has
   // seen the page for the grace the hold keeps only the page and its last picture, with no
@@ -314,9 +330,23 @@ function BrowserStreamView({
     tabId,
     settle: finish,
     preserveLastFrame: preserve,
+    ignoreH264: videoCapable,
   });
+  const video = useNativeBrowserVideo({
+    enabled: videoCapable,
+    visible: drawn && ready,
+    frames,
+    sessionId: session.id,
+    tabId,
+    settle: finish,
+    preserveLastFrame: preserve,
+    stillFrameId: picture.drawn?.header.frameId ?? -1,
+  });
+  const nativeDrawn = pickNewerFrame(video.drawn, picture.drawn, video.latestFrameId);
+  const showVideo = video.drawn !== null && nativeDrawn === video.drawn;
+  const showPicture = picture.drawn !== null && nativeDrawn === picture.drawn;
   const frame = native
-    ? picture.drawn
+    ? nativeDrawn
     : received !== null && received.header.surfaceId === tabId
       ? received
       : null;
@@ -436,7 +466,7 @@ function BrowserStreamView({
       ? slots.displayed
       : null;
   const liveDisplayed: { readonly source: BrowserFrameView } | null = native
-    ? picture.drawn && { source: picture.drawn }
+    ? nativeDrawn && { source: nativeDrawn }
     : displayedSlot;
   const cached =
     preserve && active && ready
@@ -457,6 +487,9 @@ function BrowserStreamView({
     cacheInvalidation.current = invalidation;
     if (!unchanged) leaving.current = null;
     if (!liveDisplayed || !unchanged) return;
+    // LastPicture renders bytes as image data URIs; never store raw H.264 access units.
+    // Initial, settle, and periodic JPEG stills populate LastPicture cleanly.
+    if (liveDisplayed.source.header.encoding === "h264") return;
     if (preserve) rememberBrowserLastPicture(frames, session.id, tabId, liveDisplayed.source);
     else if (interactive) leaving.current = { source: liveDisplayed.source, invalidation };
   }, [interactive, preserve, liveDisplayed?.source, frames, invalidation, session.id, tabId]);
@@ -857,28 +890,48 @@ function BrowserStreamView({
         <View
           key={preserve ? tabId : `${session.id}:${tabId}`}
           pointerEvents="none"
-          style={[styles.image, { opacity: picture.drawn ? 1 : 0 }]}
+          style={[styles.image, { opacity: showPicture ? 1 : 0 }]}
         >
           <Picture
-            accessibilityElementsHidden={liveDisplayed === null}
+            accessibilityElementsHidden={!showPicture}
             accessibilityIgnoresInvertColors
-            accessibilityLabel={liveDisplayed === null ? undefined : label}
-            importantForAccessibility={liveDisplayed === null ? "no-hide-descendants" : "auto"}
+            accessibilityLabel={showPicture ? label : undefined}
+            importantForAccessibility={showPicture ? "auto" : "no-hide-descendants"}
             onCleared={picture.cleared}
             onShown={picture.shownAgain}
             ref={picture.view}
             style={styles.image}
           />
-          {displayed?.source.header.capture ? (
-            <View
-              pointerEvents="none"
-              style={[styles.frame, framePlacement(stageSize, displayed.source.header)]}
-            >
-              <CropCues header={displayed.source.header} />
-            </View>
-          ) : null}
         </View>
       )}
+      {BrowserVideo === null || !native ? null : (
+        <View
+          key={`video:${preserve ? tabId : `${session.id}:${tabId}`}`}
+          pointerEvents="none"
+          style={[styles.image, { opacity: showVideo ? 1 : 0 }]}
+        >
+          <BrowserVideo
+            accessibilityElementsHidden={!showVideo}
+            accessibilityIgnoresInvertColors
+            accessibilityLabel={showVideo ? label : undefined}
+            importantForAccessibility={showVideo ? "auto" : "no-hide-descendants"}
+            onCleared={video.cleared}
+            onDecodeError={video.decodeError}
+            onFrameEnqueued={video.frameEnqueued}
+            onShown={video.shownAgain}
+            ref={video.view}
+            style={styles.image}
+          />
+        </View>
+      )}
+      {native && liveDisplayed?.source.header.capture ? (
+        <View
+          pointerEvents="none"
+          style={[styles.frame, framePlacement(stageSize, liveDisplayed.source.header)]}
+        >
+          <CropCues header={liveDisplayed.source.header} />
+        </View>
+      ) : null}
       {restored ? (
         <View
           pointerEvents="none"
@@ -1092,6 +1145,20 @@ function CropCues({ header }: { readonly header: BrowserFrameView["header"] }) {
       ) : null}
     </>
   );
+}
+
+/** Unified frame arbitration between H.264 video and JPEG settle stills. */
+function pickNewerFrame(
+  a: BrowserFrameView | null,
+  b: BrowserFrameView | null,
+  aFrameId?: number,
+): BrowserFrameView | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  const geomA = a.header.geometryRevision ?? 0;
+  const geomB = b.header.geometryRevision ?? 0;
+  if (geomA !== geomB) return geomA > geomB ? a : b;
+  return (aFrameId ?? a.header.frameId) >= b.header.frameId ? a : b;
 }
 
 /** What stands in for the picture while there is none. */

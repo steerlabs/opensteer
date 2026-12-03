@@ -348,6 +348,8 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       actorClaim: browser.actorClaim === 1,
       captureRegion: browser.captureRegion === 1,
       rasterDemand: browser.rasterDemand === 1,
+      streamBackpressure: browser.streamBackpressure === 1,
+      browserVideo: browser.browserVideo === 1,
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,
       standardCdpLineage: browser.standardCdpLineage === 1,
@@ -1408,7 +1410,10 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
   readonly reconnect: PersonBrowserReconnect | undefined;
   #controlBytes = 0;
   readonly #controls: Buffer[] = [];
-  readonly #frames = new Map<string, Buffer>();
+  readonly #frames = new Map<
+    string,
+    Array<{ readonly frame: Buffer; readonly h264: boolean; readonly key: boolean }>
+  >();
   #frameBytes = 0;
   #pumpScheduled = false;
   readonly #router: RunnerBrowserRuntimeRouter;
@@ -1530,21 +1535,57 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
   acceptFrame(frame: Buffer): void {
     if (this.#closed) return;
     let surfaceId: string;
+    let h264: boolean;
+    let key: boolean;
     try {
-      surfaceId = readBrowserFrameHeader(frame).surfaceId;
+      const header = readBrowserFrameHeader(frame);
+      surfaceId = header.surfaceId;
+      h264 = header.encoding === "h264";
+      key = h264 && header.key === true;
     } catch {
       return;
     }
-    const previous = this.#frames.get(surfaceId);
-    this.#frameBytes += frame.byteLength - (previous?.byteLength ?? 0);
-    // Replacing a surface's pixels keeps its position, so a busy page cannot
-    // move the other pages behind it on every picture.
-    this.#frames.set(surfaceId, frame);
+    let queue = this.#frames.get(surfaceId);
+    if (!queue) {
+      queue = [];
+      this.#frames.set(surfaceId, queue);
+    }
+    const last = queue.at(-1);
+    if (!h264 && last && !last.h264) {
+      // Replacing a surface's queued still keeps its position and avoids stale JPEG buildup.
+      this.#frameBytes += frame.byteLength - last.frame.byteLength;
+      queue[queue.length - 1] = { frame, h264: false, key: false };
+    } else {
+      // H.264 access units and interleaved stills must preserve strict wire order.
+      if (queue.length >= 64) {
+        // Drop the oldest GOP up to the next IDR keyframe (rather than shifting 1 frame and
+        // leaving orphaned deltas). Preserve non-H.264 stills when clearing an orphaned GOP.
+        const nextKeyIndex = queue.findIndex((item, index) => index > 0 && item.key);
+        if (nextKeyIndex > 0) {
+          for (let i = 0; i < nextKeyIndex; i += 1) {
+            this.#frameBytes -= queue[i]!.frame.byteLength;
+          }
+          queue.splice(0, nextKeyIndex);
+        } else {
+          let write = 0;
+          for (const item of queue) {
+            if (!item.h264) {
+              queue[write++] = item;
+            } else {
+              this.#frameBytes -= item.frame.byteLength;
+            }
+          }
+          queue.length = write;
+        }
+      }
+      queue.push({ frame, h264, key });
+      this.#frameBytes += frame.byteLength;
+    }
     for (const [id, queued] of this.#frames) {
       if (this.#frameBytes <= maxQueuedFrameBytes && this.#frames.size <= maxQueuedFrameSurfaces)
         break;
       this.#frames.delete(id);
-      this.#frameBytes -= queued.byteLength;
+      for (const item of queued) this.#frameBytes -= item.frame.byteLength;
     }
     this.#schedulePump();
   }
@@ -1584,10 +1625,12 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
       } else {
         const next = this.#frames.entries().next().value;
         if (next) {
-          const [surfaceId, frame] = next;
+          const [surfaceId, queue] = next;
+          const item = queue.shift()!;
           this.#frames.delete(surfaceId);
-          this.#frameBytes -= frame.byteLength;
-          this.emit("message", frame as RawData, true);
+          if (queue.length > 0) this.#frames.set(surfaceId, queue);
+          this.#frameBytes -= item.frame.byteLength;
+          this.emit("message", item.frame as RawData, true);
         }
       }
       if (this.#controls.length > 0 || this.#frames.size > 0) this.#schedulePump();

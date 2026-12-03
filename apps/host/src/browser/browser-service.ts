@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
+import { BrowserVideoPacing } from "./browser-video-pacing.js";
 import { TabStills, type TabPictureSource } from "./tab-stills.js";
 import {
   cdpCommandRefusal,
@@ -69,6 +70,7 @@ import {
   BrowserRuntimeServerMessageSchema,
   type BrowserRuntimeServerMessage,
   type BrowserSessionState,
+  type BrowserVideoCodec,
 } from "@opensteer/protocol/browser";
 type BrowserAgentTabOpenInput = {
   identity: { kind: "guest"; computer?: RunnerId } | { kind: "profile"; profile: string };
@@ -683,6 +685,8 @@ export interface BrowserRuntimeTarget {
   readonly actorClaim?: boolean;
   readonly captureRegion?: boolean;
   readonly rasterDemand?: boolean;
+  readonly streamBackpressure?: boolean;
+  readonly browserVideo?: boolean;
   readonly passkeys?: boolean;
   readonly editing?: 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
@@ -1985,6 +1989,8 @@ export class BrowserService {
         targetControl: target.targetControl === true,
         captureRegion: target.captureRegion === true,
         rasterDemand: target.rasterDemand === true,
+        streamBackpressure: target.streamBackpressure === true,
+        browserVideo: target.browserVideo === true,
         passkeys: false,
         passkeyOwnOrigins: this.#passkeyOwnOrigins,
         editing: target.editing,
@@ -8781,6 +8787,7 @@ export class BrowserService {
       readonly editing?: 1 | 2 | undefined;
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
+      readonly video?: readonly BrowserVideoCodec[] | undefined;
       /**
        * Whether the login that opened the socket is still signed in. Read once,
        * after this peer can be reached by `closeAuthSession`, so a login ended
@@ -8866,6 +8873,7 @@ export class BrowserService {
           basicInput: options.basicInput,
           surfaceState: options.surfaceState,
           autofill: options.autofill,
+          video: options.video,
         },
       );
       if (pooledViewer && !detached) {
@@ -9650,6 +9658,8 @@ export class BrowserService {
             targetControl: target.targetControl === true,
             captureRegion: target.captureRegion === true,
             rasterDemand: target.rasterDemand === true,
+            streamBackpressure: target.streamBackpressure === true,
+            browserVideo: target.browserVideo === true,
             passkeys: target.passkeys === true && this.#passkeys,
             passkeyOwnOrigins: this.#passkeyOwnOrigins,
             editing: target.editing,
@@ -10997,6 +11007,8 @@ interface HostedBrowserBrokerOptions {
   readonly targetControl: boolean;
   readonly captureRegion: boolean;
   readonly rasterDemand: boolean;
+  readonly streamBackpressure?: boolean;
+  readonly browserVideo?: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11172,7 +11184,7 @@ export class HostedBrowserBroker {
   readonly #onTabsChanged: (structural?: boolean) => void;
   readonly #onRecordsChanged: (ids: readonly string[]) => void;
   readonly #onActivity: (activity: BrowserRuntimeActivity) => void;
-  readonly #runtimeTargets = new Map<string, boolean>();
+  readonly #runtimeTargets = new Map<string, "control" | "jpeg" | "h264">();
   readonly #runtimeRaster = new Map<
     string,
     {
@@ -11180,13 +11192,24 @@ export class HostedBrowserBroker {
       wanted: BrowserRasterDensity;
       lowerAt: number;
       timer: NodeJS.Timeout | null;
+      maxBitrateBps?: number;
+      maxFps?: number;
     }
   >();
+  readonly #videoIngress = new Map<
+    string,
+    { generation: number; lastSeq: number; awaitingKey: boolean }
+  >();
+  readonly #lastKeyframeAt = new Map<string, number>();
+  readonly #keyframeTimers = new Map<string, NodeJS.Timeout>();
   readonly #latestFrames = new Map<
     string,
     { frame: Buffer; header: BrowserBinaryFrameHeader; documentId: string }
   >();
   readonly #frameIds = new Map<string, number>();
+  readonly #lastJpegFrameIds = new Map<string, number>();
+  readonly #consumedFrameIds = new Map<string, number>();
+  readonly #lastFrameBytes = new Map<string, number>();
   readonly #onPageChanged: () => void;
   readonly #onTabPicture: HostedBrowserBrokerOptions["onTabPicture"];
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
@@ -11273,6 +11296,8 @@ export class HostedBrowserBroker {
   readonly targetControl: boolean;
   readonly captureRegion: boolean;
   readonly rasterDemand: boolean;
+  readonly streamBackpressure: boolean;
+  readonly browserVideo: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11354,6 +11379,8 @@ export class HostedBrowserBroker {
     this.targetControl = options.targetControl;
     this.captureRegion = options.captureRegion;
     this.rasterDemand = options.rasterDemand;
+    this.streamBackpressure = options.streamBackpressure === true;
+    this.browserVideo = options.browserVideo === true;
     this.editing = options.editing;
     this.clipboard = options.clipboard;
     this.computer = options.computer;
@@ -11723,6 +11750,7 @@ export class HostedBrowserBroker {
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
       readonly autofill?: PersonFillVersion | undefined;
+      readonly video?: readonly BrowserVideoCodec[] | undefined;
     } = {},
   ): Promise<BrowserConsumerAttachment> {
     if (this.#settled) throw new OpensteerError({ code: "conflict", message: "Browser closed." });
@@ -11748,31 +11776,51 @@ export class HostedBrowserBroker {
       if (outlet.targetEpoch !== epoch) return true;
       return current === tabGeneration;
     };
-    outlet = new BrowserConsumerOutlet(peer, mode, visible, () => {
-      onClose();
-      const wasSubscribed = outlet.subscription !== null;
-      this.#consumers.delete(peer.id);
-      this.refreshSessionState();
-      this.#passkeys?.refresh();
-      if (
-        outlet.mode === "control" &&
-        this.#runtimeReady &&
-        this.#snapshot?.inputLanesVersion === 1
-      )
-        void this.#sendCommand({
-          type: "input.cancel",
-          producerId: outlet.clipboardToken,
-          inputGeneration: outlet.inputGeneration,
-          ...(this.#snapshot.personFillVersion === 2 ? { ended: true as const } : {}),
-        }).catch(() => undefined);
-      if (wasSubscribed) {
-        void this.#reconcileStreaming().catch(() => undefined);
-      }
-    });
+    outlet = new BrowserConsumerOutlet(
+      peer,
+      mode,
+      visible,
+      () => {
+        onClose();
+        const wasSubscribed = outlet.subscription !== null;
+        const previousSurfaceId = outlet.surfaceId;
+        this.#consumers.delete(peer.id);
+        this.refreshSessionState();
+        this.#passkeys?.refresh();
+        if (
+          outlet.mode === "control" &&
+          this.#runtimeReady &&
+          this.#snapshot?.inputLanesVersion === 1
+        )
+          void this.#sendCommand({
+            type: "input.cancel",
+            producerId: outlet.clipboardToken,
+            inputGeneration: outlet.inputGeneration,
+            ...(this.#snapshot.personFillVersion === 2 ? { ended: true as const } : {}),
+          }).catch(() => undefined);
+        if (wasSubscribed) {
+          this.#maybeSendConsumed(previousSurfaceId);
+          void this.#reconcileStreaming().catch(() => undefined);
+        }
+      },
+      () => this.#maybeSendConsumed(outlet.surfaceId),
+      {
+        onVideoKeyframe: (_reason) => {
+          const surfaceId = outlet.surfaceId;
+          if (!surfaceId || this.#runtimeTargets.get(surfaceId) !== "h264") return;
+          this.#requestRuntimeKeyframe(surfaceId);
+        },
+        onVideoBudgetChanged: () => {
+          void this.#reconcileStreaming().catch(() => undefined);
+        },
+      },
+    );
     outlet.userId = userId;
     outlet.passkeys = this.passkeys ? passkeys : undefined;
     outlet.popups = popups && mode === "control";
     outlet.autofill = mode === "control" ? (negotiation.autofill ?? 0) : 0;
+    outlet.videoCapabilities =
+      this.browserVideo && negotiation.video?.includes("h264") ? ["h264"] : [];
     outlet.authorized = async () => (await visible()) && (await signedIn());
     this.#consumers.set(peer.id, outlet);
     try {
@@ -11805,6 +11853,7 @@ export class HostedBrowserBroker {
               basicInput: outlet.basicInput,
               surfaceState: outlet.surfaceState,
               autofill: outlet.autofill,
+              ...(outlet.videoCapabilities.length > 0 ? { video: outlet.videoCapabilities } : {}),
             },
           ),
         ),
@@ -12137,6 +12186,13 @@ export class HostedBrowserBroker {
     this.#dialogs.clear();
     this.#latestFrames.clear();
     this.#frameIds.clear();
+    this.#lastJpegFrameIds.clear();
+    this.#consumedFrameIds.clear();
+    this.#lastFrameBytes.clear();
+    this.#videoIngress.clear();
+    this.#lastKeyframeAt.clear();
+    for (const timer of this.#keyframeTimers.values()) clearTimeout(timer);
+    this.#keyframeTimers.clear();
     this.#editingContexts.clear();
     for (const listener of this.#cdpTerminalListeners) {
       try {
@@ -12416,12 +12472,17 @@ export class HostedBrowserBroker {
         throw new Error("Browser Runtime sent a Host-only Watch token.");
       }
       const targetSurface = this.#tabs.rows.get(decoded.header.surfaceId);
-      if (
-        !targetSurface ||
-        decoded.header.frameId <= (this.#frameIds.get(decoded.header.surfaceId) ?? -1)
-      )
+      if (!targetSurface) return false;
+      const isH264 = decoded.header.encoding === "h264";
+      if (decoded.header.frameId <= (this.#frameIds.get(decoded.header.surfaceId) ?? -1)) {
+        if (!isH264) this.#sendConsumed(decoded.header.surfaceId, decoded.header.frameId);
         return false;
-      if (decoded.header.geometryRevision !== targetSurface.geometryRevision) return false;
+      }
+      if (decoded.header.geometryRevision !== targetSurface.geometryRevision) {
+        if (isH264) this.#requestRuntimeKeyframe(decoded.header.surfaceId);
+        else this.#sendConsumed(decoded.header.surfaceId, decoded.header.frameId);
+        return false;
+      }
       if (
         ![...this.#consumers.values()].some(
           (consumer) =>
@@ -12429,30 +12490,72 @@ export class HostedBrowserBroker {
         )
       )
         return false;
-      this.#frameIds.set(decoded.header.surfaceId, decoded.header.frameId);
-      this.#latestFrames.delete(decoded.header.surfaceId);
-      this.#latestFrames.set(decoded.header.surfaceId, {
-        frame,
-        header: decoded.header,
-        documentId: targetSurface.documentId,
-      });
-      let retainedBytes = [...this.#latestFrames.values()].reduce(
-        (sum, entry) => sum + entry.frame.byteLength,
-        0,
-      );
-      for (const [id, entry] of this.#latestFrames) {
-        if (retainedBytes <= 32 * 1024 * 1024) break;
-        this.#latestFrames.delete(id);
-        retainedBytes -= entry.frame.byteLength;
+      if (isH264) {
+        const state = this.#videoIngress.get(decoded.header.surfaceId) ?? {
+          generation: 0,
+          lastSeq: 0,
+          awaitingKey: true,
+        };
+        const gen = decoded.header.generation!;
+        const seq = decoded.header.seq!;
+        const key = decoded.header.key!;
+        let accepted = false;
+        if (gen > state.generation) {
+          if (key && seq === 1) {
+            state.generation = gen;
+            state.lastSeq = 1;
+            state.awaitingKey = false;
+            accepted = true;
+          }
+        } else if (gen === state.generation && !state.awaitingKey && seq === state.lastSeq + 1) {
+          state.lastSeq = seq;
+          accepted = true;
+        }
+        this.#videoIngress.set(decoded.header.surfaceId, state);
+        if (!accepted) {
+          state.awaitingKey = true;
+          this.#requestRuntimeKeyframe(decoded.header.surfaceId);
+          return false;
+        }
+        if (key) {
+          // A fresh IDR just arrived: cancel any trailing coalesce timer so earlier gaps
+          // or joins do not trigger a redundant second IDR 500 ms later.
+          const pendingTimer = this.#keyframeTimers.get(decoded.header.surfaceId);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
+            this.#keyframeTimers.delete(decoded.header.surfaceId);
+          }
+        }
       }
-      this.#onTabPicture?.(decoded.header.surfaceId, targetSurface.documentId, {
-        data: decoded.data,
-        kind: "frame",
-      });
+      this.#frameIds.set(decoded.header.surfaceId, decoded.header.frameId);
+      if (!isH264) {
+        this.#lastJpegFrameIds.set(decoded.header.surfaceId, decoded.header.frameId);
+        this.#lastFrameBytes.set(decoded.header.surfaceId, frame.byteLength);
+        this.#latestFrames.delete(decoded.header.surfaceId);
+        this.#latestFrames.set(decoded.header.surfaceId, {
+          frame,
+          header: decoded.header,
+          documentId: targetSurface.documentId,
+        });
+        let retainedBytes = [...this.#latestFrames.values()].reduce(
+          (sum, entry) => sum + entry.frame.byteLength,
+          0,
+        );
+        for (const [id, entry] of this.#latestFrames) {
+          if (retainedBytes <= 32 * 1024 * 1024) break;
+          this.#latestFrames.delete(id);
+          retainedBytes -= entry.frame.byteLength;
+        }
+        this.#onTabPicture?.(decoded.header.surfaceId, targetSurface.documentId, {
+          data: decoded.data,
+          kind: "frame",
+        });
+      }
       for (const consumer of this.#consumers.values()) {
         if (consumer.subscription === "frames" && consumer.surfaceId === decoded.header.surfaceId)
           consumer.sendFrame(frame, decoded.header);
       }
+      if (!isH264) this.#maybeSendConsumed(decoded.header.surfaceId);
       return false;
     }
     if (frame.byteLength > maxBrowserTextBytes) {
@@ -13436,6 +13539,13 @@ export class HostedBrowserBroker {
         const frameWindow =
           message.type === "stream.subscribe" && !!surfaceId && message.frameWindow === 1;
         const captureRegion = message.type === "stream.subscribe" && message.captureRegion === true;
+        const videoCodec: BrowserVideoCodec | undefined =
+          message.type === "stream.subscribe" &&
+          subscription === "frames" &&
+          message.video === "h264" &&
+          outlet.videoCapabilities.includes("h264")
+            ? "h264"
+            : undefined;
         const requestedRevision =
           message.type === "stream.subscribe" ? (message.subscriptionRevision ?? null) : null;
         if (
@@ -13443,6 +13553,7 @@ export class HostedBrowserBroker {
           outlet.surfaceId === surfaceId &&
           outlet.captureRegion === captureRegion &&
           outlet.frameWindow === frameWindow &&
+          outlet.videoCodec === videoCodec &&
           outlet.subscriptionRevision === requestedRevision
         )
           return Promise.resolve();
@@ -13470,6 +13581,7 @@ export class HostedBrowserBroker {
           subscriptionRevision: outlet.subscriptionRevision,
           captureRegion: outlet.captureRegion,
           frameWindow: outlet.frameWindow,
+          videoCodec: outlet.videoCodec,
           rasterDensity: outlet.rasterDensity,
         };
         if (switchedSurface || outlet.subscription === null) outlet.rasterDensity = 2;
@@ -13477,6 +13589,7 @@ export class HostedBrowserBroker {
         outlet.surfaceId = surfaceId;
         outlet.tabGeneration = subscribedTabGeneration;
         outlet.subscription = subscription;
+        outlet.videoCodec = videoCodec;
         outlet.subscriptionRevision = requestedRevision;
         const epoch = ++outlet.targetEpoch;
         if (
@@ -13529,6 +13642,12 @@ export class HostedBrowserBroker {
         // current picture rather than a blank until the page next paints.
         const latest = surfaceId ? this.#latestFrames.get(surfaceId) : undefined;
         if (subscription === "frames" && latest) outlet.sendFrame(latest.frame, latest.header);
+        if (subscription === "frames" && surfaceId) {
+          this.#maybeSendConsumed(surfaceId);
+          if (videoCodec === "h264" && this.#runtimeTargets.get(surfaceId) === "h264") {
+            this.#requestRuntimeKeyframe(surfaceId);
+          }
+        }
         if (subscription !== null && surfaceId) {
           const dialog = this.#dialogs.get(surfaceId) ?? null;
           void outlet
@@ -13549,6 +13668,7 @@ export class HostedBrowserBroker {
             outlet.subscription = previous.subscription;
             outlet.captureRegion = previous.captureRegion;
             outlet.frameWindow = previous.frameWindow;
+            outlet.videoCodec = previous.videoCodec;
             outlet.rasterDensity = previous.rasterDensity;
             outlet.surfaceId = previous.surfaceId;
             outlet.tabGeneration = previous.tabGeneration;
@@ -13579,6 +13699,16 @@ export class HostedBrowserBroker {
       return message.surfaceId && message.surfaceId !== outlet.surfaceId
         ? Promise.resolve()
         : outlet.acknowledge(message.token);
+    if (message.type === "stream.keyframe") {
+      if (
+        outlet.subscription === "frames" &&
+        outlet.surfaceId === message.surfaceId &&
+        this.#runtimeTargets.get(message.surfaceId) === "h264"
+      ) {
+        this.#requestRuntimeKeyframe(message.surfaceId);
+      }
+      return Promise.resolve();
+    }
     if (outlet.mode === "watch") {
       return Promise.reject(
         new OpensteerError({
@@ -13743,7 +13873,19 @@ export class HostedBrowserBroker {
       );
       const admitted = new Set([...targets].slice(0, browserCaptureMaxTargets));
       // Picture demand wins for a shared surface; observation consumes no capture slot.
-      const wanted = new Map([...admitted].map((target) => [target, true]));
+      // H.264 is enabled iff the runtime supports it and every frame-subscribed viewer
+      // on that surface requested H.264 (mixed viewers use JPEG in v1).
+      const wanted = new Map<string, "control" | "jpeg" | "h264">();
+      for (const target of admitted) {
+        let count = 0;
+        let allH264 = this.browserVideo;
+        for (const consumer of this.#consumers.values()) {
+          if (consumer.subscription !== "frames" || consumer.surfaceId !== target) continue;
+          count += 1;
+          if (consumer.videoCodec !== "h264") allH264 = false;
+        }
+        wanted.set(target, allH264 && count > 0 ? "h264" : "jpeg");
+      }
       for (const consumer of this.#consumers.values())
         if (
           consumer.subscription === "control" &&
@@ -13751,7 +13893,7 @@ export class HostedBrowserBroker {
           surfaces.has(consumer.surfaceId) &&
           !wanted.has(consumer.surfaceId)
         )
-          wanted.set(consumer.surfaceId, false);
+          wanted.set(consumer.surfaceId, "control");
       for (const target of this.#runtimeTargets.keys())
         if (!wanted.has(target)) {
           await this.#sendCommand({
@@ -13759,38 +13901,68 @@ export class HostedBrowserBroker {
             surfaceId: BrowserSurfaceIdSchema.parse(target),
           });
           this.#runtimeTargets.delete(target);
+          this.#lastJpegFrameIds.delete(target);
+          this.#consumedFrameIds.delete(target);
+          this.#lastFrameBytes.delete(target);
+          this.#videoIngress.delete(target);
+          this.#clearKeyframeTimer(target);
           const raster = this.#runtimeRaster.get(target);
           if (raster?.timer) clearTimeout(raster.timer);
           this.#runtimeRaster.delete(target);
         }
-      for (const [target, frames] of wanted)
-        if (this.#runtimeTargets.get(target) !== frames) {
+      for (const [target, mode] of wanted)
+        if (this.#runtimeTargets.get(target) !== mode) {
           await this.#sendCommand({
             type: "stream.subscribe",
             surfaceId: BrowserSurfaceIdSchema.parse(target),
-            ...(frames ? {} : { frames: false }),
+            ...(mode === "control" ? { frames: false as const } : {}),
+            ...(mode === "h264" ? { video: "h264" as const } : {}),
+            ...(mode !== "control" && this.streamBackpressure ? { backpressure: 1 as const } : {}),
             ...(this.captureRegion ? { captureRegion: true } : {}),
           });
-          this.#runtimeTargets.set(target, frames);
+          this.#runtimeTargets.set(target, mode);
+          this.#videoIngress.delete(target);
+          this.#clearKeyframeTimer(target);
         }
-      if (this.rasterDemand) {
-        for (const [target, frames] of wanted) {
+      if (this.rasterDemand || this.browserVideo) {
+        for (const [target, mode] of wanted) {
           let raster = this.#runtimeRaster.get(target);
           if (!raster) {
             raster = { density: 2, wanted: 2, lowerAt: 0, timer: null };
             this.#runtimeRaster.set(target, raster);
           }
-          if (!frames) {
+          if (mode === "control") {
             if (raster.timer) clearTimeout(raster.timer);
             raster.timer = null;
             raster.wanted = raster.density;
             raster.lowerAt = 0;
+            delete raster.maxBitrateBps;
+            delete raster.maxFps;
             continue;
           }
+          const isH264 = mode === "h264";
+          if (!this.rasterDemand && !isH264) continue;
           let density: BrowserRasterDensity = 0.75;
-          for (const viewer of this.#consumers.values())
-            if (viewer.subscription === "frames" && viewer.surfaceId === target)
-              density = Math.max(density, viewer.rasterDensity) as BrowserRasterDensity;
+          let maxBitrateBps: number | undefined;
+          let maxFps: number | undefined;
+          for (const viewer of this.#consumers.values()) {
+            if (viewer.subscription !== "frames" || viewer.surfaceId !== target) continue;
+            const viewerDensity = isH264
+              ? (Math.min(
+                  viewer.rasterDensity,
+                  viewer.videoPacing.budget.densityCap,
+                ) as BrowserRasterDensity)
+              : viewer.rasterDensity;
+            density = Math.max(density, viewerDensity) as BrowserRasterDensity;
+            if (isH264) {
+              const b = viewer.videoPacing.budget;
+              maxBitrateBps =
+                maxBitrateBps === undefined
+                  ? b.maxBitrateBps
+                  : Math.min(maxBitrateBps, b.maxBitrateBps);
+              maxFps = maxFps === undefined ? b.maxFps : Math.min(maxFps, b.maxFps);
+            }
+          }
           const now = performance.now();
           if (density !== raster.wanted) {
             if (raster.timer) clearTimeout(raster.timer);
@@ -13798,33 +13970,138 @@ export class HostedBrowserBroker {
             raster.wanted = density;
             raster.lowerAt = now + 1_000;
           }
-          if (density === raster.density) continue;
+          const videoBudgetChanged =
+            isH264 &&
+            ((maxBitrateBps !== undefined && maxBitrateBps !== raster.maxBitrateBps) ||
+              (maxFps !== undefined && maxFps !== raster.maxFps));
+          const densityReady =
+            density !== raster.density && (density >= raster.density || now >= raster.lowerAt);
           if (density < raster.density && now < raster.lowerAt) {
             raster.timer ??= setTimeout(() => {
               raster.timer = null;
               void this.#reconcileStreaming().catch(() => undefined);
             }, raster.lowerAt - now);
             raster.timer.unref();
-            continue;
           }
-          if (raster.timer) clearTimeout(raster.timer);
-          raster.timer = null;
+          if (!densityReady && !videoBudgetChanged) continue;
+          const nextDensity = densityReady ? density : raster.density;
+          if (densityReady && raster.timer) {
+            clearTimeout(raster.timer);
+            raster.timer = null;
+          }
           await this.#sendCommand({
             type: "stream.demand",
             surfaceId: BrowserSurfaceIdSchema.parse(target),
-            density,
+            density: nextDensity,
+            ...(isH264 && maxBitrateBps !== undefined ? { maxBitrateBps } : {}),
+            ...(isH264 && maxFps !== undefined ? { maxFps } : {}),
           });
-          raster.density = density;
+          raster.density = nextDensity;
+          if (isH264) {
+            if (maxBitrateBps !== undefined) raster.maxBitrateBps = maxBitrateBps;
+            if (maxFps !== undefined) raster.maxFps = maxFps;
+          }
         }
       }
       for (const target of this.#frameIds.keys())
-        if (!admitted.has(target)) this.#frameIds.delete(target);
+        if (!admitted.has(target)) {
+          this.#frameIds.delete(target);
+          this.#consumedFrameIds.delete(target);
+          this.#lastFrameBytes.delete(target);
+          this.#videoIngress.delete(target);
+          this.#clearKeyframeTimer(target);
+        }
       for (const consumer of this.#consumers.values())
         if (consumer.subscription === "frames" && consumer.surfaceId)
           consumer.sendStreamState(admitted.has(consumer.surfaceId) ? "admitted" : "capacity");
     });
     this.#streamReconcileTail = operation.catch(() => undefined);
     return operation;
+  }
+
+  #clearKeyframeTimer(surfaceId: string): void {
+    const timer = this.#keyframeTimers.get(surfaceId);
+    if (timer) {
+      clearTimeout(timer);
+      this.#keyframeTimers.delete(surfaceId);
+    }
+    this.#lastKeyframeAt.delete(surfaceId);
+  }
+
+  #requestRuntimeKeyframe(surfaceId: string): void {
+    if (
+      !this.browserVideo ||
+      this.#settled ||
+      this.#protocolFailed ||
+      !this.#runtimeReady ||
+      this.#runtimeTargets.get(surfaceId) !== "h264"
+    )
+      return;
+    const now = performance.now();
+    const last = this.#lastKeyframeAt.get(surfaceId) ?? -Infinity;
+    const elapsed = now - last;
+    if (elapsed < 500) {
+      if (!this.#keyframeTimers.has(surfaceId)) {
+        const timer = setTimeout(
+          () => {
+            this.#keyframeTimers.delete(surfaceId);
+            this.#requestRuntimeKeyframe(surfaceId);
+          },
+          Math.max(1, Math.ceil(500 - elapsed)),
+        );
+        timer.unref();
+        this.#keyframeTimers.set(surfaceId, timer);
+      }
+      return;
+    }
+    const pending = this.#keyframeTimers.get(surfaceId);
+    if (pending) {
+      clearTimeout(pending);
+      this.#keyframeTimers.delete(surfaceId);
+    }
+    this.#lastKeyframeAt.set(surfaceId, now);
+    void this.#sendCommand({
+      type: "stream.keyframe",
+      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+    }).catch(() => undefined);
+  }
+
+  #sendConsumed(surfaceId: string, frameId: number): void {
+    const mode = this.#runtimeTargets.get(surfaceId);
+    if (
+      !this.streamBackpressure ||
+      this.#settled ||
+      this.#protocolFailed ||
+      !this.#runtimeReady ||
+      (mode !== "jpeg" && mode !== "h264")
+    )
+      return;
+    if (frameId <= (this.#consumedFrameIds.get(surfaceId) ?? 0)) return;
+    this.#consumedFrameIds.set(surfaceId, frameId);
+    void this.#sendCommand({
+      type: "stream.consumed",
+      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+      frameId,
+    }).catch(() => undefined);
+  }
+
+  #maybeSendConsumed(surfaceId: string | null): void {
+    if (!surfaceId || !this.streamBackpressure) return;
+    const mode = this.#runtimeTargets.get(surfaceId);
+    if (mode !== "jpeg" && mode !== "h264") return;
+    // Only advance `stream.consumed` for JPEG frames (`#lastJpegFrameIds`); H.264 access units
+    // never trigger `stream.consumed`, while mid-stream runtime fallback to CDP JPEG seamlessly
+    // retains full cumulative backpressure.
+    const frameId = this.#lastJpegFrameIds.get(surfaceId);
+    if (frameId === undefined || frameId <= (this.#consumedFrameIds.get(surfaceId) ?? 0)) return;
+    const estimatedBytes = this.#lastFrameBytes.get(surfaceId) ?? 0;
+    for (const consumer of this.#consumers.values()) {
+      if (consumer.subscription !== "frames" || consumer.surfaceId !== surfaceId) continue;
+      if (consumer.canAcceptFrame(estimatedBytes)) {
+        this.#sendConsumed(surfaceId, frameId);
+        return;
+      }
+    }
   }
 
   #sendCommand(
@@ -13883,12 +14160,25 @@ export class HostedBrowserBroker {
             return;
           }
           let compatible: BrowserClientMessage = message;
-          if (!this.captureRegion) {
-            if (message.type === "input.pointer" || message.type === "input.wheel") {
-              const { captureRevision: _captureRevision, ...legacy } = message;
+          if (!this.streamBackpressure && compatible.type === "stream.subscribe") {
+            const { backpressure: _backpressure, ...legacy } = compatible;
+            compatible = legacy;
+          }
+          if (!this.browserVideo) {
+            if (compatible.type === "stream.subscribe") {
+              const { video: _video, ...legacy } = compatible;
               compatible = legacy;
-            } else if (message.type === "stream.subscribe") {
-              const { captureRegion: _captureRegion, ...legacy } = message;
+            } else if (compatible.type === "stream.demand") {
+              const { maxBitrateBps: _maxBitrateBps, maxFps: _maxFps, ...legacy } = compatible;
+              compatible = legacy;
+            }
+          }
+          if (!this.captureRegion) {
+            if (compatible.type === "input.pointer" || compatible.type === "input.wheel") {
+              const { captureRevision: _captureRevision, ...legacy } = compatible;
+              compatible = legacy;
+            } else if (compatible.type === "stream.subscribe") {
+              const { captureRegion: _captureRegion, ...legacy } = compatible;
               compatible = legacy;
             }
           }
@@ -14006,6 +14296,10 @@ export class HostedBrowserBroker {
     this.#historyIcons.clear();
     for (const raster of this.#runtimeRaster.values()) if (raster.timer) clearTimeout(raster.timer);
     this.#runtimeRaster.clear();
+    for (const timer of this.#keyframeTimers.values()) clearTimeout(timer);
+    this.#keyframeTimers.clear();
+    this.#lastKeyframeAt.clear();
+    this.#videoIngress.clear();
     this.#passkeys?.close();
     if (state === "failed") {
       console.error("browser.session.failed", this.#sessionId, this.#failure ?? "unknown");
@@ -14097,6 +14391,10 @@ const consumerAccessRecheckMs = 5_000;
 const watchAcknowledgementTimeoutMs = 15_000;
 const browserFrameCreditBytes = 1_024 * 1_024;
 const browserFrameCreditMax = 4;
+/** Matches BrowserWatchStore's `awaiting.size >= 8` cap for ordered H.264 video chunks. */
+const browserVideoOutstandingMax = 8;
+const browserVideoQueuedMaxFrames = 12;
+const browserVideoQueuedMaxBytes = 4 * 1_024 * 1_024;
 // Beyond this receipt delay, sending more pictures only risks a long stale queue.
 const browserFramePipelineDelayMs = 500;
 const browserFrameQueueBudgetMs = 32;
@@ -14145,13 +14443,35 @@ export class BrowserConsumerOutlet {
   readonly mode: BrowserConsumerMode;
   readonly #stillVisible: () => Promise<boolean>;
   readonly #onClose: () => void;
+  readonly #onReady: (() => void) | undefined;
+  readonly #onVideoKeyframe: ((reason: "gap" | "overflow") => void) | undefined;
+  readonly #onVideoBudgetChanged: (() => void) | undefined;
   readonly #accessTimer: NodeJS.Timeout;
   #closed = false;
   #frameInFlight = false;
   #pending: { readonly frame: Buffer; readonly header: BrowserBinaryFrameHeader } | null = null;
+  readonly #videoQueue: Array<{
+    readonly frame: Buffer;
+    readonly header: BrowserBinaryFrameHeader;
+  }> = [];
+  #videoQueuedBytes = 0;
+  #videoGeneration = 0;
+  #videoLastSeq = 0;
+  #videoAwaitingKey = true;
+  #videoOverflowRetryTimer: NodeJS.Timeout | null = null;
+  readonly videoPacing = new BrowserVideoPacing();
+  videoCapabilities: readonly BrowserVideoCodec[] = [];
+  videoCodec: BrowserVideoCodec | undefined;
   #outstanding = new Map<
     string,
-    { sentAt: number; bytes: number; timer: NodeJS.Timeout; saturated: boolean }
+    {
+      sentAt: number;
+      bytes: number;
+      timer: NodeJS.Timeout;
+      saturated: boolean;
+      h264: boolean;
+      videoSeq?: number;
+    }
   >();
   readonly diagnostics: {
     editing?: Readonly<Record<string, number>>;
@@ -14195,11 +14515,19 @@ export class BrowserConsumerOutlet {
     mode: BrowserConsumerMode,
     stillVisible: () => Promise<boolean>,
     onClose: () => void,
+    onReady?: () => void,
+    videoHooks?: {
+      readonly onVideoKeyframe?: (reason: "gap" | "overflow") => void;
+      readonly onVideoBudgetChanged?: () => void;
+    },
   ) {
     this.peer = peer;
     this.mode = mode;
     this.#stillVisible = stillVisible;
     this.#onClose = onClose;
+    this.#onReady = onReady;
+    this.#onVideoKeyframe = videoHooks?.onVideoKeyframe;
+    this.#onVideoBudgetChanged = videoHooks?.onVideoBudgetChanged;
     this.#accessTimer = setInterval(() => void this.#recheckAccess(), consumerAccessRecheckMs);
     this.#accessTimer.unref();
   }
@@ -14322,16 +14650,28 @@ export class BrowserConsumerOutlet {
       }
       return;
     }
+    if (header.encoding === "h264") {
+      this.#enqueueOrSendVideo(frame, header);
+      return;
+    }
+    if (this.#videoQueue.length > 0) {
+      // Preserve frameId wire order when a JPEG settle still follows queued H.264 chunks.
+      const last = this.#videoQueue.at(-1);
+      if (last && last.header.encoding !== "h264") {
+        this.#videoQueuedBytes -= last.frame.byteLength;
+        this.#videoQueue[this.#videoQueue.length - 1] = { frame, header };
+        this.#videoQueuedBytes += frame.byteLength;
+      } else {
+        this.#videoQueue.push({ frame, header });
+        this.#videoQueuedBytes += frame.byteLength;
+      }
+      return;
+    }
     if (
       this.#frameInFlight ||
       this.#outstanding.size >= this.#window ||
       (this.#outstanding.size > 0 &&
-        [...this.#outstanding.values()].reduce((sum, item) => sum + item.bytes, 0) +
-          frame.byteLength -
-          frame.readUInt32BE(0) +
-          Buffer.byteLength(
-            JSON.stringify({ ...header, watchToken: "00000000-0000-0000-0000-000000000000" }),
-          ) >
+        this.#outstandingBytes() + this.#estimatedOutboundBytes(frame, header) >
           browserFrameCreditBytes)
     ) {
       if (this.#pending) this.#diagnose({ stage: "drop", frameId: this.#pending.header.frameId });
@@ -14341,15 +14681,142 @@ export class BrowserConsumerOutlet {
     if (this.frameWindow && performance.now() < this.#paceAt) {
       if (this.#pending) this.#diagnose({ stage: "drop", frameId: this.#pending.header.frameId });
       this.#pending = { frame, header };
-      this.#paceTimer ??= setTimeout(() => {
-        this.#paceTimer = null;
-        this.#flushPending();
-      }, this.#paceAt - performance.now());
-      this.#paceTimer.unref();
+      this.#armPaceTimer();
       return;
     }
+    this.#transmitFrame(frame, header);
+  }
+
+  #outstandingBytes(): number {
+    let total = 0;
+    for (const item of this.#outstanding.values()) total += item.bytes;
+    return total;
+  }
+
+  #estimatedOutboundBytes(frame: Buffer, header: BrowserBinaryFrameHeader): number {
+    return (
+      frame.byteLength -
+      frame.readUInt32BE(0) +
+      Buffer.byteLength(
+        JSON.stringify({ ...header, watchToken: "00000000-0000-0000-0000-000000000000" }),
+      )
+    );
+  }
+
+  #canSendVideoNow(frame: Buffer, header: BrowserBinaryFrameHeader, now: number): boolean {
+    if (this.#frameInFlight) return false;
+    if (this.#outstanding.size >= browserVideoOutstandingMax) return false;
+    if (this.#outstanding.size > 0) {
+      const creditBytes = this.videoPacing.creditBytes(now);
+      if (this.#outstandingBytes() + this.#estimatedOutboundBytes(frame, header) > creditBytes) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #dropQueuedVideoFrames(): void {
+    let write = 0;
+    let remainingBytes = 0;
+    for (const item of this.#videoQueue) {
+      if (item.header.encoding !== "h264") {
+        this.#videoQueue[write++] = item;
+        remainingBytes += item.frame.byteLength;
+      }
+    }
+    this.#videoQueue.length = write;
+    this.#videoQueuedBytes = remainingBytes;
+  }
+
+  #clearVideoOverflowRetry(): void {
+    if (this.#videoOverflowRetryTimer) {
+      clearTimeout(this.#videoOverflowRetryTimer);
+      this.#videoOverflowRetryTimer = null;
+    }
+  }
+
+  #requestOverflowKeyframe(now: number): void {
+    if (this.videoPacing.allowOverflowKeyframe(now)) {
+      this.#clearVideoOverflowRetry();
+      this.#onVideoKeyframe?.("overflow");
+      return;
+    }
+    if (this.#videoOverflowRetryTimer) return;
+    const delayMs = Math.max(50, this.videoPacing.overflowRetryDelayMs(now));
+    this.#videoOverflowRetryTimer = setTimeout(() => {
+      this.#videoOverflowRetryTimer = null;
+      if (this.#closed || !this.#videoAwaitingKey || this.videoCodec !== "h264") return;
+      this.#requestOverflowKeyframe(performance.now());
+    }, delayMs);
+    this.#videoOverflowRetryTimer.unref();
+  }
+
+  #enqueueOrSendVideo(frame: Buffer, header: BrowserBinaryFrameHeader): void {
+    const gen = header.generation!;
+    const seq = header.seq!;
+    const key = header.key!;
+    if (gen > this.#videoGeneration) {
+      if (!key || seq !== 1) {
+        const wasAwaiting = this.#videoAwaitingKey;
+        this.#videoAwaitingKey = true;
+        if (!wasAwaiting) this.#onVideoKeyframe?.("gap");
+        return;
+      }
+      this.#videoGeneration = gen;
+      this.#videoLastSeq = 1;
+      this.#videoAwaitingKey = false;
+      this.#clearVideoOverflowRetry();
+    } else if (gen === this.#videoGeneration) {
+      if (this.#videoAwaitingKey) {
+        // Already awaiting a keyframe (e.g. after overflow backoff): drop delta without bypassing backoff.
+        return;
+      }
+      if (seq !== this.#videoLastSeq + 1) {
+        this.#videoAwaitingKey = true;
+        this.#onVideoKeyframe?.("gap");
+        return;
+      }
+      this.#videoLastSeq = seq;
+    } else {
+      return;
+    }
+    const now = performance.now();
+    if (this.#videoQueue.length === 0 && this.#canSendVideoNow(frame, header, now)) {
+      this.#transmitFrame(frame, header);
+      return;
+    }
+    // Check if an oldest unacked frame indicates link stall while queueing.
+    const oldest = this.#outstanding.values().next().value;
+    if (oldest?.h264 && this.videoPacing.stalled(oldest.sentAt, now)) {
+      this.#onVideoBudgetChanged?.();
+    }
+    if (key) {
+      // A fresh IDR can replace any older queued GOP frames if we are near capacity.
+      if (
+        this.#videoQueue.length >= browserVideoQueuedMaxFrames ||
+        this.#videoQueuedBytes + frame.byteLength > browserVideoQueuedMaxBytes
+      ) {
+        this.#dropQueuedVideoFrames();
+      }
+    } else if (
+      this.#videoQueue.length >= browserVideoQueuedMaxFrames ||
+      this.#videoQueuedBytes + frame.byteLength > browserVideoQueuedMaxBytes
+    ) {
+      this.#dropQueuedVideoFrames();
+      this.#videoAwaitingKey = true;
+      this.#diagnose({ stage: "video-overflow", frameId: header.frameId });
+      this.#requestOverflowKeyframe(now);
+      return;
+    }
+    this.#videoQueue.push({ frame, header });
+    this.#videoQueuedBytes += frame.byteLength;
+  }
+
+  #transmitFrame(frame: Buffer, header: BrowserBinaryFrameHeader): void {
+    const isH264 = header.encoding === "h264";
     this.#lastFrameId = header.frameId;
     this.#frameInFlight = true;
+    const started = performance.now();
     let outbound = frame;
     {
       const token = randomUUID();
@@ -14369,15 +14836,17 @@ export class BrowserConsumerOutlet {
           ? { ...baseHeader, subscriptionRevision: this.subscriptionRevision }
           : baseHeader;
       outbound = watchFrameEnvelope(frame, framedHeader, token);
+      const videoSeq = isH264 ? this.videoPacing.sent(outbound.byteLength, started) : undefined;
       this.#outstanding.set(token, {
-        sentAt: performance.now(),
+        sentAt: started,
         bytes: outbound.byteLength,
         timer,
         saturated: this.#outstanding.size + 1 >= this.#window,
+        h264: isH264,
+        ...(videoSeq !== undefined ? { videoSeq } : {}),
       });
     }
-    const started = performance.now();
-    if (this.frameWindow && this.#window > 1)
+    if (!isH264 && this.frameWindow && this.#window > 1)
       this.#paceAt =
         started +
         Math.max(
@@ -14394,18 +14863,62 @@ export class BrowserConsumerOutlet {
         });
         this.#frameInFlight = false;
         this.#flushPending();
+        this.#onReady?.();
       },
       () => this.#end(browserViewerCloseCodes.tryAgain, "Slow browser consumer"),
     );
   }
 
+  /**
+   * True when this outlet can immediately transmit another JPEG frame without parking it in
+   * `#pending`. When blocked only by pacing, arms `#paceTimer` so `#onReady` fires when the pace
+   * window elapses (preventing a silent stall to the runtime's ACK watchdog).
+   */
+  canAcceptFrame(estimatedBytes = 0): boolean {
+    if (this.#closed || this.subscription !== "frames") return false;
+    if (this.#frameInFlight || this.#pending !== null) return false;
+    if (this.#outstanding.size >= this.#window) return false;
+    if (this.#outstanding.size > 0) {
+      let outstandingBytes = 0;
+      for (const item of this.#outstanding.values()) outstandingBytes += item.bytes;
+      if (outstandingBytes + estimatedBytes > browserFrameCreditBytes) return false;
+    }
+    if (this.frameWindow && performance.now() < this.#paceAt) {
+      this.#armPaceTimer();
+      return false;
+    }
+    return true;
+  }
+
+  #armPaceTimer(): void {
+    if (this.#paceTimer || this.#closed) return;
+    const targetPaceAt = this.#paceAt;
+    const delayMs = Math.max(1, Math.ceil(targetPaceAt - performance.now()));
+    this.#paceTimer = setTimeout(() => {
+      this.#paceTimer = null;
+      if (this.#paceAt === targetPaceAt) this.#paceAt = 0;
+      this.#flushPending();
+      this.#onReady?.();
+    }, delayMs);
+    this.#paceTimer.unref();
+  }
+
   acknowledge(token: string): Promise<void> {
     const receipt = this.#outstanding.get(token);
     if (!receipt) return Promise.resolve();
-    const delay = performance.now() - receipt.sentAt;
+    const now = performance.now();
+    const delay = now - receipt.sentAt;
     this.#diagnose({ stage: "credit", durationMs: delay });
     clearTimeout(receipt.timer);
     this.#outstanding.delete(token);
+    if (receipt.h264 && receipt.videoSeq !== undefined) {
+      if (this.videoPacing.ack(receipt.videoSeq, receipt.bytes, delay, now)) {
+        this.#onVideoBudgetChanged?.();
+      }
+      if (!this.#frameInFlight) this.#flushPending();
+      this.#onReady?.();
+      return Promise.resolve();
+    }
     // A path change must be able to retire the old minimum. The bounded
     // recent window also keeps one delayed receipt from defining the baseline.
     const previousBaseline = this.#baselineDelay;
@@ -14413,7 +14926,6 @@ export class BrowserConsumerOutlet {
     if (this.#receiptDelays.length > 16) this.#receiptDelays.shift();
     this.#baselineDelay = Math.min(...this.#receiptDelays);
     if (this.#baselineDelay > previousBaseline * 1.25) this.#deliveryRate = null;
-    const now = performance.now();
     if (this.frameWindow) {
       const previous = this.#lastReceipt;
       const spacing = previous ? now - previous.acknowledgedAt : 0;
@@ -14449,12 +14961,25 @@ export class BrowserConsumerOutlet {
       this.#lastReceipt = { sentAt: receipt.sentAt, acknowledgedAt: now };
     }
     if (!this.#frameInFlight) this.#flushPending();
+    this.#onReady?.();
     return Promise.resolve();
   }
 
   /** Another tab came forward: a waiting picture of the one before is dropped. */
   dropPendingOutside(activeSurfaceId: string | null): void {
     if (this.#pending && this.#pending.header.surfaceId !== activeSurfaceId) this.#pending = null;
+    if (this.#videoQueue.length > 0) {
+      let write = 0;
+      let bytes = 0;
+      for (const item of this.#videoQueue) {
+        if (item.header.surfaceId === activeSurfaceId) {
+          this.#videoQueue[write++] = item;
+          bytes += item.frame.byteLength;
+        }
+      }
+      this.#videoQueue.length = write;
+      this.#videoQueuedBytes = bytes;
+    }
   }
 
   /** Subscribing again starts over: no credit owed, no picture waiting. */
@@ -14473,10 +14998,36 @@ export class BrowserConsumerOutlet {
     if (this.#paceTimer) clearTimeout(this.#paceTimer);
     this.#paceTimer = null;
     this.#pending = null;
+    this.#videoQueue.length = 0;
+    this.#videoQueuedBytes = 0;
+    this.#videoGeneration = 0;
+    this.#videoLastSeq = 0;
+    this.#videoAwaitingKey = true;
+    this.#clearVideoOverflowRetry();
+    this.videoPacing.reset();
     this.#lastFrameId = -1;
   }
 
   #flushPending(): void {
+    if (this.#closed || this.#frameInFlight) return;
+    if (this.#videoQueue.length > 0) {
+      const head = this.#videoQueue[0]!;
+      const now = performance.now();
+      if (head.header.encoding === "h264") {
+        if (!this.#canSendVideoNow(head.frame, head.header, now)) return;
+      } else if (
+        this.#outstanding.size >= browserVideoOutstandingMax ||
+        (this.#outstanding.size > 0 &&
+          this.#outstandingBytes() + this.#estimatedOutboundBytes(head.frame, head.header) >
+            this.videoPacing.creditBytes(now))
+      ) {
+        return;
+      }
+      this.#videoQueue.shift();
+      this.#videoQueuedBytes -= head.frame.byteLength;
+      this.#transmitFrame(head.frame, head.header);
+      return;
+    }
     const pending = this.#pending;
     this.#pending = null;
     if (pending) this.sendFrame(pending.frame, pending.header);
@@ -14494,6 +15045,10 @@ export class BrowserConsumerOutlet {
     this.#closed = true;
     this.#surfacePending = null;
     this.#pending = null;
+    this.#videoQueue.length = 0;
+    this.#videoQueuedBytes = 0;
+    this.#clearVideoOverflowRetry();
+    this.videoPacing.reset();
     for (const receipt of this.#outstanding.values()) clearTimeout(receipt.timer);
     this.#outstanding.clear();
     this.#window = 1;

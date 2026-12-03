@@ -54,6 +54,48 @@ export interface PageCapturePort {
   subscribe(listener: () => void): () => void;
 }
 
+export interface PageVideoBudget {
+  readonly maxWidth: number;
+  readonly maxHeight: number;
+  readonly maxBitrateBps: number;
+  readonly maxFps: number;
+}
+
+export interface PageVideoChunk {
+  readonly codec: string;
+  readonly data: Buffer;
+  readonly key: boolean;
+  readonly generation: number;
+  readonly pts: number;
+  readonly rasterWidth: number;
+  readonly rasterHeight: number;
+  readonly pageScale: number;
+}
+
+export interface PageVideoStill {
+  readonly data: Buffer;
+  readonly rasterWidth: number;
+  readonly rasterHeight: number;
+  readonly pageScale: number;
+}
+
+export interface PageVideoCallbacks {
+  onChunk(chunk: PageVideoChunk): void;
+  onStill(still: PageVideoStill): void;
+  onFatal(reason: string): void;
+}
+
+export interface PageVideoSession {
+  update(budget: PageVideoBudget): Promise<void>;
+  requestKeyframe(): void;
+  close(): Promise<void>;
+}
+
+/** Native hardware-accelerated H.264 capture port for engines that support it (Electron). */
+export interface PageVideoPort {
+  start(budget: PageVideoBudget, callbacks: PageVideoCallbacks): Promise<PageVideoSession>;
+}
+
 /**
  * A page's navigations as its browser side sees them. Chromium reports a commit to the page's own
  * session (Page.frameNavigated) before its browser side takes commands for that document ("Not
@@ -211,6 +253,10 @@ export interface NativeEditingTransport {
 
 /** Engine operations never own native focus; active-surface selection belongs to the ledger. */
 export interface BrowserPage {
+  /** True when `Page.startScreencast` supports `maxFramesInFlight` and `sendLastFrame`. */
+  readonly screencastFlowControl?: boolean;
+  /** Native hardware-accelerated H.264 capture port (Electron). */
+  readonly video?: PageVideoPort | undefined;
   /** Native surface bridge for engines that expose lifecycle, titles, favicons and dialogs without CDP. */
   readonly nativeSurface?: NativeBrowserSurface;
   /** Native isolated-world editing transport (main frame + OOPIFs) without CDP `Runtime.enable`. */
@@ -443,6 +489,10 @@ export interface BrowserMemoryPressure {
 
 export interface BrowserLauncher {
   readonly hostCost?: "process" | "partition";
+  /** True when pages launched by this engine support CDP screencast flow control. */
+  readonly screencastFlowControl?: boolean;
+  /** True when pages launched by this engine expose `BrowserPage.video` for H.264 streaming. */
+  readonly supportsBrowserVideo?: boolean;
   /** Deduplicated renderer census for this runtime, including its subframes. */
   rendererUsage?(): BrowserRendererUsage | Promise<BrowserRendererUsage>;
   /** Linux memory-pressure reading (container working set or host MemTotal - MemAvailable). */

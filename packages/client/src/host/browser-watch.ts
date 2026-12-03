@@ -96,6 +96,12 @@ interface Watch {
   captureRegionHolds: number;
   frameWindowHolds: number;
   rasterDemandHolds: number;
+  videoHolds: number;
+  videoNegotiated: boolean;
+  videoFallbackSticky: boolean;
+  videoGeneration: number;
+  videoLastSeq: number;
+  videoAwaitingKey: boolean;
   selectedHolds: number;
   /** The density this socket last asked for since its latest subscription. */
   demanded: BrowserRasterDensity | null;
@@ -174,6 +180,7 @@ export class BrowserWatchStore {
   readonly #demands = new Map<string, Map<object, BrowserRasterDensity>>();
   readonly #demandPending = new Set<string>();
   readonly #listeners = new Map<string, Set<() => void>>();
+  readonly #videoListeners = new Map<string, Set<(frame: BrowserFrameView) => void>>();
   readonly #statusListeners = new Map<string, Set<() => void>>();
   readonly #statuses = new Map<string, BrowserWatchState>();
   status = (sessionId: string, surfaceId: string): BrowserWatchState =>
@@ -348,6 +355,8 @@ export class BrowserWatchStore {
       readonly frameWindow?: boolean;
       /** This holder's presenter states its raster density through `rasterDemand`. */
       readonly rasterDemand?: boolean;
+      /** Opt into H.264 video streaming when both Host/Runtime and presenter support it. */
+      readonly video?: boolean;
       /** Marks the tab as interactively selected by the person on Control admission. */
       readonly selected?: boolean;
       /**
@@ -376,6 +385,12 @@ export class BrowserWatchStore {
         captureRegionHolds: 0,
         frameWindowHolds: 0,
         rasterDemandHolds: 0,
+        videoHolds: 0,
+        videoNegotiated: false,
+        videoFallbackSticky: false,
+        videoGeneration: 0,
+        videoLastSeq: 0,
+        videoAwaitingKey: true,
         selectedHolds: 0,
         demanded: null,
         synchronized: false,
@@ -403,9 +418,11 @@ export class BrowserWatchStore {
     const hadSelected = target.selectedHolds > 0;
     const previouslyOptedIn = target.captureRegionHolds === target.pictureHolds;
     const previouslyWindowed = target.frameWindowHolds === target.pictureHolds;
+    const previouslyVideo = target.pictureHolds > 0 && target.videoHolds === target.pictureHolds;
     const captureRegion = picture && options.captureRegion === true;
     const frameWindow = picture && options.frameWindow === true;
     const rasterDemand = picture && options.rasterDemand === true;
+    const video = picture && options.video === true;
     target.holds++;
     if (socketless) target.socketlessHolds++;
     if (picture) target.pictureHolds++;
@@ -413,13 +430,15 @@ export class BrowserWatchStore {
     if (captureRegion) target.captureRegionHolds++;
     if (frameWindow) target.frameWindowHolds++;
     if (rasterDemand) target.rasterDemandHolds++;
+    if (video) target.videoHolds++;
     if (selected) target.selectedHolds++;
     if (
       target.synchronized &&
       (hadPictures !== target.pictureHolds > 0 ||
         (!hadSelected && target.selectedHolds > 0) ||
         previouslyOptedIn !== (target.captureRegionHolds === target.pictureHolds) ||
-        previouslyWindowed !== (target.frameWindowHolds === target.pictureHolds))
+        previouslyWindowed !== (target.frameWindowHolds === target.pictureHolds) ||
+        previouslyVideo !== (target.pictureHolds > 0 && target.videoHolds === target.pictureHolds))
     )
       this.#subscribeTarget(target);
     this.#diagnose({ stage: "retain", holds: target.holds });
@@ -434,12 +453,15 @@ export class BrowserWatchStore {
       this.#diagnose({ stage: "release", holds: current.holds - 1 });
       const previouslyOptedIn = current.captureRegionHolds === current.pictureHolds;
       const previouslyWindowed = current.frameWindowHolds === current.pictureHolds;
+      const previouslyVideo =
+        current.pictureHolds > 0 && current.videoHolds === current.pictureHolds;
       if (socketless) current.socketlessHolds--;
       if (picture) current.pictureHolds--;
       if (asleep) current.asleepHolds--;
       if (captureRegion) current.captureRegionHolds--;
       if (frameWindow) current.frameWindowHolds--;
       if (rasterDemand) current.rasterDemandHolds--;
+      if (video) current.videoHolds--;
       if (selected) current.selectedHolds--;
       if (--current.holds > 0) {
         // Only socketless holds are left: the socket goes, the target and its picture stay.
@@ -460,7 +482,9 @@ export class BrowserWatchStore {
           (picture && current.pictureHolds === 0) ||
           (selected && current.selectedHolds === 0 && this.controlRetarget()) ||
           previouslyOptedIn !== (current.captureRegionHolds === current.pictureHolds) ||
-          previouslyWindowed !== (current.frameWindowHolds === current.pictureHolds)
+          previouslyWindowed !== (current.frameWindowHolds === current.pictureHolds) ||
+          previouslyVideo !==
+            (current.pictureHolds > 0 && current.videoHolds === current.pictureHolds)
         )
           this.#subscribeTarget(current);
         return;
@@ -748,6 +772,7 @@ export class BrowserWatchStore {
         initialTarget.socket = reused.socket;
         initialTarget.connection = reused;
         initialTarget.synchronized = true;
+        initialTarget.videoNegotiated = reused.snapshot.video?.includes("h264") === true;
         initialTarget.attempt = 0;
         initialTarget.generation = Math.max(initialTarget.generation, reused.generation + 1);
         this.onMessage?.(initialTarget.sessionId, reused.snapshot, initialTarget.surfaceId);
@@ -888,6 +913,7 @@ export class BrowserWatchStore {
               );
             synchronized = true;
             target.synchronized = true;
+            target.videoNegotiated = message.video?.includes("h264") === true;
             target.attempt = 0;
             const input = browserInputMode(message.editingVersion, message.basicInput);
             if (this.mode === "control" && this.controlRetarget()) {
@@ -1161,16 +1187,72 @@ export class BrowserWatchStore {
           !connection ||
           (connection.confirmedSurfaceId === target.surfaceId &&
             connection.confirmedRevision === connection.subscriptionRevision);
+        const frameView: BrowserFrameView = {
+          header: frame.header,
+          data: new Uint8Array(data, 4 + new DataView(data).getUint32(0)),
+        };
+        if (frame.header.encoding === "h264") {
+          const gen = frame.header.generation!;
+          const seq = frame.header.seq!;
+          const key = frame.header.key!;
+          let videoAccepted = false;
+          if (gen > target.videoGeneration) {
+            if (key && seq === 1) {
+              target.videoGeneration = gen;
+              target.videoLastSeq = 1;
+              target.videoAwaitingKey = false;
+              videoAccepted = true;
+            }
+          } else if (
+            gen === target.videoGeneration &&
+            !target.videoAwaitingKey &&
+            seq === target.videoLastSeq + 1
+          ) {
+            target.videoLastSeq = seq;
+            videoAccepted = true;
+          }
+          if (!videoAccepted) {
+            target.videoAwaitingKey = true;
+            this.accept(target.sessionId, target.surfaceId, frame.header.watchToken);
+            this.requestKeyframe(target.sessionId, target.surfaceId);
+            return;
+          }
+          const videoKey = this.#key(target.sessionId, target.surfaceId);
+          const videoListeners = this.#videoListeners.get(videoKey);
+          if (videoListeners && videoListeners.size > 0) {
+            // Claim BEFORE #set so #set never auto-acks an undecoded H.264 chunk.
+            this.claim(target.sessionId, target.surfaceId, frame.header.watchToken);
+            this.#set(target, {
+              ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
+              ...(target.state.input ? { input: target.state.input } : {}),
+              error:
+                target.state.error?.reason === "browser-capture-limit" ? null : target.state.error,
+              inputError: target.state.inputError ?? null,
+              status: admitted ? "live" : "connecting",
+              frame: frameView,
+            });
+            for (const listener of Array.from(videoListeners)) listener(frameView);
+          } else {
+            this.#set(target, {
+              ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
+              ...(target.state.input ? { input: target.state.input } : {}),
+              error:
+                target.state.error?.reason === "browser-capture-limit" ? null : target.state.error,
+              inputError: target.state.inputError ?? null,
+              status: admitted ? "live" : "connecting",
+              frame: frameView,
+            });
+            this.accept(target.sessionId, target.surfaceId, frame.header.watchToken);
+          }
+          return;
+        }
         this.#set(target, {
           ...(admitted ? { admitted: true, admissionId: currentAdmissionId() } : {}),
           ...(target.state.input ? { input: target.state.input } : {}),
           error: target.state.error?.reason === "browser-capture-limit" ? null : target.state.error,
           inputError: target.state.inputError ?? null,
           status: admitted ? "live" : "connecting",
-          frame: {
-            header: frame.header,
-            data: new Uint8Array(data, 4 + new DataView(data).getUint32(0)),
-          },
+          frame: frameView,
         });
       } catch (error) {
         fail(error);
@@ -1225,6 +1307,9 @@ export class BrowserWatchStore {
   #subscribeTarget(target: Watch): void {
     for (const token of target.awaiting.keys())
       this.accept(target.sessionId, target.surfaceId, token);
+    target.videoGeneration = 0;
+    target.videoLastSeq = 0;
+    target.videoAwaitingKey = true;
     const subscriptionRevision = target.connection
       ? ++target.connection.subscriptionRevision
       : undefined;
@@ -1238,6 +1323,11 @@ export class BrowserWatchStore {
         });
       }
     }
+    const wantVideo =
+      target.pictureHolds > 0 &&
+      target.videoHolds === target.pictureHolds &&
+      target.videoNegotiated &&
+      !target.videoFallbackSticky;
     target.socket?.send(
       JSON.stringify(
         TargetedBrowserClientMessageSchema.parse({
@@ -1252,6 +1342,7 @@ export class BrowserWatchStore {
           this.frameWindows()
             ? { frameWindow: 1 }
             : {}),
+          ...(wantVideo ? { video: "h264" as const } : {}),
           ...(subscriptionRevision !== undefined ? { subscriptionRevision } : {}),
           ...(this.mode === "control" && target.selectedHolds > 0 && this.controlRetarget()
             ? { selected: true }
@@ -1264,6 +1355,50 @@ export class BrowserWatchStore {
     // Each subscription states its demand afresh rather than trusting what the Host kept.
     target.demanded = null;
     this.#scheduleDemand(this.#key(target.sessionId, target.surfaceId));
+  }
+
+  subscribeVideo(
+    sessionId: string,
+    surfaceId: string,
+    listener: (frame: BrowserFrameView) => void,
+  ): () => void {
+    const key = this.#key(sessionId, surfaceId);
+    const listeners = this.#videoListeners.get(key) ?? new Set();
+    listeners.add(listener);
+    this.#videoListeners.set(key, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.#videoListeners.delete(key);
+    };
+  }
+
+  requestKeyframe(sessionId: string, surfaceId: string): void {
+    const target = this.#targets.get(this.#key(sessionId, surfaceId));
+    if (
+      !target ||
+      !target.synchronized ||
+      !target.videoNegotiated ||
+      target.videoFallbackSticky ||
+      target.socket?.readyState !== 1
+    )
+      return;
+    target.socket.send(
+      JSON.stringify(
+        TargetedBrowserClientMessageSchema.parse({
+          type: "stream.keyframe",
+          surfaceId: target.surfaceId,
+        }),
+      ),
+    );
+  }
+
+  fallbackVideoToJpeg(sessionId: string, surfaceId: string): void {
+    const target = this.#targets.get(this.#key(sessionId, surfaceId));
+    if (!target || target.videoFallbackSticky) return;
+    target.videoFallbackSticky = true;
+    if (target.synchronized && target.pictureHolds > 0) {
+      this.#subscribeTarget(target);
+    }
   }
   #close(target: Watch): void {
     this.#disconnect(target);

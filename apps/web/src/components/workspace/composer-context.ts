@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   browserPagePart,
+  getBrowserLastPicture,
   type BrowserFrameView,
   type HostClient,
   type HostSnapshot,
@@ -230,7 +231,14 @@ export function useComposerContext({
         const picture = held?.key === candidateKey ? held.chip.thumbnail : null;
         setFollowed({ chip: { ...chipFor(place, part, picture), auto: true }, key: candidateKey });
         // The picture follows when it is ready; the chip never waits for it.
-        const thumbnail = await frameThumbnail(hostClient.browserFrames.get(sessionId, tabId));
+        const live = hostClient.browserFrames.get(sessionId, tabId);
+        const thumbnail = await frameThumbnail(
+          live && live.header.encoding !== "h264"
+            ? live
+            : (getBrowserLastPicture(hostClient.browserFrames, sessionId, tabId)?.frame ??
+                getBrowserLastPicture(hostClient.browserWatchFrames, sessionId, tabId)?.frame ??
+                null),
+        );
         if (!stillAsked() || thumbnail === null) return;
         setFollowed((value) =>
           value?.key === candidateKey ? { ...value, chip: { ...value.chip, thumbnail } } : value,
@@ -372,9 +380,15 @@ export function useComposerContext({
           hold((frozenRef.current ?? []).map((item) => (item === waiting ? chip : item)));
           const page = pageKey(chip);
           if (page === null || part.type !== "browser-page") return;
+          const controlFrame = hostClient.browserFrames.get(part.sessionId, part.tabId);
+          const watchFrame = hostClient.browserWatchFrame(part.sessionId, part.tabId);
           const thumbnail = await frameThumbnail(
-            hostClient.browserFrames.get(part.sessionId, part.tabId) ??
-              hostClient.browserWatchFrame(part.sessionId, part.tabId),
+            (controlFrame && controlFrame.header.encoding !== "h264" ? controlFrame : null) ??
+              (watchFrame && watchFrame.header.encoding !== "h264" ? watchFrame : null) ??
+              getBrowserLastPicture(hostClient.browserFrames, part.sessionId, part.tabId)?.frame ??
+              getBrowserLastPicture(hostClient.browserWatchFrames, part.sessionId, part.tabId)
+                ?.frame ??
+              null,
           );
           if (thumbnail !== null && stillEditing() && draft === generationRef.current)
             withThumbnail(page, thumbnail);
@@ -620,7 +634,7 @@ function siteOf(url: string): string | null {
  * wide, cropped from the top, at twice that for crisp screens.
  */
 async function frameThumbnail(frame: BrowserFrameView | null): Promise<string | null> {
-  if (!frame || typeof document === "undefined") return null;
+  if (!frame || frame.header.encoding === "h264" || typeof document === "undefined") return null;
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(frame.data)], { type: `image/${frame.header.encoding}` }),
   );
