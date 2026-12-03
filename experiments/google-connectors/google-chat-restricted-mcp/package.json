@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-chat-restricted-mcp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Chat History",
+    "description": "Read message history and find conversations in Google Chat."
+  }
+}

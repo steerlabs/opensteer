@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-bigquery-rest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google BigQuery",
+    "description": "Browse BigQuery metadata and run read-only queries with billing limits."
+  }
+}

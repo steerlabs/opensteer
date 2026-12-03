@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-photos-picker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Photos Picker",
+    "description": "Create a Google Photos Picker session and list the photos and videos the user selects."
+  }
+}

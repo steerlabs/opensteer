@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-youtube-rest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "YouTube Data",
+    "description": "Find YouTube channels, playlists, and videos."
+  }
+}

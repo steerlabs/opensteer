@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-ads-rest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Ads Reporting",
+    "description": "List accessible Google Ads accounts and run read-only reports."
+  }
+}

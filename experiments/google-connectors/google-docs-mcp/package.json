@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-docs-mcp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Docs",
+    "description": "Read and update Google Docs by document ID."
+  }
+}

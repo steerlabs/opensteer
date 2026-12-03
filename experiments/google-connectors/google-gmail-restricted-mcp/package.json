@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-gmail-restricted-mcp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Gmail Inbox",
+    "description": "Read, organize, and send Gmail using the official Gmail MCP server."
+  }
+}
