@@ -200,6 +200,7 @@ export const databaseLockOrder = [
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
   "app_hosted_deployments",
+  "app_hosted_cleanup_queue",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.

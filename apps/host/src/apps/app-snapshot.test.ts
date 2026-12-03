@@ -7,7 +7,10 @@ import {
   type AppSnapshotFiles,
 } from "./app-snapshot.js";
 
-function fakeHomeFiles(tree: Record<string, string>): AppSnapshotFiles {
+function fakeHomeFiles(
+  tree: Record<string, string>,
+  executables: ReadonlySet<string> = new Set(),
+): AppSnapshotFiles {
   const dirs = new Map<string, Map<string, "file" | "directory">>();
   const ensureDir = (dir: string) => {
     let map = dirs.get(dir);
@@ -41,13 +44,14 @@ function fakeHomeFiles(tree: Record<string, string>): AppSnapshotFiles {
         cursor: null,
         entries: [...children.entries()].map(([name, kind]) => {
           const key = input.parentKey ? `${input.parentKey}/${name}` : name;
+          const isExec = kind === "file" && executables.has(key);
           return {
             key,
             name,
             kind,
-            executable: false,
+            executable: isExec,
             hidden: name.startsWith("."),
-            mode: kind === "file" ? 0o644 : 0o755,
+            mode: kind === "file" ? (isExec ? 0o755 : 0o644) : 0o755,
             revision: `scope_1:rev_${key}`,
             sizeBytes: kind === "file" ? Buffer.byteLength(tree[key]!, "utf8") : 0,
             modifiedAt: "2026-12-03T00:00:00.000Z",
@@ -109,5 +113,25 @@ describe("app-snapshot", () => {
       "index.html",
       "server.py",
     ]);
+  });
+
+  it("preserves executable mode on extensionless launchers and scripts", async () => {
+    const files = fakeHomeFiles(
+      {
+        "launcher-app/bin/start": "#!/usr/bin/env python3\nprint('ok')\n",
+        "launcher-app/README.md": "docs\n",
+      },
+      new Set(["launcher-app/bin/start"]),
+    );
+
+    const snapshot = await snapshotAppFolder({
+      files,
+      agentHome: { computerId, path: "/Users/me/Opensteer/Workspaces/main" },
+      folder: { computerId, path: "/Users/me/Opensteer/Workspaces/main/launcher-app" },
+    });
+
+    const extracted = extractAppArchive(snapshot.archive);
+    expect(extracted.find((entry) => entry.path === "bin/start")?.mode).toBe(0o755);
+    expect(extracted.find((entry) => entry.path === "README.md")?.mode).toBe(0o644);
   });
 });

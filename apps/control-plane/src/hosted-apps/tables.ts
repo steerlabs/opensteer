@@ -35,6 +35,8 @@ export interface HostedAppTable {
   runtimeMachineId: string | null;
   runtimeVolumeId: string | null;
   runtimeUpstreamUrl: string | null;
+  operationLeaseId: string | null;
+  operationLeaseExpiresAt: NullableTimestamp;
   lastError: string | null;
   deployedAt: NullableTimestamp;
   createdAt: Timestamp;

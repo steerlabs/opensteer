@@ -1,5 +1,11 @@
 import type { HostedAppId, HostedAppKey } from "@opensteer/control-plane-protocol";
 
+export interface HostedAppProvisionedResources {
+  readonly runtimeAppName: string;
+  readonly runtimeMachineId?: string | null;
+  readonly runtimeVolumeId?: string | null;
+}
+
 export interface HostedAppDeployRuntimeInput {
   readonly hostedAppId: HostedAppId;
   readonly appKey: HostedAppKey;
@@ -11,6 +17,8 @@ export interface HostedAppDeployRuntimeInput {
   readonly existingRuntimeAppName: string | null;
   readonly existingMachineId: string | null;
   readonly existingVolumeId: string | null;
+  /** Invoked as soon as Fly creates app/volume/machine resources, before startup wait. */
+  readonly onResourcesProvisioned?: (resources: HostedAppProvisionedResources) => Promise<void>;
 }
 
 export interface HostedAppRuntimeDeployment {
@@ -87,10 +95,22 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
   async deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment> {
     const appName = input.existingRuntimeAppName ?? `os-app-${input.appKey}`;
     await this.#ensureApp(appName);
+    if (!input.existingRuntimeAppName) {
+      await input.onResourcesProvisioned?.({
+        runtimeAppName: appName,
+        runtimeVolumeId: input.existingVolumeId,
+        runtimeMachineId: input.existingMachineId,
+      });
+    }
 
     let volumeId = input.existingVolumeId;
     if (input.persistentData && !volumeId) {
       volumeId = await this.#createVolume(appName);
+      await input.onResourcesProvisioned?.({
+        runtimeAppName: appName,
+        runtimeVolumeId: volumeId,
+        runtimeMachineId: input.existingMachineId,
+      });
     }
 
     const machineConfig = {
@@ -153,6 +173,11 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       );
       machineId = created.id;
       instanceId = created.instance_id;
+      await input.onResourcesProvisioned?.({
+        runtimeAppName: appName,
+        runtimeMachineId: machineId,
+        runtimeVolumeId: volumeId,
+      });
     }
 
     await this.#waitForState(appName, machineId, "started", instanceId);
@@ -209,36 +234,98 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     readonly runtimeAppName: string;
     readonly runtimeMachineId: string;
   }): Promise<HostedAppRuntimeLogs> {
+    const sections: string[] = [];
+
+    // 1. Fetch container stdout/stderr logs from Fly's Logs API when reachable.
+    const appLogs = await this.#fetchAppStdoutLogs(
+      deployment.runtimeAppName,
+      deployment.runtimeMachineId,
+    );
+    if (appLogs) {
+      sections.push(appLogs);
+    }
+
+    // 2. Also fetch Machine lifecycle events so startup/OOM/exit diagnostics are always visible.
     const response = await this.#rawRequest(
       "GET",
       `/apps/${encodeURIComponent(deployment.runtimeAppName)}/machines/${encodeURIComponent(deployment.runtimeMachineId)}/events`,
     );
-    if (!response.ok) {
+    if (response.ok) {
+      const events = (await response.json()) as Array<{
+        readonly timestamp?: number;
+        readonly type?: string;
+        readonly status?: string;
+        readonly source?: string;
+        readonly request?: { readonly exit_event?: { readonly exit_code?: number } };
+      }>;
+      const eventLines = events
+        .slice(0, 50)
+        .reverse()
+        .map((event) => {
+          const ts = event.timestamp ? new Date(event.timestamp).toISOString() : "";
+          const exitCode = event.request?.exit_event?.exit_code;
+          const exitPart = exitCode !== undefined ? ` (exit ${exitCode})` : "";
+          return `${ts} [${event.source ?? "machine"}] ${event.type ?? "event"} -> ${event.status ?? ""}${exitPart}`.trim();
+        });
+      if (eventLines.length > 0) {
+        sections.push(
+          appLogs
+            ? `--- Machine lifecycle events ---\n${eventLines.join("\n")}`
+            : `--- Machine lifecycle events (runtime stdout/stderr unavailable) ---\n${eventLines.join("\n")}`,
+        );
+      }
+    } else {
       await response.body?.cancel();
-      return { logs: "", truncated: false };
     }
-    const events = (await response.json()) as Array<{
-      readonly timestamp?: number;
-      readonly type?: string;
-      readonly status?: string;
-      readonly source?: string;
-      readonly request?: { readonly exit_event?: { readonly exit_code?: number } };
-    }>;
-    const lines = events
-      .slice(0, 100)
-      .reverse()
-      .map((event) => {
-        const ts = event.timestamp ? new Date(event.timestamp).toISOString() : "";
-        const exitCode = event.request?.exit_event?.exit_code;
-        const exitPart = exitCode !== undefined ? ` (exit ${exitCode})` : "";
-        return `${ts} [${event.source ?? "machine"}] ${event.type ?? "event"} -> ${event.status ?? ""}${exitPart}`.trim();
-      });
-    const full = lines.join("\n");
+
+    const full = sections.join("\n\n");
     const truncated = full.length > maxLogsBytes;
     return {
       logs: truncated ? full.slice(-maxLogsBytes) : full,
       truncated,
     };
+  }
+
+  async #fetchAppStdoutLogs(appName: string, machineId: string): Promise<string> {
+    if (this.#apiBaseUrl !== defaultFlyApiBaseUrl) return "";
+    try {
+      const url = `https://api.fly.io/api/v1/apps/${encodeURIComponent(appName)}/logs?instance=${encodeURIComponent(machineId)}`;
+      const response = await this.#fetch(url, {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${this.#apiToken}`,
+          accept: "application/json",
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return "";
+      }
+      const payload = (await response.json()) as {
+        readonly data?: readonly {
+          readonly attributes?: {
+            readonly timestamp?: string;
+            readonly level?: string;
+            readonly message?: string;
+          };
+        }[];
+      };
+      if (!Array.isArray(payload.data) || payload.data.length === 0) return "";
+      return payload.data
+        .slice(-200)
+        .map((entry) => {
+          const attrs = entry.attributes;
+          const ts = attrs?.timestamp ?? "";
+          const level = attrs?.level ? `[${attrs.level}]` : "";
+          const message = attrs?.message ?? "";
+          return `${ts} ${level} ${message}`.trim();
+        })
+        .filter(Boolean)
+        .join("\n");
+    } catch {
+      return "";
+    }
   }
 
   async #ensureApp(appName: string): Promise<void> {

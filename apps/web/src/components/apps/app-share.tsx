@@ -53,16 +53,16 @@ const grantorWords: Record<AppAccessGrantor["kind"], string> = {
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function parseEnvLines(raw: string): AppHostedEnv | undefined {
+function parseEnvLines(raw: string): AppHostedEnv | null {
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return {};
   const env: Record<string, string> = {};
   for (const line of trimmed.split(/\r?\n/u)) {
     const clean = line.trim();
     if (!clean || clean.startsWith("#")) continue;
     const eq = clean.indexOf("=");
     if (eq <= 0) {
-      throw new Error(`Invalid environment line "${clean}". Use KEY=value.`);
+      return null;
     }
     const key = clean.slice(0, eq).trim();
     const value = clean.slice(eq + 1);
@@ -70,7 +70,7 @@ function parseEnvLines(raw: string): AppHostedEnv | undefined {
   }
   const parsed = AppHostedEnvSchema.safeParse(env);
   if (!parsed.success) {
-    throw new Error(parsed.error.issues[0]?.message ?? "Invalid environment variables.");
+    return null;
   }
   return parsed.data;
 }
@@ -130,11 +130,13 @@ export function AppSharePanel({
   const deployHosted = (andShare: boolean) => {
     if (busy) return;
     let parsedEnv: AppHostedEnv | undefined;
-    try {
-      parsedEnv = showEnvEditor ? parseEnvLines(envText) : undefined;
-    } catch (parseErr) {
-      setError(parseErr instanceof Error ? parseErr.message : "Invalid environment variables.");
-      return;
+    if (showEnvEditor) {
+      const candidate = parseEnvLines(envText);
+      if (candidate === null) {
+        setError("Check your environment variables: put one KEY=value pair per line.");
+        return;
+      }
+      parsedEnv = candidate;
     }
     setBusy(true);
     setError(null);
@@ -344,7 +346,7 @@ export function AppSharePanel({
               className="field__textarea"
               disabled={busy}
               onChange={(event) => setEnvText(event.target.value)}
-              placeholder={"Replaces saved env vars on redeploy\nKEY=value"}
+              placeholder={"Replaces saved env vars on redeploy (leave empty to clear)\nKEY=value"}
               rows={3}
               value={envText}
             />

@@ -179,10 +179,12 @@ export async function snapshotAppFolder(input: {
             }),
         });
         totalUnpackedBytes += bytes.byteLength;
+        const isExecutable =
+          entry.executable || (entry.mode & 0o111) !== 0 || relPath.endsWith(".sh");
         collected.push({
           path: relPath,
           content: bytes,
-          mode: relPath.endsWith(".sh") ? 0o755 : 0o644,
+          mode: isExecutable ? 0o755 : 0o644,
         });
       }
       cursor = page.cursor ?? undefined;

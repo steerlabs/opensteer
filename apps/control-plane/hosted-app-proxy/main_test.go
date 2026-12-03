@@ -85,7 +85,7 @@ ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 	publicPort := freeTCPPort(t)
 	appPort := freeTCPPort(t)
-	secret := "test-edge-secret-0123456789abcdef"
+	secret := strings.Repeat("a", 32)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -137,7 +137,7 @@ ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 	// 2. Request with wrong secret must also be rejected with 403.
 	reqBad, _ := http.NewRequest(http.MethodGet, "http://"+listenAddr+"/", nil)
-	reqBad.Header.Set(edgeAuthHeader, "wrong-secret-0123456789abcdef")
+	reqBad.Header.Set(edgeAuthHeader, strings.Repeat("b", 32))
 	respBad, err := http.DefaultClient.Do(reqBad)
 	if err != nil {
 		t.Fatalf("wrong secret request failed: %v", err)

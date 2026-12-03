@@ -11,7 +11,7 @@ import {
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { HostedAppSecretCipher } from "./cipher.js";
@@ -20,9 +20,12 @@ import type { HostedAppAccessRow, HostedAppRow } from "./tables.js";
 const appKeyAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
 const appKeyLength = 24;
 const lastUsedTouchWindowMs = 60_000;
+const operationLeaseTtlMs = 10 * 60 * 1_000;
 
 export interface HostedAppSecretMaterial {
   readonly row: HostedAppRow;
+  readonly leaseId: string;
+  readonly persistentData: boolean;
   readonly edgeSecret: string;
   readonly shareSecret: string;
   readonly env: Readonly<Record<string, string>>;
@@ -147,6 +150,8 @@ export class HostedAppsStore {
     readonly env?: AppHostedEnv;
   }): Promise<HostedAppSecretMaterial> {
     const now = this.#now();
+    const leaseId = randomUUID();
+    const leaseExpiresAt = new Date(now.getTime() + operationLeaseTtlMs);
     return this.#database.transaction().execute(async (tx) => {
       const deployment = await tx
         .selectFrom("deployments")
@@ -157,42 +162,55 @@ export class HostedAppsStore {
         throw new ControlPlaneError("not_found", "Home deployment was not found");
       }
 
+      // Serialize account-wide app counting/creation across concurrent requests and replicas.
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`hosted-apps-owner:${deployment.ownerAccountId}`}, 0))`.execute(
+        tx,
+      );
+
       const existing = await tx
         .selectFrom("hostedApps")
         .selectAll()
         .where("deploymentId", "=", input.deploymentId)
         .where("appId", "=", input.appId)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirst();
 
       if (existing) {
+        if (
+          existing.operationLeaseId &&
+          existing.operationLeaseExpiresAt &&
+          existing.operationLeaseExpiresAt.getTime() > now.getTime()
+        ) {
+          throw new ControlPlaneError(
+            "conflict",
+            "A cloud operation for this app is already in progress",
+          );
+        }
+        const existingSecrets = this.#openSecrets(existing);
+        const keepRunning = existing.state === "running" && Boolean(existing.runtimeUpstreamUrl);
         const persistentData = input.persistentData ?? existing.persistentData;
-        const envKeys =
-          input.env !== undefined
-            ? Object.keys(input.env).sort()
-            : normalizeEnvKeys(existing.envKeys);
-        const sealedEnv =
-          input.env !== undefined
-            ? this.#cipher.seal(envCipherContext(existing.id), JSON.stringify(input.env))
-            : existing.sealedEnv;
+        const env = input.env !== undefined ? { ...input.env } : existingSecrets.env;
         const updated = await tx
           .updateTable("hostedApps")
           .set({
-            name: input.name,
-            state: "deploying",
-            sourceVersion: input.sourceVersion,
-            sourceSha256: input.sourceSha256,
-            startCommand: input.startCommand,
-            persistentData,
-            envKeys: JSON.stringify(envKeys),
-            sealedEnv,
-            lastError: null,
+            // Keep an already-running app serving traffic while the replacement builds.
+            state: keepRunning ? "running" : "deploying",
+            operationLeaseId: leaseId,
+            operationLeaseExpiresAt: leaseExpiresAt,
+            ...(keepRunning ? {} : { lastError: null }),
             updatedAt: now,
           })
           .where("id", "=", existing.id)
           .returningAll()
           .executeTakeFirstOrThrow();
-        return this.#openSecrets(updated);
+        return {
+          row: updated,
+          leaseId,
+          persistentData,
+          edgeSecret: existingSecrets.edgeSecret,
+          shareSecret: existingSecrets.shareSecret,
+          env,
+        };
       }
 
       const countRow = await tx
@@ -239,6 +257,8 @@ export class HostedAppsStore {
           runtimeMachineId: null,
           runtimeVolumeId: null,
           runtimeUpstreamUrl: null,
+          operationLeaseId: leaseId,
+          operationLeaseExpiresAt: leaseExpiresAt,
           lastError: null,
           deployedAt: null,
           createdAt: now,
@@ -249,6 +269,8 @@ export class HostedAppsStore {
 
       return {
         row: inserted,
+        leaseId,
+        persistentData: input.persistentData ?? false,
         edgeSecret,
         shareSecret,
         env: input.env ? { ...input.env } : {},
@@ -256,9 +278,44 @@ export class HostedAppsStore {
     });
   }
 
+  /** Persists provisioned Fly resource IDs as soon as they are created so failures never orphan them. */
+  async recordRuntimeResources(
+    hostedAppId: HostedAppId,
+    leaseId: string,
+    resources: {
+      readonly runtimeAppName: string;
+      readonly runtimeMachineId?: string | null;
+      readonly runtimeVolumeId?: string | null;
+    },
+  ): Promise<void> {
+    const now = this.#now();
+    await this.#database
+      .updateTable("hostedApps")
+      .set({
+        runtimeAppName: resources.runtimeAppName,
+        ...(resources.runtimeMachineId !== undefined
+          ? { runtimeMachineId: resources.runtimeMachineId }
+          : {}),
+        ...(resources.runtimeVolumeId !== undefined
+          ? { runtimeVolumeId: resources.runtimeVolumeId }
+          : {}),
+        updatedAt: now,
+      })
+      .where("id", "=", hostedAppId)
+      .where("operationLeaseId", "=", leaseId)
+      .execute();
+  }
+
   async markDeployed(
     hostedAppId: HostedAppId,
+    leaseId: string,
     deployment: {
+      readonly name: string;
+      readonly sourceVersion: number;
+      readonly sourceSha256: string;
+      readonly startCommand: string;
+      readonly persistentData: boolean;
+      readonly env: Readonly<Record<string, string>>;
       readonly imageRef: string;
       readonly runtimeAppName: string;
       readonly runtimeMachineId: string;
@@ -267,56 +324,250 @@ export class HostedAppsStore {
     },
   ): Promise<HostedAppSummary> {
     const now = this.#now();
+    const envKeys = Object.keys(deployment.env).sort();
+    const sealedEnv =
+      envKeys.length > 0
+        ? this.#cipher.seal(envCipherContext(hostedAppId), JSON.stringify(deployment.env))
+        : null;
     const row = await this.#database
       .updateTable("hostedApps")
       .set({
+        name: deployment.name,
         state: "running",
+        sourceVersion: deployment.sourceVersion,
+        sourceSha256: deployment.sourceSha256,
+        startCommand: deployment.startCommand,
+        persistentData: deployment.persistentData,
+        envKeys: JSON.stringify(envKeys),
+        sealedEnv,
         imageRef: deployment.imageRef,
         runtimeAppName: deployment.runtimeAppName,
         runtimeMachineId: deployment.runtimeMachineId,
         runtimeVolumeId: deployment.runtimeVolumeId,
         runtimeUpstreamUrl: deployment.runtimeUpstreamUrl,
+        operationLeaseId: null,
+        operationLeaseExpiresAt: null,
         lastError: null,
         deployedAt: now,
         updatedAt: now,
       })
       .where("id", "=", hostedAppId)
+      .where("operationLeaseId", "=", leaseId)
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row) {
+      throw new ControlPlaneError("conflict", "Hosted app deploy lease was lost before completion");
+    }
     const accessRows = await this.#liveAccessRows(row.id);
     return this.#toSummary(row, accessRows);
   }
 
-  async markDeployFailed(hostedAppId: HostedAppId, message: string): Promise<void> {
+  async markDeployFailed(
+    hostedAppId: HostedAppId,
+    leaseId: string,
+    message: string,
+  ): Promise<void> {
     const now = this.#now();
+    await this.#database.transaction().execute(async (tx) => {
+      const current = await tx
+        .selectFrom("hostedApps")
+        .select(["id", "state", "runtimeUpstreamUrl", "operationLeaseId"])
+        .where("id", "=", hostedAppId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!current || current.operationLeaseId !== leaseId) return;
+      // Preserve an already-running previous deployment if a redeploy build fails.
+      const keepRunning = current.state === "running" && Boolean(current.runtimeUpstreamUrl);
+      await tx
+        .updateTable("hostedApps")
+        .set({
+          state: keepRunning ? "running" : "failed",
+          lastError: message.slice(0, 2_000),
+          operationLeaseId: null,
+          operationLeaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where("id", "=", hostedAppId)
+        .where("operationLeaseId", "=", leaseId)
+        .execute();
+    });
+  }
+
+  async acquireOperationLease(
+    deploymentId: DeploymentId,
+    appId: AppId,
+  ): Promise<{ readonly row: HostedAppRow; readonly leaseId: string } | null> {
+    const now = this.#now();
+    const leaseId = randomUUID();
+    const leaseExpiresAt = new Date(now.getTime() + operationLeaseTtlMs);
+    return this.#database.transaction().execute(async (tx) => {
+      const existing = await tx
+        .selectFrom("hostedApps")
+        .selectAll()
+        .where("deploymentId", "=", deploymentId)
+        .where("appId", "=", appId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!existing) return null;
+      if (
+        existing.operationLeaseId &&
+        existing.operationLeaseExpiresAt &&
+        existing.operationLeaseExpiresAt.getTime() > now.getTime()
+      ) {
+        throw new ControlPlaneError(
+          "conflict",
+          "A cloud operation for this app is already in progress",
+        );
+      }
+      const updated = await tx
+        .updateTable("hostedApps")
+        .set({
+          operationLeaseId: leaseId,
+          operationLeaseExpiresAt: leaseExpiresAt,
+          updatedAt: now,
+        })
+        .where("id", "=", existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return { row: updated, leaseId };
+    });
+  }
+
+  async acquireOperationLeaseById(
+    hostedAppId: HostedAppId,
+  ): Promise<{ readonly row: HostedAppRow; readonly leaseId: string } | null> {
+    const now = this.#now();
+    const leaseId = randomUUID();
+    const leaseExpiresAt = new Date(now.getTime() + operationLeaseTtlMs);
+    return this.#database.transaction().execute(async (tx) => {
+      const existing = await tx
+        .selectFrom("hostedApps")
+        .selectAll()
+        .where("id", "=", hostedAppId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!existing) return null;
+      if (
+        existing.operationLeaseId &&
+        existing.operationLeaseExpiresAt &&
+        existing.operationLeaseExpiresAt.getTime() > now.getTime()
+      ) {
+        throw new ControlPlaneError(
+          "conflict",
+          "A cloud operation for this app is already in progress",
+        );
+      }
+      const updated = await tx
+        .updateTable("hostedApps")
+        .set({
+          operationLeaseId: leaseId,
+          operationLeaseExpiresAt: leaseExpiresAt,
+          updatedAt: now,
+        })
+        .where("id", "=", existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return { row: updated, leaseId };
+    });
+  }
+
+  async releaseOperationLease(hostedAppId: HostedAppId, leaseId: string): Promise<void> {
     await this.#database
       .updateTable("hostedApps")
       .set({
-        state: "failed",
-        lastError: message.slice(0, 2_000),
-        updatedAt: now,
+        operationLeaseId: null,
+        operationLeaseExpiresAt: null,
+        updatedAt: this.#now(),
       })
       .where("id", "=", hostedAppId)
+      .where("operationLeaseId", "=", leaseId)
       .execute();
   }
 
-  async markStopped(hostedAppId: HostedAppId): Promise<HostedAppSummary> {
+  async markStopped(hostedAppId: HostedAppId, leaseId: string): Promise<HostedAppSummary> {
     const now = this.#now();
     const row = await this.#database
       .updateTable("hostedApps")
       .set({
         state: "stopped",
+        operationLeaseId: null,
+        operationLeaseExpiresAt: null,
         updatedAt: now,
       })
       .where("id", "=", hostedAppId)
+      .where("operationLeaseId", "=", leaseId)
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row) {
+      throw new ControlPlaneError("conflict", "Hosted app stop lease was lost before completion");
+    }
     const accessRows = await this.#liveAccessRows(row.id);
     return this.#toSummary(row, accessRows);
   }
 
-  async deleteRow(hostedAppId: HostedAppId): Promise<void> {
-    await this.#database.deleteFrom("hostedApps").where("id", "=", hostedAppId).execute();
+  async revokeAllAccessForHostedApp(hostedAppId: HostedAppId): Promise<number> {
+    const now = this.#now();
+    const result = await this.#database
+      .updateTable("hostedAppAccess")
+      .set({ revokedAt: now })
+      .where("hostedAppId", "=", hostedAppId)
+      .where("revokedAt", "is", null)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows ?? 0n);
+  }
+
+  async deleteRow(hostedAppId: HostedAppId, leaseId: string): Promise<void> {
+    await this.#database
+      .deleteFrom("hostedApps")
+      .where("id", "=", hostedAppId)
+      .where("operationLeaseId", "=", leaseId)
+      .execute();
+  }
+
+  /**
+   * Batched liveness check for open gateway SSE streams and WebSockets so revokes,
+   * stops, and removals handled on another replica cut off traffic across all replicas.
+   */
+  async findInactiveConnections(
+    pairs: readonly { readonly hostedAppId: HostedAppId; readonly accessId: string }[],
+  ): Promise<Set<string>> {
+    if (pairs.length === 0) return new Set();
+    const nowMs = this.#now().getTime();
+    const accessIds = [...new Set(pairs.map((pair) => pair.accessId))];
+    const rows = await this.#database
+      .selectFrom("hostedAppAccess")
+      .innerJoin("hostedApps", "hostedApps.id", "hostedAppAccess.hostedAppId")
+      .select([
+        "hostedApps.id as hostedAppId",
+        "hostedApps.state as state",
+        "hostedApps.runtimeUpstreamUrl as runtimeUpstreamUrl",
+        "hostedAppAccess.accessId as accessId",
+        "hostedAppAccess.revokedAt as revokedAt",
+        "hostedAppAccess.expiresAt as expiresAt",
+      ])
+      .where("hostedAppAccess.accessId", "in", accessIds)
+      .execute();
+
+    const activeKeys = new Set<string>();
+    for (const row of rows) {
+      if (
+        row.state === "running" &&
+        row.runtimeUpstreamUrl &&
+        row.revokedAt === null &&
+        (row.expiresAt === null || row.expiresAt.getTime() > nowMs)
+      ) {
+        activeKeys.add(`${row.hostedAppId}:${row.accessId}`);
+      }
+    }
+
+    const inactive = new Set<string>();
+    for (const pair of pairs) {
+      const key = `${pair.hostedAppId}:${pair.accessId}`;
+      if (!activeKeys.has(key)) {
+        inactive.add(key);
+      }
+    }
+    return inactive;
   }
 
   async grantAccess(
@@ -331,7 +582,7 @@ export class HostedAppsStore {
         .selectAll()
         .where("deploymentId", "=", deploymentId)
         .where("appId", "=", appId)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirst();
       if (!app) {
         throw new ControlPlaneError("not_found", "Hosted app was not found");
@@ -469,17 +720,23 @@ export class HostedAppsStore {
       return null;
     }
 
-    // Best-effort throttled update of last_used_at so reads stay fast under load.
+    // Atomically touch last_used_at only while the access entry is still live so a
+    // concurrent revoke during the DB round-trip rejects the request immediately.
     if (
       row.lastUsedAt === null ||
       now.getTime() - row.lastUsedAt.getTime() >= lastUsedTouchWindowMs
     ) {
-      await this.#database
+      const touched = await this.#database
         .updateTable("hostedAppAccess")
         .set({ lastUsedAt: now })
         .where("accessId", "=", row.accessId)
-        .execute()
-        .catch(() => undefined);
+        .where("revokedAt", "is", null)
+        .where((eb) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]))
+        .returning("accessId")
+        .executeTakeFirst();
+      if (!touched) {
+        return null;
+      }
     }
 
     const edgeSecret = this.#cipher.open(edgeCipherContext(row.hostedAppId), row.sealedEdgeSecret);
@@ -506,7 +763,11 @@ export class HostedAppsStore {
       .execute();
   }
 
-  #openSecrets(row: HostedAppRow): HostedAppSecretMaterial {
+  #openSecrets(row: HostedAppRow): {
+    readonly edgeSecret: string;
+    readonly shareSecret: string;
+    readonly env: Record<string, string>;
+  } {
     const edgeSecret = this.#cipher.open(edgeCipherContext(row.id), row.sealedEdgeSecret);
     const shareSecret = this.#cipher.open(shareCipherContext(row.id), row.sealedShareSecret);
     const env = row.sealedEnv
@@ -515,7 +776,7 @@ export class HostedAppsStore {
           string
         >)
       : {};
-    return { row, edgeSecret, shareSecret, env };
+    return { edgeSecret, shareSecret, env };
   }
 
   #toAccessSummary(app: HostedAppRow, access: HostedAppAccessRow): HostedAppAccessSummary {

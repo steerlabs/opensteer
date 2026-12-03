@@ -29,6 +29,8 @@ export const hostedAppsMigration: Migration = {
         runtime_machine_id text,
         runtime_volume_id text,
         runtime_upstream_url text,
+        operation_lease_id text,
+        operation_lease_expires_at timestamptz,
         last_error text,
         deployed_at timestamptz,
         created_at timestamptz not null default now(),

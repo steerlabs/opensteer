@@ -14,6 +14,11 @@ create table app_hosted_deployments (
   updated_at timestamptz not null default now()
 );
 
+create table app_hosted_cleanup_queue (
+  app_id text primary key check (app_id ~ '^app_[0-9a-f-]{36}$'),
+  created_at timestamptz not null default now()
+);
+
 alter table app_access
   add column external_link text;
 `;

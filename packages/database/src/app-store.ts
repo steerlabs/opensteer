@@ -393,6 +393,7 @@ export class AppStore {
           }),
         )
         .execute();
+      await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
     });
   }
 
@@ -402,8 +403,24 @@ export class AppStore {
       const app = await lockApp(tx, ownerId, appId);
       const revoked = await revokeAllAccess(tx, app.id, "hosted");
       await tx.deleteFrom("appHostedDeployments").where("appId", "=", app.id).execute();
+      await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
       return revoked;
     });
+  }
+
+  /** Pending cloud hosted-app removals that survived local HTML replacement, offline delete, or reconnect. */
+  async listPendingHostedCleanups(): Promise<AppId[]> {
+    const rows = await this.database
+      .selectFrom("appHostedCleanupQueue")
+      .select("appId")
+      .orderBy("createdAt", "asc")
+      .execute();
+    return rows.map((row) => row.appId);
+  }
+
+  /** Clears a pending cloud removal once Control Plane confirms the hosted app is gone. */
+  async completePendingHostedCleanup(appId: AppId): Promise<void> {
+    await this.database.deleteFrom("appHostedCleanupQueue").where("appId", "=", appId).execute();
   }
 
   /** Server specs to reconcile on one computer, including stopped ones so the Runner fences them. */
@@ -725,7 +742,18 @@ export class AppStore {
         ? await revokeAllAccess(tx, app.id, "local")
         : await revokeAllAccess(tx, app.id, "hosted");
       if (!input.server) {
-        await tx.deleteFrom("appHostedDeployments").where("appId", "=", app.id).execute();
+        const deletedHosted = await tx
+          .deleteFrom("appHostedDeployments")
+          .where("appId", "=", app.id)
+          .returning("appId")
+          .executeTakeFirst();
+        if (deletedHosted) {
+          await tx
+            .insertInto("appHostedCleanupQueue")
+            .values({ appId: app.id, createdAt: mutation.state.now })
+            .onConflict((oc) => oc.column("appId").doNothing())
+            .execute();
+        }
       }
       const existingCard = await tx
         .selectFrom("transcriptItems")
@@ -882,6 +910,18 @@ export class AppStore {
         .set((eb) => ({ desiredState: "stopped", generation: eb("generation", "+", 1) }))
         .where("appId", "=", app.id)
         .execute();
+      const hostedToCleanup = await tx
+        .selectFrom("appHostedDeployments")
+        .select("appId")
+        .where("appId", "=", app.id)
+        .executeTakeFirst();
+      if (hostedToCleanup) {
+        await tx
+          .insertInto("appHostedCleanupQueue")
+          .values({ appId: app.id, createdAt: mutation.state.now })
+          .onConflict((oc) => oc.column("appId").doNothing())
+          .execute();
+      }
       await appCards.select("id").orderBy("id").forNoKeyUpdate().execute();
       const cards = await tx
         .updateTable("transcriptItems")
@@ -927,7 +967,19 @@ export class AppStore {
         .executeTakeFirst();
       if (!app) return [];
       const tabs = app.deleting ? [] : await removeTabs(tx, appId);
+      const hostedToCleanup = await tx
+        .selectFrom("appHostedDeployments")
+        .select("appId")
+        .where("appId", "=", appId)
+        .executeTakeFirst();
       await tx.deleteFrom("apps").where("id", "=", appId).execute();
+      if (hostedToCleanup) {
+        await tx
+          .insertInto("appHostedCleanupQueue")
+          .values({ appId, createdAt: new Date() })
+          .onConflict((oc) => oc.column("appId").doNothing())
+          .execute();
+      }
       return tabs;
     });
   }

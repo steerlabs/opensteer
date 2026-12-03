@@ -2205,6 +2205,7 @@ export interface DatabaseSchema {
   apps: AppTable;
   appAccess: AppAccessTable;
   appHostedDeployments: AppHostedDeploymentTable;
+  appHostedCleanupQueue: AppHostedCleanupQueueTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
   attachments: AttachmentTable;
@@ -2592,6 +2593,10 @@ export interface AppHostedDeploymentTable {
   lastError: string | null;
   deployedAt: NullableTimestamp;
   updatedAt: Timestamp;
+}
+export interface AppHostedCleanupQueueTable {
+  appId: import("@opensteer/core").AppId;
+  createdAt: Timestamp;
 }
 export interface AppServerTable {
   appId: import("@opensteer/core").AppId;

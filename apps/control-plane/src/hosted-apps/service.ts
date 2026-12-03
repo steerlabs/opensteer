@@ -26,14 +26,13 @@ export interface HostedAppsServiceDependencies {
 /**
  * Coordinates cloud builds (Railpack/Dockerfile), Fly.io Firecracker runtime
  * lifecycle, encrypted secrets, share-link access control, and active gateway
- * connection teardown.
+ * connection teardown across replicas via PostgreSQL-backed operation leases.
  */
 export class HostedAppsService {
   readonly #store: HostedAppsStore;
   readonly #builder: HostedAppBuilder;
   readonly #runtime: HostedAppRuntime;
   readonly #gateway: HostedAppsGateway | undefined;
-  readonly #inFlightDeploys = new Set<string>();
 
   constructor(dependencies: HostedAppsServiceDependencies) {
     this.#store = dependencies.store;
@@ -68,92 +67,106 @@ export class HostedAppsService {
     metadata: DeployHostedAppMetadata,
     archive: Uint8Array,
   ): Promise<HostedAppSummary> {
-    const key = `${authority.deploymentId}:${metadata.appId}`;
-    if (this.#inFlightDeploys.has(key)) {
-      throw new ControlPlaneError("conflict", "A deploy for this app is already in progress");
-    }
-    this.#inFlightDeploys.add(key);
+    const material = await this.#store.beginDeploy({
+      deploymentId: authority.deploymentId,
+      appId: metadata.appId,
+      name: metadata.name,
+      sourceVersion: metadata.sourceVersion,
+      sourceSha256: metadata.sourceSha256,
+      startCommand: metadata.startCommand,
+      ...(metadata.persistentData !== undefined ? { persistentData: metadata.persistentData } : {}),
+      ...(metadata.env !== undefined ? { env: metadata.env } : {}),
+    });
 
     try {
-      const material = await this.#store.beginDeploy({
-        deploymentId: authority.deploymentId,
-        appId: metadata.appId,
+      const built = await this.#builder.build({
+        hostedAppId: material.row.id,
+        appKey: material.row.appKey,
+        sourceSha256: metadata.sourceSha256,
+        archive,
+        startCommand: metadata.startCommand,
+      });
+
+      const runtimeDeployment = await this.#runtime.deploy({
+        hostedAppId: material.row.id,
+        appKey: material.row.appKey,
+        imageRef: built.imageRef,
+        startCommand: built.startCommand,
+        edgeSecret: material.edgeSecret,
+        env: material.env,
+        persistentData: material.persistentData,
+        existingRuntimeAppName: material.row.runtimeAppName,
+        existingMachineId: material.row.runtimeMachineId,
+        existingVolumeId: material.row.runtimeVolumeId,
+        onResourcesProvisioned: async (resources) => {
+          await this.#store.recordRuntimeResources(material.row.id, material.leaseId, resources);
+        },
+      });
+
+      return await this.#store.markDeployed(material.row.id, material.leaseId, {
         name: metadata.name,
         sourceVersion: metadata.sourceVersion,
         sourceSha256: metadata.sourceSha256,
-        startCommand: metadata.startCommand,
-        ...(metadata.persistentData !== undefined
-          ? { persistentData: metadata.persistentData }
-          : {}),
-        ...(metadata.env !== undefined ? { env: metadata.env } : {}),
+        startCommand: built.startCommand,
+        persistentData: material.persistentData,
+        env: material.env,
+        imageRef: built.imageRef,
+        runtimeAppName: runtimeDeployment.runtimeAppName,
+        runtimeMachineId: runtimeDeployment.runtimeMachineId,
+        runtimeVolumeId: runtimeDeployment.runtimeVolumeId,
+        runtimeUpstreamUrl: runtimeDeployment.upstreamUrl,
       });
-
-      try {
-        const built = await this.#builder.build({
-          hostedAppId: material.row.id,
-          appKey: material.row.appKey,
-          sourceSha256: metadata.sourceSha256,
-          archive,
-          startCommand: metadata.startCommand,
-        });
-
-        const runtimeDeployment = await this.#runtime.deploy({
-          hostedAppId: material.row.id,
-          appKey: material.row.appKey,
-          imageRef: built.imageRef,
-          startCommand: built.startCommand,
-          edgeSecret: material.edgeSecret,
-          env: material.env,
-          persistentData: material.row.persistentData,
-          existingRuntimeAppName: material.row.runtimeAppName,
-          existingMachineId: material.row.runtimeMachineId,
-          existingVolumeId: material.row.runtimeVolumeId,
-        });
-
-        return await this.#store.markDeployed(material.row.id, {
-          imageRef: built.imageRef,
-          runtimeAppName: runtimeDeployment.runtimeAppName,
-          runtimeMachineId: runtimeDeployment.runtimeMachineId,
-          runtimeVolumeId: runtimeDeployment.runtimeVolumeId,
-          runtimeUpstreamUrl: runtimeDeployment.upstreamUrl,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await this.#store.markDeployFailed(material.row.id, message).catch(() => undefined);
-        throw new ControlPlaneError("bad_request", message);
-      }
-    } finally {
-      this.#inFlightDeploys.delete(key);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.#store
+        .markDeployFailed(material.row.id, material.leaseId, message)
+        .catch(() => undefined);
+      if (error instanceof ControlPlaneError) throw error;
+      throw new ControlPlaneError("bad_request", message);
     }
   }
 
   async stop(authority: HostAuthority, appId: AppId): Promise<HostedAppSummary> {
-    const row = await this.#store.getRow(authority.deploymentId, appId);
-    if (!row) {
+    const leased = await this.#store.acquireOperationLease(authority.deploymentId, appId);
+    if (!leased) {
       throw new ControlPlaneError("not_found", "Hosted app was not found");
     }
-    this.#gateway?.disconnectAccess(row.id);
-    if (row.runtimeAppName && row.runtimeMachineId) {
-      await this.#runtime.stop({
-        runtimeAppName: row.runtimeAppName,
-        runtimeMachineId: row.runtimeMachineId,
-      });
+    const { row, leaseId } = leased;
+    try {
+      this.#gateway?.disconnectAccess(row.id);
+      if (row.runtimeAppName && row.runtimeMachineId) {
+        await this.#runtime.stop({
+          runtimeAppName: row.runtimeAppName,
+          runtimeMachineId: row.runtimeMachineId,
+        });
+      }
+      return await this.#store.markStopped(row.id, leaseId);
+    } catch (error) {
+      await this.#store.releaseOperationLease(row.id, leaseId).catch(() => undefined);
+      throw error;
     }
-    return this.#store.markStopped(row.id);
   }
 
   async remove(authority: HostAuthority, appId: AppId): Promise<void> {
-    const row = await this.#store.getRow(authority.deploymentId, appId);
-    if (!row) return;
-    this.#gateway?.disconnectAccess(row.id);
-    if (row.runtimeAppName) {
-      await this.#runtime.destroy({
-        runtimeAppName: row.runtimeAppName,
-        runtimeMachineId: row.runtimeMachineId,
-        runtimeVolumeId: row.runtimeVolumeId,
-      });
+    const leased = await this.#store.acquireOperationLease(authority.deploymentId, appId);
+    if (!leased) return;
+    const { row, leaseId } = leased;
+    try {
+      // Fail closed immediately: revoke all share links and drop active streams before VM teardown.
+      await this.#store.revokeAllAccessForHostedApp(row.id);
+      this.#gateway?.disconnectAccess(row.id);
+      if (row.runtimeAppName) {
+        await this.#runtime.destroy({
+          runtimeAppName: row.runtimeAppName,
+          runtimeMachineId: row.runtimeMachineId,
+          runtimeVolumeId: row.runtimeVolumeId,
+        });
+      }
+      await this.#store.deleteRow(row.id, leaseId);
+    } catch (error) {
+      await this.#store.releaseOperationLease(row.id, leaseId).catch(() => undefined);
+      throw error;
     }
-    await this.#store.deleteRow(row.id);
   }
 
   async logs(authority: HostAuthority, appId: AppId): Promise<HostedAppLogsResponse> {
@@ -202,21 +215,49 @@ export class HostedAppsService {
     return result.revoked;
   }
 
-  /** Tears down every hosted app VM owned by an account being deleted. */
+  /**
+   * Tears down every hosted app VM owned by an account being deleted. Revokes all
+   * share links fail-closed before destroying VMs, and stops account deletion if
+   * any cloud runtime fails to destroy so no VM/volume is silently orphaned.
+   */
   async destroyAllForAccount(ownerAccountId: ControlPlaneAccountId): Promise<void> {
     const rows = await this.#store.listByOwner(ownerAccountId);
-    for (const row of rows) {
-      this.#gateway?.disconnectAccess(row.id);
-      if (row.runtimeAppName) {
-        await this.#runtime
-          .destroy({
+    const failures: string[] = [];
+    for (const candidate of rows) {
+      await this.#store.revokeAllAccessForHostedApp(candidate.id).catch(() => undefined);
+      this.#gateway?.disconnectAccess(candidate.id);
+      let leased: { readonly row: typeof candidate; readonly leaseId: string } | null;
+      try {
+        leased = await this.#store.acquireOperationLeaseById(candidate.id);
+      } catch (error) {
+        failures.push(
+          `${candidate.id}: ${error instanceof Error ? error.message : "operation in progress"}`,
+        );
+        continue;
+      }
+      if (!leased) continue;
+      const { row, leaseId } = leased;
+      try {
+        if (row.runtimeAppName) {
+          await this.#runtime.destroy({
             runtimeAppName: row.runtimeAppName,
             runtimeMachineId: row.runtimeMachineId,
             runtimeVolumeId: row.runtimeVolumeId,
-          })
-          .catch(() => undefined);
+          });
+        }
+        await this.#store.deleteRow(row.id, leaseId);
+      } catch (error) {
+        await this.#store.releaseOperationLease(row.id, leaseId).catch(() => undefined);
+        failures.push(
+          `${row.id}: ${error instanceof Error ? error.message : "runtime destroy failed"}`,
+        );
       }
-      await this.#store.deleteRow(row.id).catch(() => undefined);
+    }
+    if (failures.length > 0) {
+      throw new ControlPlaneError(
+        "conflict",
+        `Could not destroy all hosted apps before account deletion: ${failures.join("; ")}`,
+      );
     }
   }
 }

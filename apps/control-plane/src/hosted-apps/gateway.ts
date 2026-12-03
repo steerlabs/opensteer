@@ -13,6 +13,7 @@ const rateLimitWindowMs = 60_000;
 const generalRateLimitMax = 240;
 const redeemRateLimitMax = 30;
 const maxTrackedRateBuckets = 20_000;
+const defaultLivenessRecheckIntervalMs = 5_000;
 
 const hopByHopHeaders = new Set([
   "connection",
@@ -35,6 +36,8 @@ export interface HostedAppsGatewayOptions {
   readonly hostedAppsDomain: string;
   readonly secureCookies?: boolean;
   readonly nowMs?: () => number;
+  /** Interval for batched DB liveness rechecks on open streams/WebSockets across replicas (default 5s). */
+  readonly livenessRecheckIntervalMs?: number;
 }
 
 /**
@@ -48,23 +51,46 @@ export interface HostedAppsGatewayOptions {
  * - `opensteer-share=<accessId>.<mac>` 303 redirect redemption into an HttpOnly
  *   per-origin cookie so share secrets never linger in URLs or Referer headers.
  * - `X-Opensteer-Edge-Auth` injection on every upstream HTTP & WebSocket hop.
- * - Immediate abort of active upstream HTTP streams and WebSockets when access
- *   is revoked or the hosted app is stopped/removed.
+ * - Race-free revocation and batched cross-replica liveness rechecks so active
+ *   HTTP streams and WebSockets terminate on revoke, stop, or removal.
  */
 export class HostedAppsGateway {
   readonly #store: HostedAppsStore;
   readonly #domainSuffix: string;
   readonly #secureCookies: boolean;
   readonly #nowMs: () => number;
+  readonly #livenessRecheckIntervalMs: number;
   readonly #generalBuckets = new Map<string, RateBucket>();
   readonly #redeemBuckets = new Map<string, RateBucket>();
   readonly #activeConnections = new Map<HostedAppId, Map<string, Set<() => void>>>();
+  readonly #pendingAdmissions = new Map<string, Set<() => void>>();
+  #livenessTimer: NodeJS.Timeout | undefined;
+  #livenessPass: Promise<void> | undefined;
 
   constructor(options: HostedAppsGatewayOptions) {
     this.#store = options.store;
     this.#domainSuffix = `.${options.hostedAppsDomain.toLowerCase()}`;
     this.#secureCookies = options.secureCookies ?? true;
     this.#nowMs = options.nowMs ?? (() => Date.now());
+    this.#livenessRecheckIntervalMs =
+      options.livenessRecheckIntervalMs ?? defaultLivenessRecheckIntervalMs;
+  }
+
+  close(): void {
+    if (this.#livenessTimer) {
+      clearInterval(this.#livenessTimer);
+      this.#livenessTimer = undefined;
+    }
+    for (const byAccess of this.#activeConnections.values()) {
+      for (const closers of byAccess.values()) {
+        for (const close of closers) close();
+      }
+    }
+    this.#activeConnections.clear();
+    for (const aborters of this.#pendingAdmissions.values()) {
+      for (const abort of aborters) abort();
+    }
+    this.#pendingAdmissions.clear();
   }
 
   /** Extracts `<appKey>` if the Host header targets `<appKey>.<hostedAppsDomain>`. */
@@ -81,8 +107,22 @@ export class HostedAppsGateway {
     return this.appKeyFromHost(hostHeader) !== null;
   }
 
-  /** Immediately aborts every open upstream HTTP stream or WebSocket for an app (or one access entry). */
+  /** Immediately aborts every open or in-flight admission/stream/WebSocket for an app (or one access entry). */
   disconnectAccess(hostedAppId: HostedAppId, accessId?: string): void {
+    if (accessId) {
+      const pending = this.#pendingAdmissions.get(accessId);
+      if (pending) {
+        this.#pendingAdmissions.delete(accessId);
+        for (const abort of pending) abort();
+      }
+    } else {
+      // Whole-app stop/remove: abort all pending admissions so no in-flight admission can slip through.
+      const allPending = [...this.#pendingAdmissions.values()];
+      this.#pendingAdmissions.clear();
+      for (const aborters of allPending) {
+        for (const abort of aborters) abort();
+      }
+    }
     const byAccess = this.#activeConnections.get(hostedAppId);
     if (!byAccess) return;
     if (accessId) {
@@ -90,10 +130,12 @@ export class HostedAppsGateway {
       if (!closers) return;
       byAccess.delete(accessId);
       if (byAccess.size === 0) this.#activeConnections.delete(hostedAppId);
+      this.#syncLivenessTimer();
       for (const close of closers) close();
       return;
     }
     this.#activeConnections.delete(hostedAppId);
+    this.#syncLivenessTimer();
     for (const closers of byAccess.values()) {
       for (const close of closers) close();
     }
@@ -158,8 +200,18 @@ export class HostedAppsGateway {
       return;
     }
 
-    const admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
-    if (!admitted) {
+    // Track in-flight admission BEFORE awaiting the DB so a concurrent revoke cannot slip past.
+    let revokedDuringAdmit = false;
+    const unregisterPending = this.#trackPendingAdmission(parsedCookie.accessId, () => {
+      revokedDuringAdmit = true;
+    });
+    let admitted: HostedAppAdmittedRequest | null;
+    try {
+      admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
+    } finally {
+      unregisterPending();
+    }
+    if (!admitted || revokedDuringAdmit) {
       sendOpaqueForbidden(res);
       return;
     }
@@ -187,8 +239,17 @@ export class HostedAppsGateway {
       return;
     }
 
-    const admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
-    if (!admitted) {
+    let revokedDuringAdmit = false;
+    const unregisterPending = this.#trackPendingAdmission(parsedCookie.accessId, () => {
+      revokedDuringAdmit = true;
+    });
+    let admitted: HostedAppAdmittedRequest | null;
+    try {
+      admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
+    } finally {
+      unregisterPending();
+    }
+    if (!admitted || revokedDuringAdmit) {
       writeSocketHttpError(socket, 403, "Forbidden");
       return;
     }
@@ -350,6 +411,21 @@ export class HostedAppsGateway {
     }
   }
 
+  #trackPendingAdmission(accessId: string, abort: () => void): () => void {
+    let aborters = this.#pendingAdmissions.get(accessId);
+    if (!aborters) {
+      aborters = new Set();
+      this.#pendingAdmissions.set(accessId, aborters);
+    }
+    aborters.add(abort);
+    return () => {
+      aborters?.delete(abort);
+      if (aborters && aborters.size === 0) {
+        this.#pendingAdmissions.delete(accessId);
+      }
+    };
+  }
+
   #trackConnection(hostedAppId: HostedAppId, accessId: string, close: () => void): () => void {
     let byAccess = this.#activeConnections.get(hostedAppId);
     if (!byAccess) {
@@ -362,6 +438,7 @@ export class HostedAppsGateway {
       byAccess.set(accessId, closers);
     }
     closers.add(close);
+    this.#syncLivenessTimer();
     return () => {
       closers?.delete(close);
       if (closers && closers.size === 0) {
@@ -370,7 +447,47 @@ export class HostedAppsGateway {
           this.#activeConnections.delete(hostedAppId);
         }
       }
+      this.#syncLivenessTimer();
     };
+  }
+
+  #syncLivenessTimer(): void {
+    if (this.#activeConnections.size === 0) {
+      if (this.#livenessTimer) {
+        clearInterval(this.#livenessTimer);
+        this.#livenessTimer = undefined;
+      }
+      return;
+    }
+    if (this.#livenessTimer || this.#livenessRecheckIntervalMs <= 0) return;
+    this.#livenessTimer = setInterval(() => {
+      this.#runLivenessCheck();
+    }, this.#livenessRecheckIntervalMs);
+    this.#livenessTimer.unref();
+  }
+
+  #runLivenessCheck(): void {
+    if (this.#livenessPass || this.#activeConnections.size === 0) return;
+    const pairs: Array<{ readonly hostedAppId: HostedAppId; readonly accessId: string }> = [];
+    for (const [hostedAppId, byAccess] of this.#activeConnections) {
+      for (const accessId of byAccess.keys()) {
+        pairs.push({ hostedAppId, accessId });
+      }
+    }
+    if (pairs.length === 0) return;
+    this.#livenessPass = this.#store
+      .findInactiveConnections(pairs)
+      .then((inactive) => {
+        for (const pair of pairs) {
+          if (inactive.has(`${pair.hostedAppId}:${pair.accessId}`)) {
+            this.disconnectAccess(pair.hostedAppId, pair.accessId);
+          }
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.#livenessPass = undefined;
+      });
   }
 
   #cookieName(): string {

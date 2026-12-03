@@ -237,7 +237,7 @@
   flex-direction: column;
   gap: var(--space-8);
   padding-top: var(--space-8);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .app-share__actions {
@@ -252,8 +252,8 @@
   max-height: 180px;
   overflow: auto;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  background: var(--fill-quiet);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.45;

@@ -418,14 +418,16 @@ export class AppService {
       await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
         () => undefined,
       );
-    // Publishing HTML over a cloud-hosted server app tears down its cloud container.
+    // Publishing HTML over a cloud-hosted server app enqueued its cloud cleanup atomically;
+    // drain immediately and let collectGarbage retry on transient failures.
     if (previous?.hosted && this.#options.hostedApps)
-      await this.#options.hostedApps.remove(previous.id).catch(() => undefined);
+      await this.drainPendingHostedCleanups().catch(() => undefined);
     return result;
   }
 
   /** Retires abandoned reservations, then deletes HTML bytes no version references. */
   async collectGarbage(): Promise<void> {
+    await this.drainPendingHostedCleanups().catch(() => undefined);
     for (const reservation of await this.#options.apps.abandonedReservations()) {
       if (reservation.deleting) continue;
       await this.#options.apps.markDeleting(
@@ -594,7 +596,9 @@ export class AppService {
       ...(command.accessId ? { accessId: command.accessId } : {}),
       identity,
     });
-    if (revoked.length && current?.hosted && this.#options.hostedApps) {
+    // Always sync revoke to Control Plane for hosted apps (even when local rows were
+    // already revoked on an earlier failed attempt) so retries close cloud links reliably.
+    if (current?.hosted && this.#options.hostedApps) {
       try {
         await this.#options.hostedApps.revokeAccess(appId, command.accessId);
       } catch {
@@ -787,7 +791,7 @@ export class AppService {
       apps.map((app) => app.appId),
     );
     const links = this.#options.shareLinks;
-    const hasServerApps = apps.some((app) => app.kind === "server");
+    const hasServerApps = apps.some((app) => app.server !== null);
     const hostedAvailable =
       this.#options.hostedApps && hasServerApps
         ? await this.#options.hostedApps.isAvailable()
@@ -797,7 +801,7 @@ export class AppService {
       byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
     return apps.map((app) => {
       const entries = byApp.get(app.appId) ?? [];
-      if (app.kind === "server") {
+      if (app.server !== null) {
         const hostedEntries = entries.flatMap((entry) =>
           entry.externalLink
             ? [
@@ -951,6 +955,18 @@ export class AppService {
     );
     this.#revoke(id);
     this.#options.changed(ownerId, [id]);
+    // Tear down any hosted cloud deployment immediately (independent of whether the local
+    // computer is online); markDeleting already enqueued durable cleanup for retries.
+    if (record.hosted && this.#options.hostedApps)
+      try {
+        await this.#options.hostedApps.remove(id);
+        await this.#options.apps.completePendingHostedCleanup(id);
+      } catch {
+        this.#options.changed(ownerId, [id]);
+        throw outcomeUnknown(
+          "Opensteer could not confirm this app's cloud deployment was removed. Delete it again once online.",
+        );
+      }
     if (record.server)
       try {
         await this.#halt(record.computerId, id, record.server.generation);
@@ -960,16 +976,21 @@ export class AppService {
           "Opensteer could not confirm this app's server stopped. The app is hidden and its deletion finishes when its computer reconnects.",
         );
       }
-    if (record.hosted && this.#options.hostedApps)
-      try {
-        await this.#options.hostedApps.remove(id);
-      } catch {
-        this.#options.changed(ownerId, [id]);
-        throw outcomeUnknown(
-          "Opensteer could not confirm this app's cloud deployment was removed. Delete it again once online.",
-        );
-      }
     await this.#locks.run(id, () => this.#remove(record));
+  }
+
+  /** Retries any durably queued cloud hosted-app removals until Control Plane confirms them gone. */
+  async drainPendingHostedCleanups(): Promise<void> {
+    if (!this.#options.hostedApps) return;
+    const pending = await this.#options.apps.listPendingHostedCleanups();
+    for (const appId of pending) {
+      try {
+        await this.#options.hostedApps.remove(appId);
+        await this.#options.apps.completePendingHostedCleanup(appId);
+      } catch {
+        // Leave queued for the next sweep/reconnect/delete retry.
+      }
+    }
   }
 
   /** Ending viewing: of the whole app (deletion), or of the visitors of these entries. */
@@ -1448,6 +1469,7 @@ export class AppService {
     await this.#options.apps.remove(record.id, this.#options.tabs.removeTabs);
     this.#actual.delete(record.id);
     this.#options.changed(record.ownerId, [record.id]);
+    await this.drainPendingHostedCleanups().catch(() => undefined);
   }
 
   #revoke(appId: AppId): void {
