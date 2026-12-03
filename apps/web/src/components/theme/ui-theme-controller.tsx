@@ -62,20 +62,30 @@ function setActiveThemeTokens(next: Readonly<Record<string, string>> | null): vo
 
 function ensureThemeStyleSheet(): CSSStyleSheet | null {
   if (typeof CSSStyleSheet === "undefined") return null;
-  if (!themeStyleSheet) themeStyleSheet = new CSSStyleSheet();
+  if (!themeStyleSheet) {
+    try {
+      themeStyleSheet = new CSSStyleSheet();
+    } catch {
+      return null;
+    }
+  }
   return themeStyleSheet;
 }
 
 function detachThemeStyleSheet(): void {
   if (typeof document === "undefined" || !themeStyleSheet) return;
-  const adopted = document.adoptedStyleSheets;
-  if (adopted) {
-    const current = Array.from(adopted);
-    if (current.includes(themeStyleSheet)) {
-      document.adoptedStyleSheets = current.filter((sheet) => sheet !== themeStyleSheet);
+  try {
+    const adopted = document.adoptedStyleSheets;
+    if (adopted) {
+      const current = Array.from(adopted);
+      if (current.includes(themeStyleSheet)) {
+        document.adoptedStyleSheets = current.filter((sheet) => sheet !== themeStyleSheet);
+      }
     }
+    themeStyleSheet.replaceSync("");
+  } catch {
+    // Ignore on engines without constructable stylesheet support (e.g. Safari < 16.4).
   }
-  themeStyleSheet.replaceSync("");
 }
 
 /**
@@ -94,10 +104,14 @@ function applyUiThemeToDocument(theme: ActiveUiTheme | null, includeCss: boolean
   const sheet = ensureThemeStyleSheet();
   const stylesheet = buildUiThemeStylesheet(theme, { includeCss });
   if (sheet && document.adoptedStyleSheets) {
-    sheet.replaceSync(stylesheet);
-    const current = Array.from(document.adoptedStyleSheets);
-    if (!current.includes(sheet)) {
-      document.adoptedStyleSheets = [...current, sheet];
+    try {
+      sheet.replaceSync(stylesheet);
+      const current = Array.from(document.adoptedStyleSheets);
+      if (!current.includes(sheet)) {
+        document.adoptedStyleSheets = [...current, sheet];
+      }
+    } catch {
+      // Ignore on engines without constructable stylesheet support (e.g. Safari < 16.4).
     }
   }
   document.documentElement.dataset.theme = theme.appearance;

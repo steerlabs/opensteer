@@ -2691,13 +2691,27 @@ export class AgentsWorkSession implements RunnerWorkSession {
     snapshot: import("../settings/agent-home-settings.js").AgentHomeSettingsSnapshot,
   ): Promise<void> {
     if (this.#signal.aborted) return;
+    // Older Hosts whose challenge predates `uiThemes: true` parse `runner.settings.report`
+    // and `AgentHomeSettingsSchema` strictly (only `backgroundModels`, no `themeState`,
+    // `theme`, or `taskTitleInstructions`). Strip newer keys for those Hosts so the socket
+    // stays open even after an agent writes `theme` or `taskTitleInstructions`.
+    const result =
+      this.#options.supportsUiThemes || snapshot.result.status !== "valid"
+        ? snapshot.result
+        : {
+            status: "valid" as const,
+            settings:
+              snapshot.result.settings.backgroundModels !== undefined
+                ? { backgroundModels: snapshot.result.settings.backgroundModels }
+                : {},
+          };
     await this.#options.sink.send({
       ...this.#options.fence.fence,
       environmentId: this.#options.environmentId(),
       type: "runner.settings.report",
       readSequence: ++this.#settingsSequence,
       readAt: new Date().toISOString(),
-      result: snapshot.result,
+      result,
       ...(this.#options.supportsUiThemes ? { themeState: snapshot.themeState } : {}),
     });
   }

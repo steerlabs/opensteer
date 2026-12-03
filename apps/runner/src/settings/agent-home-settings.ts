@@ -140,7 +140,7 @@ async function readThemeFile(themesDir: string, themeId: UiThemeId): Promise<The
         "Theme CSS cannot load remote resources: remove @import, image-set(), src(), CSS escapes, or url() other than data: and #id",
     });
   }
-  const revision = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+  const revision = createHash("sha256").update(bytes).digest("hex");
   const active = ActiveUiThemeSchema.parse({
     id: themeId,
     name: parsed.data.name,
@@ -375,8 +375,9 @@ export function watchAgentHomeSettings(agentHomePath: string, changed: () => voi
     if (themesWatcher && watchedThemesInode === inode) return;
     closeThemesWatcher();
     try {
-      themesWatcher = watch(themesDir, { persistent: false }, (_event, name) => {
-        if (name !== null && !name.endsWith(themeFileSuffix)) return;
+      // Trigger on any change in `themes/` (debounced 200ms) so macOS FSEvents coalescing
+      // a `*.json.tmp` write + atomic rename into a single event never drops a theme update.
+      themesWatcher = watch(themesDir, { persistent: false }, () => {
         schedule();
       });
       watchedThemesInode = inode;

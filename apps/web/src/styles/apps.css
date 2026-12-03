@@ -454,6 +454,32 @@
   gap: var(--space-8);
 }
 
+.appearance-css-preview {
+  padding: 0 var(--space-16) var(--space-12);
+  font-size: var(--text-12);
+  color: var(--muted);
+}
+
+.appearance-css-preview > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.appearance-css-preview > pre {
+  margin: var(--space-8) 0 0;
+  padding: var(--space-10) var(--space-12);
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-code);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .conv-header__folder {
   font-family: var(--font-mono);
 }

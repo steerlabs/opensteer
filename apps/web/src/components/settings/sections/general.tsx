@@ -102,7 +102,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
   );
 }
 
-/** This app's own updates on Desktop, or the hosting computer's when opened remotely. */
+/** Active UI theme from `<Agent home>/themes/<id>.json`, plus per-revision CSS consent and local pause. */
 function AppearanceGroup() {
   const { hostClient, snapshot } = useShell();
   const uiTheme = snapshot.uiTheme ?? null;
@@ -203,28 +203,39 @@ function AppearanceGroup() {
         title="Theme"
       />
       {active && hasCustomCss && hostClient.setUiTheme ? (
-        <SettingsRow
-          action={
-            <button
-              className="btn"
-              disabled={saving}
-              onClick={() =>
-                void applyTheme(active.id, {
-                  approveCssRevision: customCssEnabled ? null : active.revision,
-                })
-              }
-              type="button"
-            >
-              {customCssEnabled ? "Disable custom CSS" : "Enable custom CSS"}
-            </button>
-          }
-          detail={
-            customCssEnabled
-              ? "Enabled for this revision. Theme edits require re-enabling; press Cmd/Ctrl+Alt+Shift+T anytime to pause."
-              : "Palette colors are active. Custom CSS can restyle dialogs and controls — enable it for this revision if you trust this theme."
-          }
-          title="Custom CSS"
-        />
+        <>
+          <SettingsRow
+            action={
+              <button
+                className="btn"
+                disabled={saving}
+                onClick={() =>
+                  void applyTheme(active.id, {
+                    approveCssRevision: customCssEnabled ? null : active.revision,
+                  })
+                }
+                type="button"
+              >
+                {customCssEnabled ? "Disable custom CSS" : "Enable custom CSS"}
+              </button>
+            }
+            detail={
+              customCssEnabled
+                ? "Enabled for this revision. Theme edits require re-enabling; press Cmd/Ctrl+Alt+Shift+T anytime to pause."
+                : "Palette colors are active. Custom CSS can restyle dialogs and controls — review it below before enabling for this revision."
+            }
+            title="Custom CSS"
+          />
+          <details className="appearance-css-preview">
+            <summary>
+              Inspect custom CSS ({active.css!.length.toLocaleString()} chars · revision{" "}
+              <code>{active.revision.slice(0, 12)}</code>)
+            </summary>
+            <pre>
+              <code>{active.css}</code>
+            </pre>
+          </details>
+        </>
       ) : null}
       {active || paused ? (
         <SettingsRow

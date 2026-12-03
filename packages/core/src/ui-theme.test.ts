@@ -73,6 +73,15 @@ describe("UI theme schemas, sanitizer and palette derivation", () => {
     expect(
       themeCssLoadsRemoteFiles('body { background: image-set("https://evil.example/a.png" 1x); }'),
     ).toBe(true);
+    expect(themeCssLoadsRemoteFiles('body { background: image("//evil.example/a.png"); }')).toBe(
+      true,
+    );
+    expect(
+      themeCssLoadsRemoteFiles("body { background: url(\u00A0data:/../../../api/x?y=1); }"),
+    ).toBe(true);
+    expect(themeCssLoadsRemoteFiles("body { background: url(\ufeffdata:image/png,abc); }")).toBe(
+      true,
+    );
     expect(
       themeCssLoadsRemoteFiles('body { background: src("https://evil.example/a.png"); }'),
     ).toBe(true);
@@ -99,6 +108,18 @@ describe("UI theme schemas, sanitizer and palette derivation", () => {
     });
     expect(commentBridgeSheet).not.toContain("evil.example");
     expect(commentBridgeSheet).not.toContain("/*");
+
+    // Defense-in-depth: unknown token keys and invalid hex colors are ignored by stylesheet builder.
+    const untrustedSheet = buildUiThemeStylesheet(
+      {
+        appearance: "light",
+        canvas: "#fff; } body { display: none" as unknown as string,
+        tokens: { "bg: #000; } body { color: red": "#fff" } as Record<string, string>,
+      },
+      { includeCss: false },
+    );
+    expect(untrustedSheet).not.toContain("display: none");
+    expect(untrustedSheet).not.toContain("color: red");
 
     // Local data: and #id URLs stay allowed.
     expect(
@@ -181,6 +202,7 @@ describe("ThreadFolderSchema and normalization", () => {
       "C:\\Users\\me\\..\\secret",
       "bad\0path",
       "bad\npath",
+      "/Users/me/\u202e/.ssh",
     ]) {
       expect(ThreadFolderSchema.safeParse(bad).success, bad).toBe(false);
     }

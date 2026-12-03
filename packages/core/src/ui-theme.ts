@@ -78,6 +78,7 @@ export const uiThemeTokenNames = [
 
 export const UiThemeTokenNameSchema = z.enum(uiThemeTokenNames);
 export type UiThemeTokenName = z.infer<typeof UiThemeTokenNameSchema>;
+const allowedUiThemeTokenNames: ReadonlySet<string> = new Set(uiThemeTokenNames);
 
 const forbiddenTokenValuePattern =
   /\/\*|\*\/|[;{}\\"'<>@\r\n\0]|url\s*\(|image-set\s*\(|src\s*\(|expression\s*\(/iu;
@@ -183,13 +184,14 @@ export function uiThemeErrorText(error: UiThemeError): string {
 
 /* ------------------------------------------------------------------------- *
  * CSS remote-fetch sanitizer (fail-closed raw scan: blocks escapes, @import,
- * image-set(), src(), </style, and any url() other than clean data: or #id)
+ * image(), image-set(), src(), </style, and any url() other than clean data: or #id)
  * ------------------------------------------------------------------------- */
 
-const forbiddenRawCssPattern = /\\|<\/style|@import|image-set\s*\(|src\s*\(/iu;
-const anyUrlCallPattern = /url\s*\(/giu;
+const forbiddenRawCssPattern =
+  /\\|<\/style|@import|image(?:-set)?[ \t\n\r\f]*\(|src[ \t\n\r\f]*\(/iu;
+const anyUrlCallPattern = /url[ \t\n\r\f]*\(/giu;
 const allowedLocalUrlTail =
-  /^\s*(?:"(?:data:|#)[^"\\\n\r\f]*"|'(?:data:|#)[^'\\\n\r\f]*'|(?:data:|#)[^"'\s()\\]*)\s*\)/iu;
+  /^[ \t\n\r\f]*(?:"(?:data:|#)[^"\\\n\r\f]*"|'(?:data:|#)[^'\\\n\r\f]*'|(?:data:|#)[!#$%&*+,\-./0-9:;<=>?@A-Z[\]^_`a-z{|}~]*)[ \t\n\r\f]*\)/iu;
 
 /**
  * Fail-closed raw check: scans the full CSS text (including inside strings and comments)
@@ -329,13 +331,21 @@ export function deriveUiThemeTokens(
   theme: Pick<ActiveUiTheme, "appearance" | "canvas" | "accent" | "tokens">,
 ): DerivedUiThemeTokens {
   const light = theme.appearance === "light";
-  const canvasHex = theme.canvas ?? (light ? "#faf8f7" : "#080808");
-  const accentHex = theme.accent ?? (light ? "#c25642" : "#e6beb0");
+  const safeCanvas =
+    theme.canvas !== undefined && HexColorSchema.safeParse(theme.canvas).success
+      ? normalizeHexColor(theme.canvas)
+      : undefined;
+  const safeAccent =
+    theme.accent !== undefined && HexColorSchema.safeParse(theme.accent).success
+      ? normalizeHexColor(theme.accent)
+      : undefined;
+  const canvasHex = safeCanvas ?? (light ? "#faf8f7" : "#080808");
+  const accentHex = safeAccent ?? (light ? "#c25642" : "#e6beb0");
   const canvas = parseHexRgb(canvasHex);
   const accent = parseHexRgb(accentHex);
 
   const root: Record<string, string> = {};
-  const needBasePalette = light || theme.canvas !== undefined;
+  const needBasePalette = light || safeCanvas !== undefined;
   if (needBasePalette) {
     const towardText = light ? mixRgb(pureBlack, canvas, 0.08) : mixRgb(pureWhite, canvas, 0.05);
     const stepUp = light ? pureWhite : pureWhite;
@@ -382,7 +392,7 @@ export function deriveUiThemeTokens(
     }
   }
 
-  if (theme.accent !== undefined || light) {
+  if (safeAccent !== undefined || light) {
     const accentLuminance = relativeLuminance(accent);
     root["ember"] = accentHex;
     root["ember-bright"] = toHexRgb(
@@ -396,7 +406,13 @@ export function deriveUiThemeTokens(
 
   if (theme.tokens) {
     for (const [token, value] of Object.entries(theme.tokens)) {
-      if (value !== undefined && isSafeThemeTokenValue(value)) root[token] = value;
+      if (
+        allowedUiThemeTokenNames.has(token) &&
+        value !== undefined &&
+        isSafeThemeTokenValue(value)
+      ) {
+        root[token] = value;
+      }
     }
   }
 
@@ -436,10 +452,11 @@ export function buildUiThemeStylesheet(
     ...Object.entries(derived.rootTokens).map(([name, value]) => `--${name}: ${value};`),
   ];
   const rootRule = `:root {\n  ${declarations.join("\n  ")}\n}`;
+  const safeRootRule = themeCssLoadsRemoteFiles(rootRule) ? "" : rootRule;
   const includeCss = options?.includeCss !== false;
   const sanitizedCss = includeCss && theme.css ? sanitizeThemeCss(theme.css).trim() : "";
-  if (!sanitizedCss) return rootRule;
-  const combined = `${rootRule}\n\n${sanitizedCss}`;
+  if (!sanitizedCss) return safeRootRule;
+  const combined = safeRootRule ? `${safeRootRule}\n\n${sanitizedCss}` : sanitizedCss;
   // Final fail-closed check on the concatenated stylesheet so token/CSS boundaries can never desync.
-  return themeCssLoadsRemoteFiles(combined) ? rootRule : combined;
+  return themeCssLoadsRemoteFiles(combined) ? safeRootRule : combined;
 }

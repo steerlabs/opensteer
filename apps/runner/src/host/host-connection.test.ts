@@ -3,7 +3,7 @@ import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -2366,9 +2366,22 @@ describe("ReconnectingHostConnection engine rechecks", () => {
   );
 
   it.each([false, true])(
-    "gates themeState on runner.settings.report on Host challenge uiThemes advertisement (%s)",
+    "gates themeState and new settings keys on Host challenge uiThemes advertisement (%s)",
     async (uiThemes) => {
       const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-theme-compat-")));
+      await mkdir(join(homeDir, "themes"), { recursive: true });
+      await writeFile(
+        join(homeDir, "themes", "rose-pink.json"),
+        JSON.stringify({ name: "Rose Pink", appearance: "light", canvas: "#fff0f6" }),
+      );
+      await writeFile(
+        join(homeDir, "settings.json"),
+        JSON.stringify({
+          backgroundModels: { naming: [{ engine: "codex" }] },
+          theme: "rose-pink",
+          taskTitleInstructions: "Lowercase only.",
+        }),
+      );
       const host = await fakeAgentsHost({
         agentHome: homeDir,
         ...(uiThemes ? { uiThemes: true as const } : {}),
@@ -2380,9 +2393,23 @@ describe("ReconnectingHostConnection engine rechecks", () => {
         await host.until(() => host.settingsReports.length > 0, "the initial settings report");
         const report = host.settingsReports[0]!;
         if (uiThemes) {
-          expect(report.themeState).toEqual({ active: null, available: [] });
+          expect(report.themeState?.active?.id).toBe("rose-pink");
+          expect(report.result).toEqual({
+            status: "valid",
+            settings: {
+              theme: "rose-pink",
+              taskTitleInstructions: "Lowercase only.",
+              backgroundModels: { naming: [{ engine: "codex" }] },
+            },
+          });
         } else {
           expect("themeState" in report).toBe(false);
+          expect(report.result).toEqual({
+            status: "valid",
+            settings: {
+              backgroundModels: { naming: [{ engine: "codex" }] },
+            },
+          });
         }
         expect(runner.errors).toEqual([]);
       } finally {

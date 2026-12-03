@@ -275,5 +275,8 @@ it("validates UI actions including real browser surface tabIds and press-gates n
     appUiActionRequest({ action: "draft-message", folder: "C:\\Users\\me\\..\\secret" }),
   ).toBeNull();
   expect(appUiActionRequest({ action: "draft-message", folder: "bad\u0000folder" })).toBeNull();
+  expect(
+    appUiActionRequest({ action: "draft-message", folder: "/Users/me/\u202e/.ssh" }),
+  ).toBeNull();
   expect(appUiActionRequest({ action: "draft-message" })).toBeNull();
 });

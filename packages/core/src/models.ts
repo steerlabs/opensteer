@@ -361,7 +361,10 @@ export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "full-access";
 export const threadFolderMaxBytes = 1_024;
 const windowsDrivePathPattern = /^[A-Za-z]:[\\/]/u;
 
+const bidiControlCharacterPattern = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+
 function hasControlCharacter(value: string): boolean {
+  if (bidiControlCharacterPattern.test(value)) return true;
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code <= 0x1f || code === 0x7f) return true;
