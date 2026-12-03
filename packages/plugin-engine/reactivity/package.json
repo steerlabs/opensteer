@@ -11,7 +11,7 @@
   },
   "devDependencies": {
     "@effect/sql-sqlite-do": "4.1.4",
-    "esbuild": "0.28.2",
+    "esbuild": "0.28.1",
     "miniflare": "4.20260730.0",
     "typescript": "catalog:",
     "@types/node": "catalog:"
