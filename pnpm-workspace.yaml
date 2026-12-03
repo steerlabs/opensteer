@@ -29,7 +29,7 @@ catalog:
   pg: 8.23.0
   react: 19.3.0
   react-dom: 19.3.0
-  sharp: 0.35.5
+  sharp: 0.35.6
   tsup: 8.5.1
   tsx: 4.23.11
   typescript: 7.0.2
