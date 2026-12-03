@@ -28,15 +28,15 @@ const tracks = {
     "google-people-mcp": "communication",
     "google-chat-mcp": "communication",
     "google-gmail-mcp": "communication",
+    "google-drive-mcp": "productivity",
+  },
+  "2b": {
+    "google-photos-picker": "media",
     "google-search-console-rest": "analytics",
     "google-analytics-rest": "analytics",
     "google-bigquery-rest": "analytics",
     "google-youtube-rest": "media",
     "google-ads-rest": "analytics",
-  },
-  "2b": {
-    "google-drive-mcp": "productivity",
-    "google-photos-picker": "media",
   },
   "3": {
     "google-gmail-restricted-mcp": "communication",

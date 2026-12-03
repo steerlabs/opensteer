@@ -27,6 +27,7 @@ const provider = defineProvider({
   hosts: ["tasksmcp.googleapis.com"],
   auth: {
     oauth: oauth2({
+      managedProvider: "google-tasks-mcp",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",

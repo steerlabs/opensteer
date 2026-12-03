@@ -39,6 +39,7 @@ function post(
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
+      "Accept-Language": "en-US",
       "Content-Type": "application/json",
       "MCP-Method": method,
       "MCP-Protocol-Version": server.protocolVersion,
@@ -48,7 +49,7 @@ function post(
 }
 
 async function searchContacts(ctx: QueryContext, token: string, input: JsonObject) {
-  // People negotiates through initialize. The SDK's pinned modern transport requires server/discover.
+  // People uses the initialize-style handshake for this protocol version.
   const initialized = await post(ctx, token, "initialize", {
     id: 1,
     params: { protocolVersion: server.protocolVersion, capabilities: {}, clientInfo },
@@ -98,6 +99,7 @@ const provider = defineProvider({
   hosts: ["people.googleapis.com"],
   auth: {
     oauth: oauth2({
+      managedProvider: "google-people-mcp",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",

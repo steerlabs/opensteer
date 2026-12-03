@@ -45,6 +45,7 @@ const provider = defineProvider({
   hosts: ["www.googleapis.com", "searchconsole.googleapis.com"],
   auth: {
     oauth: oauth2({
+      managedProvider: "google-search-console-rest",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",

@@ -2,10 +2,19 @@ import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { defineApp, defineProvider, oauth2, router } from "apps";
+import { workspaceMcpServers } from "apps/contracts";
 import { createAppHandler, hostContext, type HostContext } from "apps/host";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { CatalogFeed, CatalogFeedSource } from "@opensteer/plugin-engine-catalog/contracts";
+import { providerScenario } from "../apps/control-plane/src/auth/hosted-oauth-broker-provider.test-support.ts";
+import { HostedOAuthProviderRegistrySchema } from "../apps/control-plane/src/auth/hosted-oauth-provider-registry.ts";
+import calendarOAuth from "../deploy/account/oauth-google-calendar-mcp.json" with { type: "json" };
+import driveOAuth from "../deploy/account/oauth-google-drive-mcp.json" with { type: "json" };
+import gmailOAuth from "../deploy/account/oauth-google-gmail-mcp.json" with { type: "json" };
+import rolloutOAuth from "../deploy/account/oauth-google-rollout.json" with { type: "json" };
+import legacyOAuth from "../deploy/account/oauth-providers.json" with { type: "json" };
 import docs from "../experiments/google-connectors/google-docs-mcp/index.ts";
 import sheets from "../experiments/google-connectors/google-sheets-mcp/index.ts";
 import slides from "../experiments/google-connectors/google-slides-mcp/index.ts";
@@ -31,6 +40,11 @@ import {
   type HostRequest,
 } from "../packages/plugin-engine/apps/src/contracts/host.ts";
 import type { JsonObject } from "../packages/plugin-engine/apps/src/contracts/schema.ts";
+import {
+  FirstPartyOAuthClient,
+  OAuthTokenServer,
+} from "../packages/plugin-engine/sdk/src/contracts/oauth.ts";
+import { selectFirstPartyOAuthClient } from "../packages/plugin-engine/sdk/src/implementation/oauth-client-selection.ts";
 
 const token = "fixture-token";
 const accountId = "acc_google_suite";
@@ -207,7 +221,7 @@ const workspace: readonly McpProfile[] = [
   {
     id: "google-drive-mcp",
     app: drive,
-    track: "2b",
+    track: "2a",
     hosts: ["drivemcp.googleapis.com"],
     scopes: ["drive.file"],
     reads: driveFileReads,
@@ -324,7 +338,7 @@ const rest: readonly RestProfile[] = [
   {
     id: "google-search-console-rest",
     app: consoleApp,
-    track: "2a",
+    track: "2b",
     hosts: ["www.googleapis.com", "searchconsole.googleapis.com"],
     scopes: ["webmasters.readonly"],
     writes: [],
@@ -353,7 +367,7 @@ const rest: readonly RestProfile[] = [
   {
     id: "google-analytics-rest",
     app: analytics,
-    track: "2a",
+    track: "2b",
     hosts: ["analyticsadmin.googleapis.com", "analyticsdata.googleapis.com"],
     scopes: ["analytics.readonly"],
     writes: [],
@@ -392,7 +406,7 @@ const rest: readonly RestProfile[] = [
   {
     id: "google-bigquery-rest",
     app: bigquery,
-    track: "2a",
+    track: "2b",
     hosts: ["bigquery.googleapis.com"],
     scopes: ["bigquery"],
     writes: [],
@@ -426,7 +440,7 @@ const rest: readonly RestProfile[] = [
   {
     id: "google-youtube-rest",
     app: youtube,
-    track: "2a",
+    track: "2b",
     hosts: ["youtube.googleapis.com"],
     scopes: ["youtube.readonly"],
     writes: [],
@@ -466,7 +480,7 @@ const rest: readonly RestProfile[] = [
   {
     id: "google-ads-rest",
     app: ads,
-    track: "2a",
+    track: "2b",
     hosts: ["googleads.googleapis.com"],
     scopes: ["adwords"],
     writes: [],
@@ -493,7 +507,11 @@ const rest: readonly RestProfile[] = [
   },
 ];
 
-async function bind(app: unknown, developerToken?: string) {
+async function bind(
+  app: unknown,
+  developerToken?: string,
+  googleAccounts = [{ id: accountId, fields: { access_token: token } as JsonObject }],
+) {
   const handler = createAppHandler(app);
   const dispatch = async (command: HostRequest, context: HostContext) => {
     const response = await handler(
@@ -533,7 +551,7 @@ async function bind(app: unknown, developerToken?: string) {
                     },
                   ],
           },
-    user: { google: [account] },
+    user: { google: googleAccounts.map((binding) => ({ ...account, ...binding })) },
   });
 
   return {
@@ -545,9 +563,14 @@ async function bind(app: unknown, developerToken?: string) {
         { operation: "account-check", requirement: "google" },
         hostContext({ app: {}, user: { google: account } }),
       ),
-    call: (tool: string, input: JsonObject, options: Partial<HostContext> = {}) =>
+    call: (
+      tool: string,
+      input: JsonObject,
+      options: Partial<HostContext> = {},
+      selected = accountId,
+    ) =>
       dispatch(
-        { operation: "call", tool, input: { accountId, input } },
+        { operation: "call", tool, input: { accountId: selected, input } },
         { ...context, ...options },
       ),
   };
@@ -567,6 +590,102 @@ const toolKinds = (result: {
   );
 
 const matrix = [...workspace, ...rest];
+
+const credentials = (tier: string) => ({
+  clientId: `synthetic-${tier}-client`,
+  clientSecret: `synthetic-${tier}-secret`,
+});
+const workspaceCredentials = credentials("OPENSTEER_GOOGLE_APPS_MCP");
+const [legacyGoogle, ...googleProfiles] = HostedOAuthProviderRegistrySchema.parse([
+  { ...legacyOAuth.find(({ provider }) => provider === "google"), ...credentials("legacy") },
+  { ...calendarOAuth, ...credentials("calendar") },
+  { ...driveOAuth, ...workspaceCredentials },
+  { ...gmailOAuth, ...workspaceCredentials },
+  ...Object.entries(rolloutOAuth.groups).flatMap(([tier, profiles]) =>
+    profiles.map((profile) => ({ ...profile, oauth: rolloutOAuth.oauth, ...credentials(tier) })),
+  ),
+]);
+const { broker } = providerScenario(legacyGoogle!, vi.fn(), [], googleProfiles);
+const { pluginProviders } = broker.metadata();
+const brokerClients = Object.entries(pluginProviders).map(([provider, configuration]) =>
+  Schema.decodeUnknownSync(FirstPartyOAuthClient)({
+    id: provider,
+    label: "Opensteer",
+    server: {
+      authorizationUrl: configuration.authorizationUrl,
+      tokenUrl: configuration.tokenUrl,
+      revocationUrl: configuration.revocationUrl,
+    },
+    defaultScopes: [],
+    allowedScopes: configuration.allowedScopes,
+    placement: configuration.placement,
+    ...(configuration.requiresExplicitSelection ? { requiresExplicitSelection: true } : {}),
+    broker: {
+      provider,
+      revision: configuration.revision,
+      redirectUri: broker.callbackUrl(provider),
+    },
+  }),
+);
+
+function selectBroker(
+  { definition }: Awaited<ReturnType<typeof bind>>["requirement"],
+  clients = brokerClients,
+) {
+  const oauth = definition.auth.oauth;
+  if (oauth?.type !== "oauth2" || oauth.grant === "client_credentials" || !oauth.authorizationUrl)
+    throw new Error("Expected a declared OAuth authorization-code flow");
+  const server = Schema.decodeUnknownSync(OAuthTokenServer)({
+    issuer: new URL(oauth.authorizationUrl).origin,
+    authorization_endpoint: oauth.authorizationUrl,
+    token_endpoint: oauth.tokenUrl,
+  });
+  return selectFirstPartyOAuthClient(
+    clients,
+    { grant: "authorization_code", server, scopes: oauth.scopes ?? [] },
+    definition.hosts ?? [],
+    true,
+    undefined,
+    oauth.managedProvider,
+  );
+}
+
+test("the deployed Google OAuth registry includes all connectors, Calendar, and legacy Google", () => {
+  expect(Object.keys(pluginProviders).sort()).toEqual(
+    [
+      "google",
+      "google-calendar-mcp",
+      "google-photos-library",
+      ...matrix.map(({ id }) => id),
+    ].sort(),
+  );
+  const calendarHost = pluginProviders["google-calendar-mcp"]?.placement?.hosts[0];
+  const attachedWorkspaceHosts = new Set([
+    calendarHost,
+    ...workspace.flatMap(({ hosts }) => hosts),
+  ]);
+  expect(attachedWorkspaceHosts.size).toBe(9);
+  for (const host of attachedWorkspaceHosts) expect(workspaceMcpServers).toHaveProperty([host!]);
+});
+
+test("a preexisting BigQuery OAuth declaration still selects legacy Google", async () => {
+  const provider = defineProvider({
+    name: "Legacy Google BigQuery",
+    hosts: ["bigquery.googleapis.com"],
+    auth: {
+      oauth: oauth2({
+        authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+        tokenUrl: "https://oauth2.googleapis.com/token",
+        scopes: [`${authPrefix}bigquery`],
+      }),
+    },
+  });
+  const app = defineApp({ user: { accounts: { google: provider.many() } } }, { tools: router({}) });
+  const { requirement } = await bind(app);
+  expect(requirement.definition.auth.oauth).not.toHaveProperty("managedProvider");
+  expect(selectBroker(requirement)?.client.broker?.provider).toBe("google");
+});
+
 const restricted = new Set(["gmail.modify", "drive", "drive.readonly", "chat.messages.readonly"]);
 for (const profile of matrix) {
   test(`${profile.id} declares its exact OAuth grant without inline credentials`, async () => {
@@ -579,6 +698,7 @@ for (const profile of matrix) {
         auth: {
           oauth: {
             type: "oauth2",
+            managedProvider: profile.id,
             authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
             tokenUrl: "https://oauth2.googleapis.com/token",
             tokenEndpointAuthMethod: "client_secret_post",
@@ -587,7 +707,9 @@ for (const profile of matrix) {
               access_type: "offline",
               prompt: "consent",
               include_granted_scopes: "false",
-              ...(profile.id === "google-drive-mcp" ? { trigger_onepick: "true" } : {}),
+              ...(profile.id === "google-drive-mcp"
+                ? { trigger_onepick: "true", allow_multiple: "true" }
+                : {}),
             },
             revocationUrl: "https://oauth2.googleapis.com/revoke",
           },
@@ -615,6 +737,49 @@ for (const profile of matrix) {
         /localhost|127\.0\.0\.1|GOCSPX-|\.apps\.googleusercontent\.com|https:\/\/mail\.google\.com\/|gmail\.settings\.basic/iu,
       );
     }
+  });
+
+  test(`${profile.id} binds only to its deployed OAuth profile`, async () => {
+    const { requirement } = await bind(profile.app);
+    const candidate = brokerClients.find(({ broker }) => broker?.provider === profile.id);
+    const registration = googleProfiles.find(({ provider }) => provider === profile.id);
+    const declared = requirement.definition.auth.oauth;
+    const { hosts } = requirement.definition;
+    if (
+      !candidate ||
+      !registration ||
+      !hosts ||
+      declared?.type !== "oauth2" ||
+      declared.grant === "client_credentials"
+    )
+      throw new Error(`Missing hosted OAuth profile or declaration for ${profile.id}`);
+
+    expect(selectBroker(requirement)).toEqual({ client: candidate, scopes: declared.scopes });
+    expect(selectBroker(requirement, [...brokerClients].reverse())?.client).toBe(candidate);
+    expect(
+      selectBroker(
+        requirement,
+        brokerClients.filter((client) => client !== candidate),
+      ),
+    ).toBeUndefined();
+    expect(candidate.allowedScopes).toEqual(expect.arrayContaining([...(declared.scopes ?? [])]));
+    expect(candidate.placement.hosts).toEqual(expect.arrayContaining([...hosts]));
+    expect(declared.authorizationParams).toMatchObject(
+      registration.oauth.extraAuthorizeParams ?? {},
+    );
+    expect(declared.revocationUrl).toBe(registration.oauth.revocation?.url);
+    expect(registration.oauth.clientAuth).toBe("body");
+    expect(registration.clientId).toBe(
+      credentials(
+        {
+          "2a": "OPENSTEER_GOOGLE_APPS_MCP",
+          "2b": "OPENSTEER_GOOGLE_APPS_REST",
+          "3": "OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED",
+        }[profile.track],
+      ).clientId,
+    );
+    if (profile.track !== "2b")
+      for (const host of hosts) expect(workspaceMcpServers).toHaveProperty([host]);
   });
 }
 
@@ -681,6 +846,7 @@ function mockMcp(profile: McpProfile, options: { admin?: boolean; status?: numbe
     expect(request.url).toBe(`https://${profile.hosts[0]}/mcp/v1`);
     expect(request.headers.get("Authorization")).toBe(`Bearer ${token}`);
     expect(request.headers.get("MCP-Protocol-Version")).toBe(protocolVersion);
+    expect(request.headers.get("Accept-Language")).toBe("en-US");
     if (request.method !== "POST") return new Response(null, { status: 405 });
     const message = (await request.json()) as McpMessage;
     messages.push(message);
@@ -776,6 +942,9 @@ for (const profile of workspace) {
       expect(toolKinds(listed)).toEqual(
         Object.fromEntries([
           ...profile.reads.map((name) => [name, { readOnly: true, kindConfirmed: true }]),
+          ...(profile.app === drive
+            ? [["list_picked_files", { readOnly: true, kindConfirmed: true }]]
+            : []),
           ...profile.writes.map((name) => [name, { readOnly: false, kindConfirmed: true }]),
         ]),
       );
@@ -859,6 +1028,24 @@ for (const profile of workspace) {
     }
   });
 }
+
+test("Drive lists only the selected account's Picker IDs without contacting Google", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  vi.stubGlobal("fetch", fetch);
+  const fileIds = ["fixture_file_a", "fixture_file_b"];
+  const otherAccountId = "acc_google_without_selection";
+  const app = await bind(drive, undefined, [
+    { id: accountId, fields: { access_token: token, picked_file_ids: fileIds } },
+    { id: otherAccountId, fields: { access_token: token } },
+  ]);
+  expect(app.requirement.definition.auth.oauth).toMatchObject({ plain: ["picked_file_ids"] });
+  expect(await app.call("list_picked_files", {})).toEqual({ ok: true, value: { fileIds } });
+  expect(await app.call("list_picked_files", {}, {}, otherAccountId)).toMatchObject({
+    ok: true,
+    value: { fileIds: [] },
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 test.each([401, 403])("send-only Gmail health handles HTTP %s without sending", async (status) => {
   const profile = workspace.find(({ app }) => app === gmail)!;

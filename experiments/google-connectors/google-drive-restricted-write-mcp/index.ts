@@ -33,6 +33,7 @@ const provider = defineProvider({
   hosts: ["drivemcp.googleapis.com"],
   auth: {
     oauth: oauth2({
+      managedProvider: "google-drive-restricted-write-mcp",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",

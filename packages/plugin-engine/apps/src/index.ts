@@ -111,6 +111,7 @@ export {
   dynamicRouter,
   withApprovals,
   renameTools,
+  withTools,
   type OperationChild,
   type OperationDeclaration,
   type RouterDeclaration,

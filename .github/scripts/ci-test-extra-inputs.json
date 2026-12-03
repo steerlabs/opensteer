@@ -23,6 +23,7 @@
   "tests/plugin-oauth.integration.test.ts": [
     "apps/host/src/plugins",
     "apps/host/tsup.config.ts",
+    "experiments/google-connectors/google-drive-mcp",
     "scripts/plugin-engine",
     "packages/plugin-engine",
     "packages/plugin-source"

@@ -12,6 +12,7 @@ import {
   type RouterIcon,
 } from "../contracts/router.ts";
 import { fromPromise } from "./authoring.ts";
+import { fixedRouter } from "./router-catalog.ts";
 import type { Approval } from "../approval.ts";
 import {
   NativeRouterKey as NativeRouter,
@@ -340,5 +341,40 @@ export const renameTools = <Query, Mutation>(
           found === undefined ? Effect.succeed(undefined) : native.resolve(found),
         ),
       ),
+  });
+};
+
+/** Add local operations to a protocol router without changing its existing tool paths. */
+export const withTools = <Query, Mutation>(
+  source: RouterDeclaration<Query, Mutation>,
+  tools: Readonly<Record<string, OperationChild<Query, Mutation>>>,
+): RouterDeclaration<Query, Mutation> => {
+  const native = nativeRouter(source);
+  if (native?.kind !== "dynamic") throw new Error("withTools expects a protocol router");
+  const operations = Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => {
+      if (reservedRouterKeys.has(name) || !Schema.is(RouterKey)(name))
+        throw new Error(`Invalid local tool name "${name}"`);
+      const operation = nativeOperation(tool);
+      if (operation === undefined) throw new Error(`Tool "${name}" must be a query or mutation`);
+      return [name, operation];
+    }),
+  );
+  const local = fixedRouter(operations);
+  const append = <T extends { readonly name: string }>(
+    remote: readonly T[],
+    extra: readonly T[],
+  ) => [...remote.filter(({ name }) => !Object.hasOwn(operations, name)), ...extra];
+  return routerDeclaration({
+    ...native,
+    list: () => Effect.zipWith(native.list(), local.list(), append),
+    summaries: () => Effect.zipWith((native.summaries ?? native.list)(), local.summaries(), append),
+    describe: (name) =>
+      Object.hasOwn(operations, name)
+        ? local.describe(name)
+        : (native.describe?.(name) ??
+          native.list().pipe(Effect.map((tools) => tools.find((tool) => tool.name === name)))),
+    resolve: (name) =>
+      Object.hasOwn(operations, name) ? local.resolve(name) : native.resolve(name),
   });
 };

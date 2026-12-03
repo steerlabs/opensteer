@@ -1,10 +1,16 @@
 import {
   accountRouter,
+  array,
   defineApp,
   defineProvider,
   oauth2,
+  object,
+  plain,
+  query,
   renameTools,
+  string,
   withApprovals,
+  withTools,
   ProviderError,
 } from "apps";
 import { mcpRouter } from "apps/mcp";
@@ -40,6 +46,7 @@ const provider = defineProvider({
   hosts: ["drivemcp.googleapis.com"],
   auth: {
     oauth: oauth2({
+      managedProvider: "google-drive-mcp",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",
@@ -50,7 +57,12 @@ const provider = defineProvider({
         prompt: "consent",
         include_granted_scopes: "false",
         trigger_onepick: "true",
+        allow_multiple: "true",
       },
+      response: object({
+        access_token: string(),
+        picked_file_ids: plain(array(string())).optional(),
+      }),
     }),
   },
   // Passive: this profile has no non-interactive, account-wide read to probe.
@@ -72,7 +84,20 @@ export default defineApp(
         const allowed = renameTools(router, (name) =>
           Object.hasOwn(tools, name) ? name : undefined,
         );
-        return withApprovals(allowed, (tool) => (tool.kind === "mutation" ? always() : undefined));
+        return withTools(
+          withApprovals(allowed, (tool) => (tool.kind === "mutation" ? always() : undefined)),
+          {
+            list_picked_files: query(
+              {
+                description:
+                  "List the file IDs selected when connecting this account in Google Drive Picker.",
+                input: object({}),
+                output: object({ fileIds: array(string()) }),
+              },
+              async () => ({ fileIds: account.fields.picked_file_ids ?? [] }),
+            ),
+          },
+        );
       },
       { signal },
     ),
