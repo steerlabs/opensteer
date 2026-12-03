@@ -163,12 +163,13 @@ func (c *rtcpController) gotKeyframe() {
 	c.needKey, c.requests = false, 0
 }
 
-// bye builds an RFC 3550 compound RTCP RR + BYE packet to signal immediate
-// receiver departure before closing the UDP transport.
+// bye builds an RFC 3550 compound RTCP RR + SDES(CNAME) + BYE packet to signal
+// immediate receiver departure before closing the UDP transport.
 func (c *rtcpController) bye() []byte {
 	if c.sender == 0 {
 		return nil
 	}
 	out := receiverReport(c.sender, nil)
+	out = append(out, sourceDescription(c.sender, c.cname)...)
 	return append(out, byePacket(c.sender)...)
 }

@@ -1014,8 +1014,8 @@ func TestPipelineDualAudioVideoStopKeepaliveAndPartialFailure(t *testing.T) {
 	}
 	_ = audioPhone.SetReadDeadline(time.Now().Add(time.Second))
 	n, _, err = audioPhone.ReadFrom(buf)
-	if err != nil || !hasRTCPType(buf[:n], 203) {
-		t.Fatalf("expected audio RTCP BYE on stop, got n=%d err=%v", n, err)
+	if err != nil || !hasRTCPType(buf[:n], 201) || !hasRTCPType(buf[:n], 202) || !hasRTCPType(buf[:n], 203) {
+		t.Fatalf("expected audio compound RTCP RR+SDES+BYE on stop, got n=%d err=%v", n, err)
 	}
 	// Drain any earlier video RTCP RR before BYE.
 	sawVideoBye := false
@@ -1026,13 +1026,13 @@ func TestPipelineDualAudioVideoStopKeepaliveAndPartialFailure(t *testing.T) {
 		if err != nil {
 			break
 		}
-		if hasRTCPType(buf[:n], 203) {
+		if hasRTCPType(buf[:n], 201) && hasRTCPType(buf[:n], 202) && hasRTCPType(buf[:n], 203) {
 			sawVideoBye = true
 			break
 		}
 	}
 	if !sawVideoBye {
-		t.Fatal("expected video RTCP BYE on stop")
+		t.Fatal("expected video compound RTCP RR+SDES+BYE on stop")
 	}
 
 	// Partial failure: audio starts, video is rejected by CoreDevice -> must stop audio ID only.
@@ -1055,4 +1055,49 @@ func TestPipelineDualAudioVideoStopKeepaliveAndPartialFailure(t *testing.T) {
 	if got := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(got, []uint32{7777}) {
 		t.Fatalf("partial video rejection did not clean up audio stream [7777], got %v", got)
 	}
+
+	// Partial failure after video StartResponse: ParseVideoAnswer rejects missing codec,
+	// but cleanup must still stop the returned RemoteSSRC (8888) alongside audio (7777).
+	invalidVideoSvc := &invalidVideoAnswerDisplayService{
+		dualStubDisplayService: dualStubDisplayService{
+			stubDisplayService: stubDisplayService{
+				port:    uint16(videoPhone.LocalAddr().(*net.UDPAddr).Port),
+				started: make(chan negotiatedSession, 4),
+				stopped: make(chan []uint32, 4),
+			},
+			audioPort:     uint16(audioPhone.LocalAddr().(*net.UDPAddr).Port),
+			audioRemoteID: 7777,
+		},
+		videoRemoteID: 8888,
+	}
+	p3, err := newPipeline(PipelineConfig{
+		StreamID: testStreamID, DisplayID: 1, MaxFPS: 30, SocketPath: filepath.Join(dir, "media3.sock"),
+	}, transport, invalidVideoSvc, codecFactory{
+		decoder: func() videoDecoder { return &stubDecoder{} },
+		encoder: func() videoEncoder { return &stubEncoder{} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p3.Start(context.Background()); err == nil {
+		t.Fatal("expected invalid video answer start to fail")
+	}
+	if got := receiveTestValue(t, invalidVideoSvc.stopped); !reflect.DeepEqual(got, []uint32{7777, 8888}) {
+		t.Fatalf("failed video answer parse did not stop returned RemoteSSRC [7777 8888], got %v", got)
+	}
+}
+
+type invalidVideoAnswerDisplayService struct {
+	dualStubDisplayService
+	videoRemoteID uint32
+}
+
+func (s *invalidVideoAnswerDisplayService) StartVideoStreamWithOffer(_ context.Context, req display.VideoStreamRequest, _ []byte) (uuid.UUID, map[string]interface{}, error) {
+	return req.ClientSessionID, map[string]interface{}{
+		"connection": map[string]interface{}{
+			"streamConfig": map[string]interface{}{
+				"RemoteSSRC": uint64(s.videoRemoteID),
+			},
+		},
+	}, nil
 }

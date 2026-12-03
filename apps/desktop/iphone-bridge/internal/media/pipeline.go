@@ -453,15 +453,15 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 		}
 		return nil, nil, err
 	}
+	videoStopID := ParseStreamRemoteSSRC(output, sessionID)
+	stream.addStreamID(videoStopID)
 	stream.answer, err = ParseVideoAnswer(output)
 	if err != nil {
-		stream.addStreamID(sessionID)
 		return nil, nil, err
 	}
 	if stream.answer.RemoteSSRC == 0 {
-		stream.answer.RemoteSSRC = sessionID
+		stream.answer.RemoteSSRC = videoStopID
 	}
-	stream.addStreamID(stream.answer.RemoteSSRC)
 	stream.remote = &net.UDPAddr{IP: remote, Port: int(stream.answer.RemotePort)}
 	stream.receiver.hevc = stream.answer.Codec == "hevc"
 	stream.feedback = rtcpController{

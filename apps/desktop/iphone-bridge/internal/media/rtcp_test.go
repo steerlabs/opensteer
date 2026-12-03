@@ -22,7 +22,7 @@ func TestRTCPPackets(t *testing.T) {
 		{pictureLossIndication(sender, source), "81ce00021122334455667788"},
 		{fullIntraRequest(sender, source, 17), "84ce000411223344000000005566778811000000"},
 		{byePacket(sender), "81cb000111223344"},
-		{(&rtcpController{sender: sender}).bye(), "80c900011122334481cb000111223344"},
+		{(&rtcpController{sender: sender, cname: "test"}).bye(), "80c900011122334481ca000311223344010474657374000081cb000111223344"},
 	} {
 		if got := hex.EncodeToString(tc.got); got != tc.want {
 			t.Errorf("got %s, want %s", got, tc.want)

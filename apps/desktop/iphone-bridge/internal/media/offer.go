@@ -248,6 +248,17 @@ func responseFieldLookup(output map[string]interface{}) (get func(...string) int
 	return get, senderPort
 }
 
+// ParseStreamRemoteSSRC extracts the CoreDevice stop identifier (RemoteSSRC)
+// from a StartResponse independently of playback field validation, falling back
+// to the offered sessionID when absent.
+func ParseStreamRemoteSSRC(output map[string]interface{}, fallback uint32) uint32 {
+	get, _ := responseFieldLookup(output)
+	if remoteSSRC := uint32(answerNumber(get("RemoteSSRC", "remoteSSRC"), math.MaxUint32)); remoteSSRC != 0 {
+		return remoteSSRC
+	}
+	return fallback
+}
+
 // ParseAudioAnswer extracts the device-side audio stream identifier (RemoteSSRC)
 // and UDP endpoint from CoreDevice's StartResponse. Falls back to the offered
 // sessionID if RemoteSSRC is absent.
