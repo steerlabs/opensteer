@@ -110,9 +110,9 @@ export class PluginExecutions {
   settled(): Promise<void> {
     return this.#reports;
   }
-  startWorkspacePayloadRetention(days = 30): Promise<void> {
-    const run = () =>
-      (this.#retention ??= this.#retainWorkspacePayloads(days)
+  startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
+    const run = (owner?: UserId) =>
+      (this.#retention ??= this.#retainWorkspacePayloads(days, owner)
         .catch(() =>
           this.options.onError(new Error("Workspace plugin payload retention sweep failed")),
         )
@@ -120,14 +120,14 @@ export class PluginExecutions {
           this.#retention = undefined;
         }));
     this.#retentionTimer ??= setInterval(() => void run(), hourMs).unref();
-    return run();
+    return startupOwner === null ? Promise.resolve() : run(startupOwner);
   }
-  async #retainWorkspacePayloads(days: number) {
-    const settings = await findPersonalSettings(this.options.records.database);
-    if (!settings) return;
+  async #retainWorkspacePayloads(days: number, owner?: UserId) {
+    owner ??= (await findPersonalSettings(this.options.records.database))?.ownerId;
+    if (!owner) return;
     // Sweep up to one interval early so a healthy running Host stays inside the ceiling.
     const cutoff = new Date(Date.now() - days * dayMs + hourMs);
-    await this.#scrubWorkspacePayloads(settings.ownerId, cutoff);
+    await this.#scrubWorkspacePayloads(owner, cutoff);
   }
   async scrubRemovedWorkspacePlugin(plugin: string) {
     await this.#reports;

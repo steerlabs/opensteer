@@ -2471,7 +2471,6 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Plugin execution failed"),
     });
     await pluginExecutions.recover();
-    await pluginExecutions.startWorkspacePayloadRetention(config.workspacePayloadTtlDays);
     await integrationPlatformStore.computerOperations.finalize();
     await devices.ensureBuiltIns({
       actorUserId: null,
@@ -4510,7 +4509,12 @@ export async function createHostRuntime(
     triggerScheduleLoop.start();
     watchService.start();
     channels.start();
-    await initializePersonal();
+    const personal = await initializePersonal();
+    // The timer will look up the owner after setup if Personal is still initializing.
+    await pluginExecutions.startWorkspacePayloadRetention(
+      config.workspacePayloadTtlDays,
+      personal?.options.ownerId ?? null,
+    );
     assignmentReturns.start();
     await assignmentReturns.settled();
     const executionLeases = executionLeaseDrain(
