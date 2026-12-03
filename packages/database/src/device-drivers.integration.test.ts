@@ -553,7 +553,8 @@ it("supports multiple paired Mac screen drivers per iPhone with identity-hash fe
     },
   ]);
 
-  // Re-attach Mac A (generation 4), then revoke Mac A — Mac B must stay attached.
+  // Re-attach Mac A using Mac B's visible attached generation (2) even though Mac A's hidden
+  // detached row sits at generation 3, then revoke Mac A — Mac B must stay attached.
   const reattachedA = await store.attachIphoneScreen({
     sessionId,
     userId: fixture.userId,
@@ -562,7 +563,7 @@ it("supports multiple paired Mac screen drivers per iPhone with identity-hash fe
     negotiatedScreenDrivers: 1,
     identityHash: phoneHashA,
     idempotencyKey: randomUUID(),
-    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 3 },
+    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 2 },
   });
   expect(reattachedA).toEqual({ deviceId: first.deviceId, generation: 4 });
 
@@ -580,8 +581,23 @@ it("supports multiple paired Mac screen drivers per iPhone with identity-hash fe
     },
   ]);
 
-  // Add a third Mac, then remove the whole iPhone Device — all live drivers detach with unique generations.
+  // A stale generation from the already-detached Mac A (generation 4) is still rejected.
   const macC = await mac();
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macC.runnerId,
+      driverConnectionGeneration: macC.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: phoneHashA,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 4 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  // Adding a new Mac C succeeds using Mac B's visible attached generation (2) even though revoked
+  // Mac A holds hidden detached generation 5; removing the Device detaches all live drivers.
   const third = await store.attachIphoneScreen({
     sessionId,
     userId: fixture.userId,
@@ -590,7 +606,7 @@ it("supports multiple paired Mac screen drivers per iPhone with identity-hash fe
     negotiatedScreenDrivers: 1,
     identityHash: phoneHashA,
     idempotencyKey: randomUUID(),
-    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 5 },
+    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 2 },
   });
   expect(third.generation).toBe(6);
   const removed = await store.removeDevice(first.deviceId, fixture.userId);

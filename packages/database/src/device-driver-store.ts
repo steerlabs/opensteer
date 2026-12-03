@@ -264,12 +264,18 @@ export async function attachIphoneScreen(
         );
         if (target.kind === "existing") {
           const ownSlot = screenSlots.find((slot) => slot.runnerId === input.driverRunnerId);
-          if (
-            screenSlots.length === 0 ||
-            (maxGeneration !== target.expectedGeneration &&
-              Number(ownSlot?.generation ?? 0) !== target.expectedGeneration)
-          )
-            throw conflict();
+          // When another Mac is still attached, detached rows are hidden from `machines.list`, so
+          // clients only observe currently attached generations (e.g. Mac A at gen 1 after Mac B
+          // detached at gen 3). Accept either the overall max generation, this Mac's own row, or
+          // any currently attached driver's generation while still rejecting stale detached ones.
+          const expectedMatchesVisible =
+            maxGeneration === target.expectedGeneration ||
+            Number(ownSlot?.generation ?? 0) === target.expectedGeneration ||
+            screenSlots.some(
+              (slot) =>
+                slot.detachedAt === null && Number(slot.generation) === target.expectedGeneration,
+            );
+          if (screenSlots.length === 0 || !expectedMatchesVisible) throw conflict();
           if (existingDevice) {
             const otherAttached = screenSlots.some(
               (slot) => slot.runnerId !== input.driverRunnerId && slot.detachedAt === null,

@@ -10580,7 +10580,14 @@ class MockHostState {
       (max, entry) => Math.max(max, entry.generation),
       prior?.phoneDisplay?.driver?.generation ?? 0,
     );
-    if (prior && target.kind === "existing" && maxGeneration !== target.expectedGeneration)
+    if (
+      prior &&
+      target.kind === "existing" &&
+      maxGeneration !== target.expectedGeneration &&
+      !existingDrivers.some(
+        (entry) => entry.attached && entry.generation === target.expectedGeneration,
+      )
+    )
       throw mockConflict("The driver generation changed. Refresh this device.");
     const attachedElsewhere = existingDrivers.some(
       (entry) => entry.attached && entry.runnerId !== command.driverRunnerId,
