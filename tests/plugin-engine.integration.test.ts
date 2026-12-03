@@ -46,6 +46,7 @@ import {
   toEffectRuntime,
 } from "@opensteer/plugin-engine-sdk/core";
 import { WorkflowFailure } from "apps/contracts";
+import { aesGcmCredentials } from "../packages/plugin-engine/sdk/src/implementation/credentials.ts";
 import {
   buildKey,
   decodeJson,
@@ -1192,6 +1193,33 @@ test.for(fixtureFlows)(
         engine.apps.deploy({ owner, app: brokered.app.id, files: files(brokeredSource()) }),
       );
       const revokedGrant = await run(engine.managedAccounts.completeBrokeredOAuth(await connect()));
+      const credentials = await run(aesGcmCredentials(Redacted.make("a1".repeat(32)), crypto));
+      const storedTokens = async () => {
+        const [row] = await run(engineSql<{
+          status: string;
+          encrypted: Uint8Array;
+          projection: Uint8Array;
+        }>`
+          select stored.status, stored.encrypted, account.encrypted_credentials as projection
+          from plugin_fixture.plugin_engine_oauth_grants stored
+          join plugin_fixture.plugin_engine_accounts account on account.id = stored.id
+          where stored.id = ${revokedGrant.id}
+        `);
+        const decrypt = async (bytes: Uint8Array) =>
+          Redacted.value(await run(credentials.decrypt(revokedGrant.id, Redacted.make(bytes))));
+        return {
+          status: row!.status,
+          grant: await decrypt(row!.encrypted),
+          projection: await decrypt(row!.projection),
+        };
+      };
+      expect(await storedTokens()).toMatchObject({
+        grant: {
+          fields: { access_token: "broker-access-expired" },
+          refreshToken: "broker-refresh",
+        },
+        projection: { access_token: "broker-access-expired" },
+      });
       refuseRefresh = true;
       await expect(
         run(
@@ -1207,6 +1235,11 @@ test.for(fixtureFlows)(
         state: "reconnect",
       });
       expect(grantsToPurge).toEqual([revokedGrant.id]);
+      const erased = await storedTokens();
+      expect(erased.status).toBe("reconnect");
+      expect(erased.projection).toEqual({});
+      expect(erased.grant.fields).toEqual({});
+      expect(erased.grant).not.toHaveProperty("refreshToken");
       expect(observed).toEqual(["Bearer broker-access-renewed"]);
 
       refuseRefresh = false;

@@ -2468,6 +2468,10 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Plugin execution failed"),
     });
     await pluginExecutions.recover();
+    await pluginExecutions.startWorkspacePayloadRetention(
+      (await personalSettings(database)).ownerId,
+      config.workspacePayloadTtlDays,
+    );
     await integrationPlatformStore.computerOperations.finalize();
     await devices.ensureBuiltIns({
       actorUserId: null,

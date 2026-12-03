@@ -148,6 +148,9 @@ integration("Opensteer Account host", () => {
           url: "/sign-in/apple",
         });
         expect(started.statusCode, started.body).toBe(302);
+        expect(started.headers["set-cookie"]).toEqual(
+          expect.arrayContaining([expect.stringMatching(/state=.*SameSite=Lax/u)]),
+        );
         const authorization = new URL(started.headers.location as string);
         expect(authorization.origin).toBe("https://appleid.apple.com");
         expect(authorization.searchParams.get("client_id")).toBe("com.opensteer.account");
@@ -184,10 +187,25 @@ integration("Opensteer Account host", () => {
           payload: "code=apple-code&state=apple-state",
           url: "/api/auth/callback/apple",
         });
-        expect(answered.statusCode, answered.body).toBe(302);
-        const callback = new URL(answered.headers.location as string);
-        expect(callback.pathname).toBe("/api/auth/callback/apple");
-        expect(callback.searchParams.get("code")).toBe("apple-code");
+        expect(answered.statusCode, answered.body).toBe(200);
+        expect(answered.headers.location).toBeUndefined();
+        expect(answered.headers["cache-control"]).toBe("no-store");
+        expect(answered.body).toContain('method="post" action="/api/auth/callback/apple"');
+        expect(answered.body).toContain('name="code" value="apple-code"');
+        const resumed = await enabled.inject({
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            origin: publicOrigin.origin,
+          },
+          method: "POST",
+          payload: "code=apple-code&state=apple-state",
+          url: "/api/auth/callback/apple",
+        });
+        expect(resumed.statusCode, resumed.body).toBe(302);
+        const callback = new URL(resumed.headers.location as string);
+        expect(callback.pathname).toBe("/api/auth/error");
+        expect(callback.searchParams.has("code")).toBe(false);
+        expect(callback.searchParams.has("state")).toBe(false);
       } finally {
         await enabled.close();
       }

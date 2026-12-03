@@ -2250,6 +2250,48 @@ test("raising a task to automatic never answers its existing approval Request", 
   });
 });
 
+test("Home startup identifies expired Workspace payloads from stored plugin versions", async () => {
+  const caller = await run();
+  const installed = await service.install(
+    {
+      kind: "files",
+      name: "Workspace retention fixture",
+      files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
+  const id = randomUUID();
+  await records.insert({
+    id,
+    createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000),
+    ownerUserId: caller.userId,
+    threadId: caller.thread.id,
+    runId: caller.claims.runId,
+    occurrenceId: null,
+    watchActivationId: null,
+    caller: "retention-fixture",
+    mode: "automatic",
+    state: "completed",
+    requestId: null,
+    interactionId: null,
+    handoff: false,
+    result: {
+      data: { value: "synthetic workspace content" },
+      targets: [{ plugin: installed.plugin.id, version: installed.version.id, write: false }],
+    },
+    reason: null,
+  });
+  const maintenance = createPluginExecutions(service);
+  try {
+    expect((await records.execution(id))?.result).not.toBeNull();
+    await maintenance.startWorkspacePayloadRetention(personal.userId, 7);
+    expect(await records.execution(id)).toMatchObject({ state: "completed", result: null });
+  } finally {
+    await maintenance.close();
+  }
+});
+
 test.each(["off", "remove", "unlink", "delete account"] as const)(
   "plugin %s cancels its execution and removes the pending Request",
   async (change) => {

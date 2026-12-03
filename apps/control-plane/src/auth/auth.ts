@@ -115,6 +115,14 @@ export function createControlPlaneAuth(
       useSecureCookies: secure,
     },
     appName: "Opensteer",
+    // Better Auth can log raw provider errors and callback state. Keep the event and severity.
+    logger: {
+      level: "warn",
+      log: (level) => {
+        if (level === "error") console.error("Account authentication library error");
+        if (level === "warn") console.warn("Account authentication library warning");
+      },
+    },
     basePath: controlPlaneAuthPath,
     baseURL: config.publicOrigin.origin,
     database: databaseOption,

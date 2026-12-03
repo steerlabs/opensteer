@@ -46,13 +46,17 @@ import {
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
-import { localToolPath } from "./provider-names.js";
+import { localToolPath, pluginNamespace } from "./provider-names.js";
+import { workspaceMcpServers } from "apps/contracts";
+import { sql } from "kysely";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
 const terminal = new Set(["completed", "cancelled", "expired", "interrupted", "failed"]);
 const interactionEnded = new Error("Plugin execution changed before attaching its Request");
 const object = z.record(z.string(), z.json());
+const hourMs = 60 * 60 * 1_000;
+const dayMs = 24 * hourMs;
 
 export function pluginInputNext(executionId: string, taskId: ThreadId) {
   return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId, taskId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
@@ -77,6 +81,8 @@ export class PluginExecutions {
   readonly #answers = new Set<string>();
   readonly #submissions = new Map<string, AbortController>();
   #reports: Promise<void> = Promise.resolve();
+  #retentionTimer?: ReturnType<typeof setInterval>;
+  #retention: Promise<void> | undefined;
   readonly options: {
     service: PluginService;
     store: OpensteerStore;
@@ -101,6 +107,60 @@ export class PluginExecutions {
   }
   settled(): Promise<void> {
     return this.#reports;
+  }
+  startWorkspacePayloadRetention(owner: UserId, days = 30): Promise<void> {
+    const run = () =>
+      (this.#retention ??= this.#scrubWorkspacePayloads(owner, days)
+        .catch(() =>
+          this.options.onError(new Error("Workspace plugin payload retention sweep failed")),
+        )
+        .finally(() => {
+          this.#retention = undefined;
+        }));
+    this.#retentionTimer ??= setInterval(() => void run(), hourMs).unref();
+    return run();
+  }
+  async #scrubWorkspacePayloads(owner: UserId, days: number) {
+    const { records } = this.options;
+    const database = records.database;
+    const {
+      rows: [schema],
+    } = await sql<{ installed: boolean }>`
+      select to_regclass('plugin_engine.plugin_engine_deployments') is not null
+        and to_regclass('plugin_engine.plugin_engine_apps') is not null as installed
+    `.execute(database);
+    if (!schema?.installed) return;
+    // The version's recorded credential hosts survive redeploys. A multi-plugin result is
+    // treated as Workspace data when any of its recorded targets is a Workspace version.
+    const { rows } = await sql<{ version: string; id: string | null; slug: string | null }>`
+      select deployments.id as version, apps.id, apps.slug
+      from plugin_engine.plugin_engine_deployments deployments
+      left join plugin_engine.plugin_engine_apps apps
+        on apps.code = deployments.code and apps.owner = deployments.owner
+      where deployments.owner = 'personal' and exists (
+        select 1
+        from jsonb_each(deployments.requirements::jsonb -> 'accounts') as account
+        where (account.value #> '{definition,hosts}') ?| ${Object.keys(workspaceMcpServers)}::text[]
+      )
+    `.execute(database);
+    const plugins = new Map<string, string>();
+    for (const { id, slug } of rows) {
+      if (id && slug) plugins.set(id, pluginNamespace(slug));
+    }
+    // Sweep up to one interval early so a healthy running Host stays inside the ceiling.
+    const cutoff = new Date(Date.now() - days * dayMs + hourMs);
+    await records.scrubExpiredWorkspacePayloads(
+      owner,
+      {
+        versions: [...new Set(rows.map(({ version }) => version))],
+        plugins: [...plugins].map(([id, namespace]) => ({
+          id,
+          namespace,
+          path: localToolPath(namespace),
+        })),
+      },
+      cutoff,
+    );
   }
   async #record(execution: PluginExecution, contactLost = false) {
     const row = await this.options.records.execution(execution.id);
@@ -1106,6 +1166,8 @@ export class PluginExecutions {
     this.#changes.emit(row.id);
   }
   async close() {
+    clearInterval(this.#retentionTimer);
+    await this.#retention;
     await this.#reports;
     this.#changes.removeAllListeners();
   }

@@ -2892,6 +2892,7 @@ export const makeOAuth = (
                 outcome,
                 cause: causeOf(stage, error),
                 retry: retryAfterOf(outcome, error),
+                eraseTokens: error.reason === "invalid_grant",
                 refusedGrant: undefined,
               };
             }),
@@ -2904,6 +2905,7 @@ export const makeOAuth = (
                 outcome: "reconnect" as const,
                 cause: { stage, field: "scope" } satisfies OAuthFailureCause,
                 retry: {},
+                eraseTokens: true,
                 refusedGrant: {
                   reason,
                   refreshToken: tokens.refresh_token,
@@ -2918,6 +2920,7 @@ export const makeOAuth = (
                   outcome: "incompatible_response" as const,
                   cause: { stage } satisfies OAuthFailureCause,
                   retry: {},
+                  eraseTokens: false,
                   refusedGrant: undefined,
                 })),
                 Effect.map((fields) => ({ tokens, fields })),
@@ -2926,7 +2929,7 @@ export const makeOAuth = (
             Effect.result,
           );
           if (result._tag === "Failure") {
-            const { outcome, cause, retry, refusedGrant } = result.failure;
+            const { outcome, cause, retry, eraseTokens, refusedGrant } = result.failure;
             yield* Effect.annotateCurrentSpan("oauth.renewal.outcome", outcome);
             const released = `ready_${yield* nextId}`;
             // Only the process holding the claim may settle it. Otherwise another process has
@@ -2934,7 +2937,10 @@ export const makeOAuth = (
             const settlement = Effect.scoped(
               transaction(db, (tx) =>
                 Effect.gen(function* () {
-                  if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost) {
+                  if (
+                    eraseTokens ||
+                    (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
+                  ) {
                     // Account removal and reconnect also lock the account before changing the grant.
                     yield* query(() =>
                       tx.updateMany("accounts", {
@@ -2943,12 +2949,36 @@ export const makeOAuth = (
                       }),
                     );
                   }
+                  // A stale-lease takeover updates the grant directly. Lock the claimed row
+                  // before scrubbing so a losing renewal cannot alter another holder's data.
+                  yield* query(() =>
+                    tx.updateMany("oauthGrants", {
+                      where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
+                      set: { status: claim },
+                    }),
+                  );
                   const current = yield* query(() =>
                     tx.findFirst("oauthGrants", { where: (b) => b("id", "=", account.id) }),
                   );
                   if (current?.status !== claim) return false;
                   if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
                     yield* lifecycle.accountAuthorizationLost(account);
+                  let erased: Uint8Array | undefined;
+                  if (eraseTokens) {
+                    // The projection can contain tokens under provider-defined names and is
+                    // stored on both records. Keep only the grant's reconnect metadata.
+                    const saved = yield* decrypt(account.id, current.encrypted, OAuthGrant);
+                    const metadata = { ...saved, fields: {} };
+                    if ("refreshToken" in metadata) delete metadata.refreshToken;
+                    erased = yield* encrypt(account.id, metadata);
+                    const encryptedCredentials = yield* encrypt(account.id, {});
+                    yield* query(() =>
+                      tx.updateMany("accounts", {
+                        where: (b) => b("id", "=", account.id),
+                        set: { encryptedCredentials },
+                      }),
+                    );
+                  }
                   yield* query(() =>
                     tx.updateMany("oauthGrants", {
                       where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
@@ -2956,7 +2986,10 @@ export const makeOAuth = (
                       // token unchanged, so a later call can renew it.
                       set:
                         outcome === "reconnect"
-                          ? { status: "reconnect" }
+                          ? {
+                              status: "reconnect",
+                              ...(erased === undefined ? {} : { encrypted: erased }),
+                            }
                           : { status: released, updatedAt: row.updatedAt },
                     }),
                   );
@@ -2966,7 +2999,8 @@ export const makeOAuth = (
             );
             // The purge can interrupt the invocation that found the revoked grant. Commit its
             // reconnect state even when that invocation is cancelled while removing its data.
-            const settled = yield* outcome === "reconnect" && lifecycle?.accountAuthorizationLost
+            const settled = yield* eraseTokens ||
+            (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
               ? Effect.uninterruptible(settlement)
               : settlement;
             if (refusedGrant !== undefined && isFirstPartyGrant(grant)) {
@@ -3638,6 +3672,11 @@ export const makeOAuth = (
         yield* Effect.annotateCurrentSpan("oauth.provider.id", removed.provider);
         const stored = yield* decrypt(removed.account, removed.encrypted, OAuthGrant);
         if (isFirstPartyGrant(stored) && stored.broker !== undefined) {
+          if (
+            stored.refreshToken === undefined &&
+            typeof stored.fields["access_token"] !== "string"
+          )
+            return "no_token" as const;
           if (firstPartyClients().get(stored.firstParty)?.server.revocationUrl === undefined)
             return "unsupported" as const;
           yield* revokeBroker(stored.broker, {
@@ -3698,7 +3737,9 @@ export const makeOAuth = (
         const client = firstPartyClients().get(stored.firstParty);
         return {
           revocation:
-            client?.server.revocationUrl !== undefined && options?.broker !== undefined
+            client?.server.revocationUrl !== undefined &&
+            options?.broker !== undefined &&
+            (stored.refreshToken !== undefined || typeof stored.fields["access_token"] === "string")
               ? ("automatic" as const)
               : ("manual" as const),
         };

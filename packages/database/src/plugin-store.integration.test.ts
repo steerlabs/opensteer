@@ -4,8 +4,167 @@ import { expect } from "vitest";
 import { PluginStore } from "./plugin-store.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
 import { describeStore } from "./store.integration.test-support.js";
+import { PluginAgentStore } from "./plugin-agent-store.js";
+import { jsonValue } from "./store-primitives.js";
 
 describeStore("personal plugin packages", (test) => {
+  test("scrubs expired Workspace results and Request details while preserving pending work", async ({
+    storeFixture: f,
+  }) => {
+    const owner = await f.startRunFixture("workspace-retention");
+    const records = new PluginAgentStore(f.database);
+    const cutoff = new Date("2026-10-01T00:00:00Z");
+    const old = new Date("2026-09-30T00:00:00Z");
+    const fresh = new Date("2026-10-02T00:00:00Z");
+    const workspace = { id: "calendar-app", namespace: "calendar", path: "tools.calendar" };
+    const canary = "workspace-private-content";
+    const result = {
+      data: { value: canary },
+      targets: [{ plugin: workspace.id, version: "workspace-v1" }],
+    };
+    const legacy = { execution: { toolCalls: [{ name: "tools.calendar.list", value: canary }] } };
+    const insert = async (
+      id: string,
+      createdAt: Date,
+      state: "completed" | "waiting" | "answered",
+      data: typeof result | typeof legacy,
+    ) => {
+      const { request } = await f.store.requests.create({
+        callId: id,
+        kind: "plugin.input",
+        mode: "durable",
+        originatingThreadId: owner.threadId,
+        originatingRunId: owner.runId,
+        requestedBy: owner.userId,
+        requiredActor: "owner",
+        payload: { kind: "plugin.input", executionId: id, interactionId: "interaction" },
+        presentation: {
+          kind: "external",
+          title: "Review plugin input",
+          detail: canary,
+          subject: { kind: "plugin.input", id },
+          plugin: {
+            plugin: { id: workspace.id, name: "Calendar", author: "catalog" },
+            decision: {
+              kind: "input",
+              executionId: id,
+              tool: "list",
+              schema: {},
+              arguments: { text: canary },
+            },
+          },
+        },
+      });
+      if (state !== "waiting")
+        await f.store.requests.settlePluginRequest({
+          requestId: request.id,
+          decision: "fulfilled",
+          resolvedBy: owner.userId,
+        });
+      await f.database
+        .updateTable("requests")
+        .set({
+          createdAt,
+          ...(state === "waiting"
+            ? {}
+            : { response: jsonValue({ kind: "external", value: { text: canary } }) }),
+        })
+        .where("id", "=", request.id)
+        .execute();
+      await records.insert({
+        id,
+        createdAt,
+        ownerUserId: owner.userId,
+        threadId: owner.threadId,
+        runId: owner.runId,
+        occurrenceId: null,
+        watchActivationId: null,
+        caller: "fixture",
+        mode: "ask",
+        state,
+        requestId: request.id,
+        interactionId: "interaction",
+        handoff: false,
+        result: data,
+        reason: null,
+      });
+      return request.id;
+    };
+    const expired = await insert("expired", old, "completed", result);
+    const older = await insert("legacy", old, "completed", legacy);
+    const recent = await insert("recent", fresh, "completed", result);
+    const waiting = await insert("waiting", old, "waiting", result);
+    const answered = await insert("answered", old, "answered", result);
+    const unaffected = await insert("unaffected", old, "completed", {
+      ...result,
+      targets: [{ version: "other-v1", plugin: "other-app" }],
+    });
+    await f.database
+      .updateTable("requests")
+      .set({
+        presentation: jsonValue({
+          kind: "external",
+          title: "Another plugin",
+          detail: canary,
+          subject: { kind: "plugin.input", id: "unaffected" },
+        }),
+      })
+      .where("id", "=", unaffected)
+      .execute();
+    await f.database
+      .updateTable("requests")
+      .set({
+        createdAt: fresh,
+        presentation: jsonValue({
+          kind: "external",
+          title: "Mixed plugin execution",
+          detail: canary,
+          subject: { kind: "plugin.input", id: "legacy" },
+        }),
+      })
+      .where("id", "=", older)
+      .execute();
+
+    const sweep = () =>
+      records.scrubExpiredWorkspacePayloads(
+        owner.userId,
+        { versions: ["workspace-v1"], plugins: [workspace] },
+        cutoff,
+      );
+    await sweep();
+    await sweep();
+    for (const [id, request] of [
+      ["expired", expired],
+      ["legacy", older],
+    ] as const) {
+      expect(await records.execution(id)).toMatchObject({ state: "completed", result: null });
+      const receipt = await f.store.requests.get(request);
+      expect(receipt).toMatchObject({
+        status: "fulfilled",
+        presentation: { title: "Plugin data expired" },
+        response: { kind: "external", value: { decision: "fulfilled" } },
+      });
+      expect(JSON.stringify(receipt)).not.toContain(canary);
+    }
+    for (const [id, request] of [
+      ["recent", recent],
+      ["waiting", waiting],
+      ["answered", answered],
+      ["unaffected", unaffected],
+    ] as const) {
+      expect(JSON.stringify((await records.execution(id))?.result)).toContain(canary);
+      expect(JSON.stringify(await f.store.requests.get(request))).toContain(canary);
+    }
+    expect(await f.store.requests.get(waiting)).toMatchObject({ status: "pending" });
+
+    // Account authorization loss invokes this same disconnect scrub, irrespective of age.
+    await records.purgeAccountData(owner.userId, [workspace], []);
+    expect(await records.execution("recent")).toMatchObject({ state: "interrupted", result: null });
+    expect(await f.store.requests.get(waiting)).toMatchObject({ status: "cancelled" });
+    expect(JSON.stringify(await f.store.requests.get(recent))).not.toContain(canary);
+    expect(JSON.stringify(await f.store.requests.get(waiting))).not.toContain(canary);
+  });
+
   test("updates package versions without changing the owner's Off setting", async ({
     storeFixture: f,
   }) => {
