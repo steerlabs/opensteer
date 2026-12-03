@@ -166,6 +166,7 @@ export const HostIntegrationsDeviceDriversSchema = z.strictObject({
   ...integrationsFrameBase,
   type: z.literal("host.integrations.device-drivers"),
   retainedDeviceIds: z.array(DeviceIdSchema).max(deviceDriverMaxAssignments).optional(),
+  preserveWifiDeviceIds: z.array(DeviceIdSchema).max(deviceDriverMaxAssignments).optional(),
   drivers: z
     .array(DeviceScreenDriverAssignmentSchema)
     .max(deviceDriverMaxAssignments)
@@ -173,8 +174,24 @@ export const HostIntegrationsDeviceDriversSchema = z.strictObject({
       (drivers) => new Set(drivers.map(({ deviceId }) => deviceId)).size === drivers.length,
       "Device assignments must be unique",
     ),
+  standby: z
+    .array(DeviceScreenDriverAssignmentSchema)
+    .max(deviceDriverMaxAssignments)
+    .refine(
+      (drivers) => new Set(drivers.map(({ deviceId }) => deviceId)).size === drivers.length,
+      "Standby assignments must be unique",
+    )
+    .optional(),
 });
 export type HostIntegrationsDeviceDrivers = z.infer<typeof HostIntegrationsDeviceDriversSchema>;
+export const HostIntegrationsDeviceProbeSchema = z.strictObject({
+  ...integrationsFrameBase,
+  ...DeviceDriverTargetSchema.shape,
+  type: z.literal("host.integrations.device-probe"),
+  requestId: RunnerAuxiliaryRequestIdSchema,
+  timeoutMs: z.number().int().min(1).max(30_000),
+});
+export type HostIntegrationsDeviceProbe = z.infer<typeof HostIntegrationsDeviceProbeSchema>;
 const phoneDisplayVersionSchema = z.literal(1).nullable();
 export const RunnerIntegrationsDeviceStatusSchema = z
   .strictObject({
@@ -188,6 +205,11 @@ export const RunnerIntegrationsDeviceStatusSchema = z
     actions: z.array(PhoneDisplayActionTypeSchema).max(11),
     wake: z.boolean(),
     lock: z.boolean().nullable(),
+    transport: z.enum(["usb", "wifi"]).nullable().optional(),
+    identityHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
     displayVersion: phoneDisplayVersionSchema,
     ownerViewVersion: phoneDisplayVersionSchema,
     inputVersion: phoneDisplayVersionSchema,
@@ -198,6 +220,28 @@ export const RunnerIntegrationsDeviceStatusSchema = z
     "Device status must name phone display operations",
   );
 export type RunnerIntegrationsDeviceStatus = z.infer<typeof RunnerIntegrationsDeviceStatusSchema>;
+export const RunnerIntegrationsDevicePresenceSchema = z.strictObject({
+  ...integrationsFrameBase,
+  ...DeviceDriverTargetSchema.shape,
+  type: z.literal("runner.integrations.device-presence"),
+  definitionId: z.literal(iphoneScreenDefinitionId),
+  present: z.boolean(),
+  transport: z.enum(["usb", "wifi"]).nullable(),
+});
+export type RunnerIntegrationsDevicePresence = z.infer<
+  typeof RunnerIntegrationsDevicePresenceSchema
+>;
+export const RunnerIntegrationsDeviceProbeResultSchema = z.strictObject({
+  ...integrationsFrameBase,
+  ...DeviceDriverTargetSchema.shape,
+  type: z.literal("runner.integrations.device-probe-result"),
+  requestId: RunnerAuxiliaryRequestIdSchema,
+  reachable: z.boolean(),
+  transport: z.enum(["usb", "wifi"]).nullable(),
+});
+export type RunnerIntegrationsDeviceProbeResult = z.infer<
+  typeof RunnerIntegrationsDeviceProbeResultSchema
+>;
 
 export const HostIntegrationsPasswordSignInSchema = z.strictObject({
   ...integrationsFrameBase,
@@ -439,6 +483,7 @@ export type HostIntegrationsMcpClose = z.infer<typeof HostIntegrationsMcpCloseSc
 
 export type HostIntegrationsOperation =
   | HostIntegrationsDeviceDrivers
+  | HostIntegrationsDeviceProbe
   | HostIntegrationsWindowResolve
   | HostIntegrationsPluginDataRemove
   | HostIntegrationsPasswordSignIn
@@ -951,6 +996,7 @@ export const HostToIntegrationsModuleMessageSchema = z
     HostIntegrationsDisplayInputResetSchema,
     HostIntegrationsDisplayPowerSchema,
     HostIntegrationsDeviceDriversSchema,
+    HostIntegrationsDeviceProbeSchema,
     HostIntegrationsInvokeSchema,
     HostIntegrationsComputerUseSchema,
     HostIntegrationsComputerAppWindowsSchema,
@@ -980,6 +1026,8 @@ export const IntegrationsModuleEventSchema = z
     RunnerIntegrationsDisplayEditingSchema,
     RunnerIntegrationsDisplayClipboardSchema,
     RunnerIntegrationsDeviceStatusSchema,
+    RunnerIntegrationsDevicePresenceSchema,
+    RunnerIntegrationsDeviceProbeResultSchema,
     RunnerIntegrationsStatusSchema,
     RunnerIntegrationsComputerAppWindowsResultSchema,
     RunnerIntegrationsWindowResolvedSchema,

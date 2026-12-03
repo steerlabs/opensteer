@@ -1615,6 +1615,12 @@ export const RunnerIntegrationsModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? (1 as const) : undefined))
       .optional(),
+    screenDriverStandby: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
     /** Absent on Runners whose apps cannot move files for an operation. */
     appFiles: z
       .number()
@@ -1716,6 +1722,12 @@ export const RunnerIntegrationsModuleSchema = z
   .refine(
     (module) => module.screenDrivers === undefined || module.platform === "darwin",
     "Only Mac integrations can serve screen drivers",
+  )
+  .refine(
+    (module) =>
+      module.screenDriverStandby === undefined ||
+      (module.platform === "darwin" && module.screenDrivers === 1),
+    "Screen driver standby requires Mac screen drivers",
   );
 export type RunnerIntegrationsModule = z.infer<typeof RunnerIntegrationsModuleSchema>;
 

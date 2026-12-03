@@ -120,6 +120,8 @@ func (m *Manager) Call(ctx context.Context, r wire.Request) (interface{}, error)
 		return wire.Empty{}, m.withdrawWifi(ctx, p.(*wire.ForgetBindingParams))
 	case "phone.identity":
 		return m.privateIdentity(p.(*wire.IdentityParams).CandidateID)
+	case "wifi.probe":
+		return m.probeWifi(ctx, p.(*wire.IdentityParams).CandidateID)
 	case "binding.forget":
 		return wire.Empty{}, m.forgetPrivateBinding(p.(*wire.ForgetBindingParams))
 	case "roster.get", "roster.subscribe":
@@ -554,7 +556,8 @@ func (m *Manager) roster() wire.Roster {
 		} else if p.session != nil {
 			caps = p.session.capabilities()
 		}
-		r.Candidates = append(r.Candidates, wire.Candidate{Trust: p.trust(), LocalPhoneID: p.id, NativeEpoch: p.epoch, Name: name, Model: p.inspection.Model, OSVersion: p.inspection.OSVersion, Build: p.inspection.Build, Transport: transport, Reason: candidateReason(p, reason), Capabilities: &caps})
+		seenOnWire := p.entry.DeviceID > 0
+		r.Candidates = append(r.Candidates, wire.Candidate{Trust: p.trust(), LocalPhoneID: p.id, NativeEpoch: p.epoch, Name: name, Model: p.inspection.Model, OSVersion: p.inspection.OSVersion, Build: p.inspection.Build, Transport: transport, SeenOnWire: &seenOnWire, Reason: candidateReason(p, reason), Capabilities: &caps})
 	}
 	sort.Slice(r.Candidates, func(i, j int) bool { return r.Candidates[i].LocalPhoneID < r.Candidates[j].LocalPhoneID })
 	return r

@@ -2598,6 +2598,7 @@ export interface DeviceTable {
   form: DeviceForm | null;
   accessPolicy: JsonColumn<MachineAccessPolicy>;
   accessPolicyRevision: Generated<number>;
+  screenIdentityHash: ColumnType<string | null, string | null | undefined, string | null>;
   facts: ColumnType<DeviceFacts, DeviceFacts | undefined, DeviceFacts>;
   factsReportedAt: NullableTimestamp;
   asleepSince: NullableTimestamp;

@@ -29,7 +29,12 @@ import { sql, type Kysely, type Selectable } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
-export type DeviceInventoryRecord = Selectable<DatabaseSchema["devices"]>;
+export type DeviceInventoryRecord = Omit<
+  Selectable<DatabaseSchema["devices"]>,
+  "screenIdentityHash"
+> & {
+  readonly screenIdentityHash?: string | null;
+};
 export interface DeviceDriverRecord {
   readonly deviceId: DeviceId;
   readonly role: "self" | "screen";
@@ -200,6 +205,7 @@ export async function listDeviceDrivers(
     .$if(!input.includeDetached, (q) => q.where("detachedAt", "is", null))
     .orderBy("deviceId")
     .orderBy("role")
+    .orderBy("generation")
     .execute();
   return rows.map((row) => ({ ...row, generation: Number(row.generation) }));
 }
@@ -328,7 +334,7 @@ export async function upsertSelfDeviceInTransaction(
       createdAt: runner.createdAt,
       updatedAt: runner.updatedAt,
     })
-    .onConflict((c) => c.columns(["deviceId", "role"]).doNothing())
+    .onConflict((c) => c.doNothing())
     .execute();
 }
 

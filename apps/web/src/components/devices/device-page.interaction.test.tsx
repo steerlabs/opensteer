@@ -146,6 +146,57 @@ it("sets a disconnected iPhone up again from its page in Opensteer on a Mac", as
   expect(client.getSnapshot().machines.find(({ id }) => id === phoneId)?.name).toBe("Work iPhone");
 });
 
+it("lists paired Macs and disconnects one Mac while keeping the remaining Mac active", async () => {
+  const phoneId = mockIphoneScreenDeviceId;
+  await mount(deviceRoute(phoneId));
+  const secondMac = client
+    .getSnapshot()
+    .machines.find(
+      (machine) =>
+        machine.id !== mockIphoneScreenDriverId &&
+        machine.device?.platform === "macos" &&
+        machine.allowedModules.includes("integrations") &&
+        machine.status === "online",
+    )!;
+  await act(async () => {
+    await client.attachIphoneScreen({
+      driverRunnerId: secondMac.id as typeof mockIphoneScreenDriverId,
+      target: { kind: "existing", deviceId: phoneId, expectedGeneration: 1 },
+    });
+  });
+
+  await vi.waitFor(() => {
+    if (!document.body.textContent?.includes("Paired Macs"))
+      throw new Error("Paired Macs section never appeared");
+  });
+  expect(document.body.textContent).toContain("Alex’s MacBook Pro");
+  expect(document.body.textContent).toContain(secondMac.name);
+  expect(document.body.textContent).toContain("Standby");
+  expect(button("Disconnect screen control")).toBeUndefined();
+
+  const disconnectMacA = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Disconnect Alex’s MacBook Pro"]',
+  );
+  expect(disconnectMacA).not.toBeNull();
+  await act(async () => disconnectMacA!.click());
+  expect(document.querySelector(".dialog")?.textContent).toContain(
+    `${secondMac.name} can still control it when nearby.`,
+  );
+  const confirm = [...document.querySelectorAll(".dialog button")].find(
+    (entry) => entry.textContent?.trim() === "Disconnect",
+  ) as HTMLButtonElement;
+  await act(async () => confirm.click());
+
+  await vi.waitFor(() => {
+    const phone = client.getSnapshot().machines.find(({ id }) => id === phoneId);
+    if (phone?.phoneDisplay?.driver?.runnerId !== secondMac.id)
+      throw new Error("Remaining Mac was not promoted");
+  });
+  expect(
+    client.getSnapshot().machines.find(({ id }) => id === phoneId)?.phoneDisplay?.driver?.attached,
+  ).toBe(true);
+});
+
 it("shows Asleep status and calm explanation on Devices list and device page", async () => {
   const asleepSince = new Date(Date.now() - 20 * 60_000).toISOString();
   let targetId = "";

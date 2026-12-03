@@ -447,6 +447,11 @@ export class OpensteerStore {
   async detachIphoneScreen(input: Parameters<typeof deviceDriverStore.detachIphoneScreen>[1]) {
     return deviceDriverStore.detachIphoneScreen(this.#database, input);
   }
+  async backfillDeviceScreenIdentityHash(
+    input: Parameters<typeof deviceDriverStore.backfillDeviceScreenIdentityHash>[1],
+  ) {
+    return deviceDriverStore.backfillDeviceScreenIdentityHash(this.#database, input);
+  }
   async bindDeviceSession(input: Parameters<typeof bindDeviceSession>[1]) {
     return bindDeviceSession(this.#database, input);
   }

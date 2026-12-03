@@ -163,6 +163,7 @@ export class IphoneSetup {
           type: "iphone.screen.attach",
           idempotencyKey: record.setupId,
           driverRunnerId: record.runnerId,
+          identityHash: this.#service.identityHash(record),
           target,
         });
         const updated = {
@@ -516,11 +517,14 @@ export class IphoneSetup {
             });
           return;
         }
-        const confirmed = (await this.#service.targets(t.owner.deploymentId)).some(
-          (target) =>
-            target.deviceId === t.record?.deviceId &&
-            target.driverGeneration === t.record?.driverGeneration,
-        );
+        const confirmed =
+          t.record.deviceId !== null &&
+          t.record.driverGeneration !== null &&
+          this.#service.isAssigned(
+            t.owner.deploymentId,
+            t.record.deviceId,
+            t.record.driverGeneration,
+          );
         this.#active(t);
         if (!confirmed) {
           this.#set(t, { state: "waiting", reason: "assignment-pending", action: "none" });
@@ -574,6 +578,7 @@ export class IphoneSetup {
       type: "iphone.screen.attach",
       idempotencyKey: t.record!.setupId,
       driverRunnerId: t.record!.runnerId,
+      identityHash: this.#service.identityHash(t.record!),
       target: t.record!.attachTarget ?? { kind: "new", name: t.record!.userLabel },
     });
   }

@@ -43,7 +43,11 @@ function setupPort(
 
 async function render(
   port: ReturnType<typeof setupPort>,
-  options: { readonly onClose?: () => void; readonly existing?: ExistingIphoneTarget } = {},
+  options: {
+    readonly onClose?: () => void;
+    readonly existing?: ExistingIphoneTarget;
+    readonly addingMac?: boolean;
+  } = {},
 ) {
   client ??= new MockHostClient({ latencyMs: 0 });
   const container = document.createElement("div");
@@ -59,6 +63,7 @@ async function render(
           onClose={options.onClose ?? (() => undefined)}
           port={port}
           {...(options.existing ? { existing: options.existing } : {})}
+          {...(options.addingMac ? { addingMac: true } : {})}
         />
       </MemoryRouter>,
     );
@@ -302,4 +307,23 @@ it("shows checking trust without calling the phone untrusted", async () => {
     setupId: port.current!.setupId,
     candidateId: mockIphoneSetupCandidates.checking.candidateId,
   });
+});
+
+it("pairs an additional Mac for an existing iPhone with multi-Mac copy", async () => {
+  const existing = {
+    kind: "existing",
+    deviceId: mockIphoneScreenDeviceId,
+    expectedGeneration: 1,
+  } as const;
+  const port = setupPort("name");
+  await render(port, { existing, addingMac: true });
+  expect(text()).toContain("Add this Mac for Work iPhone");
+  expect(text()).toContain("automatically uses whichever paired Mac is nearby");
+  expect(document.querySelector("input")).toBeNull();
+
+  await click("Add this Mac");
+  expect(port.attach).toHaveBeenCalledExactlyOnceWith({ setupId: port.current!.setupId });
+  await push(port, "done");
+  expect(text()).toContain("This Mac is added for Work iPhone");
+  expect(text()).toContain("automatically switches between your paired Macs");
 });

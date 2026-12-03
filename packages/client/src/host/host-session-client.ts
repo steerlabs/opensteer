@@ -46,7 +46,7 @@ import {
   deviceAccessCommand,
   type MachineAccessUpdateInput,
 } from "./device-commands.js";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
@@ -1015,6 +1015,8 @@ export class HttpHostClient {
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
       devicesAvailable: this.#capabilities?.includes("devices-v1") === true,
+      multiMacScreenDriversAvailable:
+        this.#capabilities?.includes("multi-mac-screen-drivers-v1") === true,
       voiceAvailable: this.#capabilities?.includes("voice-run-v1") === true,
 
       ownerViewWindowsAvailable: this.#capabilities?.includes("ownerViewWindows") === true,
@@ -1244,10 +1246,11 @@ export class HttpHostClient {
     // home; it waits a bounded time for them. Every other command goes straight out.
     if (createsBrowserProfile(command))
       await this.#resources.current("browser-home", commandResourceBoundMs);
+    const baseCommand = this.#withoutUnsupportedFields(
+      browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes),
+    );
     const parsedCommand = clientCommandSchema.parse(
-      options?.preserveOrigin
-        ? browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes)
-        : this.#withOrigin(browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes)),
+      options?.preserveOrigin ? baseCommand : this.#withOrigin(baseCommand),
     );
     if (
       (parsedCommand.type === "request.respond" ||
@@ -1309,6 +1312,19 @@ export class HttpHostClient {
     if (command.type !== "thread.sendMessage" || command.origin) return command;
     const origin = this.messageOrigin();
     return origin ? { ...command, origin } : command;
+  }
+
+  #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
+    if (this.#capabilities?.includes("multi-mac-screen-drivers-v1")) return command;
+    if (command.type === "iphone.screen.attach" && command.identityHash !== undefined) {
+      const { identityHash: _identityHash, ...rest } = command;
+      return rest;
+    }
+    if (command.type === "iphone.screen.detach" && command.driverRunnerId !== undefined) {
+      const { driverRunnerId: _driverRunnerId, ...rest } = command;
+      return rest;
+    }
+    return command;
   }
 
   #dispatchCommand(command: HostApiCommand, expectedSessionId?: AuthSessionId) {
@@ -4092,6 +4108,9 @@ export class HttpHostClient {
     const result = await this.dispatch({
       ...input,
       deviceId: DeviceIdSchema.parse(input.deviceId),
+      ...(input.driverRunnerId
+        ? { driverRunnerId: RunnerIdSchema.parse(input.driverRunnerId) }
+        : {}),
       type: "iphone.screen.detach",
       idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("iphone-detach"),
     });
@@ -4821,6 +4840,7 @@ export class HttpHostClient {
       searchSuggestionsAvailable: capabilities.includes("browser-search-suggestions-v1"),
       iphoneAppsAvailable: capabilities.includes("iphone-apps-v1"),
       devicesAvailable: capabilities.includes("devices-v1"),
+      multiMacScreenDriversAvailable: capabilities.includes("multi-mac-screen-drivers-v1"),
       voiceAvailable: capabilities.includes("voice-run-v1"),
       ownerViewWindowsAvailable: capabilities.includes("ownerViewWindows"),
     });
@@ -5602,6 +5622,8 @@ export class HttpHostClient {
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
       devicesAvailable: this.#capabilities?.includes("devices-v1") === true,
+      multiMacScreenDriversAvailable:
+        this.#capabilities?.includes("multi-mac-screen-drivers-v1") === true,
       voiceAvailable: this.#capabilities?.includes("voice-run-v1") === true,
       ownerViewWindowsAvailable: this.#capabilities?.includes("ownerViewWindows") === true,
       network: this.#network,

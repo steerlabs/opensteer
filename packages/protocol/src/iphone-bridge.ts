@@ -100,6 +100,7 @@ export const iphonePrivateForgetBindingParamsSchema = z.strictObject({
   runnerId: id,
   deviceId: id,
   driverGeneration: positive,
+  keepPhoneWifiSetting: z.boolean().optional(),
 });
 const empty = z.object({}).strict();
 export const iphoneNativePhoneRefSchema = z
@@ -677,6 +678,12 @@ export const iphoneNativeRequestSchema = z.union([
   }),
   z.strictObject({
     ...requestBase,
+    method: z.literal("wifi.probe"),
+    timeoutMs: positive.max(30000),
+    params: z.strictObject({ candidateId: id }),
+  }),
+  z.strictObject({
+    ...requestBase,
     method: z.literal("binding.probe"),
     timeoutMs: positive.max(120000),
     params: z.strictObject({ bindingToken: id }),
@@ -728,6 +735,7 @@ export const iphoneNativeRosterSchema = z
             osVersion: z.string().max(160),
             build: z.string().max(160),
             transport: z.enum(["usb", "wifi"]),
+            seenOnWire: z.boolean().optional(),
             trust: z.enum(["trusted", "untrusted", "checking"]),
             reason: iphoneNativeReasonSchema.nullable(),
             capabilities: iphoneNativeCapabilitiesSchema.optional(),
@@ -751,6 +759,10 @@ export const iphoneNativeInspectionSchema = z
     reason: iphoneNativeReasonSchema,
   })
   .strict();
+export const iphoneNativeWifiProbeResultSchema = z.strictObject({
+  reachable: z.boolean(),
+  transport: z.enum(["usb", "wifi"]).nullable(),
+});
 export const iphoneNativeResponseSchema = z
   .object({
     kind: z.literal("response"),
@@ -758,6 +770,7 @@ export const iphoneNativeResponseSchema = z
     result: z.union([
       z.object({ error: iphoneNativeFailureSchema }).strict(),
       z.strictObject({ udid: id }),
+      iphoneNativeWifiProbeResultSchema,
       iphoneNativeHelloSchema,
       iphoneNativeRosterSchema,
       iphoneNativeInspectionSchema,
@@ -820,6 +833,7 @@ export const iphonePrivateIdentityResultSchema = z.strictObject({ udid: id });
 export const iphoneRunnerBridgeHeader = "x-opensteer-iphone-screen";
 export const iphoneRunnerMethodSchema = z.enum([
   "iphone.targets",
+  "iphone.probe",
   "iphone.session.open",
   "iphone.observe",
   "iphone.perform",
@@ -856,7 +870,17 @@ export const iphoneRunnerTargetSchema = z.strictObject({
   nativeEpoch: integer,
   ready: z.boolean(),
   reason: iphoneNativeReasonSchema.nullable(),
+  transport: z.enum(["usb", "wifi"]).nullable().optional(),
+  identityHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
   capabilities: iphoneNativeCapabilitiesSchema.optional(),
+});
+export const iphoneRunnerStandbyPresenceSchema = z.strictObject({
+  ...driverRef,
+  present: z.boolean(),
+  transport: z.enum(["usb", "wifi"]).nullable(),
 });
 export const iphoneScreenNativeActionSchema = iphoneNativeActionSchema;
 export const iphoneScreenNativeObservationSchema = iphoneNativeObservationSchema;
@@ -865,8 +889,11 @@ export const iphoneScreenNativeInstalledAppsSchema = iphoneNativeInstalledAppsSc
 export const iphoneRunnerParams = {
   "iphone.targets": z.strictObject({
     assignments: z.array(iphoneRunnerAssignmentSchema).max(256),
+    standby: z.array(iphoneRunnerAssignmentSchema).max(256).optional(),
     retainedDeviceIds: z.array(id).max(256).optional(),
+    preserveWifiDeviceIds: z.array(id).max(256).optional(),
   }),
+  "iphone.probe": z.strictObject(driverRef),
   "iphone.session.open": z.strictObject({ ...sessionRef, access: z.enum(["observe", "control"]) }),
   "iphone.observe": z.strictObject({ ...sessionRef, includeScreenshot: z.boolean() }),
   "iphone.perform": z.strictObject({
@@ -894,7 +921,11 @@ export const iphoneRunnerParams = {
   "iphone.display.power": z.strictObject({ ...runnerDisplayRef, action: displayPowerAction }),
 } as const;
 export const iphoneRunnerResults = {
-  "iphone.targets": z.strictObject({ targets: z.array(iphoneRunnerTargetSchema).max(8) }),
+  "iphone.targets": z.strictObject({
+    targets: z.array(iphoneRunnerTargetSchema).max(8),
+    standby: z.array(iphoneRunnerStandbyPresenceSchema).max(64).optional(),
+  }),
+  "iphone.probe": iphoneNativeWifiProbeResultSchema,
   "iphone.session.open": z.strictObject({ nativeEpoch: positive }),
   "iphone.observe": iphoneNativeObserveResultSchema,
   "iphone.perform": z.union([
@@ -938,6 +969,11 @@ export const iphoneRunnerEventSchema = z.discriminatedUnion("event", [
     kind: z.literal("event"),
     event: z.literal("iphone.targetsChanged"),
     params: iphoneRunnerTargetSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("event"),
+    event: z.literal("iphone.standbyPresence"),
+    params: iphoneRunnerStandbyPresenceSchema,
   }),
   z.strictObject({
     kind: z.literal("event"),

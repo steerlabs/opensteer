@@ -190,6 +190,7 @@ function harness(
     readonly passwords?: ComputerUseServiceOptions["passwords"];
     readonly loginReceiver?: ComputerUseServiceOptions["loginReceiver"];
     readonly expireSetupRequests?: () => Promise<void>;
+    readonly onAuthorityRevoked?: ComputerUseServiceOptions["onAuthorityRevoked"];
     readonly onError?: (error: unknown) => void;
     readonly owner?: UserId;
     readonly runIsActive?: (runId: RunId) => Promise<boolean>;
@@ -212,6 +213,7 @@ function harness(
     ...(options.passwords ? { passwords: options.passwords } : {}),
     ...(options.loginReceiver ? { loginReceiver: options.loginReceiver } : {}),
     ...(options.expireSetupRequests ? { expireSetupRequests: options.expireSetupRequests } : {}),
+    ...(options.onAuthorityRevoked ? { onAuthorityRevoked: options.onAuthorityRevoked } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
     listMachines: async () =>
       machines.map(({ name, platform, runnerId, definitionId }) => ({
@@ -2537,4 +2539,140 @@ describe("iPhone agent readiness", () => {
       }
     },
   );
+
+  it("fires onAuthorityRevoked on real detach but not on roam, and triggers stale-observe failover only for offline/device-offline with ignoreRunId", async () => {
+    const { RunnerAuxiliaryFrameFenceSchema } = await import("@opensteer/protocol");
+    const deviceId = DeviceIdSchema.parse(createId("device"));
+    const route = {
+      deviceId,
+      runnerId,
+      role: "screen" as const,
+      generation: 1,
+      auxiliaryFence: RunnerAuxiliaryFrameFenceSchema.parse({
+        runnerId,
+        module: "integrations",
+        bootId: `rbt_${globalThis.crypto.randomUUID()}`,
+        auxiliaryStreamId: `rax_${globalThis.crypto.randomUUID()}`,
+        connectionGeneration: 1,
+        connectionId: `rcn_${globalThis.crypto.randomUUID()}`,
+        connectionLeaseId: `rls_${globalThis.crypto.randomUUID()}`,
+      }),
+    };
+    const revoked: RunId[] = [];
+    const failoverCalls: Array<{
+      deviceId: string;
+      options?: {
+        readonly excludeRunnerId?: string | undefined;
+        readonly ignoreRunId?: string | undefined;
+        readonly waitForReadyMs?: number | undefined;
+      };
+    }> = [];
+    const status: RunnerIntegrationsDeviceStatus = {
+      ...route.auxiliaryFence,
+      module: "integrations",
+      type: "runner.integrations.device-status",
+      deviceId,
+      driverGeneration: 1,
+      definitionId: "iphone-screen",
+      availability: { state: "ready", reason: null },
+      operations: ["observe", "act", "close", "installed_apps"].map((operation) => ({
+        operation,
+        state: "ready",
+        detail: null,
+        remedy: null,
+      })),
+      actions: ["tap", "navigate", "launch", "wait"],
+      navigationButtons: [{ id: "home", label: "Home" }],
+      wake: false,
+      lock: false,
+      displayVersion: null,
+      ownerViewVersion: null,
+      inputVersion: null,
+      powerVersion: null,
+    };
+    const host = harness({
+      onAuthorityRevoked: (authority) => revoked.push(authority.runId),
+      hub: {
+        captureRoute: async () => route,
+        routeCurrent: () => true,
+        deviceStatus: () => status,
+        ensureScreenDriverReachable: async (id, options) => {
+          failoverCalls.push({ deviceId: id, ...(options ? { options } : {}) });
+          return false;
+        },
+      },
+    });
+    const callablePhone = { deviceId, deviceName: "iPhone", ownerUserId };
+    const phoneTarget = {
+      kind: "display",
+      definitionId: "iphone-screen",
+      access: "read-write",
+    } as const;
+    try {
+      const lease = await host.service.prepare(callablePhone, context);
+      try {
+        await (await host.service.sendObserve(lease, phoneTarget, false)).settle();
+      } finally {
+        host.service.release(lease);
+      }
+      expect(host.service.sessionsForRunner(deviceId)).toHaveLength(1);
+
+      // Roam (`authorityRevoked: false`): forgets session without firing onAuthorityRevoked.
+      host.service.forgetDriver(route, false);
+      expect(host.service.sessionsForRunner(deviceId)).toEqual([]);
+      expect(revoked).toEqual([]);
+
+      // Real detach (`authorityRevoked: true`, default): fires onAuthorityRevoked.
+      const lease2 = await host.service.prepare(callablePhone, context);
+      try {
+        await (await host.service.sendObserve(lease2, phoneTarget, false)).settle();
+      } finally {
+        host.service.release(lease2);
+      }
+      host.service.forgetDriver(route, true);
+      expect(host.service.sessionsForRunner(deviceId)).toEqual([]);
+      expect(revoked).toEqual([context.runId]);
+
+      // Broad `failed` on observe must NOT trigger exclude failover; `device-offline` MUST pass excludeRunnerId + ignoreRunId.
+      failoverCalls.length = 0;
+      const leaseFailed = await host.service.prepare(callablePhone, context);
+      host.outcomes.push({
+        kind: "error",
+        code: "failed",
+        message: "Unexpected app crash",
+        retryable: true,
+      });
+      try {
+        await expect(
+          (await host.service.sendObserve(leaseFailed, phoneTarget, false)).settle(),
+        ).rejects.toThrow(/Unexpected app crash/);
+      } finally {
+        host.service.release(leaseFailed);
+      }
+      expect(failoverCalls.filter((call) => call.options?.excludeRunnerId !== undefined)).toEqual(
+        [],
+      );
+
+      const leaseOffline = await host.service.prepare(callablePhone, context);
+      host.outcomes.push({
+        kind: "error",
+        code: "device-offline",
+        message: "iPhone disconnected",
+        retryable: true,
+      });
+      try {
+        await expect(
+          (await host.service.sendObserve(leaseOffline, phoneTarget, false)).settle(),
+        ).rejects.toThrow(/disconnected/);
+      } finally {
+        host.service.release(leaseOffline);
+      }
+      expect(failoverCalls).toContainEqual({
+        deviceId,
+        options: { excludeRunnerId: runnerId, ignoreRunId: context.runId },
+      });
+    } finally {
+      await host.service.shutdown();
+    }
+  });
 });

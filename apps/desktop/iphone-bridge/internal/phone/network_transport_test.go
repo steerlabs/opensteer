@@ -496,6 +496,112 @@ func TestWifiPairingFailuresStayRetryable(t *testing.T) {
 	}
 }
 
+func TestWifiProbeChecksReachabilityWithoutOpeningTunnel(t *testing.T) {
+	m := newTestManager(t)
+	usb := &routeUSB{}
+	m.usb = usb
+	id := "probe-reachability-fixture"
+	record := &tunnel.RemotePairRecord{UDID: id, HostIdentifier: "test-host", HostSeed: make([]byte, 32), HostIRK: make([]byte, 16), PeerIdentifier: "test-peer", PeerPublicKey: make([]byte, 32), PeerIRK: make([]byte, 16)}
+	m.wifi[id] = wirelessState{Enabled: true, Pair: record}
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	candidate := m.roster().Candidates[0]
+	if candidate.SeenOnWire == nil || *candidate.SeenOnWire {
+		t.Fatal("synthetic wifi candidate did not explicitly report SeenOnWire=false")
+	}
+	encodedCandidate, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedCandidate map[string]any
+	if err := json.Unmarshal(encodedCandidate, &decodedCandidate); err != nil {
+		t.Fatal(err)
+	}
+	if seen, ok := decodedCandidate["seenOnWire"].(bool); !ok || seen {
+		t.Fatalf("synthetic wifi candidate JSON did not serialize seenOnWire:false, got %s", encodedCandidate)
+	}
+	matched := NetworkCandidate{Instance: "fixture", Identifier: "probe-id", Address: netip.MustParseAddr("192.0.2.9"), Port: 1234, Interface: testLAN(), Expires: time.Now().Add(time.Minute)}
+	matched.AuthTag = base64.StdEncoding.EncodeToString(remoteAuthTag(record.PeerIRK, matched.Identifier))
+	params, _ := json.Marshal(wire.IdentityParams{CandidateID: candidate.LocalPhoneID})
+
+	// Miss over mDNS.
+	m.browse = func(context.Context) ([]NetworkCandidate, error) { return nil, nil }
+	res, err := m.Call(context.Background(), wire.Request{Method: "wifi.probe", Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.(wire.WifiProbeResult)
+	if got.Reachable || got.Transport != nil {
+		t.Fatalf("expected unreachable miss, got %+v", got)
+	}
+
+	// Hit over mDNS without opening a transport/tunnel.
+	m.browse = func(context.Context) ([]NetworkCandidate, error) { return []NetworkCandidate{matched}, nil }
+	res, err = m.Call(context.Background(), wire.Request{Method: "wifi.probe", Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = res.(wire.WifiProbeResult)
+	if !got.Reachable || got.Transport == nil || *got.Transport != "wifi" {
+		t.Fatalf("expected wifi hit, got %+v", got)
+	}
+	if usb.opened != 0 {
+		t.Fatal("wifi.probe opened a transport")
+	}
+
+	// Local network permission failure propagates.
+	m.browse = func(context.Context) ([]NetworkCandidate, error) { return nil, syscall.EPERM }
+	if _, err := m.Call(context.Background(), wire.Request{Method: "wifi.probe", Params: params}); networkFailure(err).Code != wire.LocalNetworkPermissionRequired {
+		t.Fatalf("expected local-network-permission-required, got %v", err)
+	}
+
+	// Concrete USB entry wins immediately without mDNS browse.
+	m.browse = func(context.Context) ([]NetworkCandidate, error) {
+		t.Fatal("mDNS browse ran when phone was on USB")
+		return nil, nil
+	}
+	m.inventory.Replace([]ios.DeviceEntry{{DeviceID: 7, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "USB"}}})
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if seen := m.roster().Candidates[0].SeenOnWire; seen == nil || !*seen {
+		t.Fatal("USB candidate did not report SeenOnWire=true")
+	}
+	res, err = m.Call(context.Background(), wire.Request{Method: "wifi.probe", Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = res.(wire.WifiProbeResult)
+	if !got.Reachable || got.Transport == nil || *got.Transport != "usb" {
+		t.Fatalf("expected usb hit, got %+v", got)
+	}
+}
+
+func TestWithdrawWifiCanPreserveGlobalPhoneSettingForOtherMacs(t *testing.T) {
+	m := newTestManager(t)
+	usb := &wifiUSB{enabled: true}
+	m.usb = usb
+	id := "keep-global-wifi-fixture"
+	m.wifi[id] = wirelessState{Enabled: true, Changed: true, Previous: false}
+	owner := wire.ForgetBindingParams{UDID: id, DeploymentID: "deployment", HostInstanceID: "host", RunnerID: "runner", DeviceID: "device", DriverGeneration: 1, KeepPhoneWifiSetting: true}
+	params, _ := json.Marshal(owner)
+	if _, err := m.Call(context.Background(), wire.Request{Method: "setup.withdrawWifi", Params: params}); err != nil {
+		t.Fatal(err)
+	}
+	if m.wifi[id].Enabled || m.wifi[id].Changed {
+		t.Fatal("keep-phone-wifi withdrawal left local enablement or global restoration pending")
+	}
+	m.inventory.Replace([]ios.DeviceEntry{{DeviceID: 1, Properties: ios.DeviceProperties{SerialNumber: id, ConnectionType: "USB"}}})
+	if err := m.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	m.wg.Wait()
+	if !usb.enabled || len(usb.writes) != 0 {
+		t.Fatal("withdrawal modified global EnableWifiDebugging on the phone despite KeepPhoneWifiSetting")
+	}
+}
+
 func TestUsbmuxNetworkNativeServiceFailureAndLockedWithPairFallBackToDirectWifi(t *testing.T) {
 	id := "wifi-fallback-fixture"
 	record := &tunnel.RemotePairRecord{

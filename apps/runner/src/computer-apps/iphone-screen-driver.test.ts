@@ -1905,3 +1905,85 @@ it("omits active demand for legacy Desktop and rearms first-frame timeout after 
     );
   }
 });
+
+it("forwards standby assignments, standbyPresence events, transport, and on-demand probes", async () => {
+  const f = fixture();
+  const seenTargets: unknown[] = [];
+  f.bridge.replies.set("iphone.targets", async (params) => {
+    seenTargets.push(params);
+    return {
+      targets: [],
+      standby: [
+        {
+          deviceId: f.a.deviceId,
+          driverGeneration: f.a.generation,
+          present: true,
+          transport: "usb",
+        },
+      ],
+    };
+  });
+  f.bridge.replies.set("iphone.probe", async () => ({ reachable: true, transport: "wifi" }));
+  try {
+    f.connection.replaceAssignments([], [f.a.deviceId], [f.a]);
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual({
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: f.a.deviceId,
+        driverGeneration: f.a.generation,
+        present: true,
+        transport: "usb",
+      }),
+    );
+    expect(seenTargets.at(-1)).toMatchObject({
+      assignments: [],
+      standby: [f.a],
+      retainedDeviceIds: [f.a.deviceId],
+    });
+
+    // Unsolicited standbyPresence event from Desktop is forwarded to Host.
+    for (const listener of f.bridge.events) {
+      listener({
+        kind: "event",
+        event: "iphone.standbyPresence",
+        params: {
+          deviceId: f.a.deviceId,
+          driverGeneration: f.a.generation,
+          present: false,
+          transport: null,
+        },
+      });
+    }
+    expect(f.events.at(-1)).toEqual({
+      type: "runner.integrations.device-presence",
+      definitionId: "iphone-screen",
+      deviceId: f.a.deviceId,
+      driverGeneration: f.a.generation,
+      present: false,
+      transport: null,
+    });
+
+    // On-demand probe invokes iphone.probe and emits device-probe-result.
+    const requestId = RunnerAuxiliaryRequestIdSchema.parse("probe_1");
+    f.connection.probe!({
+      type: "host.integrations.device-probe",
+      deviceId: f.a.deviceId,
+      driverGeneration: f.a.generation,
+      requestId,
+      timeoutMs: 3_000,
+    });
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual({
+        type: "runner.integrations.device-probe-result",
+        deviceId: f.a.deviceId,
+        driverGeneration: f.a.generation,
+        requestId,
+        reachable: true,
+        transport: "wifi",
+      }),
+    );
+  } finally {
+    await f.driver.shutdown();
+  }
+});

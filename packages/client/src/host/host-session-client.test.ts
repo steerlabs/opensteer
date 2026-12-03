@@ -918,4 +918,69 @@ describe("mutation session fencing", () => {
       host.dispose();
     }
   });
+
+  it("strips multi-Mac command fields against an older Host and preserves them when multi-mac-screen-drivers-v1 is advertised", async () => {
+    const deviceId = createId("device");
+    const runnerId = createId("runner");
+    const identityHash = "a".repeat(64);
+    const capture = async (
+      capabilities: readonly ("devices-v1" | "device-drivers-v1" | "multi-mac-screen-drivers-v1")[],
+    ) => {
+      const sent: Record<string, unknown>[] = [];
+      const client = new HttpHostClient({
+        baseUrl: "http://legacy-host",
+        capabilities,
+        fetch: async (_input, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          sent.push(body);
+          if (body.type === "iphone.screen.attach") {
+            return Response.json({
+              ok: true,
+              data: { type: "iphone.screen.attach", deviceId, generation: 1 },
+            });
+          }
+          return Response.json({
+            ok: true,
+            data: { type: "iphone.screen.detach", deviceId, generation: 2 },
+          });
+        },
+      });
+      try {
+        await client.dispatch({
+          type: "iphone.screen.attach",
+          idempotencyKey: crypto.randomUUID(),
+          driverRunnerId: runnerId,
+          identityHash,
+          target: { kind: "new", name: "Phone" },
+        });
+        await client.dispatch({
+          type: "iphone.screen.detach",
+          idempotencyKey: crypto.randomUUID(),
+          deviceId,
+          expectedGeneration: 1,
+          driverRunnerId: runnerId,
+        });
+        return {
+          sent,
+          available: client.getSnapshot().multiMacScreenDriversAvailable,
+        };
+      } finally {
+        client.dispose();
+      }
+    };
+
+    const legacy = await capture(["devices-v1", "device-drivers-v1"]);
+    expect(legacy.available).toBe(false);
+    expect(legacy.sent[0]).not.toHaveProperty("identityHash");
+    expect(legacy.sent[1]).not.toHaveProperty("driverRunnerId");
+
+    const modern = await capture([
+      "devices-v1",
+      "device-drivers-v1",
+      "multi-mac-screen-drivers-v1",
+    ]);
+    expect(modern.available).toBe(true);
+    expect(modern.sent[0]).toHaveProperty("identityHash", identityHash);
+    expect(modern.sent[1]).toHaveProperty("driverRunnerId", runnerId);
+  });
 });

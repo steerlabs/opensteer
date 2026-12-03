@@ -6,7 +6,7 @@ import {
 import { devicesView } from "../computers/devices.js";
 import { expect, it } from "vitest";
 import { computerTargetId } from "../host/device-projection.js";
-import { DeviceIdSchema, createId } from "@opensteer/core";
+import { DeviceIdSchema, RunnerIdSchema, createId } from "@opensteer/core";
 import { mockAgentPhoneAccessRequest, MockHostClient } from "./mock-host-client.js";
 
 it("preserves disabled switches when a legacy editor saves folders", async () => {
@@ -377,6 +377,85 @@ it("attaches without granting access and detaches the phone when its Mac is remo
     expect(
       retained.every((machine) => machine.phoneDisplay?.control.reason?.kind === "not-connected"),
     ).toBe(true);
+  } finally {
+    client.dispose();
+  }
+});
+
+it("pairs a second Mac onto an existing iPhone, enforces identityHash, and detaches each Mac independently", async () => {
+  const client = new MockHostClient({ latencyMs: 0, iphoneScreen: "ready" });
+  try {
+    const phone = client
+      .getSnapshot()
+      .machines.find((machine) => machine.phoneDisplay?.definitionId === "iphone-screen")!;
+    const macA = phone.phoneDisplay!.driver!.runnerId;
+    const macB = client
+      .getSnapshot()
+      .machines.find(
+        (machine) =>
+          machine.id !== macA &&
+          machine.device?.platform === "macos" &&
+          machine.allowedModules.includes("integrations") &&
+          machine.status === "online",
+      )!;
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+
+    // Attach Mac A again with identityHash (or record hashA), then attach Mac B with same hashA.
+    const reattachedA = await client.attachIphoneScreen({
+      driverRunnerId: macA,
+      identityHash: hashA,
+      target: {
+        kind: "existing",
+        deviceId: DeviceIdSchema.parse(phone.id),
+        expectedGeneration: phone.phoneDisplay!.driver!.generation,
+      },
+    });
+    expect(reattachedA.generation).toBe(2);
+
+    // Plugging a different iPhone into Mac B is refused while Mac A is attached.
+    await expect(
+      client.attachIphoneScreen({
+        driverRunnerId: RunnerIdSchema.parse(macB.id),
+        identityHash: hashB,
+        target: {
+          kind: "existing",
+          deviceId: DeviceIdSchema.parse(phone.id),
+          expectedGeneration: 2,
+        },
+      }),
+    ).rejects.toThrow(/different iPhone/i);
+
+    // Plugging the same iPhone into Mac B succeeds and keeps Mac A attached.
+    const attachedB = await client.attachIphoneScreen({
+      driverRunnerId: RunnerIdSchema.parse(macB.id),
+      identityHash: hashA,
+      target: {
+        kind: "existing",
+        deviceId: DeviceIdSchema.parse(phone.id),
+        expectedGeneration: 2,
+      },
+    });
+    expect(attachedB.generation).toBe(3);
+
+    const paired = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
+    expect(paired.phoneDisplay?.drivers?.filter((d) => d.attached).map((d) => d.runnerId)).toEqual([
+      macA,
+      macB.id,
+    ]);
+
+    // Detaching Mac A promotes Mac B without disconnecting the iPhone.
+    await client.detachIphoneScreen({
+      deviceId: phone.id,
+      driverRunnerId: macA,
+      expectedGeneration: 2,
+    });
+    const afterDetachA = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
+    expect(afterDetachA.phoneDisplay?.driver).toMatchObject({
+      runnerId: macB.id,
+      attached: true,
+    });
+    expect(afterDetachA.phoneDisplay?.drivers?.filter((d) => d.attached)).toHaveLength(1);
   } finally {
     client.dispose();
   }

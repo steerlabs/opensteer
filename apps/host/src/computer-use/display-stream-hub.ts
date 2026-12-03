@@ -5,7 +5,13 @@ import { type DeviceDisplayAuthorization, type DeviceDriverRoute } from "./devic
 import { DisplayLinkRate, macLinkRate } from "./display-link-rate.js";
 import { DisplayViewerBitrate } from "./display-viewer-bitrate.js";
 import { randomUUID } from "node:crypto";
-import { OpensteerError, type RunnerId, DeviceIdSchema, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type DeviceId,
+  type RunnerId,
+  DeviceIdSchema,
+  type UserId,
+} from "@opensteer/core";
 import {
   displayFirstFrameTimeoutMs,
   displayInputPatienceMs,
@@ -283,6 +289,11 @@ export class DisplayStreamHub {
   constructor(options: DisplayStreamHubOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+  }
+
+  hasStreamForDevice(deviceId: DeviceId): boolean {
+    for (const stream of this.#streams.values()) if (stream.deviceId === deviceId) return true;
+    return false;
   }
 
   async authorize(source: DisplaySource, actor: UserId): Promise<DeviceDisplayAuthorization> {

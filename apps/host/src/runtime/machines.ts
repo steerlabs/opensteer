@@ -491,6 +491,7 @@ export interface MachineDeviceInput {
     readonly asleepSince?: Date | null;
   };
   readonly drivers: readonly import("@opensteer/protocol").DeviceDriverView[];
+  readonly screenDrivers?: readonly import("@opensteer/protocol").PhoneScreenDriverSummary[];
   readonly selfRunnerId: import("@opensteer/core").RunnerId | null;
   readonly screenStatus: import("@opensteer/protocol").RunnerIntegrationsDeviceStatus | null;
   readonly screenConnected: boolean;
@@ -506,6 +507,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
   for (const {
     device,
     drivers,
+    screenDrivers,
     selfRunnerId,
     screenStatus,
     screenConnected,
@@ -520,6 +522,17 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     // available to an agent until they resume, connected or not.
     const selfStopped = Boolean(self?.agentsStoppedSince);
     const screen = drivers.find((driver) => driver.role === "screen") ?? null;
+    const anyAttachedScreenOnline =
+      screenDrivers?.some((driver) => driver.attached && driver.online) ?? screenConnected;
+    const orderedScreenDrivers = screenDrivers
+      ? [...screenDrivers].sort(
+          (a, b) =>
+            Number(b.active) - Number(a.active) ||
+            Number(b.attached) - Number(a.attached) ||
+            Number(b.online) - Number(a.online) ||
+            a.generation - b.generation,
+        )
+      : undefined;
     const android =
       device.kind === "agent-phone" ||
       (self?.apps?.some((app) => isPhoneDisplayDefinitionId(app.definitionId)) &&
@@ -549,7 +562,9 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         : screenAsleep
           ? available(false, "driver-asleep")
           : !screenConnected
-            ? available(false, "driver-offline")
+            ? anyAttachedScreenOnline
+              ? available(false, "connecting")
+              : available(false, "driver-offline")
             : (screenStatus?.availability ?? available(false, "unreported"))
       : self?.status !== "online"
         ? available(false, offlineReason)
@@ -572,7 +587,9 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         : screenAsleep
           ? available(false, "driver-asleep")
           : !screenConnected
-            ? available(false, "driver-offline")
+            ? anyAttachedScreenOnline
+              ? available(false, "connecting")
+              : available(false, "driver-offline")
             : screenStatus?.ownerViewVersion === 1
               ? available(true, "driver-offline")
               : screenStatus && screenStatus.availability.state === "ready"
@@ -601,6 +618,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       : {
           definitionId: selected,
           driver: screen ?? drivers.find((driver) => driver.role === "self") ?? null,
+          ...(orderedScreenDrivers?.length ? { drivers: orderedScreenDrivers } : {}),
           control: !access.apps
             ? { state: "disabled", reason: { kind: "access-off" } }
             : !phoneAccess

@@ -37,6 +37,7 @@ export const DesktopIphoneSetupReasonSchema = z.enum([
   "device-not-owned",
   "driver-conflict",
   "attach-conflict",
+  "different-phone",
   "phone-already-added",
   "local-mapping-save-failed",
   "assignment-pending",

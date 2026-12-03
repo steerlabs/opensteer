@@ -169,9 +169,22 @@ export const PhoneDisplaySetupSchema = z.discriminatedUnion("location", [
     driverRunnerName: z.string().min(1).max(120),
   }),
 ]);
+export const PhoneScreenDriverSummarySchema = z.object({
+  runnerId: RunnerIdSchema,
+  runnerName: z.string().min(1).max(120),
+  generation: DeviceDriverGenerationSchema,
+  attached: z.boolean(),
+  active: z.boolean(),
+  online: z.boolean(),
+  transport: z.enum(["usb", "wifi"]).nullable().optional(),
+  availability: DeviceAvailabilityViewSchema.optional(),
+});
+export type PhoneScreenDriverSummary = z.infer<typeof PhoneScreenDriverSummarySchema>;
+
 export const PhoneDisplayViewSchema = z.object({
   definitionId: PhoneDisplayDefinitionIdSchema,
   driver: DeviceDriverViewSchema.nullable(),
+  drivers: z.array(PhoneScreenDriverSummarySchema).max(16).optional(),
   control: DeviceAvailabilityViewSchema,
   view: DeviceAvailabilityViewSchema,
   input: DeviceAvailabilityViewSchema,

@@ -154,27 +154,68 @@ export class AdministrationToolHandlers {
         ownedByViewer: true,
       })),
       devices: scoped.devices.map((device) => {
-        const screenDriver = drivers.find(
-          (binding) =>
-            binding.deviceId === device.id && binding.role === "screen" && !binding.detachedAt,
+        const deviceBindings = drivers.filter((binding) => binding.deviceId === device.id);
+        const selfBinding = deviceBindings.find((binding) => binding.role === "self");
+        const screenBindings = deviceBindings.filter((binding) => binding.role === "screen");
+        const activeScreenId =
+          typeof hub.activeScreenRunnerId === "function"
+            ? hub.activeScreenRunnerId(device.id)
+            : null;
+        const primaryScreen =
+          screenBindings.find(
+            (binding) => binding.runnerId === activeScreenId && binding.detachedAt === null,
+          ) ??
+          screenBindings.find((binding) => binding.detachedAt === null) ??
+          [...screenBindings].sort((a, b) => b.generation - a.generation)[0];
+        const primaryDrivers = [
+          ...(selfBinding ? [selfBinding] : []),
+          ...(primaryScreen ? [primaryScreen] : []),
+        ];
+        const attachedScreenBindings = screenBindings.filter(
+          (binding) => binding.detachedAt === null,
         );
+        const visibleScreenBindings = (
+          attachedScreenBindings.length > 0
+            ? attachedScreenBindings
+            : primaryScreen
+              ? [primaryScreen]
+              : []
+        )
+          .sort(
+            (a, b) =>
+              Number(b.runnerId === activeScreenId) - Number(a.runnerId === activeScreenId) ||
+              a.generation - b.generation,
+          )
+          .slice(0, 16);
+        const screenDrivers =
+          typeof hub.screenDriverLiveState === "function"
+            ? visibleScreenBindings.map((binding) => {
+                const live = hub.screenDriverLiveState(device.id, binding.runnerId);
+                return {
+                  runnerId: binding.runnerId,
+                  runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
+                  generation: binding.generation,
+                  attached: binding.detachedAt === null,
+                  active: binding.detachedAt === null && live.active,
+                  online: live.online,
+                  transport: live.transport,
+                  ...(live.availability ? { availability: live.availability } : {}),
+                };
+              })
+            : [];
+        const screenDriver = primaryScreen?.detachedAt === null ? primaryScreen : undefined;
         const screenRunner = screenDriver && byRunner.get(screenDriver.runnerId);
         return {
           device,
-          selfRunnerId:
-            drivers.find(
-              (binding) =>
-                binding.deviceId === device.id && binding.role === "self" && !binding.detachedAt,
-            )?.runnerId ?? null,
-          drivers: drivers
-            .filter((binding) => binding.deviceId === device.id)
-            .map((binding) => ({
-              role: binding.role,
-              runnerId: binding.runnerId,
-              generation: binding.generation,
-              attached: binding.detachedAt === null,
-              runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
-            })),
+          selfRunnerId: selfBinding?.detachedAt === null ? selfBinding.runnerId : null,
+          drivers: primaryDrivers.map((binding) => ({
+            role: binding.role,
+            runnerId: binding.runnerId,
+            generation: binding.generation,
+            attached: binding.detachedAt === null,
+            runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
+          })),
+          ...(screenDrivers.length ? { screenDrivers } : {}),
           screenAsleep:
             !!screenRunner &&
             !screenRunner.revokedAt &&

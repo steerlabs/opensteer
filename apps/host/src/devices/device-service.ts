@@ -1485,10 +1485,10 @@ export class DeviceService {
         released = await guarded(() => computerUse.releaseSession(authority, placement.deviceId));
       else if (iphone && operation === "bind") await guarded(async () => undefined);
       else if (lease) {
-        const dispatch =
+        const dispatchOnce = async (currentLease: ComputerUseLease) =>
           row === "act"
             ? await computerUse.sendAct(
-                lease,
+                currentLease,
                 authorizedTarget,
                 rawArgs,
                 !mac,
@@ -1499,7 +1499,7 @@ export class DeviceService {
             : await guarded(() =>
                 mac
                   ? computerUse.sendWindowOperation(
-                      lease!,
+                      currentLease,
                       authorizedTarget,
                       operation,
                       caller.session?.readOnly && (operation === "windows" || operation === "bind")
@@ -1509,15 +1509,48 @@ export class DeviceService {
                       deadline,
                     )
                   : computerUse.sendObserve(
-                      lease!,
+                      currentLease,
                       authorizedTarget,
                       operation !== "bind",
                       signal,
                       deadline,
                     ),
               );
+        const dispatch = await dispatchOnce(lease);
         audit = dispatch.audit;
-        result = await dispatch.settle();
+        try {
+          result = await dispatch.settle();
+        } catch (caught) {
+          const remainingMs = deadline === undefined ? 8_000 : deadline - Date.now() - 1_000;
+          if (
+            iphone &&
+            operation === "observe" &&
+            caught instanceof ComputerUseError &&
+            (caught.code === "offline" || caught.code === "device-offline") &&
+            !signal?.aborted &&
+            remainingMs > 1_000 &&
+            computerUse.failoverPhoneScreen
+          ) {
+            const switched = await computerUse.failoverPhoneScreen(placement.deviceId, {
+              ...(dispatch.routeRunnerId ? { excludeRunnerId: dispatch.routeRunnerId } : {}),
+              ignoreRunId: authority.runId,
+              waitForReadyMs: Math.min(8_000, remainingMs),
+            });
+            if (switched) {
+              lease = await computerUse.prepare(
+                { ownerUserId, deviceId: placement.deviceId, deviceName: placement.runnerName },
+                authority,
+              );
+              const retryDispatch = await dispatchOnce(lease);
+              audit = retryDispatch.audit;
+              result = await retryDispatch.settle();
+            } else {
+              throw caught;
+            }
+          } else {
+            throw caught;
+          }
+        }
       }
       const performed = result?.performed ?? [];
       const appName = scope.kind === "app" ? scope.app.displayName : placement.runnerName;

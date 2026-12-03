@@ -6,8 +6,10 @@ import {
   computerUseView,
   iphoneScreenKeepAwakeTip,
   isIphone,
+  phoneScreenAttachedMacs,
   phoneScreenDisconnectCopy,
   phoneScreenMac,
+  phoneScreenMacStatusLabel,
   phoneScreenRemovalCopy,
   phoneScreenSetupLine,
   phoneScreenStatus,
@@ -388,6 +390,8 @@ function DevicePage(props: {
   /** A phone's screen: whether agents may use it, at what access, and Open. */
   function phoneSection(): NativeSettingsSection | null {
     if (machine === null || (phone === null && screenMac === null)) return null;
+    const attachedMacs = phoneScreenAttachedMacs(machine);
+    const hasAttachedMac = attachedMacs.length > 0;
     const appsOn = deviceSwitchOn(machine, "apps") !== false;
     const setup = screenMac === null ? null : phoneScreenSetupLine(machine);
     const rows: NativeSettingsRow[] = [
@@ -396,7 +400,7 @@ function DevicePage(props: {
         : switches.rows
             .filter(({ key }) => key === "apps")
             .map((row) => switchRow(row, "See and control its screen"))),
-      ...(phone !== null && (screenMac === null || (appsOn && screenMac.attached))
+      ...(phone !== null && (screenMac === null || (appsOn && hasAttachedMac))
         ? [
             {
               key: "access",
@@ -451,10 +455,10 @@ function DevicePage(props: {
     return {
       key: "screen",
       title:
-        screenMac !== null && !screenMac.attached
+        screenMac !== null && !hasAttachedMac
           ? "Screen control"
           : phoneUseCardTitle({ driver: machine.phoneDisplay?.driver ?? null }),
-      ...(screenMac?.attached
+      ...(hasAttachedMac
         ? { footer: { text: iphoneScreenKeepAwakeTip } }
         : phone?.access === null && screenMac === null
           ? { footer: { text: phoneUseIntroduction } }
@@ -463,13 +467,91 @@ function DevicePage(props: {
     };
   }
 
-  /** A Mac-driven phone's two ways out: Disconnect screen control, then Remove. */
+  function disconnectScreenDriver(
+    driver: ReturnType<typeof phoneScreenAttachedMacs>[number],
+    attachedMacs: ReturnType<typeof phoneScreenAttachedMacs>,
+  ): void {
+    if (machine === null) return;
+    const others = attachedMacs
+      .filter((entry) => entry.runnerId !== driver.runnerId)
+      .map((entry) => entry.runnerName);
+    const copy = phoneScreenDisconnectCopy(machine.name, driver.runnerName, others);
+    confirmDestructive({
+      title: copy.title,
+      message: copy.body,
+      confirm: copy.confirm,
+      onConfirm: () =>
+        run(() =>
+          props.hostClient.detachIphoneScreen({
+            deviceId: machine.id,
+            driverRunnerId: driver.runnerId,
+            expectedGeneration: driver.generation,
+          }),
+        ),
+    });
+  }
+
+  /** Paired Macs for a multi-Mac iPhone: shows active/standby status and lets you disconnect one Mac. */
+  function pairedMacsSection(): NativeSettingsSection | null {
+    if (machine === null || screenMac === null) return null;
+    const attachedMacs = phoneScreenAttachedMacs(machine);
+    if (attachedMacs.length <= 1) return null;
+    return {
+      key: "paired-macs",
+      title: "Paired Macs",
+      footer: {
+        text: "Automatically connects through whichever paired Mac is plugged in or on the same Wi‑Fi. To add another Mac, open this iPhone’s page in Opensteer on that Mac.",
+      },
+      rows: attachedMacs.map((driver): NativeSettingsRow => {
+        const macMachine = machines.find(
+          (candidate) =>
+            candidate.id === driver.runnerId ||
+            candidate.drivers?.some(
+              (entry) => entry.role === "self" && entry.runnerId === driver.runnerId,
+            ),
+        );
+        return {
+          key: `mac:${driver.runnerId}`,
+          kind: "button",
+          label: driver.runnerName,
+          detail: phoneScreenMacStatusLabel(driver),
+          ...(macMachine ? { opens: true } : {}),
+          onPress: () => {
+            if (!macMachine) return;
+            navigation.dispatch(
+              StackActions.push("SettingsDeviceDetail", {
+                deploymentId: props.deploymentId,
+                machineId: macMachine.id,
+              }),
+            );
+          },
+          actions: [
+            {
+              label: "Disconnect",
+              destructive: true,
+              onPress: () => disconnectScreenDriver(driver, attachedMacs),
+            },
+          ],
+        };
+      }),
+    };
+  }
+
+  /** A Mac-driven phone's ways out: Disconnect screen control (single Mac), then Remove. */
   function screenExits(mac: NonNullable<typeof screenMac>): NativeSettingsSection | null {
     if (machine === null) return null;
-    const disconnect = mac.attached ? phoneScreenDisconnectCopy(machine.name, mac.name) : null;
-    const removeCopy = phoneScreenRemovalCopy(machine.name, mac.name);
+    const attachedMacs = phoneScreenAttachedMacs(machine);
+    const singleMac = attachedMacs.length === 1 ? attachedMacs[0]! : null;
+    const disconnect = singleMac
+      ? phoneScreenDisconnectCopy(machine.name, singleMac.runnerName)
+      : null;
+    const removeCopy = phoneScreenRemovalCopy(
+      machine.name,
+      attachedMacs[0]?.runnerName ?? mac.name,
+      attachedMacs.slice(1).map((driver) => driver.runnerName),
+    );
     const way = (
-      copy: typeof removeCopy | NonNullable<typeof disconnect>,
+      copy: { readonly title: string; readonly body: string; readonly confirm: string },
       act: () => Promise<unknown>,
     ) =>
       confirmDestructive({
@@ -478,24 +560,17 @@ function DevicePage(props: {
         confirm: copy.confirm,
         onConfirm: () => run(act),
       });
-    const generation = machine.phoneDisplay?.driver?.generation;
     return {
       key: "remove",
       title: "",
       rows: [
-        ...(disconnect && generation !== undefined
+        ...(disconnect && singleMac
           ? [
               {
                 key: "disconnect",
                 kind: "button" as const,
                 label: disconnect.label,
-                onPress: () =>
-                  way(disconnect, () =>
-                    props.hostClient.detachIphoneScreen({
-                      deviceId: machine.id,
-                      expectedGeneration: generation,
-                    }),
-                  ),
+                onPress: () => disconnectScreenDriver(singleMac, attachedMacs),
               },
             ]
           : []),
@@ -714,6 +789,7 @@ function DevicePage(props: {
 
   const flagged = attention();
   const phoneCard = phoneSection();
+  const pairedMacsCard = pairedMacsSection();
   const appsCard = appsSection();
   const cloud =
     homeKind === "mac"
@@ -803,6 +879,7 @@ function DevicePage(props: {
     ...(phoneCard === null
       ? []
       : [screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
+    ...(pairedMacsCard === null ? [] : [pairedMacsCard]),
     ...(appsCard === null ? [] : [appsCard]),
     ...(reachRows.length === 0 ? [] : [{ key: "reach", title: "", rows: reachRows }]),
     ...(machine.device?.platform === "macos" &&

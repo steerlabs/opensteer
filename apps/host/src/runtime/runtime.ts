@@ -1050,8 +1050,33 @@ export async function createHostRuntime(
       invalidated: (binding) => computerApps.invalidateDevice(binding),
     });
     await deviceDrivers.refresh();
+    const identityBackfilled = new Set<DeviceId>();
     const computerApps = new ComputerAppHub({
       drivers: deviceDrivers,
+      hasActiveDeviceWork: (deviceId, options) =>
+        (computerUse?.hasActiveWorkForDevice(deviceId, options) ?? false) ||
+        (displayStreams?.hasStreamForDevice(deviceId) ?? false),
+      onDeviceIdentityHash: (route, identityHash) => {
+        if (identityBackfilled.has(route.deviceId)) return;
+        identityBackfilled.add(route.deviceId);
+        void store
+          .backfillDeviceScreenIdentityHash({
+            deviceId: route.deviceId,
+            runnerId: route.runnerId,
+            generation: route.generation,
+            identityHash,
+          })
+          .then((outcome) => {
+            if (outcome === "skipped") identityBackfilled.delete(route.deviceId);
+          })
+          .catch((error) => {
+            identityBackfilled.delete(route.deviceId);
+            app.log.warn(
+              { deviceId: route.deviceId, error },
+              "Failed to backfill iPhone screen identity hash",
+            );
+          });
+      },
       recordRunnerOutdated: async (runner) => {
         await store.recordRunnerUpdateRequired({ ...runner, reason: "runner-outdated" });
       },
@@ -1084,6 +1109,7 @@ export async function createHostRuntime(
       },
       onDeviceInputWithdrawn: (deviceId) => displayStreams?.withdrawOwnerInput(deviceId),
       onDeviceRemoved: (deviceId, removed) => {
+        identityBackfilled.delete(deviceId);
         computerUse?.forgetDevice(deviceId, removed);
         computerViews?.forgetDevice(deviceId);
         nativeTabs?.forgetComputer(deviceId);
@@ -1091,8 +1117,9 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
       },
-      onDeviceInvalidated: (binding) => {
-        computerUse?.forgetDriver(binding);
+      onDeviceInvalidated: (binding, options) => {
+        if (options?.authorityRevoked !== false) identityBackfilled.delete(binding.deviceId);
+        computerUse?.forgetDriver(binding, options?.authorityRevoked ?? true);
         computerViews?.forgetDriver(binding);
         nativeTabs?.forgetComputer(binding.deviceId);
         nativeTabs?.forgetComputer(binding.runnerId);
@@ -1194,7 +1221,14 @@ export async function createHostRuntime(
           });
           for (const device of page.devices) {
             const bindings = drivers.filter((binding) => binding.deviceId === device.id);
-            const screen = bindings.find((binding) => binding.role === "screen");
+            const activeScreenId = computerApps.activeScreenRunnerId(device.id);
+            const screenBindings = bindings.filter((binding) => binding.role === "screen");
+            const screen =
+              screenBindings.find(
+                (binding) => binding.runnerId === activeScreenId && !binding.detachedAt,
+              ) ??
+              screenBindings.find((binding) => !binding.detachedAt) ??
+              screenBindings.sort((a, b) => b.generation - a.generation)[0];
             const screenGeneration = screen && activeGenerations.get(screen.runnerId);
             const self = bindings.find((binding) => binding.role === "self" && !binding.detachedAt);
             const platform = screen

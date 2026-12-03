@@ -92,6 +92,10 @@ export interface DeviceComputerUseGateway extends Pick<
     },
     context: Parameters<ComputerUseService["prepare"]>[1],
   ): ReturnType<ComputerUseService["prepare"]>;
+  failoverPhoneScreen?(
+    deviceId: DeviceId,
+    options?: Parameters<ComputerUseService["failoverPhoneScreen"]>[1],
+  ): Promise<boolean>;
   releaseSession(
     context: Parameters<ComputerUseService["releaseSession"]>[0],
     deviceId: DeviceId,
@@ -156,7 +160,8 @@ export type ComputerUseGateway = Pick<
   | "sendAct"
   | "sendObserve"
   | "sendWindowOperation"
->;
+> &
+  Partial<Pick<ComputerUseService, "failoverPhoneScreen">>;
 export function deviceComputerApps(
   hub: Pick<
     ComputerAppHub,
@@ -268,6 +273,9 @@ export function deviceComputerUse(service: ComputerUseGateway): DeviceComputerUs
         },
         context,
       ),
+    ...(service.failoverPhoneScreen
+      ? { failoverPhoneScreen: (id, options) => service.failoverPhoneScreen!(id, options) }
+      : {}),
     release: (lease) => service.release(lease),
     releaseSession: async (context, id) => service.releaseSession(context, id),
     sendObserve: (lease, value, ...rest) => service.sendObserve(lease, value, ...rest),

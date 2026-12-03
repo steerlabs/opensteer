@@ -130,10 +130,12 @@ it("attaches without approval, replays exactly and fences detach/re-attach gener
   expect(await store.detachIphoneScreen(detach)).toEqual({
     deviceId: attached.deviceId,
     generation: 2,
+    remainingDrivers: 0,
   });
   expect(await store.detachIphoneScreen(detach)).toEqual({
     deviceId: attached.deviceId,
     generation: 2,
+    remainingDrivers: 0,
   });
   await expect(
     store.attachIphoneScreen({
@@ -463,4 +465,320 @@ it("revokes Runner-bound sessions even when the Runner has no Device", async () 
   expect(
     await db.selectFrom("authSessions").select("id").where("id", "=", sessionId).execute(),
   ).toEqual([]);
+});
+
+it("supports multiple paired Mac screen drivers per iPhone with identity-hash fencing and independent detach/removal", async () => {
+  const macA = await mac();
+  const macB = await mac();
+  const phoneHashA = "a".repeat(64);
+  const phoneHashB = "b".repeat(64);
+
+  // Pair iPhone with Mac A (generation 1).
+  const first = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macA.runnerId,
+    driverConnectionGeneration: macA.generation,
+    negotiatedScreenDrivers: 1,
+    identityHash: phoneHashA,
+    idempotencyKey: randomUUID(),
+    target: { kind: "new", name: "Roaming iPhone" },
+  });
+  expect(first.generation).toBe(1);
+
+  // Reject plugging a different iPhone into Mac B while Mac A is attached.
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macB.runnerId,
+      driverConnectionGeneration: macB.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: phoneHashB,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: /different iPhone/i });
+
+  // Attach the same iPhone on Mac B (generation 2); Mac A stays attached at generation 1.
+  const second = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macB.runnerId,
+    driverConnectionGeneration: macB.generation,
+    negotiatedScreenDrivers: 1,
+    identityHash: phoneHashA,
+    idempotencyKey: randomUUID(),
+    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
+  });
+  expect(second).toEqual({ deviceId: first.deviceId, generation: 2 });
+  expect(await store.listDeviceDrivers({ deviceId: first.deviceId })).toMatchObject([
+    {
+      deviceId: first.deviceId,
+      role: "screen",
+      runnerId: macA.runnerId,
+      generation: 1,
+      detachedAt: null,
+    },
+    {
+      deviceId: first.deviceId,
+      role: "screen",
+      runnerId: macB.runnerId,
+      generation: 2,
+      detachedAt: null,
+    },
+  ]);
+
+  // Detaching Mac A leaves Mac B attached and allocates a strictly higher generation (3).
+  const detachedA = await store.detachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    idempotencyKey: randomUUID(),
+    deviceId: first.deviceId,
+    expectedGeneration: 1,
+    driverRunnerId: macA.runnerId,
+  });
+  expect(detachedA).toEqual({
+    deviceId: first.deviceId,
+    generation: 3,
+    remainingDrivers: 1,
+  });
+  expect(await store.listDeviceDrivers({ deviceId: first.deviceId })).toMatchObject([
+    {
+      deviceId: first.deviceId,
+      role: "screen",
+      runnerId: macB.runnerId,
+      generation: 2,
+      detachedAt: null,
+    },
+  ]);
+
+  // Re-attach Mac A using Mac B's visible attached generation (2) even though Mac A's hidden
+  // detached row sits at generation 3, then revoke Mac A — Mac B must stay attached.
+  const reattachedA = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macA.runnerId,
+    driverConnectionGeneration: macA.generation,
+    negotiatedScreenDrivers: 1,
+    identityHash: phoneHashA,
+    idempotencyKey: randomUUID(),
+    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 2 },
+  });
+  expect(reattachedA).toEqual({ deviceId: first.deviceId, generation: 4 });
+
+  const revokeA = await store.revokeRunner(macA.runnerId, fixture.userId);
+  expect(revokeA.detachedDeviceBindings).toEqual([
+    { deviceId: first.deviceId, role: "screen", runnerId: macA.runnerId, generation: 5 },
+  ]);
+  expect(await store.listDeviceDrivers({ deviceId: first.deviceId })).toMatchObject([
+    {
+      deviceId: first.deviceId,
+      role: "screen",
+      runnerId: macB.runnerId,
+      generation: 2,
+      detachedAt: null,
+    },
+  ]);
+
+  // A stale generation from the already-detached Mac A (generation 4) is still rejected.
+  const macC = await mac();
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macC.runnerId,
+      driverConnectionGeneration: macC.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: phoneHashA,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 4 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  // Adding a new Mac C succeeds using Mac B's visible attached generation (2) even though revoked
+  // Mac A holds hidden detached generation 5; removing the Device detaches all live drivers.
+  const third = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macC.runnerId,
+    driverConnectionGeneration: macC.generation,
+    negotiatedScreenDrivers: 1,
+    identityHash: phoneHashA,
+    idempotencyKey: randomUUID(),
+    target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 2 },
+  });
+  expect(third.generation).toBe(6);
+  const removed = await store.removeDevice(first.deviceId, fixture.userId);
+  expect(removed.removedDeviceIds).toEqual([first.deviceId]);
+  expect(await store.listDeviceDrivers({ deviceId: first.deviceId })).toEqual([]);
+});
+
+it("refuses adding a second Mac to a legacy Device with NULL identity hash until backfilled, and replays legacy idempotency keys across app updates", async () => {
+  const macA = await mac();
+  const macB = await mac();
+  const macC = await mac();
+  const hashA = "d".repeat(64);
+  const hashOther = "e".repeat(64);
+
+  // Legacy Device attached by an older Desktop without identityHash -> screen_identity_hash is NULL.
+  const attachKey = randomUUID();
+  const legacy = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macA.runnerId,
+    driverConnectionGeneration: macA.generation,
+    negotiatedScreenDrivers: 1,
+    idempotencyKey: attachKey,
+    target: { kind: "new", name: "Legacy iPhone" },
+  });
+  expect((await store.getDevice(legacy.deviceId))?.screenIdentityHash).toBeNull();
+
+  // Retrying the same idempotencyKey after Desktop updates (now carrying identityHash) replays without conflict!
+  expect(
+    await store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macA.runnerId,
+      driverConnectionGeneration: macA.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: hashA,
+      idempotencyKey: attachKey,
+      target: { kind: "new", name: "Legacy iPhone" },
+    }),
+  ).toEqual(legacy);
+
+  // Adding Mac B while screen_identity_hash is still NULL MUST be refused!
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macB.runnerId,
+      driverConnectionGeneration: macB.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: hashOther,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 1 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: /already-paired Mac/i });
+
+  // Wrong runner or stale generation cannot backfill the hash.
+  expect(
+    await store.backfillDeviceScreenIdentityHash({
+      deviceId: legacy.deviceId,
+      runnerId: macB.runnerId,
+      generation: 1,
+      identityHash: hashOther,
+    }),
+  ).toBe("skipped");
+
+  // Active sole Mac A backfills the identity hash once.
+  expect(
+    await store.backfillDeviceScreenIdentityHash({
+      deviceId: legacy.deviceId,
+      runnerId: macA.runnerId,
+      generation: 1,
+      identityHash: hashA,
+    }),
+  ).toBe("updated");
+  expect((await store.getDevice(legacy.deviceId))?.screenIdentityHash).toBe(hashA);
+  expect(
+    await store.backfillDeviceScreenIdentityHash({
+      deviceId: legacy.deviceId,
+      runnerId: macA.runnerId,
+      generation: 1,
+      identityHash: hashOther,
+    }),
+  ).toBe("already-set");
+
+  // Now Mac B with the same physical iPhone succeeds, while Mac C with a different iPhone or no hash is refused.
+  const second = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macB.runnerId,
+    driverConnectionGeneration: macB.generation,
+    negotiatedScreenDrivers: 1,
+    identityHash: hashA,
+    idempotencyKey: randomUUID(),
+    target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 1 },
+  });
+  expect(second).toEqual({ deviceId: legacy.deviceId, generation: 2 });
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macC.runnerId,
+      driverConnectionGeneration: macC.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: hashOther,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 2 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: /different iPhone/i });
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macC.runnerId,
+      driverConnectionGeneration: macC.generation,
+      negotiatedScreenDrivers: 1,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 2 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: /Update Opensteer/i });
+
+  // Detach saved without driverRunnerId replays cleanly when retried with driverRunnerId!
+  const detachKey = randomUUID();
+  const detached = await store.detachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    idempotencyKey: detachKey,
+    deviceId: legacy.deviceId,
+    expectedGeneration: 2,
+  });
+  expect(detached).toEqual({ deviceId: legacy.deviceId, generation: 3, remainingDrivers: 1 });
+  expect(
+    await store.detachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      idempotencyKey: detachKey,
+      deviceId: legacy.deviceId,
+      expectedGeneration: 2,
+      driverRunnerId: macB.runnerId,
+    }),
+  ).toEqual(detached);
+
+  // Sole attach without identityHash (older Desktop re-pairing) clears stored hash to NULL
+  // so a later Mac presenting the stale hash cannot bypass fencing.
+  await store.detachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    idempotencyKey: randomUUID(),
+    deviceId: legacy.deviceId,
+    expectedGeneration: 1,
+    driverRunnerId: macA.runnerId,
+  });
+  const legacyRepair = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macA.runnerId,
+    driverConnectionGeneration: macA.generation,
+    negotiatedScreenDrivers: 1,
+    idempotencyKey: randomUUID(),
+    target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 4 },
+  });
+  expect(legacyRepair.generation).toBe(5);
+  expect((await store.getDevice(legacy.deviceId))?.screenIdentityHash).toBeNull();
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macB.runnerId,
+      driverConnectionGeneration: macB.generation,
+      negotiatedScreenDrivers: 1,
+      identityHash: hashA,
+      idempotencyKey: randomUUID(),
+      target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 5 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: /already-paired Mac/i });
 });

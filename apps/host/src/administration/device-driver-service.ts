@@ -36,7 +36,13 @@ export class DeviceDriverService {
       const result =
         command.type === "iphone.screen.attach"
           ? await this.#attach(actor, command)
-          : await this.store.detachIphoneScreen({ ...actor, ...command });
+          : await this.store.detachIphoneScreen({
+              ...actor,
+              idempotencyKey: command.idempotencyKey,
+              deviceId: command.deviceId,
+              expectedGeneration: command.expectedGeneration,
+              ...(command.driverRunnerId ? { driverRunnerId: command.driverRunnerId } : {}),
+            });
       return { type: command.type, ...result };
     };
     const deviceId =
@@ -71,6 +77,7 @@ export class DeviceDriverService {
       driverRunnerId: command.driverRunnerId,
       driverConnectionGeneration: driver.connectionGeneration,
       negotiatedScreenDrivers: driver.screenDrivers,
+      ...(command.identityHash ? { identityHash: command.identityHash } : {}),
       target: command.target,
     });
   }

@@ -112,6 +112,18 @@ export class FakeIphoneNative implements IphoneNativeTransport {
       case "roster.subscribe":
         value = this.roster;
         break;
+      case "wifi.probe": {
+        const candidate = this.roster.candidates.find(
+          (entry) => entry.localPhoneId === (params as { candidateId: string }).candidateId,
+        );
+        const reachable =
+          candidate !== undefined &&
+          (candidate.seenOnWire === true ||
+            (candidate.seenOnWire === undefined &&
+              (candidate.transport === "usb" || candidate.reason !== "wifi-phone-not-found")));
+        value = { reachable, transport: reachable ? candidate.transport : null };
+        break;
+      }
       case "phone.identity":
         value = {
           udid:

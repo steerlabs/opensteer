@@ -6,6 +6,7 @@ import type {
   HostIntegrationsComputerUse,
   HostIntegrationsComputerUseStopRecorded,
   HostIntegrationsComputerView,
+  HostIntegrationsDeviceProbe,
   HostToIntegrationsModuleMessage,
   IntegrationsModuleEvent,
   IphoneScreenActResult,
@@ -29,6 +30,8 @@ export type PhoneScreenDriverEvent = ScreenFrame<
     {
       type:
         | "runner.integrations.device-status"
+        | "runner.integrations.device-presence"
+        | "runner.integrations.device-probe-result"
         | "runner.integrations.computer-use-event"
         | "runner.integrations.display.state"
         | "runner.integrations.display.input-result"
@@ -39,6 +42,7 @@ export type PhoneScreenDriverEvent = ScreenFrame<
     }
   >
 >;
+export type PhoneScreenProbeFrame = ScreenFrame<HostIntegrationsDeviceProbe>;
 export type PhoneScreenDisplayFrame = ScreenFrame<
   Extract<
     HostToIntegrationsModuleMessage,
@@ -82,7 +86,10 @@ export interface PhoneScreenDriverConnection {
   replaceAssignments(
     assignments: readonly DeviceScreenDriverAssignment[],
     retainedDeviceIds?: readonly string[],
+    standby?: readonly DeviceScreenDriverAssignment[],
+    preserveWifiDeviceIds?: readonly string[],
   ): void;
+  probe?(frame: PhoneScreenProbeFrame): void;
   observe(
     context: PhoneScreenContext,
     params: PhoneDisplayDispatchObserveParams,

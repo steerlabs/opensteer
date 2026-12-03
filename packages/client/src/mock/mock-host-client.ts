@@ -5862,6 +5862,9 @@ export class MockHostClient implements HostClient {
     const result = await this.dispatch({
       ...input,
       deviceId: DeviceIdSchema.parse(input.deviceId),
+      ...(input.driverRunnerId
+        ? { driverRunnerId: RunnerIdSchema.parse(input.driverRunnerId) }
+        : {}),
       type: "iphone.screen.detach",
       idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
     });
@@ -10462,6 +10465,7 @@ class MockHostState {
         | import("@opensteer/protocol").IphoneScreenDetachResult;
     }
   >();
+  readonly #screenIdentities = new Map<string, string>();
   setIphoneScreenState(state: MockIphoneScreenState, holding = false): void {
     const fixture = mockIphoneScreenDevice(state);
     if (holding && fixture.phoneDisplay?.control.state === "ready")
@@ -10556,17 +10560,55 @@ class MockHostState {
         message: "Screen Device not found.",
         status: 403,
       });
+    const existingDrivers =
+      prior?.phoneDisplay?.drivers ??
+      (prior?.phoneDisplay?.driver?.role === "screen"
+        ? [
+            {
+              runnerId: prior.phoneDisplay.driver.runnerId,
+              runnerName: prior.phoneDisplay.driver.runnerName,
+              generation: prior.phoneDisplay.driver.generation,
+              attached: prior.phoneDisplay.driver.attached,
+              active: true,
+              online: prior.phoneDisplay.control.reason?.kind !== "driver-offline",
+              transport: null,
+              availability: prior.phoneDisplay.control,
+            },
+          ]
+        : []);
+    const maxGeneration = existingDrivers.reduce(
+      (max, entry) => Math.max(max, entry.generation),
+      prior?.phoneDisplay?.driver?.generation ?? 0,
+    );
     if (
       prior &&
       target.kind === "existing" &&
-      prior.phoneDisplay?.driver?.generation !== target.expectedGeneration
+      maxGeneration !== target.expectedGeneration &&
+      !existingDrivers.some(
+        (entry) => entry.attached && entry.generation === target.expectedGeneration,
+      )
     )
       throw mockConflict("The driver generation changed. Refresh this device.");
-    const generation = (prior?.phoneDisplay?.driver?.generation ?? 0) + 1;
+    const attachedElsewhere = existingDrivers.some(
+      (entry) => entry.attached && entry.runnerId !== command.driverRunnerId,
+    );
+    const existingIdentity = prior ? this.#screenIdentities.get(prior.id) : undefined;
+    if (
+      prior &&
+      command.identityHash &&
+      existingIdentity &&
+      attachedElsewhere &&
+      existingIdentity !== command.identityHash
+    )
+      throw mockConflict(
+        "A different iPhone is connected than the one already linked to this Device.",
+      );
+    const generation = maxGeneration + 1;
     const fixture = mockIphoneScreenDevice("setup-needed");
     const deviceId = prior
       ? DeviceIdSchema.parse(prior.id)
       : DeviceIdSchema.parse(`dev_${crypto.randomUUID()}`);
+    if (command.identityHash) this.#screenIdentities.set(deviceId, command.identityHash);
     const driver = {
       ...fixture.phoneDisplay!.driver!,
       runnerId: command.driverRunnerId,
@@ -10574,20 +10616,47 @@ class MockHostState {
       generation,
       attached: true,
     };
+    const keepExistingActive =
+      prior?.phoneDisplay?.driver?.role === "screen" &&
+      prior.phoneDisplay.driver.attached &&
+      prior.phoneDisplay.driver.runnerId !== command.driverRunnerId;
+    const primaryDriver = keepExistingActive ? prior.phoneDisplay!.driver! : driver;
+    const updatedDrivers = [
+      ...existingDrivers
+        .filter((entry) => entry.runnerId !== command.driverRunnerId)
+        .map((entry) => ({
+          ...entry,
+          active: entry.runnerId === primaryDriver.runnerId,
+        })),
+      {
+        runnerId: driver.runnerId,
+        runnerName: driver.runnerName,
+        generation: driver.generation,
+        attached: true,
+        active: primaryDriver.runnerId === driver.runnerId,
+        online: true,
+        transport: null,
+        availability: fixture.phoneDisplay!.control,
+      },
+    ].sort((a, b) => Number(b.active) - Number(a.active) || a.generation - b.generation);
     const phone = {
       ...fixture,
       ...prior,
       id: deviceId,
       name: target.kind === "new" ? target.name : prior!.name,
-      drivers: [driver],
-      computerUse: { ...fixture.computerUse!, sessions: [], ownerViews: [] },
+      drivers: [primaryDriver],
+      computerUse:
+        keepExistingActive && prior?.computerUse
+          ? prior.computerUse
+          : { ...fixture.computerUse!, sessions: [], ownerViews: [] },
       phoneDisplay: {
-        ...fixture.phoneDisplay!,
-        driver,
+        ...(keepExistingActive && prior?.phoneDisplay ? prior.phoneDisplay : fixture.phoneDisplay!),
+        driver: primaryDriver,
+        drivers: updatedDrivers,
         setup: {
           location: "driver-mac" as const,
-          driverRunnerId: driver.runnerId,
-          driverRunnerName: driver.runnerName,
+          driverRunnerId: primaryDriver.runnerId,
+          driverRunnerName: primaryDriver.runnerName,
         },
       },
     };
@@ -10628,25 +10697,126 @@ class MockHostState {
       phone.phoneDisplay?.definitionId !== "iphone-screen"
     )
       throw mockNotFound("Screen Device not found.");
-    if (phone.phoneDisplay.driver?.generation !== command.expectedGeneration)
+    const allDrivers =
+      phone.phoneDisplay.drivers ??
+      (phone.phoneDisplay.driver?.role === "screen"
+        ? [
+            {
+              runnerId: phone.phoneDisplay.driver.runnerId,
+              runnerName: phone.phoneDisplay.driver.runnerName,
+              generation: phone.phoneDisplay.driver.generation,
+              attached: phone.phoneDisplay.driver.attached,
+              active: true,
+              online: phone.phoneDisplay.control.reason?.kind !== "driver-offline",
+              transport: null,
+              availability: phone.phoneDisplay.control,
+            },
+          ]
+        : []);
+    const targetDriver = command.driverRunnerId
+      ? allDrivers.find((entry) => entry.runnerId === command.driverRunnerId)
+      : allDrivers.find((entry) => entry.generation === command.expectedGeneration);
+    if (!targetDriver || targetDriver.generation !== command.expectedGeneration)
       throw mockConflict("The driver generation changed. Refresh this device.");
-    const generation = command.expectedGeneration + 1;
+    const maxGeneration = allDrivers.reduce(
+      (max, entry) => Math.max(max, entry.generation),
+      phone.phoneDisplay.driver?.generation ?? 0,
+    );
+    const generation = maxGeneration + 1;
     this.update({
       ...this.snapshot,
       machines: this.snapshot.machines.map((machine) =>
-        machine === phone ? this.detachedScreen(machine, generation) : machine,
+        machine === phone
+          ? this.detachedScreen(machine, generation, targetDriver.runnerId)
+          : machine,
       ),
     });
-    const result = { type: command.type, deviceId: command.deviceId, generation };
+    const remainingDrivers = allDrivers.filter(
+      (entry) => entry.runnerId !== targetDriver.runnerId && entry.attached,
+    ).length;
+    const result = {
+      type: command.type,
+      deviceId: command.deviceId,
+      generation,
+      remainingDrivers,
+    };
     this.#screenReplays.set(command.idempotencyKey, {
       fingerprint: JSON.stringify(command),
       result,
     });
     return result;
   }
-  private detachedScreen(machine: MachineSummary, generation: number): MachineSummary {
+  private detachedScreen(
+    machine: MachineSummary,
+    generation: number,
+    detachedRunnerId?: import("@opensteer/core").RunnerId,
+  ): MachineSummary {
     const display = machine.phoneDisplay!;
-    const driver = { ...display.driver!, generation, attached: false };
+    const targetRunnerId = detachedRunnerId ?? display.driver!.runnerId;
+    const allDrivers = (
+      display.drivers ??
+      (display.driver?.role === "screen"
+        ? [
+            {
+              runnerId: display.driver.runnerId,
+              runnerName: display.driver.runnerName,
+              generation: display.driver.generation,
+              attached: display.driver.attached,
+              active: true,
+              online: display.control.reason?.kind !== "driver-offline",
+              transport: null,
+              availability: display.control,
+            },
+          ]
+        : [])
+    ).map((entry) =>
+      entry.runnerId === targetRunnerId
+        ? { ...entry, generation, attached: false, active: false, online: false, transport: null }
+        : entry,
+    );
+    const remainingAttached = allDrivers.filter((entry) => entry.attached);
+    if (remainingAttached.length > 0) {
+      const nextPrimary = remainingAttached.find((entry) => entry.active) ?? remainingAttached[0]!;
+      const updatedDrivers = allDrivers
+        .map((entry) => ({ ...entry, active: entry.runnerId === nextPrimary.runnerId }))
+        .sort((a, b) => Number(b.active) - Number(a.active) || a.generation - b.generation);
+      const driver = {
+        role: "screen" as const,
+        runnerId: nextPrimary.runnerId,
+        runnerName: nextPrimary.runnerName,
+        generation: nextPrimary.generation,
+        attached: true,
+      };
+      return {
+        ...machine,
+        drivers: [driver],
+        phoneDisplay: {
+          ...display,
+          driver,
+          drivers: updatedDrivers,
+          setup: {
+            location: "driver-mac" as const,
+            driverRunnerId: driver.runnerId,
+            driverRunnerName: driver.runnerName,
+          },
+        },
+      };
+    }
+    const driver = {
+      ...(display.driver ?? {
+        role: "screen" as const,
+        runnerId: targetRunnerId,
+        runnerName:
+          allDrivers.find((entry) => entry.runnerId === targetRunnerId)?.runnerName ?? "Mac",
+      }),
+      runnerId: targetRunnerId,
+      runnerName:
+        allDrivers.find((entry) => entry.runnerId === targetRunnerId)?.runnerName ??
+        display.driver?.runnerName ??
+        "Mac",
+      generation,
+      attached: false,
+    };
     const availability = {
       state: "unavailable" as const,
       reason: { kind: "not-connected" as const },
@@ -10662,6 +10832,15 @@ class MockHostState {
       phoneDisplay: {
         ...display,
         driver,
+        drivers: allDrivers.map((entry) => ({
+          ...entry,
+          active: entry.runnerId === driver.runnerId,
+        })),
+        setup: {
+          location: "driver-mac" as const,
+          driverRunnerId: driver.runnerId,
+          driverRunnerName: driver.runnerName,
+        },
         control: availability,
         view: availability,
         input: availability,
@@ -10712,13 +10891,24 @@ class MockHostState {
       ),
       machines: snapshot.machines
         .filter((machine) => machine.id !== machineId)
-        .map((machine) =>
-          machine.phoneDisplay?.driver?.role === "screen" &&
-          machine.phoneDisplay.driver.runnerId === selfRunnerId &&
-          machine.phoneDisplay.driver.attached
-            ? this.detachedScreen(machine, machine.phoneDisplay.driver.generation + 1)
-            : machine,
-        ),
+        .map((machine) => {
+          if (selfRunnerId === null || !machine.phoneDisplay) return machine;
+          const matching =
+            machine.phoneDisplay.drivers?.find(
+              (entry) => entry.runnerId === selfRunnerId && entry.attached,
+            ) ??
+            (machine.phoneDisplay.driver?.role === "screen" &&
+            machine.phoneDisplay.driver.runnerId === selfRunnerId &&
+            machine.phoneDisplay.driver.attached
+              ? machine.phoneDisplay.driver
+              : null);
+          if (!matching) return machine;
+          const maxGen = (machine.phoneDisplay.drivers ?? []).reduce(
+            (max, entry) => Math.max(max, entry.generation),
+            machine.phoneDisplay.driver?.generation ?? matching.generation,
+          );
+          return this.detachedScreen(machine, maxGen + 1, selfRunnerId);
+        }),
     });
   }
 
@@ -15847,6 +16037,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     searchSuggestionsAvailable: true,
     iphoneAppsAvailable: true,
     devicesAvailable: true,
+    multiMacScreenDriversAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,
 

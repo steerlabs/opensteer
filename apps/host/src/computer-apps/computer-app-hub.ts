@@ -74,6 +74,29 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 export const computerAppSubmitTimeoutMs = 10_000;
 /** How long a computer has to start an MCP server it was asked to run. */
 export const computerMcpOpenTimeoutMs = 30_000;
+const screenBringUpGraceMs = 5_000;
+const screenFailureCooldownMs = 15_000;
+const screenProbeMissCooldownMs = 10_000;
+
+function isScreenUnreachableStatus(status: RunnerIntegrationsDeviceStatus | undefined): boolean {
+  if (!status || status.availability.state === "ready") return false;
+  const kind = status.availability.reason?.kind;
+  return (
+    kind === "not-connected" ||
+    kind === "helper-unavailable" ||
+    kind === "runtime-failed" ||
+    kind === "driver-offline"
+  );
+}
+
+function isScreenSettledReachableStatus(
+  status: RunnerIntegrationsDeviceStatus | null | undefined,
+): boolean {
+  if (!status) return false;
+  if (status.availability.state === "ready") return true;
+  const kind = status.availability.reason?.kind;
+  return !isScreenUnreachableStatus(status) && kind !== "connecting" && kind !== "unreported";
+}
 
 /** Why a session with a computer's MCP server could not open, or ended. */
 export class ComputerMcpSessionError extends Error {
@@ -280,6 +303,15 @@ export interface PhoneDisplayCapabilityDiagnostic {
 
 export interface ComputerAppHubOptions {
   readonly drivers?: DeviceDriverResolver;
+  /** True when a Device currently holds an active computer-use session or live display stream. */
+  readonly hasActiveDeviceWork?: (
+    deviceId: DeviceId,
+    options?: {
+      readonly ignoreRunId?: RunId | undefined;
+      readonly inFlightOnly?: boolean | undefined;
+    },
+  ) => boolean;
+  readonly onDeviceIdentityHash?: (route: DeviceDriverRoute, identityHash: string) => void;
   /** Records a computer whose Runner is too old for an operation, as a refused admission does. */
   readonly recordRunnerOutdated?: (runner: {
     readonly runnerId: RunnerId;
@@ -290,7 +322,10 @@ export interface ComputerAppHubOptions {
     /** What a listing already read of the device. */
     known?: KnownDevice,
   ) => Promise<void>;
-  readonly onDeviceInvalidated?: (binding: DeviceDriverIdentity) => void;
+  readonly onDeviceInvalidated?: (
+    binding: DeviceDriverIdentity,
+    options?: { readonly authorityRevoked?: boolean },
+  ) => void;
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
   readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
@@ -370,9 +405,22 @@ type PendingCall = PendingInvoke | PendingComputerUse;
 export type PasswordSignInHubEvent =
   PasswordSignInAuthorityEvent | { readonly type: "authority-lost" };
 
+interface StandbyPresence {
+  readonly driverGeneration: number;
+  readonly present: boolean;
+  readonly transport: "usb" | "wifi" | null;
+  readonly updatedAt: number;
+}
+
 interface AttachedIntegrations {
   readonly assignments: Map<DeviceId, number>;
+  readonly standbyAssignments: Map<DeviceId, number>;
   readonly deviceStatuses: Map<DeviceId, RunnerIntegrationsDeviceStatus>;
+  readonly standbyPresences: Map<DeviceId, StandbyPresence>;
+  readonly pendingProbes: Map<
+    RunnerAuxiliaryRequestId,
+    (result: { readonly reachable: boolean; readonly transport: "usb" | "wifi" | null }) => void
+  >;
   loginText: LoginReceiverKey | null;
   passwordSignIn: boolean;
   readonly pendingPasswords: Map<
@@ -445,6 +493,21 @@ export class ComputerAppHub {
     (runnerId: RunnerId, event: PasswordSignInHubEvent) => void
   >();
   readonly #turns = new Map<RunnerId, { readonly queue: MutationQueue; waiting: number }>();
+  readonly #failoverWork = new Map<string, Promise<boolean>>();
+  readonly #readyWaiters = new Map<DeviceId, Set<() => void>>();
+  readonly #screenActiveSince = new Map<
+    DeviceId,
+    {
+      readonly runnerId: RunnerId;
+      readonly since: number;
+      settled: boolean;
+      bringUpElapsed: boolean;
+    }
+  >();
+  readonly #bringUpTimers = new Map<DeviceId, ReturnType<typeof setTimeout>>();
+  readonly #cooldownTimers = new Map<DeviceId, ReturnType<typeof setTimeout>>();
+  readonly #screenFailureCooldown = new Map<string, number>();
+  readonly #lastProbeMiss = new Map<DeviceId, number>();
   #closed = false;
 
   constructor(options: ComputerAppHubOptions) {
@@ -574,6 +637,14 @@ export class ComputerAppHub {
   }
 
   forgetDevice(deviceId: DeviceId, removed = false): void {
+    this.#clearBringUpTimer(deviceId);
+    this.#clearCooldownTimer(deviceId);
+    this.#screenActiveSince.delete(deviceId);
+    this.#lastProbeMiss.delete(deviceId);
+    this.#clearFailoverWork(deviceId);
+    for (const key of this.#screenFailureCooldown.keys()) {
+      if (key.startsWith(`${deviceId}|`)) this.#screenFailureCooldown.delete(key);
+    }
     for (const binding of this.#options.drivers?.bindings() ?? [])
       if (binding.deviceId === deviceId) this.invalidateDevice(binding);
     this.#options.onDeviceRemoved?.(deviceId, removed);
@@ -586,42 +657,769 @@ export class ComputerAppHub {
       : null;
   }
 
-  async refreshDeviceDrivers(): Promise<void> {
+  activeScreenRunnerId(deviceId: DeviceId): RunnerId | undefined {
+    return this.#options.drivers?.activeScreenRunner(deviceId);
+  }
+
+  screenDriverLiveState(
+    deviceId: DeviceId,
+    runnerId: RunnerId,
+  ): {
+    readonly active: boolean;
+    readonly online: boolean;
+    readonly transport: "usb" | "wifi" | null;
+    readonly availability: RunnerIntegrationsDeviceStatus["availability"] | undefined;
+  } {
+    const active = this.#options.drivers?.activeScreenRunner(deviceId) === runnerId;
+    const entry = this.#screenEntry(runnerId);
+    const online = entry !== undefined;
+    if (active) {
+      const status = entry?.deviceStatuses.get(deviceId);
+      return {
+        active: true,
+        online,
+        transport: status?.transport ?? null,
+        availability: status?.availability,
+      };
+    }
+    const presence = entry?.standbyPresences.get(deviceId);
+    return {
+      active: false,
+      online,
+      transport: presence?.present ? presence.transport : null,
+      availability: undefined,
+    };
+  }
+
+  #screenEntry(runnerId: RunnerId): AttachedIntegrations | undefined {
+    const entry = this.#byRunner.get(runnerId);
+    if (
+      !entry ||
+      this.#closed ||
+      Date.parse(entry.stream.streamLeaseExpiresAt) <= Date.now() ||
+      entry.stream.identity.modules.integrations?.screenDrivers !== 1
+    )
+      return undefined;
+    return entry;
+  }
+
+  #notifyReadyWaiters(deviceId: DeviceId): void {
+    const waiters = this.#readyWaiters.get(deviceId);
+    if (!waiters) return;
+    for (const wake of waiters) wake();
+  }
+
+  #presenceRank(entry: AttachedIntegrations | undefined, deviceId: DeviceId): number {
+    if (!entry) return -1;
+    const activeStatus = entry.deviceStatuses.get(deviceId);
+    if (activeStatus?.availability.state === "ready") {
+      return activeStatus.transport === "usb" ? 4 : 3;
+    }
+    const presence = entry.standbyPresences.get(deviceId);
+    if (presence?.present) return presence.transport === "usb" ? 2 : 1;
+    return 0;
+  }
+
+  #clearFailoverWork(deviceId: DeviceId): void {
+    for (const key of this.#failoverWork.keys()) {
+      if (key === deviceId || key.startsWith(`${deviceId}|`)) this.#failoverWork.delete(key);
+    }
+  }
+
+  #clearBringUpTimer(deviceId: DeviceId): void {
+    const timer = this.#bringUpTimers.get(deviceId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#bringUpTimers.delete(deviceId);
+    }
+  }
+
+  #clearCooldownTimer(deviceId: DeviceId): void {
+    const timer = this.#cooldownTimers.get(deviceId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#cooldownTimers.delete(deviceId);
+    }
+  }
+
+  #scheduleBringUpCheck(deviceId: DeviceId, runnerId: RunnerId): void {
+    this.#clearBringUpTimer(deviceId);
+    const drivers = this.#options.drivers;
+    if (!drivers || this.#closed || drivers.screenBindings(deviceId).length <= 1) return;
+    const timer = setTimeout(() => {
+      this.#bringUpTimers.delete(deviceId);
+      if (this.#closed) return;
+      if (this.#options.drivers?.activeScreenRunner(deviceId) !== runnerId) return;
+      const activeSince = this.#screenActiveSince.get(deviceId);
+      if (!activeSince || activeSince.runnerId !== runnerId || activeSince.settled) return;
+      // Mark dwell elapsed explicitly rather than re-comparing wall-clock `Date.now()` —
+      // Node timers can fire 1–2 ms before `since + screenBringUpGraceMs`.
+      activeSince.bringUpElapsed = true;
+      const entry = this.#screenEntry(runnerId);
+      const status = entry?.deviceStatuses.get(deviceId);
+      if (!entry || status === undefined || isScreenUnreachableStatus(status)) {
+        this.#clearProbeMiss(deviceId);
+        void this.ensureScreenDriverReachable(deviceId).catch(() => undefined);
+      }
+    }, screenBringUpGraceMs);
+    timer.unref();
+    this.#bringUpTimers.set(deviceId, timer);
+  }
+
+  #scheduleCooldownRecheck(
+    deviceId: DeviceId,
+    cooledRunnerId: RunnerId,
+    expectedUntil: number,
+    delayMs: number,
+  ): void {
+    this.#clearCooldownTimer(deviceId);
+    if (this.#closed) return;
+    const timer = setTimeout(
+      () => {
+        this.#cooldownTimers.delete(deviceId);
+        if (this.#closed) return;
+        // Expire only this exact cooldown entry so a newer cooldown recorded later is never shortened.
+        const key = `${deviceId}|${cooledRunnerId}`;
+        if (this.#screenFailureCooldown.get(key) === expectedUntil) {
+          this.#screenFailureCooldown.delete(key);
+        }
+        const drivers = this.#options.drivers;
+        if (!drivers || drivers.screenBindings(deviceId).length <= 1) return;
+        const activeRunner = drivers.activeScreenRunner(deviceId);
+        const activeEntry = activeRunner ? this.#screenEntry(activeRunner) : undefined;
+        const activeStatus = activeEntry?.deviceStatuses.get(deviceId);
+        if (
+          !activeEntry ||
+          ((activeStatus === undefined || isScreenUnreachableStatus(activeStatus)) &&
+            !this.#isScreenInBringUp(deviceId, activeRunner!, activeStatus))
+        ) {
+          this.#clearProbeMiss(deviceId);
+          void this.ensureScreenDriverReachable(deviceId).catch(() => undefined);
+        }
+      },
+      Math.max(0, delayMs),
+    );
+    timer.unref();
+    this.#cooldownTimers.set(deviceId, timer);
+  }
+
+  #armSoonestCooldownRecheck(
+    deviceId: DeviceId,
+    onlineStandbys: readonly DeviceDriverIdentity[],
+  ): void {
+    let soonest: { readonly runnerId: RunnerId; readonly until: number } | undefined;
+    for (const binding of onlineStandbys) {
+      const until = this.#screenFailureCooldown.get(`${deviceId}|${binding.runnerId}`);
+      if (until !== undefined && (!soonest || until < soonest.until)) {
+        soonest = { runnerId: binding.runnerId, until };
+      }
+    }
+    if (soonest) {
+      this.#scheduleCooldownRecheck(
+        deviceId,
+        soonest.runnerId,
+        soonest.until,
+        Math.max(0, soonest.until - Date.now()),
+      );
+    }
+  }
+
+  #noteActiveScreen(deviceId: DeviceId, runnerId: RunnerId): void {
+    if (this.#screenActiveSince.get(deviceId)?.runnerId !== runnerId) {
+      this.#screenActiveSince.set(deviceId, {
+        runnerId,
+        since: Date.now(),
+        settled: false,
+        bringUpElapsed: false,
+      });
+      this.#scheduleBringUpCheck(deviceId, runnerId);
+    }
+  }
+
+  #markActiveScreenSettled(deviceId: DeviceId, runnerId: RunnerId): void {
+    const activeSince = this.#screenActiveSince.get(deviceId);
+    if (!activeSince || activeSince.runnerId !== runnerId) {
+      this.#screenActiveSince.set(deviceId, {
+        runnerId,
+        since: Date.now(),
+        settled: true,
+        bringUpElapsed: true,
+      });
+    } else {
+      activeSince.settled = true;
+      activeSince.bringUpElapsed = true;
+    }
+    this.#clearBringUpTimer(deviceId);
+    this.#clearCooldownTimer(deviceId);
+  }
+
+  #recordScreenFailure(deviceId: DeviceId, runnerId: RunnerId): void {
+    this.#screenFailureCooldown.set(
+      `${deviceId}|${runnerId}`,
+      Date.now() + screenFailureCooldownMs,
+    );
+  }
+
+  #clearScreenFailure(deviceId: DeviceId, runnerId: RunnerId): void {
+    this.#screenFailureCooldown.delete(`${deviceId}|${runnerId}`);
+  }
+
+  #isScreenInFailureCooldown(deviceId: DeviceId, runnerId: RunnerId): boolean {
+    const key = `${deviceId}|${runnerId}`;
+    const until = this.#screenFailureCooldown.get(key);
+    if (until === undefined) return false;
+    if (Date.now() >= until) {
+      this.#screenFailureCooldown.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  #isScreenInBringUp(
+    deviceId: DeviceId,
+    runnerId: RunnerId,
+    status: RunnerIntegrationsDeviceStatus | undefined,
+  ): boolean {
+    if (status?.availability.reason?.kind === "connecting") return true;
+    const activeSince = this.#screenActiveSince.get(deviceId);
+    if (!activeSince || activeSince.runnerId !== runnerId) {
+      this.#noteActiveScreen(deviceId, runnerId);
+      return true;
+    }
+    if (activeSince.settled || activeSince.bringUpElapsed) return false;
+    return Date.now() - activeSince.since < screenBringUpGraceMs;
+  }
+
+  #clearProbeMiss(deviceId: DeviceId): void {
+    this.#lastProbeMiss.delete(deviceId);
+  }
+
+  #electActiveScreenDrivers(): DeviceDriverIdentity[] {
+    const drivers = this.#options.drivers;
+    if (!drivers) return [];
+    const deviceIds = [...new Set(drivers.allScreenBindings().map((b) => b.deviceId))];
+    const invalidated: DeviceDriverIdentity[] = [];
+    for (const deviceId of deviceIds) {
+      const screens = drivers.screenBindings(deviceId);
+      if (screens.length <= 1) continue;
+      const currentRunner = drivers.activeScreenRunner(deviceId);
+      const current = screens.find((b) => b.runnerId === currentRunner) ?? screens[0]!;
+      const currentEntry = this.#screenEntry(current.runnerId);
+      const currentStatus = currentEntry?.deviceStatuses.get(deviceId);
+      const currentReady =
+        currentEntry !== undefined && currentStatus?.availability.state === "ready";
+      const busy = this.#options.hasActiveDeviceWork?.(deviceId) === true;
+      if (currentEntry) {
+        this.#noteActiveScreen(deviceId, current.runnerId);
+        if (isScreenSettledReachableStatus(currentStatus)) {
+          this.#markActiveScreenSettled(deviceId, current.runnerId);
+        }
+      }
+
+      let chosen: DeviceDriverIdentity | undefined;
+      let demotedUnreachable = false;
+      if (!currentEntry) {
+        // Active Mac is offline: immediately promote only an online Mac that already sees the phone;
+        // otherwise `#rebalanceAfterRunnerLoss` / `ensureScreenDriverReachable` probes first so a
+        // brief network blip on the Mac holding the phone does not swap onto a blind standby.
+        chosen = screens
+          .filter((b) => {
+            const entry = this.#screenEntry(b.runnerId);
+            return entry?.standbyPresences.get(deviceId)?.present === true;
+          })
+          .sort(
+            (a, b) =>
+              this.#presenceRank(this.#screenEntry(b.runnerId), deviceId) -
+                this.#presenceRank(this.#screenEntry(a.runnerId), deviceId) ||
+              a.generation - b.generation,
+          )[0];
+      } else if (currentReady) {
+        // Sticky when ready, except promote an idle Wi-Fi phone when a standby Mac sees USB.
+        if (!busy && currentStatus?.transport !== "usb") {
+          const usbCandidate = screens.find((b) => {
+            if (b.runnerId === current.runnerId) return false;
+            if (this.#isScreenInFailureCooldown(deviceId, b.runnerId)) return false;
+            const presence = this.#screenEntry(b.runnerId)?.standbyPresences.get(deviceId);
+            return presence?.present && presence.transport === "usb";
+          });
+          if (usbCandidate) chosen = usbCandidate;
+        }
+      } else if (
+        !this.#options.hasActiveDeviceWork?.(deviceId, {
+          inFlightOnly: isScreenUnreachableStatus(currentStatus),
+        }) &&
+        !this.#isScreenInBringUp(deviceId, current.runnerId, currentStatus) &&
+        (currentStatus === undefined || isScreenUnreachableStatus(currentStatus))
+      ) {
+        // Active Mac is past bring-up (either already settled then lost the phone, or bring-up
+        // grace elapsed without reaching the phone): promote a standby Mac that sees the phone.
+        // Never preempt a Mac during its bring-up dwell (real Runner emits not-connected /
+        // helper-unavailable while binding) or a Mac holding a locked/paused/protected/setup phone.
+        const presentCandidate = screens
+          .filter((b) => {
+            if (b.runnerId === current.runnerId) return false;
+            if (this.#isScreenInFailureCooldown(deviceId, b.runnerId)) return false;
+            const presence = this.#screenEntry(b.runnerId)?.standbyPresences.get(deviceId);
+            return presence?.present === true;
+          })
+          .sort(
+            (a, b) =>
+              this.#presenceRank(this.#screenEntry(b.runnerId), deviceId) -
+                this.#presenceRank(this.#screenEntry(a.runnerId), deviceId) ||
+              a.generation - b.generation,
+          )[0];
+        if (presentCandidate) {
+          chosen = presentCandidate;
+          demotedUnreachable = true;
+        }
+      }
+
+      if (chosen && chosen.runnerId !== current.runnerId) {
+        const result = drivers.setActiveScreenRunner(deviceId, chosen.runnerId);
+        if (result.changed) {
+          if (demotedUnreachable && result.previous) {
+            this.#recordScreenFailure(deviceId, result.previous.runnerId);
+          }
+          this.#clearCooldownTimer(deviceId);
+          this.#noteActiveScreen(deviceId, chosen.runnerId);
+          this.#clearFailoverWork(deviceId);
+          this.#clearProbeMiss(deviceId);
+          if (result.previous) invalidated.push(result.previous);
+        }
+      }
+    }
+    return invalidated;
+  }
+
+  async #pushScreenAssignments(runnerIds?: ReadonlySet<RunnerId>): Promise<void> {
     const drivers = this.#options.drivers;
     if (!drivers) return;
-    await drivers.refresh();
+    const allScreen = drivers.allScreenBindings();
+    const activeByDevice = new Map<DeviceId, DeviceDriverIdentity>();
+    for (const binding of drivers.bindings())
+      if (binding.role === "screen") activeByDevice.set(binding.deviceId, binding);
+
     await Promise.all(
       [...this.#byRunner.values()].map(async (entry) => {
-        if (entry.stream.identity.modules.integrations?.screenDrivers !== 1) return;
-        const assignments = drivers
-          .bindings()
-          .filter(
-            (binding) =>
-              binding.role === "screen" && binding.runnerId === entry.stream.identity.runnerId,
-          );
+        const runnerId = entry.stream.identity.runnerId;
+        if (runnerIds && !runnerIds.has(runnerId)) return;
+        const module = entry.stream.identity.modules.integrations;
+        if (module?.screenDrivers !== 1) return;
+        const assignments = [...activeByDevice.values()].filter(
+          (binding) => binding.runnerId === runnerId,
+        );
+        const standby = allScreen.filter(
+          (binding) =>
+            binding.runnerId === runnerId &&
+            activeByDevice.get(binding.deviceId)?.runnerId !== runnerId,
+        );
         entry.assignments.clear();
-        for (const binding of assignments)
+        for (const binding of assignments) {
           entry.assignments.set(binding.deviceId, binding.generation);
+          this.#noteActiveScreen(binding.deviceId, binding.runnerId);
+        }
+        entry.standbyAssignments.clear();
+        for (const binding of standby)
+          entry.standbyAssignments.set(binding.deviceId, binding.generation);
         for (const [id, status] of entry.deviceStatuses)
           if (entry.assignments.get(id) !== status.driverGeneration)
             entry.deviceStatuses.delete(id);
+        for (const [id, presence] of entry.standbyPresences)
+          if (entry.standbyAssignments.get(id) !== presence.driverGeneration)
+            entry.standbyPresences.delete(id);
+        const preserveWifiDeviceIds =
+          module.screenDriverStandby === 1 ? drivers.preserveWifiScreenDeviceIds(runnerId) : [];
         await this.#sendControl(entry, {
           ...entry.stream.fence,
           module: "integrations",
           type: "host.integrations.device-drivers",
-          retainedDeviceIds: drivers.retainedScreenDeviceIds(entry.stream.identity.runnerId),
+          retainedDeviceIds: drivers.retainedScreenDeviceIds(runnerId),
+          ...(preserveWifiDeviceIds.length > 0 ? { preserveWifiDeviceIds } : {}),
           drivers: assignments.map((binding) => ({
             deviceId: binding.deviceId,
             role: "screen",
             definitionId: iphoneScreenDefinitionId,
             generation: binding.generation,
           })),
+          ...(module.screenDriverStandby === 1
+            ? {
+                standby: standby.map((binding) => ({
+                  deviceId: binding.deviceId,
+                  role: "screen",
+                  definitionId: iphoneScreenDefinitionId,
+                  generation: binding.generation,
+                })),
+              }
+            : {}),
         });
       }),
     );
   }
 
-  invalidateDevice(binding: DeviceDriverIdentity, preserveStatus = false): void {
+  async #promoteScreenDriver(
+    deviceId: DeviceId,
+    runnerId: RunnerId,
+    options?: { readonly demotedUnreachable?: boolean },
+  ): Promise<boolean> {
+    const drivers = this.#options.drivers;
+    if (!drivers) return false;
+    const { previous, next, changed } = drivers.setActiveScreenRunner(deviceId, runnerId);
+    if (!changed || !next) return false;
+    if (options?.demotedUnreachable && previous) {
+      this.#recordScreenFailure(deviceId, previous.runnerId);
+    }
+    this.#clearCooldownTimer(deviceId);
+    this.#noteActiveScreen(deviceId, next.runnerId);
+    this.#clearFailoverWork(deviceId);
+    this.#clearProbeMiss(deviceId);
+    if (previous) this.invalidateDevice(previous, { authorityRevoked: false });
+    const affected = new Set<RunnerId>([next.runnerId, ...(previous ? [previous.runnerId] : [])]);
+    await this.#pushScreenAssignments(affected);
+    this.#options.onChanged(next.runnerId);
+    return true;
+  }
+
+  async #probeStandbyRunner(
+    entry: AttachedIntegrations,
+    binding: DeviceDriverIdentity,
+    timeoutMs: number,
+  ): Promise<{ readonly reachable: boolean; readonly transport: "usb" | "wifi" | null }> {
+    if (entry.stream.identity.modules.integrations?.screenDriverStandby !== 1)
+      return { reachable: false, transport: null };
+    const requestId = RunnerAuxiliaryRequestIdSchema.parse(`probe_${randomUUID()}`);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result: {
+        readonly reachable: boolean;
+        readonly transport: "usb" | "wifi" | null;
+      }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        entry.pendingProbes.delete(requestId);
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish({ reachable: false, transport: null }), timeoutMs);
+      timer.unref();
+      entry.pendingProbes.set(requestId, finish);
+      void this.#sendControl(entry, {
+        ...entry.stream.fence,
+        module: "integrations",
+        type: "host.integrations.device-probe",
+        deviceId: binding.deviceId,
+        driverGeneration: binding.generation,
+        requestId,
+        timeoutMs,
+      }).then((sent) => {
+        if (!sent) finish({ reachable: false, transport: null });
+      });
+    });
+  }
+
+  async waitForScreenReady(deviceId: DeviceId, timeoutMs = 8_000): Promise<boolean> {
+    // Terminal phone-present states (ready, locked, paused, protected, trust/setup/permission
+    // required, unsupported, etc.) prove the active Mac reached the phone or needs user action,
+    // so callers settle immediately instead of stalling for the full timeout.
+    const isSettled = () => isScreenSettledReachableStatus(this.deviceStatus(deviceId));
+    if (isSettled()) return true;
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (ready: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const set = this.#readyWaiters.get(deviceId);
+        set?.delete(onUpdate);
+        if (set?.size === 0) this.#readyWaiters.delete(deviceId);
+        resolve(ready);
+      };
+      const onUpdate = () => {
+        if (isSettled()) finish(true);
+      };
+      let set = this.#readyWaiters.get(deviceId);
+      if (!set) {
+        set = new Set();
+        this.#readyWaiters.set(deviceId, set);
+      }
+      set.add(onUpdate);
+      const timer = setTimeout(() => finish(isSettled()), timeoutMs);
+      timer.unref();
+    });
+  }
+
+  /**
+   * Finds another authorized Mac that can reach `deviceId` when the active Mac is
+   * offline or cannot reach the phone, and promotes it to active.
+   */
+  async ensureScreenDriverReachable(
+    deviceId: DeviceId,
+    options?: {
+      readonly excludeRunnerId?: RunnerId | undefined;
+      readonly ignoreRunId?: RunId | undefined;
+      readonly waitForReadyMs?: number | undefined;
+      readonly probeTimeoutMs?: number | undefined;
+    },
+  ): Promise<boolean> {
+    const drivers = this.#options.drivers;
+    if (!drivers || this.#closed) return false;
+    const key = options?.excludeRunnerId
+      ? `${deviceId}|exclude:${options.excludeRunnerId}`
+      : deviceId;
+    let work = this.#failoverWork.get(key);
+    if (!work) {
+      work = this.#runScreenFailover(deviceId, options);
+      this.#failoverWork.set(key, work);
+      void work
+        .finally(() => {
+          if (this.#failoverWork.get(key) === work) this.#failoverWork.delete(key);
+        })
+        .catch(() => undefined);
+    }
+    const ok = await work;
+    // Coalesce only probe+promote work; every caller that asked to wait awaits readiness itself.
+    if (ok && options?.waitForReadyMs) {
+      await this.waitForScreenReady(deviceId, options.waitForReadyMs);
+    }
+    return ok;
+  }
+
+  async #runScreenFailover(
+    deviceId: DeviceId,
+    options?: {
+      readonly excludeRunnerId?: RunnerId | undefined;
+      readonly ignoreRunId?: RunId | undefined;
+      readonly probeTimeoutMs?: number | undefined;
+    },
+  ): Promise<boolean> {
+    const drivers = this.#options.drivers;
+    if (!drivers || this.#closed) return false;
+    if (options?.excludeRunnerId) {
+      this.#recordScreenFailure(deviceId, options.excludeRunnerId);
+      this.#clearProbeMiss(deviceId);
+      const ongoing = this.#failoverWork.get(deviceId);
+      if (ongoing) await ongoing.catch(() => undefined);
+    }
+    const screens = drivers.screenBindings(deviceId);
+    if (screens.length <= 1) return false;
+    const activeRunner = drivers.activeScreenRunner(deviceId);
+    const activeEntry = activeRunner ? this.#screenEntry(activeRunner) : undefined;
+    if (
+      options?.excludeRunnerId &&
+      activeRunner &&
+      activeRunner !== options.excludeRunnerId &&
+      activeEntry
+    ) {
+      return true;
+    }
+    const activeStatus = activeEntry?.deviceStatuses.get(deviceId);
+    if (!options?.excludeRunnerId && activeEntry) {
+      // A ready, phone-present-but-locked/paused/protected/setup-required Mac is already
+      // reachable, and a newly assigned Mac still in its bring-up dwell must be allowed to
+      // finish binding before we probe or steal the phone from it.
+      if (isScreenSettledReachableStatus(activeStatus)) {
+        this.#markActiveScreenSettled(deviceId, activeRunner!);
+        return true;
+      }
+      if (this.#isScreenInBringUp(deviceId, activeRunner!, activeStatus)) {
+        return true;
+      }
+      const lastMiss = this.#lastProbeMiss.get(deviceId);
+      if (lastMiss !== undefined && Date.now() - lastMiss < screenProbeMissCooldownMs) {
+        return false;
+      }
+    }
+    // Never preempt an online active Mac while another Run or Live View holds the phone.
+    // Once the active Mac itself is known unreachable (not-connected / excluded after device-offline),
+    // an idle computer-use session on that dead Mac must not block automatic roaming — only an
+    // in-flight operation or an active Live View stream defers the switch.
+    const activeUnreachable =
+      (options?.excludeRunnerId !== undefined && options.excludeRunnerId === activeRunner) ||
+      isScreenUnreachableStatus(activeStatus);
+    if (
+      activeEntry &&
+      this.#options.hasActiveDeviceWork?.(deviceId, {
+        ignoreRunId: options?.ignoreRunId,
+        inFlightOnly: activeUnreachable,
+      })
+    ) {
+      return false;
+    }
+
+    const onlineStandbys = screens.filter(
+      (binding) =>
+        binding.runnerId !== options?.excludeRunnerId &&
+        binding.runnerId !== activeRunner &&
+        this.#screenEntry(binding.runnerId) !== undefined,
+    );
+    const candidates = onlineStandbys.filter(
+      (binding) =>
+        options?.excludeRunnerId !== undefined ||
+        !this.#isScreenInFailureCooldown(deviceId, binding.runnerId),
+    );
+    if (candidates.length === 0) {
+      if (!options?.excludeRunnerId && onlineStandbys.length > 0) {
+        this.#armSoonestCooldownRecheck(deviceId, onlineStandbys);
+      }
+      return false;
+    }
+
+    // Fast path: a standby Mac already passively saw the phone via usbmuxd.
+    const passiveWinner = candidates
+      .filter(
+        (binding) =>
+          this.#screenEntry(binding.runnerId)?.standbyPresences.get(deviceId)?.present === true,
+      )
+      .sort(
+        (a, b) =>
+          this.#presenceRank(this.#screenEntry(b.runnerId), deviceId) -
+            this.#presenceRank(this.#screenEntry(a.runnerId), deviceId) ||
+          a.generation - b.generation,
+      )[0];
+
+    let winner = passiveWinner;
+    if (!winner) {
+      const probeable = candidates.filter(
+        (binding) =>
+          this.#screenEntry(binding.runnerId)?.stream.identity.modules.integrations
+            ?.screenDriverStandby === 1,
+      );
+      if (probeable.length > 0) {
+        const probeTimeoutMs = options?.probeTimeoutMs ?? 5_000;
+        const probes = probeable.map(async (binding) => {
+          const entry = this.#screenEntry(binding.runnerId);
+          if (!entry) return null;
+          const result = await this.#probeStandbyRunner(entry, binding, probeTimeoutMs);
+          if (!result.reachable) return null;
+          if (entry.standbyAssignments.get(deviceId) === binding.generation) {
+            entry.standbyPresences.set(deviceId, {
+              driverGeneration: binding.generation,
+              present: true,
+              transport: result.transport,
+              updatedAt: Date.now(),
+            });
+          }
+          return { binding, transport: result.transport };
+        });
+        // Pick the first reachable standby Mac without blocking on slower offline/absent ones.
+        const firstHit = await new Promise<{
+          readonly binding: DeviceDriverIdentity;
+          readonly transport: "usb" | "wifi" | null;
+        } | null>((resolve) => {
+          let remaining = probes.length;
+          let resolved = false;
+          for (const probe of probes) {
+            void probe
+              .then((hit) => {
+                if (hit && !resolved) {
+                  resolved = true;
+                  resolve(hit);
+                  return;
+                }
+                remaining -= 1;
+                if (remaining === 0 && !resolved) {
+                  resolved = true;
+                  resolve(null);
+                }
+              })
+              .catch(() => {
+                remaining -= 1;
+                if (remaining === 0 && !resolved) {
+                  resolved = true;
+                  resolve(null);
+                }
+              });
+          }
+        });
+        winner = firstHit?.binding;
+      }
+      if (!winner && !activeEntry) {
+        // Legacy Runners cannot report passive presence or answer probes; fall back to one
+        // only when the active Mac is still offline after modern standbys were checked.
+        const currentRunnerAfterProbe = drivers.activeScreenRunner(deviceId);
+        if (!currentRunnerAfterProbe || !this.#screenEntry(currentRunnerAfterProbe)) {
+          winner = candidates.find(
+            (binding) =>
+              this.#screenEntry(binding.runnerId)?.stream.identity.modules.integrations
+                ?.screenDriverStandby !== 1,
+          );
+        }
+      }
+    }
+
+    if (!winner) {
+      if (!options?.excludeRunnerId) {
+        this.#lastProbeMiss.set(deviceId, Date.now());
+        if (onlineStandbys.length > candidates.length) {
+          this.#armSoonestCooldownRecheck(deviceId, onlineStandbys);
+        }
+      }
+      return false;
+    }
+    // Re-verify active Mac did not recover or acquire active work during up-to-5s probing.
+    const currentRunner = drivers.activeScreenRunner(deviceId);
+    const currentEntry = currentRunner ? this.#screenEntry(currentRunner) : undefined;
+    const currentStatus = currentEntry?.deviceStatuses.get(deviceId);
+    if (!options?.excludeRunnerId && currentEntry) {
+      if (
+        isScreenSettledReachableStatus(currentStatus) ||
+        this.#isScreenInBringUp(deviceId, currentRunner!, currentStatus)
+      ) {
+        return true;
+      }
+    }
+    const currentUnreachable =
+      (options?.excludeRunnerId !== undefined && options.excludeRunnerId === currentRunner) ||
+      isScreenUnreachableStatus(currentStatus);
+    if (
+      currentEntry &&
+      this.#options.hasActiveDeviceWork?.(deviceId, {
+        ignoreRunId: options?.ignoreRunId,
+        inFlightOnly: currentUnreachable,
+      })
+    ) {
+      return false;
+    }
+    if (!this.#screenEntry(winner.runnerId)) return false;
+    return this.#promoteScreenDriver(deviceId, winner.runnerId, { demotedUnreachable: true });
+  }
+
+  async #rebalanceAfterRunnerLoss(runnerId: RunnerId): Promise<void> {
+    const drivers = this.#options.drivers;
+    if (!drivers || this.#closed) return;
+    const affected = drivers
+      .allScreenBindings()
+      .filter((binding) => binding.runnerId === runnerId)
+      .map((binding) => binding.deviceId);
+    if (affected.length === 0) return;
+    for (const deviceId of affected) this.#clearProbeMiss(deviceId);
+    const invalidated = this.#electActiveScreenDrivers();
+    for (const binding of invalidated) this.invalidateDevice(binding, { authorityRevoked: false });
+    await this.#pushScreenAssignments();
+    for (const deviceId of affected) {
+      const active = drivers.activeScreenRunner(deviceId);
+      if (active && active !== runnerId) this.#options.onChanged(active);
+      void this.ensureScreenDriverReachable(deviceId).catch(() => undefined);
+    }
+  }
+
+  async refreshDeviceDrivers(): Promise<void> {
+    const drivers = this.#options.drivers;
+    if (!drivers) return;
+    await drivers.refresh();
+    const invalidated = this.#electActiveScreenDrivers();
+    for (const binding of invalidated) this.invalidateDevice(binding, { authorityRevoked: false });
+    await this.#pushScreenAssignments();
+  }
+
+  invalidateDevice(
+    binding: DeviceDriverIdentity,
+    options:
+      boolean | { readonly preserveStatus?: boolean; readonly authorityRevoked?: boolean } = false,
+  ): void {
+    const preserveStatus =
+      typeof options === "boolean" ? options : (options.preserveStatus ?? false);
+    const authorityRevoked =
+      typeof options === "boolean" ? true : (options.authorityRevoked ?? true);
     for (const entry of this.#byRunner.values()) {
       if (
         !preserveStatus &&
@@ -644,7 +1442,7 @@ export class ComputerAppHub {
         )
           pending.settle({ kind: "error", code: "ended", message: "The Device driver changed." });
     }
-    this.#options.onDeviceInvalidated?.(binding);
+    this.#options.onDeviceInvalidated?.(binding, { authorityRevoked });
   }
 
   // ---- stream ----------------------------------------------------------
@@ -658,7 +1456,10 @@ export class ComputerAppHub {
     if (previous && previous.peer !== peer) this.#drop(previous, "superseded");
     const entry: AttachedIntegrations = {
       assignments: new Map(),
+      standbyAssignments: new Map(),
       deviceStatuses: new Map(),
+      standbyPresences: new Map(),
+      pendingProbes: new Map(),
       apps: [],
       statusReceived: false,
       loginText: null,
@@ -681,7 +1482,24 @@ export class ComputerAppHub {
     this.#byRunner.set(runnerId, entry);
     this.#reportPhoneDisplayCapability(entry, "attached");
     this.#options.onChanged(runnerId);
-    void this.refreshDeviceDrivers().catch(() => undefined);
+    void this.refreshDeviceDrivers()
+      .then(() => {
+        if (this.#closed || this.#byRunner.get(runnerId) !== entry) return;
+        // A Mac waking up on standby for an offline or settled-unreachable phone probes right away.
+        for (const deviceId of entry.standbyAssignments.keys()) {
+          this.#clearProbeMiss(deviceId);
+          const activeRunner = this.#options.drivers?.activeScreenRunner(deviceId);
+          const activeEntry = activeRunner ? this.#screenEntry(activeRunner) : undefined;
+          const activeStatus = activeEntry?.deviceStatuses.get(deviceId);
+          if (
+            !activeEntry ||
+            (isScreenUnreachableStatus(activeStatus) &&
+              !this.#isScreenInBringUp(deviceId, activeRunner!, activeStatus))
+          )
+            void this.ensureScreenDriverReachable(deviceId).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
     this.#options.onRunnerAttached?.(runnerId);
   }
 
@@ -730,6 +1548,41 @@ export class ComputerAppHub {
         message: "That frame belongs to a superseded integrations stream.",
       });
     }
+    if (message.type === "runner.integrations.device-probe-result") {
+      const assigned =
+        entry.standbyAssignments.get(message.deviceId) === message.driverGeneration ||
+        entry.assignments.get(message.deviceId) === message.driverGeneration;
+      if (!assigned) return;
+      entry.pendingProbes.get(message.requestId)?.({
+        reachable: message.reachable,
+        transport: message.transport,
+      });
+      return;
+    }
+    if (message.type === "runner.integrations.device-presence") {
+      if (entry.standbyAssignments.get(message.deviceId) !== message.driverGeneration) return;
+      const previous = entry.standbyPresences.get(message.deviceId);
+      const next: StandbyPresence = {
+        driverGeneration: message.driverGeneration,
+        present: message.present,
+        transport: message.transport,
+        updatedAt: Date.now(),
+      };
+      entry.standbyPresences.set(message.deviceId, next);
+      if (previous?.present !== next.present || previous?.transport !== next.transport) {
+        this.#options.onChanged(stream.identity.runnerId);
+        if (next.present) {
+          this.#clearProbeMiss(message.deviceId);
+          const invalidated = this.#electActiveScreenDrivers();
+          if (invalidated.length > 0) {
+            for (const binding of invalidated)
+              this.invalidateDevice(binding, { authorityRevoked: false });
+            void this.#pushScreenAssignments().catch(() => undefined);
+          }
+        }
+      }
+      return;
+    }
     const target = "deviceId" in message ? message.deviceId : undefined;
     const generation = "driverGeneration" in message ? message.driverGeneration : undefined;
     let route: DeviceDriverRoute | undefined;
@@ -770,6 +1623,38 @@ export class ComputerAppHub {
           reason: null,
           availabilityReason: message.availability.reason,
         });
+      }
+      if (message.identityHash) {
+        this.#options.onDeviceIdentityHash?.(route, message.identityHash);
+      }
+      this.#notifyReadyWaiters(message.deviceId);
+      if (isScreenSettledReachableStatus(message)) {
+        this.#markActiveScreenSettled(message.deviceId, route.runnerId);
+        if (message.availability.state === "ready") {
+          this.#clearScreenFailure(message.deviceId, route.runnerId);
+          this.#clearProbeMiss(message.deviceId);
+          if (message.transport !== "usb") {
+            const invalidated = this.#electActiveScreenDrivers();
+            if (invalidated.length > 0) {
+              for (const binding of invalidated)
+                this.invalidateDevice(binding, { authorityRevoked: false });
+              void this.#pushScreenAssignments().catch(() => undefined);
+            }
+          }
+        }
+      } else if (isScreenUnreachableStatus(message)) {
+        if (message.availability.reason?.kind === "runtime-failed") {
+          this.#recordScreenFailure(message.deviceId, route.runnerId);
+        }
+        // Real iPhone Runners emit `not-connected` at +0ms and `helper-unavailable` while binding;
+        // do not fail over during the newly promoted Mac's bring-up dwell (the bring-up timer
+        // triggers failover if it still has not settled once the dwell elapses).
+        if (!this.#isScreenInBringUp(message.deviceId, route.runnerId, message)) {
+          if (!isScreenUnreachableStatus(previous)) {
+            this.#clearProbeMiss(message.deviceId);
+          }
+          void this.ensureScreenDriverReachable(message.deviceId).catch(() => undefined);
+        }
       }
       return;
     }
@@ -2030,6 +2915,15 @@ export class ComputerAppHub {
     const attached = [...this.#byPeer.values()];
     this.#byPeer.clear();
     this.#byRunner.clear();
+    this.#failoverWork.clear();
+    this.#readyWaiters.clear();
+    for (const timer of this.#bringUpTimers.values()) clearTimeout(timer);
+    this.#bringUpTimers.clear();
+    for (const timer of this.#cooldownTimers.values()) clearTimeout(timer);
+    this.#cooldownTimers.clear();
+    this.#screenActiveSince.clear();
+    this.#screenFailureCooldown.clear();
+    this.#lastProbeMiss.clear();
     for (const entry of attached) {
       this.#settleAll(entry, "Opensteer is shutting down.");
       entry.peer.close(1001, "Host stopping");
@@ -2113,6 +3007,8 @@ export class ComputerAppHub {
     );
     this.#options.onRunnerDetached?.(runnerId, reason);
     this.#options.onChanged(runnerId);
+    if (reason !== "superseded")
+      void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
   }
 
   #settleAll(entry: AttachedIntegrations, message: string): void {
@@ -2122,6 +3018,9 @@ export class ComputerAppHub {
       this.#emitPasswordSignIn(entry.stream.identity.runnerId, { type: "authority-lost" });
     }
     for (const settle of entry.pendingPasswords.values()) settle({ type: "unavailable" });
+    for (const settle of entry.pendingProbes.values())
+      settle({ reachable: false, transport: null });
+    entry.pendingProbes.clear();
     for (const settle of entry.displayResolutions.values()) settle(null);
     entry.displayResolutions.clear();
     for (const finish of entry.pendingWindowQueries.values())
@@ -2245,6 +3144,7 @@ export class ComputerAppHub {
     }
     this.#settleAll(entry, "That computer went offline.");
     this.#options.onRunnerDetached?.(runnerId, "transport-disconnected");
+    void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
     this.#options.onChanged(runnerId);
   }
 }

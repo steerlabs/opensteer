@@ -118,7 +118,7 @@ export async function prepareIntegrationsModule(options: {
             cardUse: 1,
           }
         : {}),
-      ...(phoneScreens ? { screenDrivers: 1 as const } : {}),
+      ...(phoneScreens ? { screenDrivers: 1 as const, screenDriverStandby: 1 as const } : {}),
       pluginDataRemoval: 1,
       ...(options.helperBinary ? { appFiles: 1 as const } : {}),
       platform,

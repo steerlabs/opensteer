@@ -35,8 +35,6 @@ export async function finishDeviceRemoval(
   try {
     for (const deviceId of removed.removedDeviceIds)
       dependencies.computerApps.forgetDevice(deviceId, true);
-    for (const binding of removed.detachedDeviceBindings)
-      dependencies.computerApps.forgetDevice(binding.deviceId);
     if (runnerId) {
       await dependencies.shellControl.endMachineSessions(runnerId, "machine-revoked");
       await dependencies.runners.revoke(runnerId);
@@ -44,6 +42,12 @@ export async function finishDeviceRemoval(
       dependencies.computerApps.detachRunner(runnerId, "revoked");
     }
     await dependencies.computerApps.refreshDeviceDrivers();
+    for (const binding of removed.detachedDeviceBindings) {
+      const remaining = await dependencies.store.listDeviceDrivers({ deviceId: binding.deviceId });
+      if (remaining.some((driver) => driver.role === "screen"))
+        dependencies.computerApps.invalidateDevice(binding);
+      else dependencies.computerApps.forgetDevice(binding.deviceId);
+    }
     for (const sessionId of removed.closedBrowserSessions)
       dependencies.browser.abandonSession(sessionId);
     if (runnerId)

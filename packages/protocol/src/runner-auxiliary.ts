@@ -78,6 +78,7 @@ export const RunnerAuxiliaryWelcomeSchema = z
     passkeys: z.literal(1).optional(),
     loginText: z.literal(1).optional(),
     screenDrivers: z.literal(1).optional(),
+    screenDriverStandby: z.literal(1).optional(),
     passwordSignIn: z.literal(2).optional(),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     module: RunnerAuxiliaryModuleSchema,
@@ -88,6 +89,12 @@ export const RunnerAuxiliaryWelcomeSchema = z
   .refine(
     (welcome) => welcome.screenDrivers === undefined || welcome.module === "integrations",
     "Screen drivers are negotiated on integrations only",
+  )
+  .refine(
+    (welcome) =>
+      welcome.screenDriverStandby === undefined ||
+      (welcome.module === "integrations" && welcome.screenDrivers === 1),
+    "Screen driver standby is negotiated with integrations screen drivers only",
   );
 export type RunnerAuxiliaryWelcome = z.infer<typeof RunnerAuxiliaryWelcomeSchema>;
 

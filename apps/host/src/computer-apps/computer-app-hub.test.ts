@@ -1550,6 +1550,856 @@ it("isolates a synchronous assignment send failure from other Runners", async ()
   }
 });
 
+describe("multi-Mac iPhone screen roaming", () => {
+  it("sends active/standby/legacy assignments, fails over on not-connected and disconnect, prefers USB when idle, and stays sticky while busy", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { RunnerIntegrationsDeviceStatusSchema } = await import("@opensteer/protocol");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const phoneId = DeviceIdSchema.parse(`dev_${globalThis.crypto.randomUUID()}`);
+    const macA = createId("runner");
+    const macB = createId("runner");
+    const macLegacy = createId("runner");
+    let busy = false;
+    const invalidated: Array<{ runnerId: RunnerId; generation: number }> = [];
+
+    const drivers = new DeviceDriverResolver({
+      store: {
+        getDevice: async (id) =>
+          id === phoneId ? { id: phoneId, removedAt: null, platform: "ios", kind: "phone" } : null,
+        listDeviceDrivers: async () => [
+          { deviceId: phoneId, role: "screen", runnerId: macA, generation: 1, detachedAt: null },
+          { deviceId: phoneId, role: "screen", runnerId: macB, generation: 2, detachedAt: null },
+          {
+            deviceId: phoneId,
+            role: "screen",
+            runnerId: macLegacy,
+            generation: 3,
+            detachedAt: null,
+          },
+        ],
+      },
+    });
+    const hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen"]),
+      onChanged: () => undefined,
+      hasActiveDeviceWork: (id) => id === phoneId && busy,
+      onDeviceInvalidated: (binding) =>
+        invalidated.push({ runnerId: binding.runnerId, generation: binding.generation }),
+    });
+    const makeStream = (runnerId: RunnerId, standbyCap: boolean): RunnerAuxiliaryStream => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              screenDrivers: 1,
+              ...(standbyCap ? { screenDriverStandby: 1 as const } : {}),
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const peerA = controlPeer();
+    const peerB = controlPeer();
+    const peerLegacy = controlPeer();
+    const streamA = makeStream(macA, true);
+    const streamB = makeStream(macB, true);
+    const streamLegacy = makeStream(macLegacy, false);
+
+    const lastDriversFrame = (peer: ReturnType<typeof controlPeer>) =>
+      [...peer.sent].reverse().find((frame) => frame.type === "host.integrations.device-drivers");
+
+    try {
+      hub.attach(peerA, streamA);
+      hub.attach(peerB, streamB);
+      hub.attach(peerLegacy, streamLegacy);
+      await hub.refreshDeviceDrivers();
+
+      // Mac A is active, Mac B gets standby + retainedDeviceIds, legacy Mac gets retainedDeviceIds without standby.
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      expect(lastDriversFrame(peerA)).toMatchObject({
+        drivers: [{ deviceId: phoneId, generation: 1 }],
+        standby: [],
+        retainedDeviceIds: [phoneId],
+      });
+      expect(lastDriversFrame(peerB)).toMatchObject({
+        drivers: [],
+        standby: [{ deviceId: phoneId, generation: 2 }],
+        retainedDeviceIds: [phoneId],
+      });
+      const legacyFrame = lastDriversFrame(peerLegacy);
+      expect(legacyFrame).toMatchObject({
+        drivers: [],
+        retainedDeviceIds: [phoneId],
+      });
+      expect(legacyFrame).not.toHaveProperty("standby");
+
+      // Mac A becomes ready on Wi-Fi.
+      const deviceStatusFrame = (
+        stream: RunnerAuxiliaryStream,
+        generation: number,
+        availability: { state: "ready" | "unavailable"; reason: { kind: "not-connected" } | null },
+        transport?: "usb" | "wifi" | null,
+      ) =>
+        RunnerIntegrationsDeviceStatusSchema.parse({
+          ...stream.fence,
+          type: "runner.integrations.device-status",
+          deviceId: phoneId,
+          driverGeneration: generation,
+          definitionId: "iphone-screen",
+          operations: [],
+          availability,
+          navigationButtons: [],
+          actions: [],
+          wake: false,
+          lock: null,
+          displayVersion: 1,
+          ownerViewVersion: 1,
+          inputVersion: 1,
+          powerVersion: null,
+          ...(transport !== undefined ? { transport } : {}),
+        });
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        deviceStatusFrame(streamA, 1, { state: "ready", reason: null }, "wifi"),
+      );
+      expect(hub.screenDriverLiveState(phoneId, macA)).toMatchObject({
+        active: true,
+        online: true,
+        transport: "wifi",
+      });
+
+      // While busy, Mac B reporting passive USB presence must NOT preempt Mac A.
+      busy = true;
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "usb",
+      });
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+
+      // Once idle, a fresh USB presence triggers promotion of Mac B over Wi-Fi Mac A.
+      busy = false;
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: false,
+        transport: null,
+      });
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "usb",
+      });
+      await vi.waitFor(() => expect(hub.activeScreenRunnerId(phoneId)).toBe(macB));
+      expect(invalidated).toContainEqual({ runnerId: macA, generation: 1 });
+      expect(lastDriversFrame(peerB)).toMatchObject({
+        drivers: [{ deviceId: phoneId, generation: 2 }],
+        standby: [],
+      });
+      expect(lastDriversFrame(peerA)).toMatchObject({
+        drivers: [],
+        standby: [{ deviceId: phoneId, generation: 1 }],
+      });
+
+      // Mac B becomes ready on USB, then loses the phone (`not-connected`).
+      // Host probes standby Mac A; Mac A answers reachable on Wi-Fi -> Mac A is promoted!
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        deviceStatusFrame(streamB, 2, { state: "ready", reason: null }, "usb"),
+      );
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        deviceStatusFrame(
+          streamB,
+          2,
+          { state: "unavailable", reason: { kind: "not-connected" } },
+          null,
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(peerA.sent.some((frame) => frame.type === "host.integrations.device-probe")).toBe(
+          true,
+        ),
+      );
+      const probe = [...peerA.sent]
+        .reverse()
+        .find((frame) => frame.type === "host.integrations.device-probe")!;
+      if (probe.type !== "host.integrations.device-probe") throw new Error("Expected probe");
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-probe-result",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        requestId: probe.requestId,
+        reachable: true,
+        transport: "wifi",
+      });
+      await vi.waitFor(() => expect(hub.activeScreenRunnerId(phoneId)).toBe(macA));
+
+      // Stale-socket failover: Mac A still reports ready, but caller excludes Mac A -> probes Mac B and promotes it!
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        deviceStatusFrame(streamA, 1, { state: "ready", reason: null }, "wifi"),
+      );
+      const failoverPromise = hub.ensureScreenDriverReachable(phoneId, {
+        excludeRunnerId: macA,
+        probeTimeoutMs: 2_000,
+      });
+      await vi.waitFor(() =>
+        expect(peerB.sent.some((frame) => frame.type === "host.integrations.device-probe")).toBe(
+          true,
+        ),
+      );
+      const probeB = [...peerB.sent]
+        .reverse()
+        .find((frame) => frame.type === "host.integrations.device-probe")!;
+      if (probeB.type !== "host.integrations.device-probe") throw new Error("Expected probe");
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-probe-result",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        requestId: probeB.requestId,
+        reachable: true,
+        transport: "wifi",
+      });
+      await expect(failoverPromise).resolves.toBe(true);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+
+      // Active Mac B disconnects -> immediately promotes standby Mac A when Mac A reports presence!
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        present: true,
+        transport: "wifi",
+      });
+      hub.detach(peerB, "transport-disconnected");
+      await vi.waitFor(() => expect(hub.activeScreenRunnerId(phoneId)).toBe(macA));
+    } finally {
+      hub.close();
+      drivers.close();
+    }
+  });
+
+  it("does not flap when a demoted Mac reports presence while the newly promoted Mac is still connecting", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { RunnerIntegrationsDeviceStatusSchema } = await import("@opensteer/protocol");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const phoneId = DeviceIdSchema.parse(`dev_${globalThis.crypto.randomUUID()}`);
+    const macA = createId("runner");
+    const macB = createId("runner");
+
+    const drivers = new DeviceDriverResolver({
+      store: {
+        getDevice: async (id) =>
+          id === phoneId ? { id: phoneId, removedAt: null, platform: "ios", kind: "phone" } : null,
+        listDeviceDrivers: async () => [
+          { deviceId: phoneId, role: "screen", runnerId: macA, generation: 1, detachedAt: null },
+          { deviceId: phoneId, role: "screen", runnerId: macB, generation: 2, detachedAt: null },
+        ],
+      },
+    });
+    const hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen"]),
+      onChanged: () => undefined,
+      hasActiveDeviceWork: () => false,
+    });
+    const makeStream = (runnerId: RunnerId): RunnerAuxiliaryStream => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              screenDrivers: 1,
+              screenDriverStandby: 1,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const peerA = controlPeer();
+    const peerB = controlPeer();
+    const streamA = makeStream(macA);
+    const streamB = makeStream(macB);
+    const statusFrame = (
+      stream: RunnerAuxiliaryStream,
+      generation: number,
+      availability:
+        | { state: "ready"; reason: null }
+        | {
+            state: "unavailable";
+            reason: {
+              kind: "connecting" | "runtime-failed" | "not-connected" | "helper-unavailable";
+            };
+          },
+      transport: "usb" | "wifi" | null,
+    ) =>
+      RunnerIntegrationsDeviceStatusSchema.parse({
+        ...stream.fence,
+        type: "runner.integrations.device-status",
+        deviceId: phoneId,
+        driverGeneration: generation,
+        definitionId: "iphone-screen",
+        operations: [],
+        availability,
+        navigationButtons: [],
+        actions: [],
+        wake: false,
+        lock: null,
+        displayVersion: 1,
+        ownerViewVersion: 1,
+        inputVersion: 1,
+        powerVersion: null,
+        transport,
+      });
+
+    try {
+      hub.attach(peerA, streamA);
+      hub.attach(peerB, streamB);
+      await hub.refreshDeviceDrivers();
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+
+      // Before Mac A settles, Mac A emits real Runner bring-up noise (`not-connected` then `helper-unavailable`)
+      // while standby Mac B reports Wi-Fi presence: Mac A stays active with zero probes or swaps!
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "unavailable", reason: { kind: "not-connected" } }, null),
+      );
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(
+          streamA,
+          1,
+          { state: "unavailable", reason: { kind: "helper-unavailable" } },
+          null,
+        ),
+      );
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "wifi",
+      });
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      expect(peerB.sent.some((frame) => frame.type === "host.integrations.device-probe")).toBe(
+        false,
+      );
+
+      // Mac A settles ready on Wi-Fi, then Mac B sees USB -> promotes Mac B once (NOT a failure).
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "ready", reason: null }, "wifi"),
+      );
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "usb",
+      });
+      await vi.waitFor(() => expect(hub.activeScreenRunnerId(phoneId)).toBe(macB));
+
+      // Newly promoted Mac B emits real Runner bring-up `not-connected` then `helper-unavailable`
+      // while demoted Mac A (NOT in failure cooldown!) immediately reports Wi-Fi presence:
+      // Mac B must stay active through bring-up with zero bounce-back and zero probes!
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(streamB, 2, { state: "unavailable", reason: { kind: "not-connected" } }, null),
+      );
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        present: true,
+        transport: "wifi",
+      });
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(
+          streamB,
+          2,
+          { state: "unavailable", reason: { kind: "helper-unavailable" } },
+          null,
+        ),
+      );
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(streamB, 2, { state: "unavailable", reason: { kind: "connecting" } }, "usb"),
+      );
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        present: false,
+        transport: null,
+      });
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        present: true,
+        transport: "wifi",
+      });
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+      expect(peerA.sent.some((frame) => frame.type === "host.integrations.device-probe")).toBe(
+        false,
+      );
+    } finally {
+      hub.close();
+      drivers.close();
+    }
+  });
+
+  it("treats locked/paused/protected phones as reachable without probing, rate-limits probe misses, respects active work on exclude failover, and honors waitForReadyMs on coalesced calls", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { RunnerIntegrationsDeviceStatusSchema } = await import("@opensteer/protocol");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const phoneId = DeviceIdSchema.parse(`dev_${globalThis.crypto.randomUUID()}`);
+    const macA = createId("runner");
+    const macB = createId("runner");
+    const run1 = createId("run");
+    let otherActiveWork = false;
+
+    const drivers = new DeviceDriverResolver({
+      store: {
+        getDevice: async (id) =>
+          id === phoneId ? { id: phoneId, removedAt: null, platform: "ios", kind: "phone" } : null,
+        listDeviceDrivers: async () => [
+          { deviceId: phoneId, role: "screen", runnerId: macA, generation: 1, detachedAt: null },
+          { deviceId: phoneId, role: "screen", runnerId: macB, generation: 2, detachedAt: null },
+        ],
+      },
+    });
+    const hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen"]),
+      onChanged: () => undefined,
+      hasActiveDeviceWork: (id) => id === phoneId && otherActiveWork,
+    });
+    const makeStream = (runnerId: RunnerId): RunnerAuxiliaryStream => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              screenDrivers: 1,
+              screenDriverStandby: 1,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const peerA = controlPeer();
+    const peerB = controlPeer();
+    const streamA = makeStream(macA);
+    const streamB = makeStream(macB);
+    const statusFrame = (
+      stream: RunnerAuxiliaryStream,
+      generation: number,
+      availability:
+        | { state: "ready"; reason: null }
+        | {
+            state: "unavailable";
+            reason: {
+              kind:
+                | "locked"
+                | "paused"
+                | "protected"
+                | "trust-required"
+                | "setup-required"
+                | "developer-mode-required"
+                | "permission-required"
+                | "unsupported"
+                | "not-connected";
+            };
+          },
+      transport: "usb" | "wifi" | null,
+    ) =>
+      RunnerIntegrationsDeviceStatusSchema.parse({
+        ...stream.fence,
+        type: "runner.integrations.device-status",
+        deviceId: phoneId,
+        driverGeneration: generation,
+        definitionId: "iphone-screen",
+        operations: [],
+        availability,
+        navigationButtons: [],
+        actions: [],
+        wake: false,
+        lock: null,
+        displayVersion: 1,
+        ownerViewVersion: 1,
+        inputVersion: 1,
+        powerVersion: null,
+        transport,
+      });
+
+    try {
+      hub.attach(peerA, streamA);
+      hub.attach(peerB, streamB);
+      await hub.refreshDeviceDrivers();
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "wifi",
+      });
+
+      // Locked, paused, protected, and persistent setup states on active Mac A are reachable and
+      // settle immediately without probing or stalling for waitForReadyMs.
+      for (const kind of [
+        "locked",
+        "paused",
+        "protected",
+        "trust-required",
+        "setup-required",
+        "developer-mode-required",
+        "permission-required",
+        "unsupported",
+      ] as const) {
+        await hub.handleMessage(
+          peerA,
+          streamA,
+          statusFrame(streamA, 1, { state: "unavailable", reason: { kind } }, "wifi"),
+        );
+        expect(await hub.ensureScreenDriverReachable(phoneId, { waitForReadyMs: 8_000 })).toBe(
+          true,
+        );
+        expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+        expect(peerB.sent.some((frame) => frame.type === "host.integrations.device-probe")).toBe(
+          false,
+        );
+      }
+
+      // Exclude failover must NOT demote Mac A while a live view or another session holds the phone.
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "ready", reason: null }, "wifi"),
+      );
+      otherActiveWork = true;
+      expect(
+        await hub.ensureScreenDriverReachable(phoneId, {
+          excludeRunnerId: macA,
+          ignoreRunId: run1,
+          probeTimeoutMs: 500,
+        }),
+      ).toBe(false);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      otherActiveWork = false;
+
+      // Clear standby presence on Mac B, make Mac A `not-connected`, and answer probe miss -> negative cache blocks duplicate probes.
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: false,
+        transport: null,
+      });
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "unavailable", reason: { kind: "not-connected" } }, null),
+      );
+      await vi.waitFor(() =>
+        expect(peerB.sent.filter((f) => f.type === "host.integrations.device-probe")).toHaveLength(
+          1,
+        ),
+      );
+      const firstProbe = peerB.sent.find((f) => f.type === "host.integrations.device-probe")!;
+      if (firstProbe.type !== "host.integrations.device-probe") throw new Error("Expected probe");
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-probe-result",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        requestId: firstProbe.requestId,
+        reachable: false,
+        transport: null,
+      });
+      // Immediately re-calling hits the negative cache without sending a second probe.
+      expect(await hub.ensureScreenDriverReachable(phoneId)).toBe(false);
+      expect(peerB.sent.filter((f) => f.type === "host.integrations.device-probe")).toHaveLength(1);
+
+      // Coalescing must still honor `waitForReadyMs`: start a no-wait exclude call + a waitForReadyMs call concurrently.
+      const backgroundCall = hub.ensureScreenDriverReachable(phoneId, {
+        excludeRunnerId: macA,
+        probeTimeoutMs: 2_000,
+      });
+      const foregroundCall = hub.ensureScreenDriverReachable(phoneId, {
+        excludeRunnerId: macA,
+        waitForReadyMs: 2_000,
+        probeTimeoutMs: 2_000,
+      });
+      await vi.waitFor(() =>
+        expect(peerB.sent.filter((f) => f.type === "host.integrations.device-probe")).toHaveLength(
+          2,
+        ),
+      );
+      const secondProbe = peerB.sent
+        .filter((f) => f.type === "host.integrations.device-probe")
+        .at(-1)!;
+      if (secondProbe.type !== "host.integrations.device-probe") throw new Error("Expected probe");
+      let foregroundSettled = false;
+      void foregroundCall.then(() => {
+        foregroundSettled = true;
+      });
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-probe-result",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        requestId: secondProbe.requestId,
+        reachable: true,
+        transport: "wifi",
+      });
+      await expect(backgroundCall).resolves.toBe(true);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+      // Foreground caller asked for waitForReadyMs and must NOT have resolved before Mac B reports ready!
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(foregroundSettled).toBe(false);
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(streamB, 2, { state: "ready", reason: null }, "wifi"),
+      );
+      await expect(foregroundCall).resolves.toBe(true);
+      expect(foregroundSettled).toBe(true);
+    } finally {
+      hub.close();
+      drivers.close();
+    }
+  });
+
+  it("promotes standby after the bring-up dwell timer elapses and recovers from double-failure once cooldown expires", async () => {
+    vi.useFakeTimers();
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { RunnerIntegrationsDeviceStatusSchema } = await import("@opensteer/protocol");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const phoneId = DeviceIdSchema.parse(`dev_${globalThis.crypto.randomUUID()}`);
+    const macA = createId("runner");
+    const macB = createId("runner");
+
+    const drivers = new DeviceDriverResolver({
+      store: {
+        getDevice: async (id) =>
+          id === phoneId ? { id: phoneId, removedAt: null, platform: "ios", kind: "phone" } : null,
+        listDeviceDrivers: async () => [
+          { deviceId: phoneId, role: "screen", runnerId: macA, generation: 1, detachedAt: null },
+          { deviceId: phoneId, role: "screen", runnerId: macB, generation: 2, detachedAt: null },
+        ],
+      },
+    });
+    const hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen"]),
+      onChanged: () => undefined,
+      hasActiveDeviceWork: () => false,
+    });
+    const makeStream = (runnerId: RunnerId): RunnerAuxiliaryStream => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              screenDrivers: 1,
+              screenDriverStandby: 1,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const peerA = controlPeer();
+    const peerB = controlPeer();
+    const streamA = makeStream(macA);
+    const streamB = makeStream(macB);
+    const statusFrame = (
+      stream: RunnerAuxiliaryStream,
+      generation: number,
+      availability:
+        | { state: "ready"; reason: null }
+        | { state: "unavailable"; reason: { kind: "not-connected" | "runtime-failed" } },
+      transport: "usb" | "wifi" | null,
+    ) =>
+      RunnerIntegrationsDeviceStatusSchema.parse({
+        ...stream.fence,
+        type: "runner.integrations.device-status",
+        deviceId: phoneId,
+        driverGeneration: generation,
+        definitionId: "iphone-screen",
+        operations: [],
+        availability,
+        navigationButtons: [],
+        actions: [],
+        wake: false,
+        lock: null,
+        displayVersion: 1,
+        ownerViewVersion: 1,
+        inputVersion: 1,
+        powerVersion: null,
+        transport,
+      });
+
+    try {
+      hub.attach(peerA, streamA);
+      hub.attach(peerB, streamB);
+      await hub.refreshDeviceDrivers();
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+
+      // Cold start: Mac A is blind (`not-connected`), Mac B sees Wi-Fi presence.
+      // During the 5s bring-up dwell Mac A stays active; when the timer fires Mac B is promoted!
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "unavailable", reason: { kind: "not-connected" } }, null),
+      );
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "wifi",
+      });
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+
+      // Double-failure recovery: Mac B settles ready and runs past Mac A's initial cooldown, then
+      // blips `runtime-failed` -> promotes Mac A (putting Mac B into 15s cooldown). Mac A cannot
+      // connect (`not-connected`), while Mac B reports passive presence. At +5s Mac A's bring-up
+      // ends (Mac B still in cooldown); once Mac B's 15s cooldown expires, the Host automatically
+      // re-checks and recovers back onto Mac B!
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(streamB, 2, { state: "ready", reason: null }, "wifi"),
+      );
+      await vi.advanceTimersByTimeAsync(16_000);
+      await hub.handleMessage(peerA, streamA, {
+        ...streamA.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 1,
+        present: true,
+        transport: "wifi",
+      });
+      await hub.handleMessage(
+        peerB,
+        streamB,
+        statusFrame(streamB, 2, { state: "unavailable", reason: { kind: "runtime-failed" } }, null),
+      );
+      await Promise.resolve();
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: true,
+        transport: "wifi",
+      });
+      await hub.handleMessage(
+        peerA,
+        streamA,
+        statusFrame(streamA, 1, { state: "unavailable", reason: { kind: "not-connected" } }, null),
+      );
+      // At +5s Mac A's bring-up expires while Mac B is still in 15s cooldown -> stays on Mac A and arms cooldown re-check.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
+      // At +15s Mac B's cooldown expires -> automatic re-check promotes Mac B!
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(hub.activeScreenRunnerId(phoneId)).toBe(macB);
+    } finally {
+      hub.close();
+      drivers.close();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a connected agent's guarded operations", () => {
   afterEach(() => vi.useRealTimers());
 
