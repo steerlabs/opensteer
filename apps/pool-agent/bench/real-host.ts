@@ -15,13 +15,16 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomBytes,
   randomUUID,
+  timingSafeEqual,
   type KeyObject,
 } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
+import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import {
   callBrowserPoolAgent,
   callBrowserPoolAgentAdmin,
@@ -2171,6 +2174,9 @@ async function main() {
   emit({ kind: "done" });
 }
 
+/** A request the bench's `serve` cannot read: answered 400, and the bench goes on. */
+class BadServeRequest extends Error {}
+
 /**
  * `--phases serve`: the agent's signed calls for slots made on request, on 127.0.0.1:7399, for
  * a harness elsewhere (a device with a viewer, through an SSH tunnel to this port) that measures
@@ -2180,14 +2186,45 @@ async function main() {
  *   GET  /slot/<id>/status   GET /slot/<id>/summary   POST /slot/<id>/wait-disk
  *   GET  /slot/<id>/memory   POST /slot/<id>/delete
  *   POST /drop (the host's page cache)   POST /configure {saveAfterSeconds} (restarts the agent)
+ *
+ * Loopback is open to every local user, and these paths reach the root helper and the slots'
+ * bridge ports. So every path above is under /<secret>/, for HTTP and WebSocket alike, and
+ * anything else is answered 404 before it is read. The secret is OPENSTEER_BENCH_SERVE_SECRET
+ * (at least 32 hex characters) or, without it, made here and written to `bench-serve.secret`
+ * (mode 0600) in the working directory. As the first path segment it also covers what a viewer
+ * page loads by relative address.
  */
 async function serve(): Promise<void> {
   const slots = new Map<string, Slot>();
+  const given = process.env.OPENSTEER_BENCH_SERVE_SECRET;
+  if (given !== undefined && !/^[0-9a-f]{32,}$/u.test(given))
+    throw new Error("OPENSTEER_BENCH_SERVE_SECRET must be at least 32 hex characters");
+  const secret = Buffer.from(given ?? randomBytes(24).toString("hex"));
+  if (given === undefined) {
+    writeFileSync("bench-serve.secret", `${secret.toString()}\n`, { mode: 0o600 });
+    await setPrivateFileMode("bench-serve.secret");
+  }
+  /** The path under the secret, or nothing for a request that does not carry it. */
+  const admitted = (path: string): string | undefined => {
+    const match = /^\/([0-9a-f]+)(\/.*)$/u.exec(path);
+    if (!match) return undefined;
+    const offered = Buffer.from(match[1]!);
+    return offered.length === secret.length && timingSafeEqual(offered, secret)
+      ? match[2]!
+      : undefined;
+  };
   const body = (request: import("node:http").IncomingMessage) =>
-    new Promise<Record<string, unknown>>((resolve) => {
+    new Promise<Record<string, unknown>>((resolve, reject) => {
       let text = "";
       request.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
-      request.on("end", () => resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {}));
+      request.on("error", reject);
+      request.on("end", () => {
+        try {
+          resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+        } catch {
+          reject(new BadServeRequest("the request body is not JSON"));
+        }
+      });
     });
   const door = (path: string) => {
     const match = /^\/door\/([a-z0-9-]+)(\/.*)$/u.exec(path);
@@ -2196,7 +2233,13 @@ async function serve(): Promise<void> {
   };
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://bench");
-    const through = door(url.pathname);
+    const path = admitted(url.pathname);
+    if (path === undefined) {
+      request.resume();
+      response.writeHead(404).end();
+      return;
+    }
+    const through = door(path);
     if (through) {
       const upstream = httpRequest(
         {
@@ -2216,12 +2259,12 @@ async function serve(): Promise<void> {
       return;
     }
     void (async () => {
-      const match = /^\/slot\/([a-z0-9-]+)\/([a-z-]+)$/u.exec(url.pathname);
+      const match = /^\/slot\/([a-z0-9-]+)\/([a-z-]+)$/u.exec(path);
       const id = match?.[1];
       const what = match?.[2];
       const input = await body(request);
-      if (url.pathname === "/drop") return helper({ cmd: "drop" });
-      if (url.pathname === "/configure")
+      if (path === "/drop") return helper({ cmd: "drop" });
+      if (path === "/configure")
         return helper({ cmd: "configure", saveAfterSeconds: input.saveAfterSeconds });
       if (!id || !what) throw new Error("no such path");
       if (what === "create") {
@@ -2257,13 +2300,16 @@ async function serve(): Promise<void> {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)),
       (error: unknown) =>
         response
-          .writeHead(500, { "content-type": "application/json" })
+          .writeHead(error instanceof BadServeRequest ? 400 : 500, {
+            "content-type": "application/json",
+          })
           .end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) })),
     );
   });
   server.on("upgrade", (request, client, head) => {
     const url = new URL(request.url ?? "/", "http://bench");
-    const through = door(url.pathname);
+    const path = admitted(url.pathname);
+    const through = path === undefined ? undefined : door(path);
     if (!through) {
       client.destroy();
       return;
@@ -2282,7 +2328,11 @@ async function serve(): Promise<void> {
     upstream.on("close", () => client.destroy());
   });
   server.listen(7399, "127.0.0.1");
-  emit({ kind: "serving", port: 7399 });
+  emit({
+    kind: "serving",
+    port: 7399,
+    secret: given === undefined ? "bench-serve.secret" : "OPENSTEER_BENCH_SERVE_SECRET",
+  });
   await new Promise(() => {});
 }
 
