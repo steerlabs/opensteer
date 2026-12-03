@@ -487,6 +487,7 @@ export function installEditingObserver(
     if (personBinding === id) {
       personBinding = null;
       lastPersonKey = "";
+      syncViewportObserved();
     }
   };
 
@@ -544,6 +545,7 @@ export function installEditingObserver(
       group: group?.map((input) => new WeakRef(input)),
     });
     publishPerson(true);
+    syncViewportObserved();
   };
 
   const write = (id: string, slot: string, value: string, expectedOrigin: string): boolean => {
@@ -838,6 +840,23 @@ export function installEditingObserver(
     }
   };
 
+  const hasEditableFocusNow = (element: Element | null = active()): boolean => {
+    const kind = mechanism(element);
+    const editable = element as HTMLInputElement | null;
+    return (
+      document.hasFocus() &&
+      kind !== null &&
+      element !== null &&
+      editable !== null &&
+      !editable.disabled &&
+      !editable.readOnly
+    );
+  };
+
+  const syncViewportObserved = (hasEditableFocus = hasEditableFocusNow()) => {
+    setViewportObserved((remote && hasEditableFocus) || personBinding !== null);
+  };
+
   const publish = () => {
     publishPerson();
     if (scheduled) cancelAnimationFrame(scheduled);
@@ -847,14 +866,8 @@ export function installEditingObserver(
     const element = active();
     const kind = mechanism(element);
     const editable = element as HTMLInputElement | null;
-    const hasEditableFocus =
-      document.hasFocus() &&
-      kind !== null &&
-      element !== null &&
-      editable !== null &&
-      !editable.disabled &&
-      !editable.readOnly;
-    setViewportObserved((remote && hasEditableFocus) || personBinding !== null);
+    const hasEditableFocus = hasEditableFocusNow(element);
+    syncViewportObserved(hasEditableFocus);
     if (!remote) return;
     syncSelection();
     if (!hasEditableFocus || !kind || !element || !editable) {
@@ -1407,6 +1420,7 @@ export function installEditingObserver(
     },
     stop: () => {
       clearCopy();
+      personBinding = null;
       personBindings.clear();
       saveFields = new WeakMap();
       pendingSaves.clear();
