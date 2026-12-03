@@ -111,7 +111,12 @@ const googleProviderPolicies = new Map<
   ],
   [
     "google-bigquery-rest",
-    { tier: "apps-rest", hosts: ["bigquery.googleapis.com"], scopes: ["bigquery.readonly"] },
+    {
+      tier: "apps-rest",
+      hosts: ["bigquery.googleapis.com"],
+      // jobs.insert requires the full BigQuery scope even for dry runs.
+      scopes: ["bigquery.readonly", "bigquery"],
+    },
   ],
   [
     "google-ads-rest",

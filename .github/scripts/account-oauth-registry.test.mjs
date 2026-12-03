@@ -227,6 +227,7 @@ test("the Account init expands only complete Google credential groups", () => {
   const mcpOnly = expand({ ...document, ...sharedMcp });
   assert.equal(credentialFor(mcpOnly, "google-drive-mcp"), "fixture-APPS_MCP-id");
   assert.equal(credentialFor(mcpOnly, "google-gmail-mcp"), "fixture-APPS_MCP-id");
+  assert.equal(credentialFor(mcpOnly, "google-bigquery-rest"), undefined);
   assert.equal(credentialFor(mcpOnly, "google-ads-rest"), undefined);
   assert.equal(credentialFor(mcpOnly, "google-drive-restricted-read-mcp"), undefined);
 
@@ -235,6 +236,12 @@ test("the Account init expands only complete Google credential groups", () => {
   assert.equal(credentialFor(enabled, "google-calendar-mcp"), "fixture-CALENDAR_MCP-id");
   assert.equal(credentialFor(enabled, "google-drive-mcp"), "fixture-DRIVE_MCP-id");
   assert.equal(credentialFor(enabled, "google-photos-picker"), "fixture-APPS_REST-id");
+  const bigquery = enabled.find(({ provider }) => provider === "google-bigquery-rest");
+  assert.equal(bigquery?.clientId, "fixture-APPS_REST-id");
+  assert.deepEqual(bigquery.allowedScopes, [
+    "https://www.googleapis.com/auth/bigquery.readonly",
+    "https://www.googleapis.com/auth/bigquery",
+  ]);
   assert.equal(
     credentialFor(enabled, "google-drive-restricted-read-mcp"),
     "fixture-WORKSPACE_RESTRICTED-id",

@@ -122,7 +122,10 @@
       {
         "provider": "google-bigquery-rest",
         "revision": 1,
-        "allowedScopes": ["https://www.googleapis.com/auth/bigquery.readonly"],
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/bigquery.readonly",
+          "https://www.googleapis.com/auth/bigquery"
+        ],
         "placement": {
           "hosts": ["bigquery.googleapis.com"]
         }

@@ -111,7 +111,7 @@ describe("hosted Google Workspace MCP metadata", () => {
 
   it("isolates each credential tier and accepts a shared Track 2 MCP client", () => {
     const docs = rollout.find(({ provider }) => provider === "google-docs-mcp")!;
-    const rest = rollout.find(({ provider }) => provider === "google-ads-rest")!;
+    const rest = rollout.find(({ provider }) => provider === "google-bigquery-rest")!;
     const restricted = rollout.find(
       ({ provider }) => provider === "google-drive-restricted-read-mcp",
     )!;
@@ -188,6 +188,21 @@ describe("hosted Google Workspace MCP metadata", () => {
       }
     },
   );
+});
+
+describe("hosted BigQuery REST OAuth", () => {
+  const app = rollout.find(({ provider }) => provider === "google-bigquery-rest")!;
+
+  it.each(["bigquery.readonly", "bigquery"])("authorizes the requested %s scope", async (scope) => {
+    const requestedScope = `https://www.googleapis.com/auth/${scope}`;
+    const scenario = providerScenario(app, vi.fn(), [requestedScope]);
+    const { url } = await scenario.begin();
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: "OPENSTEER_GOOGLE_APPS_REST-client",
+      scope: requestedScope,
+      include_granted_scopes: "false",
+    });
+  });
 });
 
 describe("hosted Drive Picker OAuth", () => {
