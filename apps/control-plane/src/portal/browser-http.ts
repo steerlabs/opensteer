@@ -5,9 +5,10 @@ export const denyFraming = "frame-ancestors 'none'";
 
 /** Shared by Account and Portal responses, including redirects and errors. */
 export function secureBrowserResponse(reply: FastifyReply): void {
+  // Same-origin form submissions need their Origin header for CSRF validation.
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
-    .header("referrer-policy", "no-referrer")
+    .header("referrer-policy", "same-origin")
     .header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");

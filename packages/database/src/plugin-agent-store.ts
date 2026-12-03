@@ -15,9 +15,10 @@ const liveExecutionStates = ["running", "waiting", "answered"] as const;
 const pluginRequestKinds = ["plugin.account", "plugin.approval", "plugin.input"] as const;
 const expiredPayloadTitle = "Plugin data expired";
 
-type PluginPayloadTarget = { id: string; namespace: string; path: string };
+type PluginToolNamespace = { namespace: string; path: string };
+type PluginPayloadTarget = PluginToolNamespace & { id: string };
 
-function callsToPlugins(plugins: readonly PluginPayloadTarget[]) {
+function callsToPlugins(plugins: readonly PluginToolNamespace[]) {
   return sql<boolean>`exists (
     select 1 from jsonb_array_elements(
       coalesce(result #> '{data,execution,toolCalls}', result #> '{execution,toolCalls}', '[]'::jsonb)
@@ -140,26 +141,40 @@ export class PluginAgentStore {
       .where("id", "=", id)
       .executeTakeFirst();
   }
-  async scrubExpiredWorkspacePayloads(
+  async scrubWorkspacePayloads(
     owner: UserId,
-    targets: { versions: readonly string[]; plugins: readonly PluginPayloadTarget[] },
-    cutoff: Date,
+    targets: {
+      versions: readonly string[];
+      pluginIds: readonly string[];
+      namespaces: readonly PluginToolNamespace[];
+      accountSites?: readonly string[];
+    },
+    cutoff?: Date,
   ) {
-    if (!targets.versions.length) return;
-    const pluginIds = targets.plugins.map(({ id }) => id);
+    const accountSites = targets.accountSites ?? [];
+    if (!targets.versions.length && !accountSites.length) return;
+    const { pluginIds } = targets;
+    const removedPluginIds = cutoff ? [] : pluginIds;
+    const title = cutoff ? expiredPayloadTitle : "Plugin removed";
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       await requirePersonalOwner(tx, owner);
       const related = tx
         .selectFrom("requests")
         .where("requestedBy", "=", owner)
         .where("kind", "in", pluginRequestKinds);
-      const pluginRequest = sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`;
+      const pluginRequest = sql<boolean>`(
+        presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])
+        or (kind = 'plugin.account' and (
+          payload ->> 'plugin' = any(${pluginIds}::text[])
+          or coalesce((payload #> '{consent,sites}') ?| ${accountSites}::text[], false)
+        ))
+      )`;
       const executionId = sql<string>`payload ->> 'executionId'`;
       const workspaceExecutions = tx
         .selectFrom("pluginExecutions")
         .select("id")
         .where("ownerUserId", "=", owner)
-        .where("createdAt", "<=", cutoff)
+        .where((eb) => (cutoff ? eb("createdAt", "<=", cutoff) : eb.val(true)))
         .where("state", "not in", liveExecutionStates)
         .where((eb) =>
           eb.or([
@@ -167,23 +182,26 @@ export class PluginAgentStore {
             sql<boolean>`exists (
               select 1 from jsonb_array_elements(coalesce(result -> 'targets', '[]'::jsonb)) as target
               where target ->> 'version' = any(${targets.versions}::text[])
+                or target ->> 'plugin' = any(${removedPluginIds}::text[])
             )`,
-            sql<boolean>`result -> 'targets' is null and ${callsToPlugins(targets.plugins)}`,
+            sql<boolean>`result -> 'targets' is null and ${callsToPlugins(targets.namespaces)}`,
           ]),
         );
-      const ids = (await workspaceExecutions.execute()).map(({ id }) => id);
-      const expiringRequests = related
+      const ids = targets.versions.length
+        ? (await workspaceExecutions.execute()).map(({ id }) => id)
+        : [];
+      const requestsToScrub = related
         .where("status", "!=", "pending")
         .where(
           sql<boolean>`not (
-          presentation ->> 'title' = ${expiredPayloadTitle}
+          presentation ->> 'title' = ${title}
           and coalesce(presentation #>> '{subject,id}' = id, false)
           and not (presentation ? 'plugin')
         )`,
         )
         .where((eb) =>
           eb.or([
-            eb.and([pluginRequest, eb("createdAt", "<=", cutoff)]),
+            cutoff ? eb.and([pluginRequest, eb("createdAt", "<=", cutoff)]) : pluginRequest,
             sql<boolean>`${executionId} = any(${ids}::text[])`,
           ]),
         )
@@ -206,17 +224,17 @@ export class PluginAgentStore {
         );
       await lockRequestThreads(
         tx,
-        (await expiringRequests.select("originatingThreadId").execute()).map(
+        (await requestsToScrub.select("originatingThreadId").execute()).map(
           ({ originatingThreadId }) => originatingThreadId,
         ),
       );
-      const requests = await expiringRequests
+      const requests = await requestsToScrub
         .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
       for (const request of requests) {
-        await scrubRequest(tx, request, expiredPayloadTitle);
+        await scrubRequest(tx, request, title);
         await refreshRequestState(tx, request.id);
         mutation.purge(`thread:${request.originatingThreadId}`);
         if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
@@ -224,7 +242,7 @@ export class PluginAgentStore {
       if (requests.length) mutation.fence("shell");
       if (ids.length) {
         // Match the disconnect lock order: requests first, then executions in ID order.
-        const expired = await tx
+        const completed = await tx
           .selectFrom("pluginExecutions")
           .select("id")
           .where(sql<boolean>`id = any(${ids}::text[])`)
@@ -233,11 +251,11 @@ export class PluginAgentStore {
           .orderBy("id")
           .forNoKeyUpdate()
           .execute();
-        if (expired.length)
+        if (completed.length)
           await tx
             .updateTable("pluginExecutions")
             .set({ result: null })
-            .where(sql<boolean>`id = any(${expired.map(({ id }) => id)}::text[])`)
+            .where(sql<boolean>`id = any(${completed.map(({ id }) => id)}::text[])`)
             .execute();
       }
     });

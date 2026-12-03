@@ -1706,6 +1706,9 @@ export async function createHostRuntime(
         const { ownerId } = await personalSettings(database);
         await pluginExecutions?.purgeAccountData(ownerId, plugins);
       },
+      scrubRemovedWorkspacePlugin: async (plugin) => {
+        await pluginExecutions?.scrubRemovedWorkspacePlugin(plugin);
+      },
       onState: (state) => {
         const engine = pluginEngineStateView(state);
         const status = JSON.stringify(engine);
@@ -2468,10 +2471,7 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Plugin execution failed"),
     });
     await pluginExecutions.recover();
-    await pluginExecutions.startWorkspacePayloadRetention(
-      (await personalSettings(database)).ownerId,
-      config.workspacePayloadTtlDays,
-    );
+    await pluginExecutions.startWorkspacePayloadRetention(config.workspacePayloadTtlDays);
     await integrationPlatformStore.computerOperations.finalize();
     await devices.ensureBuiltIns({
       actorUserId: null,

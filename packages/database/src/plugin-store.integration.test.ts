@@ -126,9 +126,9 @@ describeStore("personal plugin packages", (test) => {
       .execute();
 
     const sweep = () =>
-      records.scrubExpiredWorkspacePayloads(
+      records.scrubWorkspacePayloads(
         owner.userId,
-        { versions: ["workspace-v1"], plugins: [workspace] },
+        { versions: ["workspace-v1"], pluginIds: [workspace.id], namespaces: [workspace] },
         cutoff,
       );
     await sweep();

@@ -138,6 +138,7 @@ integration("Opensteer Account host", () => {
       try {
         const page = await enabled.inject({ method: "GET", url: "/sign-in" });
         expect(page.body).toContain('action="/sign-in/apple"');
+        expect(page.headers["referrer-policy"]).toBe("same-origin");
         const started = await enabled.inject({
           headers: {
             "content-type": "application/x-www-form-urlencoded",
@@ -190,6 +191,7 @@ integration("Opensteer Account host", () => {
         expect(answered.statusCode, answered.body).toBe(200);
         expect(answered.headers.location).toBeUndefined();
         expect(answered.headers["cache-control"]).toBe("no-store");
+        expect(answered.headers["referrer-policy"]).toBe("same-origin");
         expect(answered.body).toContain('method="post" action="/api/auth/callback/apple"');
         expect(answered.body).toContain('name="code" value="apple-code"');
         const resumed = await enabled.inject({

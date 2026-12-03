@@ -3657,7 +3657,7 @@ integration("Cloud Computer Account service", () => {
     });
   });
 
-  it("returns a retryable failure and logs a malformed paid subscription Checkout", async () => {
+  it("returns a retryable failure and logs a redacted error for a malformed paid subscription Checkout", async () => {
     const paid = await webhook("checkout.session.completed", {
       id: "cs_malformed",
       mode: "subscription",
@@ -3668,8 +3668,17 @@ integration("Cloud Computer Account service", () => {
     expect(paid.json()).toMatchObject({
       error: { message: "Could not interpret a paid Stripe Checkout Session" },
     });
-    expect(logs.join("")).toContain("Could not interpret a paid Stripe Checkout Session");
-    expect(logs.join("")).not.toContain("private-input");
+    expect(logs.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        route: cloudComputerStripeWebhookPath,
+        status: 503,
+        code: "unavailable",
+        msg: "request failed",
+      }),
+    );
+    const diagnostics = logs.join("");
+    expect(diagnostics).not.toContain("Could not interpret a paid Stripe Checkout Session");
+    expect(diagnostics).not.toContain("private-input");
   });
 
   describe("deleting a Cloud Computer, alone or with its Account", () => {

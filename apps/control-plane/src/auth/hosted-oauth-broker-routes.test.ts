@@ -93,7 +93,7 @@ it("applies security headers to both vhosts and keeps callback material out of h
       expect(response.statusCode, response.body).toBe(status);
       expect(response.headers).toMatchObject({
         "strict-transport-security": "max-age=31536000; includeSubDomains",
-        "referrer-policy": "no-referrer",
+        "referrer-policy": "same-origin",
         "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         "x-content-type-options": "nosniff",
         "x-frame-options": "DENY",

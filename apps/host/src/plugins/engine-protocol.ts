@@ -684,6 +684,10 @@ export const callbackOperations = {
     input: z.strictObject({ plugins: z.array(z.strictObject({ id, namespace: id })) }),
     output: z.null(),
   },
+  scrubRemovedWorkspacePlugin: {
+    input: z.strictObject({ plugin: id }),
+    output: z.null(),
+  },
   providers: { input: CallerSchema, output: z.array(HostProviderSchema) },
   providerCall: {
     input: z.strictObject({
