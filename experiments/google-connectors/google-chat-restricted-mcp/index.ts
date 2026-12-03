@@ -13,10 +13,8 @@ const tools = {
   list_messages: "query",
   search_messages: "query",
   search_conversations: "query",
-  list_memberships: "query",
 } as const;
 
-// Google requires chat.memberships.readonly to list members or search by participant.
 const provider = defineProvider({
   name: "Google Chat History",
   hosts: ["chatmcp.googleapis.com"],

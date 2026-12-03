@@ -20,11 +20,9 @@ const headers = (account: { readonly fields: { readonly access_token: string } }
 
 const tools = {
   search_conversations: "query",
-  list_memberships: "query",
   send_message: "mutation",
 } as const;
 
-// Google requires chat.memberships.readonly to list members or search by participant.
 const provider = defineProvider({
   name: "Google Chat",
   hosts: ["chatmcp.googleapis.com"],

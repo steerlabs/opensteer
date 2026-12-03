@@ -108,7 +108,7 @@ const otherGmailWrites = [
   "apply_sensitive_message_label",
   "create_filter",
 ];
-const chatSpaces = ["search_conversations", "list_memberships"];
+const chatSpaces = ["search_conversations"];
 const chatHistory = ["list_messages", "search_messages"];
 const chatOther = [
   "get_notification_settings",
@@ -188,7 +188,7 @@ const workspace: readonly McpProfile[] = [
     scopes: ["chat.spaces.readonly", "chat.messages.create"],
     reads: chatSpaces,
     writes: ["send_message"],
-    upstreamOnly: [...chatHistory, ...chatOther],
+    upstreamOnly: ["list_memberships", ...chatHistory, ...chatOther],
   },
   {
     id: "google-gmail-mcp",
@@ -255,7 +255,7 @@ const workspace: readonly McpProfile[] = [
     scopes: ["chat.messages.readonly", "chat.spaces.readonly"],
     reads: [...chatHistory, ...chatSpaces],
     writes: [],
-    upstreamOnly: ["send_message", ...chatOther],
+    upstreamOnly: ["send_message", "list_memberships", ...chatOther],
   },
 ];
 
@@ -394,7 +394,7 @@ const rest: readonly RestProfile[] = [
     app: bigquery,
     track: "2a",
     hosts: ["bigquery.googleapis.com"],
-    scopes: ["bigquery.readonly"],
+    scopes: ["bigquery"],
     writes: [],
     calls: [
       [
@@ -479,21 +479,21 @@ const rest: readonly RestProfile[] = [
         { resourceNames: ["customers/1234567890"] },
       ],
       [
-        "search_stream",
+        "search",
         {
           customerId: "1234567890",
           loginCustomerId: "0987654321",
           query: "SELECT campaign.id FROM campaign LIMIT 5",
         },
         "POST",
-        "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:searchStream",
-        [{ results: [{ campaign: { id: "1" } }] }],
+        "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:search",
+        { results: [{ campaign: { id: "1" } }], totalResultsCount: "1" },
       ],
     ],
   },
 ];
 
-async function bind(app: unknown) {
+async function bind(app: unknown, developerToken?: string) {
   const handler = createAppHandler(app);
   const dispatch = async (command: HostRequest, context: HostContext) => {
     const response = await handler(
@@ -507,18 +507,38 @@ async function bind(app: unknown) {
   };
   const result = await dispatch({ operation: "requirements" }, hostContext({ app: {} }));
   expect(result.ok).toBe(true);
-  const requirement = Schema.decodeUnknownSync(DeclaredRequirements)(result.value).accounts.user
-    .google!;
+  const { accounts } = Schema.decodeUnknownSync(DeclaredRequirements)(result.value);
+  const requirement = accounts.user.google!;
+  const legacy = accounts.app.legacyDeveloperToken;
   const account = {
     id: accountId,
     provider: requirement.definition,
     method: "oauth",
     fields: { access_token: token },
   };
-  const context = hostContext({ app: {}, user: { google: [account] } });
+  const context = hostContext({
+    app:
+      legacy === undefined
+        ? {}
+        : {
+            legacyDeveloperToken:
+              developerToken === undefined
+                ? []
+                : [
+                    {
+                      id: "acc_google_ads_legacy",
+                      provider: legacy.definition,
+                      method: "token",
+                      fields: { developer_token: developerToken },
+                    },
+                  ],
+          },
+    user: { google: [account] },
+  });
 
   return {
     requirement,
+    appRequirements: accounts.app,
     inspect: () => dispatch({ operation: "inspect", detail: "summary" }, context),
     health: () =>
       dispatch(
@@ -549,8 +569,8 @@ const toolKinds = (result: {
 const matrix = [...workspace, ...rest];
 const restricted = new Set(["gmail.modify", "drive", "drive.readonly", "chat.messages.readonly"]);
 for (const profile of matrix) {
-  test(`${profile.id} declares exactly its reviewed OAuth grant and ships no local configuration`, async () => {
-    const { requirement } = await bind(profile.app);
+  test(`${profile.id} declares its exact OAuth grant without inline credentials`, async () => {
+    const { requirement, appRequirements } = await bind(profile.app);
     expect(requirement).toMatchObject({
       cardinality: "many",
       health: true,
@@ -577,6 +597,17 @@ for (const profile of matrix) {
     expect(Object.keys(requirement.definition.auth)).toEqual(["oauth"]);
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientId");
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientSecret");
+    expect(Object.keys(appRequirements)).toEqual(
+      profile.app === ads ? ["legacyDeveloperToken"] : [],
+    );
+    if (profile.app === ads)
+      expect(appRequirements.legacyDeveloperToken).toMatchObject({
+        cardinality: "many",
+        definition: {
+          hosts: ["googleads.googleapis.com"],
+          auth: { token: { type: "secrets" } },
+        },
+      });
     expect(profile.scopes.some((scope) => restricted.has(scope))).toBe(profile.track === "3");
     for (const path of ["index.ts", "package.json"]) {
       const code = await readFile(new URL(`${profile.id}/${path}`, sourceRoot), "utf8");
@@ -901,6 +932,18 @@ for (const profile of rest) {
         mockRest(async (request) => {
           requests.push(request);
           expect(request.method).toBe(method);
+          if (name === "run_readonly_query" && requests.length === 1) {
+            expect(request.url).toBe(url.replace(/\/queries$/u, "/jobs"));
+            expect(await request.json()).toEqual({
+              configuration: {
+                dryRun: true,
+                query: { query: "SELECT 1", useLegacySql: false, maximumBytesBilled: "1073741824" },
+              },
+            });
+            return Response.json({
+              statistics: { query: { statementType: "SELECT", totalBytesProcessed: "0" } },
+            });
+          }
           expect(request.url).toBe(url);
           if (name === "run_readonly_query") {
             const body = await request.json();
@@ -910,15 +953,14 @@ for (const profile of rest) {
               maximumBytesBilled: "1073741824",
               maxResults: 100,
             });
-            if (requests.length === 1) {
-              expect(body.dryRun).toBe(true);
-              return Response.json({ statementType: "SELECT", totalBytesProcessed: "0" });
-            }
             expect(body).not.toHaveProperty("dryRun");
           }
-          if (name === "search_stream") {
+          if (name === "search") {
             expect(request.headers.get("login-customer-id")).toBe(input.loginCustomerId);
-            expect(await request.json()).toEqual({ query: input.query });
+            expect(await request.json()).toEqual({
+              query: input.query,
+              searchSettings: { returnTotalResultsCount: true },
+            });
           }
           if (name === "run_report")
             expect(await request.json()).toMatchObject({
@@ -994,14 +1036,18 @@ test.each([
 );
 
 test.each([
-  { statementType: "EXPORT_DATA", totalBytesProcessed: "0" },
-  { statementType: "SELECT", totalBytesProcessed: "1025" },
-  { totalBytesProcessed: "0" },
-])("BigQuery stops after a failed dry-run guard (%j)", async (dryRunResult) => {
+  { query: { statementType: "EXPORT_DATA", totalBytesProcessed: "0" } },
+  { query: { statementType: "SELECT", totalBytesProcessed: "1025" } },
+  { query: { totalBytesProcessed: "0" } },
+  { query: { statementType: "SELECT" } },
+  { query: { statementType: "SELECT", totalBytesProcessed: "-1" } },
+  {},
+])("BigQuery stops after a failed dry-run guard (%j)", async (statistics) => {
   const calls: unknown[] = [];
   mockRest(async (request) => {
+    expect(new URL(request.url).pathname).toBe("/bigquery/v2/projects/demo-project/jobs");
     calls.push(await request.json());
-    return Response.json(dryRunResult);
+    return Response.json({ statistics });
   });
   const result = await (
     await bind(bigquery)
@@ -1011,7 +1057,14 @@ test.each([
     maximumBytesBilled: 1024,
   });
   expect(result.ok).toBe(false);
-  expect(calls).toMatchObject([{ dryRun: true, useLegacySql: false, maximumBytesBilled: "1024" }]);
+  expect(calls).toEqual([
+    {
+      configuration: {
+        dryRun: true,
+        query: { query: "SELECT 1", useLegacySql: false, maximumBytesBilled: "1024" },
+      },
+    },
+  ]);
 });
 
 test("BigQuery accepts a single WITH query with quoted separators and retrieves its first result page", async () => {
@@ -1025,7 +1078,10 @@ test("BigQuery accepts a single WITH query with quoted separators and retrieves 
     }
     const body = await request.json();
     calls.push({ path, body });
-    if (body.dryRun) return Response.json({ statementType: "SELECT", totalBytesProcessed: "1024" });
+    if (path.endsWith("/jobs"))
+      return Response.json({
+        statistics: { query: { statementType: "SELECT" }, totalBytesProcessed: "1024" },
+      });
     return Response.json({
       jobComplete: false,
       jobReference: { projectId: "demo-project", jobId: "job_fixture", location: "EU" },
@@ -1059,7 +1115,16 @@ test("BigQuery accepts a single WITH query with quoted separators and retrieves 
     timeoutMs: 5000,
   };
   expect(calls).toEqual([
-    { path, body: { ...body, dryRun: true } },
+    {
+      path: "/bigquery/v2/projects/demo-project/jobs",
+      body: {
+        configuration: {
+          dryRun: true,
+          query: { query, useLegacySql: false, maximumBytesBilled: "1024" },
+        },
+        jobReference: { projectId: "demo-project", jobId: expect.any(String), location: "EU" },
+      },
+    },
     { path, body },
     { path: `${path}/job_fixture?maxResults=20&timeoutMs=5000&location=EU` },
   ]);
@@ -1120,22 +1185,114 @@ test("Photos Picker rejects an unpinned media origin and refuses redirects", asy
   ]);
 });
 
-test("Google Ads requires a customer ID and adds the manager header only when selected", async () => {
+test("Google Ads validates its customer IDs and page inputs before making a request", async () => {
   const query = "SELECT campaign.id FROM campaign";
   const calls: Request[] = [];
   mockRest((request) => {
     calls.push(request);
-    return Response.json([]);
+    return Response.json({});
   });
   const app = await bind(ads);
-  expect((await app.call("search_stream", { query })).ok).toBe(false);
-  expect(
-    (await app.call("search_stream", { query, customerId: "1234567890", loginCustomerId: "../1" }))
-      .ok,
-  ).toBe(false);
+  const customerId = "1234567890";
+  expect((await app.call("search", { query })).ok).toBe(false);
+  expect((await app.call("search", { query, customerId, loginCustomerId: "../1" })).ok).toBe(false);
+  for (const pageSize of [0, 1.5, 101])
+    expect((await app.call("search", { query, customerId, pageSize })).ok).toBe(false);
+  expect((await app.call("search", { query, customerId, pageToken: "invalid" })).ok).toBe(false);
   expect(calls).toHaveLength(0);
-  expect((await app.call("search_stream", { query, customerId: "1234567890" })).ok).toBe(true);
+  expect(await app.call("search", { query, customerId })).toMatchObject({
+    ok: true,
+    value: { results: [], totalResultsCount: "0" },
+  });
   expect(calls[0]?.headers.has("login-customer-id")).toBe(false);
+  expect(calls[0]?.headers.has("developer-token")).toBe(false);
+});
+
+test("Google Ads sends the linked legacy token on customer discovery and reports", async () => {
+  const calls: Request[] = [];
+  mockRest((request) => {
+    calls.push(request);
+    return Response.json({});
+  });
+  const app = await bind(ads, "legacy-fixture-token");
+  expect(await app.health()).toMatchObject({ ok: true });
+  expect((await app.call("list_accessible_customers", {})).ok).toBe(true);
+  expect(
+    (
+      await app.call("search", {
+        query: "SELECT campaign.id FROM campaign",
+        customerId: "1234567890",
+      })
+    ).ok,
+  ).toBe(true);
+  expect(calls.map((request) => request.headers.get("developer-token"))).toEqual([
+    null,
+    "legacy-fixture-token",
+    "legacy-fixture-token",
+  ]);
+});
+
+test("Google Ads returns all rows across bounded tool pages and forwards Google's page token", async () => {
+  const query = "SELECT campaign.id FROM campaign";
+  const results = Array.from({ length: 152 }, (_, id) => ({ campaign: { id: String(id) } }));
+  const requests: unknown[] = [];
+  mockRest(async (request) => {
+    const body = await request.json();
+    requests.push(body);
+    return Response.json(
+      body.pageToken === undefined
+        ? {
+            results: results.slice(0, 151),
+            nextPageToken: "provider:next",
+            totalResultsCount: "152",
+          }
+        : { results: results.slice(151), totalResultsCount: "152" },
+    );
+  });
+  const app = await bind(ads);
+  const input = { customerId: "1234567890", query };
+  const first = await app.call("search", input);
+  const second = await app.call("search", {
+    ...input,
+    pageSize: 100,
+    pageToken: first.value.nextPageToken,
+  });
+  const third = await app.call("search", { ...input, pageToken: second.value.nextPageToken });
+  const fourth = await app.call("search", { ...input, pageToken: third.value.nextPageToken });
+  expect([first, second, third, fourth].map(({ value }) => value.results.length)).toEqual([
+    50, 100, 1, 1,
+  ]);
+  expect([first, second, third, fourth].flatMap(({ value }) => value.results)).toEqual(results);
+  expect(fourth).toEqual({
+    ok: true,
+    value: { results: results.slice(151), totalResultsCount: "152" },
+  });
+  const body = { query, searchSettings: { returnTotalResultsCount: true } };
+  expect(requests).toEqual([body, body, body, { ...body, pageToken: "provider:next" }]);
+});
+
+test("Google Ads stops reading an oversized provider page", async () => {
+  const cancel = vi.fn();
+  const chunk = new Uint8Array(1024 * 1024);
+  mockRest(
+    () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.enqueue(chunk);
+          },
+          cancel,
+        }),
+      ),
+  );
+  const result = await (
+    await bind(ads)
+  ).call("search", {
+    query: "SELECT campaign.id FROM campaign",
+    customerId: "1234567890",
+  });
+  expect(result.ok).toBe(false);
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 test("catalog exports all 18 independent two-file sources with matching manifests and hashes", async () => {
