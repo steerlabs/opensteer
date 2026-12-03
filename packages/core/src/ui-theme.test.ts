@@ -56,6 +56,7 @@ describe("UI theme schemas, sanitizer and palette derivation", () => {
       "rgb(1, 2, 3))",
       "foo[bar",
       "url(https://evil.example)",
+      'image("//evil.example/a.png")',
       "\\75rl(x)",
     ]) {
       expect(

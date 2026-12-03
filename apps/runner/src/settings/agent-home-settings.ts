@@ -137,7 +137,7 @@ async function readThemeFile(themesDir: string, themeId: UiThemeId): Promise<The
     return fail({
       at: "css",
       message:
-        "Theme CSS cannot load remote resources: remove @import, image-set(), src(), CSS escapes, or url() other than data: and #id",
+        "Theme CSS cannot load remote resources: remove @import, image(), image-set(), src(), CSS escapes, or url() other than data: and #id",
     });
   }
   const revision = createHash("sha256").update(bytes).digest("hex");

@@ -81,7 +81,7 @@ export type UiThemeTokenName = z.infer<typeof UiThemeTokenNameSchema>;
 const allowedUiThemeTokenNames: ReadonlySet<string> = new Set(uiThemeTokenNames);
 
 const forbiddenTokenValuePattern =
-  /\/\*|\*\/|[;{}\\"'<>@\r\n\0]|url\s*\(|image-set\s*\(|src\s*\(|expression\s*\(/iu;
+  /\/\*|\*\/|[;{}\\"'<>@\r\n\0]|url[ \t\n\r\f]*\(|image(?:-set)?[ \t\n\r\f]*\(|src[ \t\n\r\f]*\(|expression[ \t\n\r\f]*\(/iu;
 
 export function isSafeThemeTokenValue(value: string): boolean {
   if (forbiddenTokenValuePattern.test(value)) return false;

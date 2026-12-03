@@ -456,7 +456,7 @@
 
 .appearance-css-preview {
   padding: 0 var(--space-16) var(--space-12);
-  font-size: var(--text-12);
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -475,7 +475,7 @@
   background: var(--surface-code);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--text-11);
+  font-size: var(--text-2xs);
   white-space: pre-wrap;
   word-break: break-word;
 }
