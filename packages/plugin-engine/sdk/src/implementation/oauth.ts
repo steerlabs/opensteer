@@ -797,13 +797,17 @@ export const makeOAuth = (
       )
         return yield* new OAuthBrokerFailed({ reason: "binding_changed" });
       const tokens = value.tokens;
-      if (tokens.tokenType.toLowerCase() !== "bearer")
+      if (
+        tokens.tokenType.toLowerCase() !== "bearer" ||
+        (value.pickedFileIds !== undefined && expected.binding.provider !== "google-drive-mcp")
+      )
         return yield* new OAuthBrokerFailed({ reason: "invalid_response" });
       const now = yield* Clock.currentTimeMillis;
       return {
         access_token: tokens.accessToken,
         token_type: "bearer" as const,
         scope: tokens.grantedScopes.join(" "),
+        ...(value.pickedFileIds === undefined ? {} : { picked_file_ids: [...value.pickedFileIds] }),
         ...(tokens.refreshToken === undefined ? {} : { refresh_token: tokens.refreshToken }),
         ...(tokens.expiresAt === undefined
           ? {}
@@ -2399,6 +2403,7 @@ export const makeOAuth = (
       readonly refresh_token?: string;
       readonly expires_in?: number;
       readonly brokerExpiresAt?: number;
+      readonly picked_file_ids?: readonly string[];
     },
   ) =>
     Effect.gen(function* () {

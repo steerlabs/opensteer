@@ -17,7 +17,7 @@
  * outbound still substitutes them.
  *
  * A managed account's credential was issued to the instance operator's own OAuth client. Every one
- * of its strings is sealed as a placed handle, whatever the method exposes, carrying the operator's
+ * of its credential strings is sealed as a placed handle, carrying the operator's
  * one header placement and pinned hosts. The outbound sends it only in that header, replacing
  * whatever app code wrote there and any `authorization` or `proxy-authorization` header, and
  * refuses the request when the handle is anywhere else; see `placeManaged`.
@@ -202,7 +202,7 @@ const sealValue = (
 };
 
 const sealAccount = (
-  { managed, ...account }: HostAccount,
+  { managed, drivePickerSelection, ...account }: HostAccount,
   context: { readonly app: string; readonly key: CryptoKey; readonly expires: number },
 ): Effect.Effect<ResolvedAccount> =>
   Effect.gen(function* () {
@@ -213,9 +213,13 @@ const sealAccount = (
     const method = Object.hasOwn(account.provider.auth, account.method)
       ? account.provider.auth[account.method]
       : undefined;
-    // `plain()` and `raw()` do not apply to a managed account.
+    // The Host marks projected Drive Picker IDs as callback data. Managed tokens stay sealed.
     const exposed = new Set(
-      managed === undefined ? [...(method?.plain ?? []), ...(method?.raw ?? [])] : [],
+      managed === undefined
+        ? [...(method?.plain ?? []), ...(method?.raw ?? [])]
+        : drivePickerSelection === true
+          ? ["picked_file_ids"]
+          : [],
     );
     const request = method?.request ?? (managed === undefined ? undefined : []);
     const sealString = (field: string | undefined) => (value: string) =>
