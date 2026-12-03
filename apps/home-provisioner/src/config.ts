@@ -59,15 +59,20 @@ const googleSchema = z.object({
 
 const ipv4Cidr = z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u);
 
+const poolDiskType = z.enum(["hyperdisk-balanced", "pd-ssd", "pd-balanced", "pd-standard"]);
+export type PoolDiskType = z.infer<typeof poolDiskType>;
+
 const poolSchema = z.object({
   // Each Home's firewall opens exactly this network (on the pool's two ports): private only.
   OPENSTEER_POOL_HOME_CIDR: BrowserPoolNetworkCidrSchema,
   OPENSTEER_POOL_PROVISIONER_CIDR: ipv4Cidr,
+  // For a machine type that brings no Local SSD of its own (one named `…lssd` brings its own).
   OPENSTEER_POOL_LOCAL_SSD_COUNT: integer(1, 24).default(1),
   OPENSTEER_POOL_BOOT_DISK_SIZE_GB: integer(20, 65_536).default(40),
-  OPENSTEER_POOL_PROFILE_DISK_TYPE: z
-    .enum(["pd-ssd", "pd-balanced", "pd-standard"])
-    .default("pd-ssd"),
+  // A pool host's disks are of a type its machine series takes: C4 takes Hyperdisk only, N2
+  // Persistent Disk only. The defaults fit the default pool machine type (Account's).
+  OPENSTEER_POOL_BOOT_DISK_TYPE: poolDiskType.default("hyperdisk-balanced"),
+  OPENSTEER_POOL_PROFILE_DISK_TYPE: poolDiskType.default("hyperdisk-balanced"),
   OPENSTEER_POOL_ADMIN_PORT: integer(1, 65_535).default(defaultBrowserPoolAdminPort),
 });
 
@@ -78,7 +83,8 @@ export interface PoolProvisionerConfig {
   readonly provisionerCidr: string;
   readonly localSsdCount: number;
   readonly bootDiskSizeGb: number;
-  readonly profileDiskType: "pd-ssd" | "pd-balanced" | "pd-standard";
+  readonly bootDiskType: PoolDiskType;
+  readonly profileDiskType: PoolDiskType;
   readonly adminPort: number;
 }
 
@@ -253,6 +259,7 @@ function loadPoolConfig(env: NodeJS.ProcessEnv): PoolProvisionerConfig {
     provisionerCidr: parsed.OPENSTEER_POOL_PROVISIONER_CIDR,
     localSsdCount: parsed.OPENSTEER_POOL_LOCAL_SSD_COUNT,
     bootDiskSizeGb: parsed.OPENSTEER_POOL_BOOT_DISK_SIZE_GB,
+    bootDiskType: parsed.OPENSTEER_POOL_BOOT_DISK_TYPE,
     profileDiskType: parsed.OPENSTEER_POOL_PROFILE_DISK_TYPE,
     adminPort: parsed.OPENSTEER_POOL_ADMIN_PORT,
   };

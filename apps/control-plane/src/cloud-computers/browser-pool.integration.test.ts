@@ -724,8 +724,8 @@ integration("Browser pool Account service", () => {
         {
           state: "active",
           phase: "preparing",
-          guestVcpus: 2,
-          guestMemoryMib: 2048,
+          guestVcpus: 3,
+          guestMemoryMib: 3072,
           profileMib: 2048,
         },
       ]);
@@ -1198,8 +1198,8 @@ integration("Browser pool Account service", () => {
         {
           state: "active",
           phase: "preparing",
-          guestVcpus: 2,
-          guestMemoryMib: 2048,
+          guestVcpus: 3,
+          guestMemoryMib: 3072,
           profileMib: 1024,
         },
       ]);

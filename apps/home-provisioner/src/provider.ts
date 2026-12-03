@@ -169,7 +169,9 @@ export interface CreatePoolHostVm {
   readonly machineType: string;
   readonly image: string;
   readonly bootDiskSizeGb: number;
+  readonly bootDiskType: string;
   readonly profileDiskName: string;
+  /** Local SSDs to add; a machine type that brings its own (`…lssd`) is given none. */
   readonly localSsdCount: number;
   readonly userData: string;
   readonly requestId?: string;

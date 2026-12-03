@@ -541,6 +541,7 @@ export class PoolReconciler {
                   machineType: host.machineType,
                   image: this.#options.image,
                   bootDiskSizeGb: pool.bootDiskSizeGb,
+                  bootDiskType: pool.bootDiskType,
                   profileDiskName: host.profileDiskName,
                   localSsdCount: pool.localSsdCount,
                   userData,

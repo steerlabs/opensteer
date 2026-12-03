@@ -9,7 +9,7 @@ Four components run the managed service:
 1. **Account service** (`apps/control-plane`) runs in Kubernetes (`opensteer-system`, two replicas by default) backed by PostgreSQL. It owns customer billing, Stripe webhooks, desired state, the backup target pool, the egress endpoint pool, the reconciler lease, and automatic claiming of each new Home.
 2. **Home reconciler** (`apps/home-provisioner`) runs in Kubernetes (`opensteer-system`) as a single replica (`replicas: 1`, `Recreate` strategy) using a dedicated Google service account. It polls Account for desired state, creates and powers Compute Engine VMs, manages Cloudflare DNS records, and verifies each Home's pinned identity.
 3. **One VM per customer** runs on Google Compute Engine (Ubuntu 24.04 LTS, `e2-medium` with 4 GiB by default). It is the person's Home and nothing else. Cloud-init downloads the signed-by-hash standalone installer, exchanges the bootstrap token with Account, starts five Docker Compose services (`postgres`, `host`, `gateway`, `runner`, `channel-runtime`), and calls `boot-complete`. The `browser-runtime` and `browser-egress` images are selected but never started there: no browser runs in the VM. The Home sizes each service's CPU and memory limits from the VM it is on ([Home deployment guide](../deploy/home/README.md)).
-4. **Browser pool hosts** are shared Compute Engine VMs (`n2-standard-8` by default) that the reconciler creates and Account places browsers on. Each person's browser is its own Firecracker micro-VM there, with its own durable profile on the host's profile disk and its own egress proxy. A Cloud Computer cannot be sold or created without the pool: Account and the reconciler both refuse to start without its settings. [deploy/home-provisioner/google-compute.md](../deploy/home-provisioner/google-compute.md#browser-pool-hosts) sets it up.
+4. **Browser pool hosts** are shared Compute Engine VMs (`c4-standard-16-lssd` by default) that the reconciler creates and Account places browsers on. Each person's browser is its own Firecracker micro-VM there, with its own durable profile on the host's profile disk and its own egress proxy. A Cloud Computer cannot be sold or created without the pool: Account and the reconciler both refuse to start without its settings. [deploy/home-provisioner/google-compute.md](../deploy/home-provisioner/google-compute.md#browser-pool-hosts) sets it up.
 
 External provider accounts involved:
 
@@ -44,7 +44,7 @@ Customer (Desktop / Mobile / Web)
                                   |  agent and relay ports (7310, 7312)
                                   v
                               +---------------------------------------------+
-                              | Browser pool host (shared, n2-standard-8)   |
+                              | Browser pool host (shared, c4-standard-16)  |
                               |  - one micro-VM per person's browser        |
                               |  - its profile on the host's profile disk   |
                               |  - its traffic -> exclusive egress proxy    |

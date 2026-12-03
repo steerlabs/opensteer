@@ -19,6 +19,16 @@ import { z } from "zod";
 /** Reserve 10% of the durable ext4 profile disk for root blocks, journal, and inode tables. */
 export const browserPoolProfileDiskOverheadRatio = 0.1;
 
+/**
+ * The pool's default host and guest, as measured: a page's script runs on a C4 core at twice
+ * the speed of an N2 core, and a guest of 3 vCPUs and 3 GiB at about 1.5 times one of 2 and 2.
+ * The machine type comes with its two Local SSDs and takes Hyperdisk only, which is what
+ * `home-provisioner` gives a pool host by default.
+ */
+const defaultPoolMachineType = "c4-standard-16-lssd";
+const defaultPoolGuestVcpus = 3;
+const defaultPoolGuestMemoryMib = 3072;
+
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
 
 /** Resolve settings staged by the Account deployment's optional runtime secret mount. */
@@ -123,11 +133,13 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ),
       machineType: has("POOL_MACHINE_TYPE")
         ? read("POOL_MACHINE_TYPE", CloudComputerLocationSchema)
-        : "n2-standard-8",
-      guestVcpus: has("POOL_GUEST_VCPUS") ? read("POOL_GUEST_VCPUS", integer(1, 32)) : 2,
+        : defaultPoolMachineType,
+      guestVcpus: has("POOL_GUEST_VCPUS")
+        ? read("POOL_GUEST_VCPUS", integer(1, 32))
+        : defaultPoolGuestVcpus,
       guestMemoryMib: has("POOL_GUEST_MEMORY_MIB")
         ? read("POOL_GUEST_MEMORY_MIB", integer(256, 65_536))
-        : 2048,
+        : defaultPoolGuestMemoryMib,
       profileMib,
       profileDiskSizeGb,
       agentPort: has("POOL_AGENT_PORT")

@@ -96,6 +96,7 @@ describe("Google Compute pool host provider", () => {
       machineType: "n2-standard-8",
       image: "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64",
       bootDiskSizeGb: 40,
+      bootDiskType: "pd-balanced",
       profileDiskName,
       localSsdCount: 2,
       userData: "#cloud-config\npool-test",
@@ -148,7 +149,13 @@ describe("Google Compute pool host provider", () => {
     expect(body.networkInterfaces[0]?.accessConfigs).toBeUndefined();
     // 1 boot disk + 1 autoDelete:false durable profile disk + 2 SCRATCH NVMe local SSDs.
     expect(body.disks).toHaveLength(4);
-    expect(body.disks[0]).toMatchObject({ boot: true, autoDelete: true });
+    // The pool host's boot disk is of the pool's type, not of the Homes' (pd-balanced here too,
+    // but by the pool's own setting).
+    expect(body.disks[0]).toMatchObject({
+      boot: true,
+      autoDelete: true,
+      initializeParams: { diskType: `${zonePath}/diskTypes/pd-balanced`, diskSizeGb: "40" },
+    });
     expect(body.disks[1]).toMatchObject({
       boot: false,
       autoDelete: false,
@@ -180,6 +187,54 @@ describe("Google Compute pool host provider", () => {
     expect(await provider.findPoolProfileDisk(profileDiskName, signal)).toBeDefined();
     expect(await provider.deletePoolProfileDisk(profileDiskName, poolHostId, signal)).toBe(true);
     expect(await provider.findPoolProfileDisk(profileDiskName, signal)).toBeUndefined();
+  });
+
+  it("gives a machine type that brings its own Local SSDs none, and Hyperdisk where the series takes nothing else", async () => {
+    // Asked of Google itself (us-east4-a, 2 Dec 2026): c4-standard-16-lssd comes with two Local
+    // SSDs when given none, is refused when given one ("should have [2] local SSD(s)"), and its
+    // series refuses Persistent Disk ("pd-balanced disk type cannot be used by …").
+    const fake = new ComputeFake();
+    const provider = fake.adapter();
+    await provider.ensurePoolProfileDisk(
+      {
+        hostId: poolHostId,
+        diskName: profileDiskName,
+        sizeGb: 500,
+        diskType: "hyperdisk-balanced",
+      },
+      signal,
+    );
+    const [diskInsert] = reqs(fake, "POST", `${zonePath}/disks`);
+    expect(diskInsert?.body).toMatchObject({
+      name: profileDiskName,
+      type: `${zonePath}/diskTypes/hyperdisk-balanced`,
+    });
+
+    await provider.createPoolHost(
+      {
+        id: poolHostId,
+        generation: 1,
+        machineType: "c4-standard-16-lssd",
+        image: "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64",
+        bootDiskSizeGb: 40,
+        bootDiskType: "hyperdisk-balanced",
+        profileDiskName,
+        localSsdCount: 1,
+        userData: "#cloud-config\npool-test",
+      },
+      signal,
+    );
+    const [insert] = reqs(fake, "POST", `${zonePath}/instances`);
+    const body = insert?.body as { machineType: string; disks: Record<string, unknown>[] };
+    expect(body.machineType).toBe(`${zonePath}/machineTypes/c4-standard-16-lssd`);
+    // The boot disk and the durable profile disk only: no SCRATCH disk is asked for.
+    expect(body.disks).toHaveLength(2);
+    expect(body.disks[0]).toMatchObject({
+      boot: true,
+      initializeParams: { diskType: `${zonePath}/diskTypes/hyperdisk-balanced` },
+    });
+    expect(body.disks[1]).toMatchObject({ boot: false, deviceName: "opensteer-profiles" });
+    expect(body.disks.some((disk) => disk.type === "SCRATCH")).toBe(false);
   });
 
   it("renders gated pool host cloud-init user-data and loads optional pool config only when configured (S8)", () => {
@@ -236,8 +291,31 @@ describe("Google Compute pool host provider", () => {
       homeCidr: "10.40.0.0/20",
       provisionerCidr: "10.50.0.0/24",
       localSsdCount: 2,
+      // What the default pool machine type (a C4) takes.
+      bootDiskType: "hyperdisk-balanced",
+      profileDiskType: "hyperdisk-balanced",
       adminPort: 7311,
     });
+    // An N2 pool takes Persistent Disk only, and says so.
+    expect(
+      loadConfig({
+        ...baseEnv,
+        OPENSTEER_POOL_PROVISIONER_KEY: provisionerKeyPkcs8,
+        OPENSTEER_POOL_HOME_CIDR: "10.40.0.0/20",
+        OPENSTEER_POOL_PROVISIONER_CIDR: "10.50.0.0/24",
+        OPENSTEER_POOL_BOOT_DISK_TYPE: "pd-balanced",
+        OPENSTEER_POOL_PROFILE_DISK_TYPE: "pd-ssd",
+      }).pool,
+    ).toMatchObject({ bootDiskType: "pd-balanced", profileDiskType: "pd-ssd" });
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        OPENSTEER_POOL_PROVISIONER_KEY: provisionerKeyPkcs8,
+        OPENSTEER_POOL_HOME_CIDR: "10.40.0.0/20",
+        OPENSTEER_POOL_PROVISIONER_CIDR: "10.50.0.0/24",
+        OPENSTEER_POOL_BOOT_DISK_TYPE: "local-ssd",
+      }),
+    ).toThrow("OPENSTEER_POOL_BOOT_DISK_TYPE");
   });
 });
 
