@@ -847,13 +847,16 @@ export interface HarnessDriver {
    * prompts, edit auto-accept, and the rest. The Host refuses a Thread a mode
    * its engine does not declare, because a mode nothing enforces is a promise
    * the product cannot keep.
-   *
-   * Not to be confused with `harnessCatalog[].machineAccess.accessModes` in
-   * `packages/core`, which answers a different question: the modes in which
-   * this engine's own command sandbox can reach the machine-access relay
-   * socket.
    */
   readonly accessModes: readonly ThreadAccessMode[];
+  /**
+   * True only when this engine's own command sandbox deterministically blocks
+   * Unix domain sockets outside `full-access` (so probing or provisioning SSH
+   * machine access outside `full-access` can only fail). Leave unset for
+   * engines whose sandbox permits the relay socket or is verified by the
+   * Runner's launch probe.
+   */
+  readonly machineAccessRequiresFullAccess?: boolean;
   /**
    * What every adapter this driver creates can do. It is a static property of
    * the driver, so the Runner can advertise it during inspection without
@@ -882,8 +885,7 @@ export interface HarnessDriver {
    * sandbox for a Run, so the Runner can prove a resource (the machine-access
    * relay) is reachable from where the model's commands actually run, not just
    * from the Runner. A driver whose sandbox cannot be replayed outside its own
-   * process leaves the launch unchanged; its allowances are then declared,
-   * measured facts (`machineAccess` in `harnessCatalog`) rather than probed ones.
+   * process leaves the launch unchanged.
    */
   modelCommandLaunch?(context: HarnessModelCommandContext): Promise<HarnessProcessLaunchWrapper>;
   /** One-time, potentially slow preparation required before inspection or use. */

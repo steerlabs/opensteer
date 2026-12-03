@@ -399,6 +399,8 @@ export class CodexHarnessDriver implements HarnessDriver {
   readonly capabilities = codexHarnessCapabilities;
   readonly configSchema = CodexHarnessConfigSchema;
   readonly environmentVariables = ["CODEX_HOME", "CODEX_SQLITE_HOME"] as const;
+  /** Codex's sandbox blocks AF_UNIX connect() outside `full-access` (dangerFullAccess). */
+  readonly machineAccessRequiresFullAccess = true;
   /**
    * Codex conversations live in rollout files that carry no account identity,
    * so every Codex profile on one execution environment reads and writes one

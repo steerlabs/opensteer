@@ -84,6 +84,7 @@ import {
   type RunnerWorkerPowerMessage,
   type RunnerWorkerRun,
   runnerWorkerSecretsMessage,
+  runnerWorkerWakeMessage,
 } from "./runner-worker-secrets.js";
 import { BoundedPersonalLog, RotatingPersonalLog } from "./personal-process-port.js";
 import {
@@ -821,6 +822,61 @@ export class LocalRunnerService {
     this.#notifyPower({ type: "runner.worker.power.awake" });
   }
 
+  /**
+   * Called after system wake: notifies live workers awake, probes every live
+   * worker's Host socket (cutting any backoff short), and resets restart
+   * backoff for failed enrolled slots before reconciling them back online.
+   */
+  async resume(): Promise<void> {
+    if (this.#shuttingDown) return;
+    this.notifyAwake();
+    for (const [deploymentId, slot] of this.#runners) {
+      if (slot.child) {
+        this.#postWake(slot.child);
+      } else if (slot.state === "failed" && slot.desiredEnabled) {
+        this.#cancelRestart(deploymentId);
+      }
+    }
+    await this.reconcile();
+  }
+
+  /**
+   * Called when the desktop client connects to a Deployment: wakes that
+   * Deployment's local Runner if it is reconnecting, stale, waiting for a
+   * route, or previously backed off / stopped after transient startup failures.
+   */
+  async wakeDeployment(
+    deploymentIdInput: string,
+    options: { readonly probeIfRunning?: boolean } = {},
+  ): Promise<void> {
+    if (this.#shuttingDown) return;
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const slot = this.#runners.get(deploymentId);
+    if (!slot) {
+      const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+      if (row?.state === "active") await this.reconcile();
+      return;
+    }
+    if (slot.child) {
+      if (slot.state !== "running" || options.probeIfRunning) {
+        this.#postWake(slot.child);
+      }
+      return;
+    }
+    if ((slot.state === "failed" || slot.waiting) && slot.desiredEnabled) {
+      this.#cancelRestart(deploymentId);
+      await this.reconcile();
+    }
+  }
+
+  #postWake(child: UtilityProcessLike): void {
+    try {
+      child.postMessage(runnerWorkerWakeMessage);
+    } catch {
+      // A worker can exit before the supervisor sees its exit event.
+    }
+  }
+
   #notifyPower(message: RunnerWorkerPowerMessage): void {
     for (const { child } of this.#runners.values()) {
       try {
@@ -1336,10 +1392,14 @@ export class LocalRunnerService {
   async retryDeviceConnection(input: { deploymentId: string }): Promise<void> {
     const id = DeploymentIdSchema.parse(input.deploymentId);
     const row = (await readMemberships(this.#preferencePath)).runners[id];
-    if (row?.state !== "active" || !row.confirmingSession)
-      throw new Error("This Mac is not awaiting membership confirmation.");
+    if (row?.state !== "active") throw new Error("This Mac is not connected to this Deployment.");
+    const slot = this.#slot(id);
+    if (!row.confirmingSession && slot.child && slot.state !== "failed") {
+      this.#postWake(slot.child);
+      return;
+    }
     this.#cancelRestart(id);
-    await this.#stop(this.#slot(id));
+    await this.#stop(slot);
     void this.reconcile();
   }
 

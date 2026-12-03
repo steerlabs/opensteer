@@ -2551,7 +2551,96 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  function engineRecheckRunner(hostUrl: URL, installed: () => boolean, home?: string) {
+  it("replaces a silent open Host socket promptly when wake() is called", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 80);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const beforeHeartbeats = host.heartbeats(1);
+
+      runner.connection.wake();
+      await host.until(() => host.heartbeats(1) > beforeHeartbeats, "wake heartbeat probe");
+      // The fake host never answers heartbeats, so wake() replaces the silent socket.
+      await host.until(() => host.hellos.length === 2, "immediate reconnect after silent wake");
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("keeps an open Host socket when any Host frame answers wake()", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const beforeHeartbeats = host.heartbeats(1);
+
+      runner.connection.wake();
+      await host.until(() => host.heartbeats(1) > beforeHeartbeats, "wake heartbeat probe");
+      const afterWakeHeartbeats = host.heartbeats(1);
+      host.send(1, {
+        connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+        type: "host.connection.lease-renewed",
+      });
+      // Regular heartbeats run every 1_000ms (well past the 200ms wake probe window),
+      // so seeing another heartbeat on generation 1 proves the socket stayed open.
+      await host.until(
+        () => host.heartbeats(1) > afterWakeHeartbeats,
+        "subsequent heartbeat on kept socket",
+      );
+      expect(host.hellos).toHaveLength(1);
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("cuts reconnect backoff short when wake() is called", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
+    const abort = new AbortController();
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.99);
+    let running: Promise<void> | undefined;
+    try {
+      running = runner.connection.run(abort.signal);
+      await host.until(() => host.attaches.length === 1, "first attach");
+
+      // Drop the socket multiple times so backoff grows well above a couple seconds.
+      for (let generation = 1; generation <= 4; generation += 1) {
+        host.send(generation, {
+          error: { code: "internal", message: "transient drop" },
+          type: "host.error",
+        });
+        await host.until(() => runner.errors.length >= generation, `error ${generation}`);
+        runner.connection.wake();
+        await host.until(
+          () => host.hellos.length === generation + 1,
+          `reconnect ${generation + 1}`,
+        );
+      }
+    } finally {
+      randomSpy.mockRestore();
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  function engineRecheckRunner(
+    hostUrl: URL,
+    installed: () => boolean,
+    home?: string,
+    wakeProbeTimeoutMs?: number,
+  ) {
     const registry = new HarnessRegistry();
     const driver: HarnessDriver = {
       accessModes: ThreadAccessModeSchema.options,
@@ -2658,6 +2747,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       },
       logger: { error: (message) => void errors.push(message), info: () => undefined },
       runtimeVersion: "test",
+      ...(wakeProbeTimeoutMs !== undefined ? { wakeProbeTimeoutMs } : {}),
     });
     return { connection, environmentId, errors, runtime };
   }

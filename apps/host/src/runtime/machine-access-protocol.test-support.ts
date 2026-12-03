@@ -1403,7 +1403,6 @@ export async function setUpCallerLaunchDirectory(
   const environment = { HOME: process.env.HOME ?? tmpdir(), PATH: process.env.PATH ?? "" };
   const plan = await planMachineAccess({
     accessMode: "full-access",
-    driverKind: "claude",
     environment,
     helperBinary: nativeFsHelperBinary,
     machineAccess: run.machineAccess,

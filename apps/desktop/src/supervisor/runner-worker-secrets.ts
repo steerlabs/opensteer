@@ -36,6 +36,14 @@ export const RunnerWorkerPowerMessageSchema = z.strictObject({
 });
 export type RunnerWorkerPowerMessage = z.infer<typeof RunnerWorkerPowerMessageSchema>;
 
+/** Asks the worker's Runner to cut backoff or verify a silent Host socket after sleep/network return. */
+export const RunnerWorkerWakeMessageSchema = z.strictObject({
+  type: z.literal("runner.worker.wake"),
+});
+export const runnerWorkerWakeMessage: z.infer<typeof RunnerWorkerWakeMessageSchema> = {
+  type: "runner.worker.wake",
+};
+
 /** One Run the worker's Runner is doing work for, as this Mac may show it. */
 export const RunnerWorkerRunSchema = z.strictObject({
   runId: z.string().min(1).max(200),

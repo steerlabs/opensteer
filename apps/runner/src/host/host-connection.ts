@@ -123,6 +123,7 @@ const maximumQueuedInboundBytes = 4 * maximumFrameBytes;
 const maximumQueuedInboundItems = 64;
 const maximumBufferedOutboundBytes = 8 * 1024 * 1024;
 const handshakeTimeoutMs = 15_000;
+const wakeProbeTimeoutMs = 2_500;
 const connectionOperationStopWaitMs = 15_000;
 const maximumReconnectDelayMs = 30_000;
 /**
@@ -319,6 +320,8 @@ export interface ReconnectingHostConnectionOptions {
   readonly agentsStoppedSince?: string | null;
   readonly containment?: ExecutionContainment;
   readonly updateHeld?: () => boolean;
+  /** How long a wake probe waits for any Host frame before replacing a silent socket. */
+  readonly wakeProbeTimeoutMs?: number;
 }
 
 export class ReconnectingHostConnection {
@@ -353,6 +356,7 @@ export class ReconnectingHostConnection {
   #deviceAskPollTimer: ReturnType<typeof setInterval> | undefined;
   readonly #runtimeVersion: string;
   readonly #shellModule: ReconnectingHostConnectionOptions["shellModule"];
+  readonly #wakeProbeTimeoutMs: number;
   /**
    * The fence the Host handed this connection. Every frame repeats it, so the
    * Runner keeps exactly one copy rather than reconstructing it per message.
@@ -413,6 +417,10 @@ export class ReconnectingHostConnection {
   #work: { readonly socket: WebSocket; readonly work: RunnerWorkSession } | undefined;
   /** This Runner hung up itself to say hello again, which is not a failure. */
   #reconnectForEngines = false;
+  /** Wake cut backoff or replaced a silent socket, so the next connect runs at once. */
+  #wakeReconnect = false;
+  #reconnectSleep: AbortController | undefined;
+  #wakeActiveConnection: (() => void) | undefined;
   #engineRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ReconnectingHostConnectionOptions) {
@@ -460,6 +468,7 @@ export class ReconnectingHostConnection {
     this.#onDeviceAskClear = options.onDeviceAskClear;
     this.#runtimeVersion = options.runtimeVersion;
     this.#shellModule = options.shellModule;
+    this.#wakeProbeTimeoutMs = options.wakeProbeTimeoutMs ?? wakeProbeTimeoutMs;
     this.#containment = options.containment;
     this.#updateHeld = options.updateHeld ?? (() => false);
     if (
@@ -513,7 +522,7 @@ export class ReconnectingHostConnection {
           await this.#onRevoked?.();
           return;
         }
-        if (!this.#reconnectForEngines) {
+        if (!this.#reconnectForEngines && !this.#wakeReconnect) {
           failures += 1;
           // Without a credential no amount of retrying can succeed, so say once
           // what would fix it rather than repeating the same failure every few
@@ -537,8 +546,9 @@ export class ReconnectingHostConnection {
         }
       }
       if (signal.aborted) break;
-      if (this.#reconnectForEngines) {
+      if (this.#reconnectForEngines || this.#wakeReconnect) {
         this.#reconnectForEngines = false;
+        this.#wakeReconnect = false;
         failures = 0;
         continue;
       }
@@ -551,7 +561,20 @@ export class ReconnectingHostConnection {
               : maximumReconnectDelayMs,
             500 * 2 ** Math.min(failures, 6),
           );
-      await waitForRunnerReconnect(Math.floor(Math.random() * ceiling), signal);
+      const sleep = new AbortController();
+      this.#reconnectSleep = sleep;
+      try {
+        await waitForRunnerReconnect(
+          Math.floor(Math.random() * ceiling),
+          AbortSignal.any([signal, sleep.signal]),
+        );
+      } finally {
+        if (this.#reconnectSleep === sleep) this.#reconnectSleep = undefined;
+      }
+      if (this.#wakeReconnect) {
+        this.#wakeReconnect = false;
+        failures = 0;
+      }
     }
   }
 
@@ -594,6 +617,19 @@ export class ReconnectingHostConnection {
 
   notifyAwake(): void {
     if (this.#activeSink) this.#activeSink.sleepingSent = false;
+  }
+
+  /**
+   * Called after system wake or network recovery: cuts any reconnect backoff
+   * short, or probes a seemingly-open socket and replaces it quickly if silent.
+   */
+  wake(): void {
+    if (this.#reconnectSleep) {
+      this.#wakeReconnect = true;
+      this.#reconnectSleep.abort();
+      return;
+    }
+    this.#wakeActiveConnection?.();
   }
 
   /**
@@ -1527,6 +1563,26 @@ export class ReconnectingHostConnection {
       for (const module of modules.values()) void this.#moduleHeartbeat(module);
     }, welcome.heartbeatIntervalMs);
     heartbeat.unref();
+    let wakeProbeTimer: NodeJS.Timeout | undefined;
+    const clearWakeProbe = (): void => {
+      if (!wakeProbeTimer) return;
+      clearTimeout(wakeProbeTimer);
+      wakeProbeTimer = undefined;
+    };
+    const wakeActive = (): void => {
+      if (socket.readyState !== WebSocket.OPEN || wakeProbeTimer) return;
+      sendHeartbeat();
+      for (const module of modules.values()) void this.#moduleHeartbeat(module);
+      wakeProbeTimer = setTimeout(() => {
+        wakeProbeTimer = undefined;
+        if (socket.readyState !== WebSocket.OPEN) return;
+        this.#wakeReconnect = true;
+        this.#logger.info("Host connection did not answer wake probe; reconnecting");
+        socket.terminate();
+      }, this.#wakeProbeTimeoutMs);
+      wakeProbeTimer.unref();
+    };
+    this.#wakeActiveConnection = wakeActive;
     const acceptsDeviceFacts = welcome.acceptsDeviceFacts === true;
     const stopGrantsWatch =
       acceptsDeviceFacts && this.#computerUse
@@ -1604,6 +1660,7 @@ export class ReconnectingHostConnection {
       for (;;) {
         const next = await iterator.next();
         if (next.done) return;
+        clearWakeProbe();
         const message = parseHostFrame(next.value);
         if (message.type === "host.challenge") {
           throw new Error("Host repeated the Runner authentication handshake");
@@ -1614,6 +1671,8 @@ export class ReconnectingHostConnection {
         await dispatcher.dispatch(message);
       }
     } finally {
+      clearWakeProbe();
+      if (this.#wakeActiveConnection === wakeActive) this.#wakeActiveConnection = undefined;
       stopGrantsWatch?.();
       this.#clearDeviceAskPolling();
       this.#openDeviceAsks.clear();
