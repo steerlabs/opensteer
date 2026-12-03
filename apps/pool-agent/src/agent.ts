@@ -78,6 +78,8 @@ export interface PoolAgentDeadlines {
   readonly sweep: number;
   /** How long a save that ran out of time waits for its writer before the VMM is ended. */
   readonly snapshotDrain: number;
+  /** How long a restore that ran out of time keeps its turn at the array while it ends. */
+  readonly restoreDrain: number;
   /** Round H: how long a slot's credentials are fetched from the account service. */
   readonly egress: number;
   /** How long a pulling host waits for a slot's egress proxy to serve `/health`. */
@@ -100,6 +102,7 @@ export const defaultDeadlines: PoolAgentDeadlines = {
   inspect: 3_000,
   sweep: 60_000,
   snapshotDrain: 30_000,
+  restoreDrain: 30_000,
   egress: 10_000,
   proxy: 5_000,
 };
@@ -124,6 +127,8 @@ export interface PoolAgentOptions {
   /** How long a running guest may go without an authenticated Home call before the agent stops it. */
   readonly homeSilenceMs?: number;
   readonly maxConcurrentSaves?: number;
+  /** Disk wakes restoring at once; the rest wait their turn before their restore deadline. */
+  readonly maxConcurrentRestores?: number;
   /** How long a call's stored result answers a repeat of the call. */
   readonly resultRetentionMs?: number;
   /** How many stored answers a slot keeps (512). */
@@ -233,6 +238,7 @@ export class PoolAgent {
   readonly #now: () => number;
   readonly #deadlines: PoolAgentDeadlines;
   readonly #saves: Semaphore;
+  readonly #restores: Semaphore;
   /** Round D, D1: slots whose proxy is down, from the last host check. */
   #proxiesDown = new Set<string>();
   /** Round E, E4: slots let into memory whose start or wake has not finished. */
@@ -259,6 +265,7 @@ export class PoolAgent {
     this.#now = options.now ?? Date.now;
     this.#deadlines = { ...defaultDeadlines, ...options.deadlines };
     this.#saves = new Semaphore(options.maxConcurrentSaves ?? 2);
+    this.#restores = new Semaphore(options.maxConcurrentRestores ?? 2);
     const retention = options.retentionMs ?? maximumRetentionMs;
     // The setting may lower the limit, never raise it.
     if (!(retention > 0 && retention <= maximumRetentionMs))
@@ -1403,13 +1410,30 @@ export class PoolAgent {
       }
       this.#checkWakeProxy(slot);
       if (saved.tier === "disk") {
-        await within(this.#deadlines.restore, "The guest restore", (signal) =>
-          this.#driver.restore(
-            this.#boot(slot, jailId!, before.sequence + 1),
-            saved.image!,
-            signal,
-          ),
-        );
+        // Disk wakes share the array's read bandwidth: a few at a time, each then with its own
+        // restore deadline, rather than all at once and every one past it.
+        const release = await this.#restores.acquire();
+        step("admit");
+        try {
+          await within(this.#deadlines.restore, "The guest restore", (signal) =>
+            this.#driver.restore(
+              this.#boot(slot, jailId!, before.sequence + 1),
+              saved.image!,
+              signal,
+            ),
+          );
+        } catch (error) {
+          // A restore past its deadline may still be reading the array: its turn is held until
+          // it has ended (each of its steps is bounded), up to restoreDrain.
+          if (error instanceof DeadlineExceeded) {
+            this.#log({ event: "restore.draining", slotId: before.slotId });
+            if (!(await finishedWithin(error.settled, this.#deadlines.restoreDrain)))
+              this.#log({ event: "restore.late", slotId: before.slotId });
+          }
+          throw error;
+        } finally {
+          release();
+        }
         step("restore");
         this.#checkpoint("resume:restored");
       }

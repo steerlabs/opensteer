@@ -46,6 +46,8 @@ export const agentConfigSchema = z
       .min(minimumHomeSilenceMs / 1000)
       .default(defaultHomeSilenceMs / 1000),
     maxConcurrentSaves: z.number().int().min(1).max(64).default(2),
+    /** Disk wakes that read their images at once (they share the array's read bandwidth). */
+    maxConcurrentRestores: z.number().int().min(1).max(64).default(2),
     driver: z.strictObject({
       firecracker: path,
       jailer: path,

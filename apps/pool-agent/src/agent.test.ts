@@ -263,6 +263,67 @@ describe("saved state", () => {
     expect(f.driver.violations).toEqual([]);
   });
 
+  it("restores at most two guests from disk at once; the others wait their turn", async () => {
+    const f = await fixture();
+    const home = homeKeyPair();
+    const ids = ["slot-wake-1", "slot-wake-2", "slot-wake-3"];
+    const apply = async (id: string, kind: BrowserPoolAgentKind) =>
+      f.agent.agent.apply(callFor(await f.agent.agent.status(id, 1), kind));
+    for (const id of ids) {
+      await f.agent.agent.createSlot({ slotId: id, term: 1, homeKey: home.spki, guest: testGuest });
+      await apply(id, "start");
+      await apply(id, "pause");
+      const saved = (await f.agent.agent.status(id, 1)).savedState!.id;
+      expect(await f.agent.agent.saveToDisk(id, saved)).toBe("saved");
+    }
+    let open!: () => void;
+    f.driver.gate("restore", new Promise<void>((resolve) => (open = resolve)));
+    const waking = ids.map((id) => apply(id, "resume"));
+    const restoring = () => f.driver.operations.filter((op) => op.startsWith("restore:")).length;
+    await expect.poll(restoring).toBe(2);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restoring()).toBe(2);
+    open();
+    for (const result of await Promise.all(waking)) expect(result).toMatchObject({ applied: true });
+    expect(restoring()).toBe(3);
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("holds a restore's turn at the array until a restore past its deadline has ended", async () => {
+    const events: Readonly<Record<string, unknown>>[] = [];
+    const f = await fixture({
+      deadlines: { restore: 50, restoreDrain: 60_000 },
+      log: (event) => events.push(event),
+    });
+    const home = homeKeyPair();
+    const ids = ["slot-wake-1", "slot-wake-2", "slot-wake-3"];
+    const apply = async (id: string, kind: BrowserPoolAgentKind) =>
+      f.agent.agent.apply(callFor(await f.agent.agent.status(id, 1), kind));
+    for (const id of ids) {
+      await f.agent.agent.createSlot({ slotId: id, term: 1, homeKey: home.spki, guest: testGuest });
+      await apply(id, "start");
+      await apply(id, "pause");
+      const saved = (await f.agent.agent.status(id, 1)).savedState!.id;
+      expect(await f.agent.agent.saveToDisk(id, saved)).toBe("saved");
+    }
+    let open!: () => void;
+    f.driver.gate("restore", new Promise<void>((resolve) => (open = resolve)));
+    const waking = ids.map((id) => apply(id, "resume"));
+    const restoring = () => f.driver.operations.filter((op) => op.startsWith("restore:")).length;
+    await expect.poll(restoring).toBe(2);
+    // Both restores are past their deadline, and still running: the third waits.
+    await expect
+      .poll(() => events.filter((event) => event.event === "restore.draining").length)
+      .toBe(2);
+    expect(restoring()).toBe(2);
+    f.driver.gate("restore", undefined);
+    open();
+    const results = await Promise.all(waking);
+    expect(restoring()).toBe(3);
+    expect(results.filter((result) => result.applied)).toHaveLength(1);
+    expect(f.driver.violations).toEqual([]);
+  });
+
   it("lets a wake that arrives during a save resume from memory and never loads the image", async () => {
     const f = await fixture();
     await f.call("start");
