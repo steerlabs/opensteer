@@ -38,6 +38,7 @@ import { AppCard } from "./apps/app-card.js";
 import { AppMark } from "./computer-apps/app-icons.js";
 import { useTaskSnapshot } from "./task-rows.js";
 import { taskMark, threadMark } from "@opensteer/client/host";
+import { pluginReceiptOutcome } from "./plugins/plugin-request-receipt.js";
 import {
   createContext,
   memo,
@@ -2670,7 +2671,11 @@ function Step({
   if (entry.kind === "request") {
     return (
       <div className={className}>
-        <StepHead head={head} listed={compact} mark={mark} />
+        <StepHead
+          head={{ ...head, detail: pluginReceiptOutcome(entry) }}
+          listed={compact}
+          mark={mark}
+        />
       </div>
     );
   }

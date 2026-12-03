@@ -30,6 +30,7 @@ import {
   type PluginConsent,
   type EngineAccountMetadata,
 } from "./engine-protocol.js";
+import { pluginNamespace } from "./provider-names.js";
 
 const table = ["opensteer_account_links"];
 type CreationKind =
@@ -71,8 +72,40 @@ export function engineAccounts(options: {
   owner: OwnerId;
   blobs: BlobStorage;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
+  purgeAccountData?(plugins: { id: string; namespace: string }[]): Effect.Effect<void, Error>;
 }) {
   const { sql, engine, owner, blobs } = options;
+  const disconnecting = new Map<AccountId, number>();
+  const purge = (account: AccountId, onlyApp?: AppId) =>
+    Effect.gen(function* () {
+      if (!options.purgeAccountData) return [];
+      const links = yield* storage(sql<{ id: string; slug: string }>`
+        select distinct apps.id, apps.slug from opensteer_account_links links
+        join plugin_engine_apps apps on apps.id = links.app
+        where links.account = ${account} and apps.owner = ${owner}
+          and (${onlyApp ?? null}::text is null or apps.id = ${onlyApp ?? null})
+        order by apps.id
+      `);
+      if (links.length)
+        yield* storage(
+          options.purgeAccountData(
+            links.map(({ id, slug }) => ({ id, namespace: pluginNamespace(slug) })),
+          ),
+        );
+      return links.map(({ id }) => id);
+    });
+  const fence = (account: AccountId) =>
+    Effect.acquireRelease(
+      Effect.sync(() => disconnecting.set(account, (disconnecting.get(account) ?? 0) + 1)),
+      () =>
+        Effect.sync(() => {
+          const remaining = (disconnecting.get(account) ?? 1) - 1;
+          if (remaining === 0) disconnecting.delete(account);
+          else disconnecting.set(account, remaining);
+        }),
+    );
+  const fenced = <A, E, R>(account: AccountId, work: Effect.Effect<A, E, R>) =>
+    Effect.scoped(fence(account).pipe(Effect.andThen(work)));
   const creationReceipt = (key: string, kind: CreationKind) =>
     storage(
       sql<{
@@ -370,16 +403,20 @@ export function engineAccounts(options: {
       const sdk = yield* engine;
       const app = AppId.make(input.plugin);
       const account = AccountId.make(input.account);
-      return yield* sdk[StorageHost].transaction(
-        Effect.gen(function* () {
-          yield* lock(app);
-          yield* get(app);
-          yield* sdk[StorageHost].write(
-            table,
-            sql`delete from opensteer_account_links where app = ${app} and requirement = ${input.requirement} and scope = ${input.scope} and account = ${account}`,
-          );
-          yield* syncSource(sdk, app, account);
-        }),
+      return yield* fenced(
+        account,
+        sdk[StorageHost].transaction(
+          Effect.gen(function* () {
+            yield* lock(app);
+            yield* get(app);
+            yield* purge(account, app);
+            yield* sdk[StorageHost].write(
+              table,
+              sql`delete from opensteer_account_links where app = ${app} and requirement = ${input.requirement} and scope = ${input.scope} and account = ${account}`,
+            );
+            yield* syncSource(sdk, app, account);
+          }),
+        ),
       );
     });
   const appResolving: ResourceLifecycle["appResolving"] = (app, userAccounts, appUses) =>
@@ -422,9 +459,15 @@ export function engineAccounts(options: {
       );
       if (!selected.length) return;
       const links = yield* read(yield* engine, AppId.make(plugin));
+      const revoked = yield* storage(sql`
+        select id from plugin_engine_oauth_grants
+        where id = any(${selected.map(({ id }) => id)}::text[]) and status = 'reconnect'
+      `);
       if (
+        revoked.length ||
         selected.some(
           ({ scope, requirement, id }) =>
+            disconnecting.has(AccountId.make(id)) ||
             !links.some(
               (link) =>
                 link.scope === scope && link.requirement === requirement && link.account === id,
@@ -669,15 +712,13 @@ export function engineAccounts(options: {
         : Effect.fail(new StorageError()),
     accountRemoving: ({ id }) =>
       Effect.gen(function* () {
-        const plugins = yield* RemovingAccount;
-        if (!plugins) return;
         // FOR UPDATE: this account row is deleted next; take it before reading the links that cascade.
         yield* storage(sql`select id from plugin_engine_accounts where id = ${id} for update`);
-        const links = yield* storage(sql<{ app: string }>`
-          select distinct app from opensteer_account_links where account = ${id} order by app
-        `);
-        plugins.push(...links.map(({ app }) => app));
+        const affected = yield* purge(id);
+        const plugins = yield* RemovingAccount;
+        plugins?.push(...affected);
       }),
+    accountAuthorizationLost: ({ id }) => fence(id).pipe(Effect.andThen(purge(id)), Effect.asVoid),
     oauthClientCreated: (client) => rememberCreation("oauth-client", client),
   };
   return {
@@ -686,9 +727,12 @@ export function engineAccounts(options: {
       Effect.gen(function* () {
         const affectedPlugins: string[] = [];
         const sdk = yield* engine;
-        yield* sdk.accounts
-          .remove({ owner, account })
-          .pipe(Effect.provideService(RemovingAccount, affectedPlugins));
+        yield* fenced(
+          account,
+          sdk.accounts
+            .remove({ owner, account })
+            .pipe(Effect.provideService(RemovingAccount, affectedPlugins)),
+        );
         return { account, affectedPlugins };
       }),
     once,

@@ -37,7 +37,7 @@ import {
 } from "@opensteer/client/host";
 import { computerAppAccessApproval, computerUseAccessLabel } from "@opensteer/client/integrations";
 import { isPluginRequest } from "@opensteer/client/plugins";
-import { PluginRequestBody } from "./plugin-request-body.js";
+import { PluginElicitationMessage, PluginRequestBody } from "./plugin-request-body.js";
 import { useScreenShowing } from "./screen-showing.js";
 import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
 import {
@@ -634,7 +634,9 @@ export function RequestSheetContent(props: {
             onOpen={() => props.onOpenSubagent?.(asker)}
           />
         )}
-        {detail === null ? null : (
+        {detail === null ? null : request.kind === "plugin.input" ? (
+          <PluginElicitationMessage text={detail} />
+        ) : (
           <RequestDetail mono={request.kind === "harness.approval"} text={detail} />
         )}
         {askingWhy || props.onOpenPage === undefined || !answeredInAPage(request) ? null : (

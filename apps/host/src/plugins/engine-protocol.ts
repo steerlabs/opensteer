@@ -672,6 +672,10 @@ export const callbackOperations = {
     output: OAuthConfigurationSchema,
   },
   authorize: { input: AuthorizationSchema, output: AuthorizationResultSchema },
+  purgeAccountData: {
+    input: z.strictObject({ plugins: z.array(z.strictObject({ id, namespace: id })) }),
+    output: z.null(),
+  },
   providers: { input: CallerSchema, output: z.array(HostProviderSchema) },
   providerCall: {
     input: z.strictObject({

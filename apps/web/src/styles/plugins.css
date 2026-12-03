@@ -394,6 +394,16 @@
   margin: 0;
   color: var(--text-soft);
 }
+.plugin-elicitation-message {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.plugin-elicitation-message :is(p, li) {
+  white-space: pre-wrap;
+}
+.plugin-elicitation-message > * + * {
+  margin-block-start: var(--space-8);
+}
 @media (max-width: 600px) {
   .plugin-requirement__link {
     padding-inline-start: var(--space-14);

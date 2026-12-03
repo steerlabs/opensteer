@@ -250,6 +250,7 @@ const pluginPresentation = z.discriminatedUnion("kind", [
     executionId: RequestIdentifierSchema,
     tool: RequestIdentifierSchema,
     schema: z.record(z.string(), z.json()),
+    arguments: z.json().optional(),
   }),
 ]);
 const pluginContext = z.strictObject({

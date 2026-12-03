@@ -59,6 +59,16 @@ const initialize = (storage: CacheSqlStorage) =>
       BEGIN UPDATE plugin_engine_cache_usage SET bytes = bytes - OLD.bytes + NEW.bytes WHERE id = 0; END`);
   });
 
+/** Remove every retained value and lease in one app's cache, across all of its builds. */
+export const purgeSqliteCache = (storage: CacheSqlStorage) =>
+  Effect.try({
+    try: () => {
+      initialize(storage);
+      storage.sql.exec("DELETE FROM plugin_engine_cache");
+    },
+    catch: () => new CacheError({ reason: "storage" }),
+  });
+
 /**
  * A command's reply, and whether it replaced or removed a retained value: overwrote it with
  * different data, invalidated it, or swept it once expired. A routine refresh that publishes what

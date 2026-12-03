@@ -110,7 +110,11 @@ const declared = (kind: Kind) =>
       : `{authorizationUrl: "${providerOrigin}/${kind}/authorize", tokenUrl: "${providerOrigin}/${kind}/token", scopes: ["read"]${kind === "confidential" ? `, pkce: false, tokenEndpointAuthMethod: "client_secret_post"` : kind === "unpinned" ? ", pkce: false" : ""}}`;
 const source = (kind: Kind, extraSite = false) => `
 import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
-const service = defineProvider({name: "OAuth fixture", hosts: ["api.fixture.invalid", "${new URL(providerOrigin).host}"${extraSite ? ', "other.fixture.invalid"' : ""}], auth: {oauth: oauth2(${declared(kind)})}});
+const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
+  "api.fixture.invalid",
+  ...(kind === "managed" ? [] : [new URL(providerOrigin).host]),
+  ...(extraSite ? ["other.fixture.invalid"] : []),
+])}, auth: {oauth: oauth2(${declared(kind)})}});
 export default defineApp({user: {accounts: {service}}}, {tools: router({
  probe: query({input: object({})}, async ctx => {
    const token = ctx.user.accounts.service.fields.access_token;

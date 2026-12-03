@@ -429,6 +429,7 @@
     "apps/host/src/plugins/local-tool-results.ts",
     "apps/host/src/plugins/memory-pressure.ts",
     "apps/host/src/plugins/oauth-review.ts",
+    "apps/host/src/plugins/plugin-approval-device.ts",
     "apps/host/src/plugins/plugin-authority.ts",
     "apps/host/src/plugins/plugin-executions.ts",
     "apps/host/src/plugins/plugin-icons.ts",

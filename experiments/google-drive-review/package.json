@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-drive-review",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Drive Review",
+    "description": "Find, read, create, and update files authorized for Opensteer through the official Google Drive MCP server."
+  }
+}
