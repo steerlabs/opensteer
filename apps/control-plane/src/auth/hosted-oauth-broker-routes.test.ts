@@ -1,6 +1,8 @@
 import {
   ControlPlaneAccountIdSchema,
   HostedOAuthAttemptIdSchema,
+  oauthBrokerLegacyMetadataVersion,
+  oauthBrokerMetadataVersion,
 } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,30 +20,33 @@ const launchTicket = "T".repeat(43);
 const launchPath = `/v1/oauth-broker/launch/${attemptId}?ticket=${launchTicket}`;
 
 describe("hosted OAuth metadata", () => {
-  it("publishes managed metadata through the current plugin protocol", async () => {
-    const metadata = vi.fn(() => ({
-      installationUrls: { github: "https://github.com/apps/opensteer/installations/new" },
-      encryptionPublicKey: "A".repeat(43),
-      issuer: publicOrigin.toString(),
-    }));
-    const server = Fastify();
-    registerHostedOAuthBrokerRoutes(server, {
-      authenticator: {} as never,
-      broker: { metadata } as never,
-      store: {} as never,
-    });
-    const current = await server.inject({
-      method: "GET",
-      url: "/v1/oauth-broker/metadata?version=4",
-    });
-    await server.close();
+  it.each([oauthBrokerLegacyMetadataVersion, oauthBrokerMetadataVersion])(
+    "publishes managed metadata through plugin protocol %s",
+    async (version) => {
+      const metadata = vi.fn(() => ({
+        installationUrls: { github: "https://github.com/apps/opensteer/installations/new" },
+        encryptionPublicKey: "A".repeat(43),
+        issuer: publicOrigin.toString(),
+      }));
+      const server = Fastify();
+      registerHostedOAuthBrokerRoutes(server, {
+        authenticator: {} as never,
+        broker: { metadata } as never,
+        store: {} as never,
+      });
+      const current = await server.inject({
+        method: "GET",
+        url: `/v1/oauth-broker/metadata?version=${version}`,
+      });
+      await server.close();
 
-    expect(current.json()).toHaveProperty(
-      "installationUrls.github",
-      "https://github.com/apps/opensteer/installations/new",
-    );
-    expect(metadata.mock.calls).toEqual([[]]);
-  });
+      expect(current.json()).toHaveProperty(
+        "installationUrls.github",
+        "https://github.com/apps/opensteer/installations/new",
+      );
+      expect(metadata).toHaveBeenCalledExactlyOnceWith(version);
+    },
+  );
 });
 
 describe("retired Host OAuth protocol", () => {
