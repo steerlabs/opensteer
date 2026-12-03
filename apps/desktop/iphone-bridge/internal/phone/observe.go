@@ -381,7 +381,7 @@ func (s *screenSession) close() {
 	if s.display != nil {
 		s.privacyRevision++
 		s.display.ending = true
-		s.display.hide("protected", "session-ended")
+		s.display.hidden, s.display.reason = "protected", "session-ended"
 		if s.display.cancelMonitor != nil {
 			s.display.cancelMonitor()
 		}
@@ -390,7 +390,7 @@ func (s *screenSession) close() {
 	if done != nil {
 		<-done
 	}
-	_ = s.stopDisplay(nil)
+	_ = s.stopDisplay(context.Background(), nil)
 	s.closeInput()
 	if s.lifeCancel != nil {
 		s.lifeCancel()

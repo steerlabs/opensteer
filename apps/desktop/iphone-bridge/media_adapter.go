@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/danielpaulus/go-ios/ios/coredevice"
 	"github.com/danielpaulus/go-ios/ios/display"
 	"github.com/google/uuid"
 	"github.com/steerlabs/opensteer/iphone-bridge/internal/media"
@@ -14,7 +17,7 @@ import (
 type displayServiceClient interface {
 	StartAudioStreamWithOffer(ctx context.Context, req display.AudioStreamRequest, offer []byte) (uuid.UUID, map[string]interface{}, error)
 	StartVideoStreamWithOffer(ctx context.Context, req display.VideoStreamRequest, offer []byte) (uuid.UUID, map[string]interface{}, error)
-	StopMediaStreamScoped(ctx context.Context, clientSessionID uuid.UUID, stopAll bool) error
+	StopMediaStreams(ctx context.Context, identifiers []uint32) ([]uint32, error)
 	Close() error
 }
 
@@ -129,7 +132,7 @@ func (s *sessionDisplayService) StartVideoStreamWithOffer(ctx context.Context, r
 	return id, output, err
 }
 
-func (s *sessionDisplayService) StopMediaStreamScoped(ctx context.Context, clientSessionID uuid.UUID, stopAll bool) error {
+func (s *sessionDisplayService) StopMediaStreams(ctx context.Context, identifiers []uint32) error {
 	s.mu.Lock()
 	hadCached := s.svc != nil
 	s.mu.Unlock()
@@ -139,24 +142,30 @@ func (s *sessionDisplayService) StopMediaStreamScoped(ctx context.Context, clien
 		return err
 	}
 	abortCall := context.AfterFunc(ctx, connCancel)
-	err = svc.StopMediaStreamScoped(ctx, clientSessionID, stopAll)
+	stopped, err := svc.StopMediaStreams(ctx, identifiers)
 	aborted := !abortCall()
 	s.reset(svc)
 	if err == nil && !aborted && ctx.Err() == nil {
+		slog.Debug("bridge.display-stop", "requested", len(identifiers), "stopped", len(stopped))
 		return nil
 	}
-	// If a previously cached XPC connection was closed by the device while idle,
-	// open one fresh connection to deliver the scoped stop cleanly.
+	// Never retry an explicit CoreDevice rejection on a fresh connection; only
+	// redial when a previously cached XPC channel failed at the transport layer.
+	var cdErr *coredevice.Error
+	if errors.As(err, &cdErr) {
+		return err
+	}
 	if hadCached && !aborted && ctx.Err() == nil {
 		fresh, freshCancel, dialErr := s.ensure(ctx)
 		if dialErr != nil {
 			return err
 		}
 		abortRetry := context.AfterFunc(ctx, freshCancel)
-		retryErr := fresh.StopMediaStreamScoped(ctx, clientSessionID, stopAll)
+		retryStopped, retryErr := fresh.StopMediaStreams(ctx, identifiers)
 		retryAborted := !abortRetry()
 		s.reset(fresh)
 		if retryErr == nil && !retryAborted && ctx.Err() == nil {
+			slog.Debug("bridge.display-stop", "requested", len(identifiers), "stopped", len(retryStopped), "retried", true)
 			return nil
 		}
 		if retryErr != nil {

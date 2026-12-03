@@ -118,3 +118,65 @@ func TestLegacyVideoAnswerAndMalformedAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCoreDeviceConnectionInfoAudioAndVideo(t *testing.T) {
+	videoOut := map[string]interface{}{
+		"connection": map[string]interface{}{
+			"receiver": map[string]interface{}{"ipv6Address": "fd00::1", "port": uint64(54321)},
+			"sender":   map[string]interface{}{"ipv6Address": "fd00::2", "port": uint64(50001)},
+			"streamConfig": map[string]interface{}{
+				"LocalSSRC":     uint64(0x11112222),
+				"RemoteSSRC":    uint64(0x33334444),
+				"TxPayloadType": uint64(123),
+				"CustomWidth":   uint64(1179),
+				"CustomHeight":  uint64(2556),
+			},
+		},
+	}
+	gotVideo, err := ParseVideoAnswer(videoOut)
+	if err != nil {
+		t.Fatalf("ParseVideoAnswer failed: %v", err)
+	}
+	if gotVideo.RemotePort != 50001 || gotVideo.LocalSSRC != 0x11112222 || gotVideo.RemoteSSRC != 0x33334444 ||
+		gotVideo.PayloadType != 123 || gotVideo.Codec != "avc" || gotVideo.Width != 1179 || gotVideo.Height != 2556 {
+		t.Fatalf("unexpected video answer from connection info: %+v", gotVideo)
+	}
+
+	audioOut := map[string]interface{}{
+		"connection": map[string]interface{}{
+			"receiver": map[string]interface{}{"ipv6Address": "fd00::1", "port": uint64(54320)},
+			"sender":   map[string]interface{}{"ipv6Address": "fd00::2", "port": uint64(50000)},
+			"streamConfig": map[string]interface{}{
+				"LocalSSRC":  uint64(0x55556666),
+				"RemoteSSRC": uint64(0x77778888),
+			},
+		},
+	}
+	gotAudio := ParseAudioAnswer(audioOut, 0x9999aaaa)
+	if gotAudio.RemotePort != 50000 || gotAudio.LocalSSRC != 0x55556666 || gotAudio.RemoteSSRC != 0x77778888 {
+		t.Fatalf("unexpected audio answer: %+v", gotAudio)
+	}
+	fallbackAudio := ParseAudioAnswer(map[string]interface{}{
+		"connection": map[string]interface{}{
+			"receiver": map[string]interface{}{"ipv6Address": "fd00::1", "port": uint64(54320)},
+			"streamConfig": map[string]interface{}{
+				"DestPort":       uint64(54320),
+				"RTCPRemotePort": uint64(54320),
+			},
+		},
+	}, 0x9999aaaa)
+	if fallbackAudio.RemoteSSRC != 0x9999aaaa || fallbackAudio.RemotePort != 0 {
+		t.Fatalf("unexpected fallback audio answer (must not read host receiver/RTCPRemotePort): %+v", fallbackAudio)
+	}
+	sourcePortAudio := ParseAudioAnswer(map[string]interface{}{
+		"connection": map[string]interface{}{
+			"streamConfig": map[string]interface{}{
+				"SourcePort":     uint64(50002),
+				"RTCPRemotePort": uint64(54320),
+			},
+		},
+	}, 0x9999aaaa)
+	if sourcePortAudio.RemotePort != 50002 {
+		t.Fatalf("expected SourcePort 50002, got %+v", sourcePortAudio)
+	}
+}

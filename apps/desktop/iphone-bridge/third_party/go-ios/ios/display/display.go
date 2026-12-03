@@ -34,8 +34,10 @@ const (
 	accessNetworkType       = int64(1)
 	transportProtocolType   = int64(2)
 
-	// Stream idle timeout sent to CoreDevice (matches Xcode Device Hub).
-	streamTimeoutSeconds = uint64(3600)
+	// RTCP inactivity timeout sent to CoreDevice (matches Xcode DeviceKit's
+	// deviceMediaStreamServerTimeout default of 20s, wired to AVConference's
+	// rtcpTimeOutInterval on the device).
+	streamTimeoutSeconds = uint64(20)
 
 	DefaultDisplayID       = 1
 	DefaultAudioSenderPort = 50000
@@ -192,20 +194,67 @@ func (s *Service) StartVideoStreamWithOffer(ctx context.Context, req VideoStream
 
 // StopMediaStream retains the legacy stop-all behavior for existing callers.
 func (s *Service) StopMediaStream(ctx context.Context, clientSessionID uuid.UUID) error {
-	return s.StopMediaStreamScoped(ctx, clientSessionID, true)
-}
-
-// StopMediaStreamScoped stops this client's stream unless stopAll is explicit.
-func (s *Service) StopMediaStreamScoped(ctx context.Context, clientSessionID uuid.UUID, stopAll bool) error {
 	if clientSessionID == uuid.Nil {
 		return errors.New("display: client session ID is required")
 	}
 	input := map[string]interface{}{
-		"avcMediaStreamOptionClientSessionID": map[string]interface{}{"uuid": clientSessionID},
-		"stopAll":                             stopAll,
+		"stopAll": true,
 	}
 	_, err := s.invoke(ctx, featureStopMediaStream, actionMediaStreamStop, input)
 	return err
+}
+
+// StopMediaStreams stops only the specified CoreDevice media stream identifiers
+// (the uint32 RemoteSSRC assigned to each started audio/video stream) without
+// affecting streams owned by other controllers such as Xcode or DeviceHub.
+func (s *Service) StopMediaStreams(ctx context.Context, identifiers []uint32) ([]uint32, error) {
+	seen := make(map[uint32]struct{}, len(identifiers))
+	ids := make([]interface{}, 0, len(identifiers))
+	for _, id := range identifiers {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, uint64(id))
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("display: at least one stream identifier is required")
+	}
+	input := map[string]interface{}{
+		"stopAll":     false,
+		"identifiers": ids,
+	}
+	output, err := s.invoke(ctx, featureStopMediaStream, actionMediaStreamStop, input)
+	if err != nil {
+		return nil, err
+	}
+	return parseStoppedStreams(output), nil
+}
+
+func parseStoppedStreams(output map[string]interface{}) []uint32 {
+	raw, ok := output["stoppedStreams"].([]interface{})
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	stopped := make([]uint32, 0, len(raw))
+	for _, item := range raw {
+		switch v := item.(type) {
+		case uint64:
+			if v <= 0xffffffff {
+				stopped = append(stopped, uint32(v))
+			}
+		case int64:
+			if v >= 0 && v <= 0xffffffff {
+				stopped = append(stopped, uint32(v))
+			}
+		case uint32:
+			stopped = append(stopped, v)
+		}
+	}
+	return stopped
 }
 
 // invoke sends one CoreDevice request and waits for its response, honouring ctx.
@@ -238,7 +287,7 @@ func (s *Service) invoke(ctx context.Context, feature, action string, input map[
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("display: %s did not complete: %w (the device's mediastream daemon may be wedged; rebooting the device clears it)", feature, ctxErr)
 		}
-		if feature == featureStopMediaStream && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET)) {
+		if feature == featureStopMediaStream && input["stopAll"] == true && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET)) {
 			return map[string]interface{}{}, nil
 		}
 		return nil, fmt.Errorf("display: failed to receive the response to %s: %w", feature, err)
