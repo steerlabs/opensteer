@@ -139,6 +139,7 @@ export function AppsPage() {
             {deleting.kind === "server"
               ? "Its server stops and its tab closes."
               : "Its tab closes."}{" "}
+            {deleting.hosted ? "Its cloud deployment and share links are also removed. " : ""}
             Its folder and data stay on its computer.
           </p>
         </Dialog>
@@ -249,6 +250,11 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
       </span>
       <span className="app-row__side">
         <AppSharedMark app={app} />
+        {app.hosted ? (
+          <span className={`chip chip--${app.hosted.state === "running" ? "ok" : "muted"}`}>
+            {app.hosted.state === "running" ? "Hosted" : `Hosted · ${app.hosted.state}`}
+          </span>
+        ) : null}
         {/* An HTML app has no process to run or stop, so only a server says its state. */}
         {pending || server ? (
           <span className={`chip chip--${words.tone}`}>

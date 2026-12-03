@@ -146,6 +146,7 @@ export const hostApiScopes = {
   "apps.surface.bind": "mutation",
   "apps.surface.reset": "mutation",
   "ui.theme.set": "mutation",
+  "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 
 export function registerHostApi(

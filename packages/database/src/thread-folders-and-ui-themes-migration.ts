@@ -1,4 +1,4 @@
-export const threadFoldersAndUiThemesMigrationName = "0139_thread_folders_and_ui_themes";
+export const threadFoldersAndUiThemesMigrationName = "0140_thread_folders_and_ui_themes";
 
 /**
  * Adds optional per-thread working folder (`threads.folder`) and resolved UI theme state

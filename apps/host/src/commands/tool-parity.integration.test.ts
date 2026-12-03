@@ -200,6 +200,12 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no tool disconnects a device app: computer_apps lists, app_access_request asks for more",
   "trigger.secrets.set":
     "no legacy tool sets automation secrets; added directly through opensteer_command",
+  "app.host.deploy":
+    "no legacy tool deploys cloud-hosted server apps; added directly through opensteer_command",
+  "app.host.stop":
+    "no legacy tool stops cloud-hosted server apps; added directly through opensteer_command",
+  "app.host.remove":
+    "no legacy tool removes cloud-hosted server apps; added directly through opensteer_command",
   "browser.profile.create":
     "no tool makes a profile: browser_profile_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
 };

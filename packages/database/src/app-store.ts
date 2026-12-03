@@ -25,6 +25,8 @@ import {
   type AppApiAccess,
   type AppApiGrantAccess,
   type AppBundleManifest,
+  type AppHostedDeploymentId,
+  type AppHostedState,
   type AppId,
   type AppServerSpec,
   type AppUiSlot,
@@ -56,6 +58,17 @@ export interface AppServerRecord {
   readonly generation: number;
   readonly lastError: string | null;
 }
+export interface AppHostedRecord {
+  readonly deploymentId: AppHostedDeploymentId;
+  readonly state: AppHostedState;
+  readonly url: string;
+  readonly sourceVersion: number;
+  readonly persistentData: boolean;
+  readonly envKeys: readonly string[];
+  readonly lastError: string | null;
+  readonly deployedAt: Date | null;
+  readonly updatedAt: Date;
+}
 export interface AppVersionRecord {
   readonly version: number;
   readonly sha256: string | null;
@@ -79,6 +92,8 @@ export interface AppRecord {
   readonly version: AppVersionRecord | null;
   /** Kept after conversion to HTML, where it only reserves the app's port. */
   readonly server: AppServerRecord | null;
+  /** Cloud-hosted deployment of a server app, when deployed to Opensteer's cloud. */
+  readonly hosted?: AppHostedRecord | null;
   /** Read only by a list: whether a live entry of its access list lets someone else open it. */
   readonly shared?: boolean;
   /** Highest version with a non-null API grant, if any (computed in the same query). */
@@ -120,6 +135,7 @@ export interface AppAccessRecord {
   readonly createdAt: Date;
   readonly expiresAt: Date | null;
   readonly lastUsedAt: Date | null;
+  readonly externalLink: string | null;
 }
 /** What a grant wrote, as the command ledger keeps it: never the link, which is derived. */
 export interface AppAccessGrant {
@@ -175,8 +191,11 @@ export class AppStore {
     const parsed = AppIdSchema.safeParse(appId);
     if (!parsed.success) throw missing();
     await requireOwner(this.database, ownerId);
-    const [app] = await this.#records(this.database, (query) =>
-      query.where("apps.id", "=", parsed.data).where("apps.ownerId", "=", ownerId),
+    const [app] = await this.#records(
+      this.database,
+      (query) => query.where("apps.id", "=", parsed.data).where("apps.ownerId", "=", ownerId),
+      undefined,
+      true,
     );
     if (!app?.version || app.deleting) throw missing();
     return { ...app, version: app.version };
@@ -184,7 +203,12 @@ export class AppStore {
 
   /** Includes apps being deleted, for lifecycle work that must finish them. */
   async record(appId: AppId): Promise<AppRecord | undefined> {
-    const [app] = await this.#records(this.database, (query) => query.where("apps.id", "=", appId));
+    const [app] = await this.#records(
+      this.database,
+      (query) => query.where("apps.id", "=", appId),
+      undefined,
+      true,
+    );
     return app;
   }
 
@@ -217,6 +241,7 @@ export class AppStore {
             .limit(appListLimit + 1);
         },
         new Date(),
+        true,
       );
       if (apps.length > appListLimit)
         throw new OpensteerError({
@@ -248,6 +273,7 @@ export class AppStore {
         "appAccess.createdAt",
         "appAccess.expiresAt",
         "appAccess.lastUsedAt",
+        "appAccess.externalLink",
       ])
       .where("apps.ownerId", "=", ownerId)
       .where("appAccess.appId", "in", appIds)
@@ -271,6 +297,8 @@ export class AppStore {
     readonly kind: "link";
     readonly expiresAt: Date | null;
     readonly identity: CommandIdentity;
+    readonly accessId?: string;
+    readonly externalLink?: string | null;
   }): Promise<AppAccessGrant> {
     return withDatabaseTransaction(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
@@ -286,13 +314,34 @@ export class AppStore {
           .where("appId", "=", app.id)
           .where("version", "=", activeVersion)
           .executeTakeFirstOrThrow();
-        if (current.server)
+        if (current.server) {
+          if (!input.externalLink) {
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "app-share-server",
+              message:
+                "Only page apps can be shared for now: this app runs a server on your computer.",
+            });
+          }
+          const hosted = await tx
+            .selectFrom("appHostedDeployments")
+            .select("appId")
+            .where("appId", "=", app.id)
+            .executeTakeFirst();
+          if (!hosted) {
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "app-share-server",
+              message:
+                "Host this server app in Opensteer's cloud before sharing it: local servers stay private on your computer.",
+            });
+          }
+        } else if (input.externalLink) {
           throw new OpensteerError({
-            code: "conflict",
-            reason: "app-share-server",
-            message:
-              "Only page apps can be shared for now: this app runs a server on your computer.",
+            code: "bad_request",
+            message: "Page apps cannot store external cloud share links.",
           });
+        }
         const now = new Date();
         if (input.expiresAt && input.expiresAt <= now)
           throw new OpensteerError({
@@ -311,7 +360,7 @@ export class AppStore {
             code: "resource_exhausted",
             message: `An app can have at most ${appAccessLimit} share links. Turn some off first.`,
           });
-        const accessId = randomUUID();
+        const accessId = input.accessId ?? randomUUID();
         await tx
           .insertInto("appAccess")
           .values({
@@ -321,6 +370,7 @@ export class AppStore {
             grantedBy: jsonValue(input.identity.authoritySource),
             createdAt: now,
             expiresAt: input.expiresAt,
+            externalLink: input.externalLink ?? null,
           })
           .execute();
         return {
@@ -364,6 +414,72 @@ export class AppStore {
         return { revoked: ids };
       }),
     );
+  }
+
+  /** Persists the current cloud-hosted deployment projection for a server app. */
+  async upsertHostedDeployment(
+    ownerId: UserId,
+    appId: AppId,
+    hosted: AppHostedRecord,
+  ): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx) => {
+      const app = await lockApp(tx, ownerId, appId);
+      await tx
+        .insertInto("appHostedDeployments")
+        .values({
+          appId: app.id,
+          deploymentId: hosted.deploymentId,
+          state: hosted.state,
+          url: hosted.url,
+          sourceVersion: hosted.sourceVersion,
+          persistentData: hosted.persistentData,
+          envKeys: jsonValue(hosted.envKeys),
+          lastError: hosted.lastError,
+          deployedAt: hosted.deployedAt,
+          updatedAt: hosted.updatedAt,
+        })
+        .onConflict((oc) =>
+          oc.column("appId").doUpdateSet({
+            deploymentId: hosted.deploymentId,
+            state: hosted.state,
+            url: hosted.url,
+            sourceVersion: hosted.sourceVersion,
+            persistentData: hosted.persistentData,
+            envKeys: jsonValue(hosted.envKeys),
+            lastError: hosted.lastError,
+            deployedAt: hosted.deployedAt,
+            updatedAt: hosted.updatedAt,
+          }),
+        )
+        .execute();
+      await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
+    });
+  }
+
+  /** Removes a server app's cloud-hosted deployment projection and revokes its hosted links. */
+  async deleteHostedDeployment(ownerId: UserId, appId: AppId): Promise<readonly string[]> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const app = await lockApp(tx, ownerId, appId);
+      const revoked = await revokeAllAccess(tx, app.id, "hosted");
+      await tx.deleteFrom("appHostedDeployments").where("appId", "=", app.id).execute();
+      await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
+      return revoked;
+    });
+  }
+
+  /** Pending cloud hosted-app removals that survived local HTML replacement, offline delete, or reconnect. */
+  async listPendingHostedCleanups(): Promise<AppId[]> {
+    const rows = await this.database
+      .selectFrom("appHostedCleanupQueue")
+      .select("appId")
+      .orderBy("createdAt", "asc")
+      .execute();
+    return rows.map((row) => row.appId);
+  }
+
+  /** Clears a pending cloud removal once Control Plane confirms the hosted app is gone. */
+  async completePendingHostedCleanup(appId: AppId): Promise<void> {
+    await this.database.deleteFrom("appHostedCleanupQueue").where("appId", "=", appId).execute();
   }
 
   /** Server specs to reconcile on one computer, including stopped ones so the Runner fences them. */
@@ -731,9 +847,26 @@ export class AppStore {
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
       // A server is a program on the person's computer answering whoever reaches it: publishing
-      // one makes the app private, as the person's "make private" does, so nothing is shared
-      // again unseen if it becomes a page later. (After its server row: the lock order.)
-      const revokedAccess = input.server ? await revokeAllAccess(tx, app.id) : [];
+      // one revokes every local page link so nothing is shared unseen on the person's computer,
+      // while publishing HTML over a hosted server revokes hosted cloud links and clears its
+      // hosted projection. (After its server row: the lock order.)
+      const revokedAccess = input.server
+        ? await revokeAllAccess(tx, app.id, "local")
+        : await revokeAllAccess(tx, app.id, "hosted");
+      if (!input.server) {
+        const deletedHosted = await tx
+          .deleteFrom("appHostedDeployments")
+          .where("appId", "=", app.id)
+          .returning("appId")
+          .executeTakeFirst();
+        if (deletedHosted) {
+          await tx
+            .insertInto("appHostedCleanupQueue")
+            .values({ appId: app.id, createdAt: mutation.state.now })
+            .onConflict((oc) => oc.column("appId").doNothing())
+            .execute();
+        }
+      }
       const existingCard = await tx
         .selectFrom("transcriptItems")
         .select("id")
@@ -889,7 +1022,7 @@ export class AppStore {
         .set((eb) => ({ desiredState: "stopped", generation: eb("generation", "+", 1) }))
         .where("appId", "=", app.id)
         .execute();
-      // Unbind any UI surface immediately so deleting apps never remain bound (rank: apps -> app_servers -> ui_surfaces -> transcript_items).
+      // Unbind any UI surface immediately so deleting apps never remain bound (rank: apps -> app_servers -> ui_surfaces -> app_hosted_deployments -> app_hosted_cleanup_queue -> transcript_items).
       const boundSlots = (
         await tx
           .selectFrom("uiSurfaces")
@@ -907,6 +1040,18 @@ export class AppStore {
           .where("ownerId", "=", ownerId)
           .where("slot", "in", boundSlots)
           .execute();
+      const hostedToCleanup = await tx
+        .selectFrom("appHostedDeployments")
+        .select("appId")
+        .where("appId", "=", app.id)
+        .executeTakeFirst();
+      if (hostedToCleanup) {
+        await tx
+          .insertInto("appHostedCleanupQueue")
+          .values({ appId: app.id, createdAt: mutation.state.now })
+          .onConflict((oc) => oc.column("appId").doNothing())
+          .execute();
+      }
       await appCards.select("id").orderBy("id").forNoKeyUpdate().execute();
       const cards = await tx
         .updateTable("transcriptItems")
@@ -928,7 +1073,12 @@ export class AppStore {
       mutation.react({ type: "authorityChanged", scopes: new Set(["deployment"]) });
       mutation.bumpResource("tab");
       mutation.bumpResource("tab-layout");
-      const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
+      const [record] = await this.#records(
+        tx,
+        (query) => query.where("apps.id", "=", app.id),
+        undefined,
+        true,
+      );
       if (!record) throw missing();
       return record;
     });
@@ -947,7 +1097,19 @@ export class AppStore {
         .executeTakeFirst();
       if (!app) return [];
       const tabs = app.deleting ? [] : await removeTabs(tx, appId);
+      const hostedToCleanup = await tx
+        .selectFrom("appHostedDeployments")
+        .select("appId")
+        .where("appId", "=", appId)
+        .executeTakeFirst();
       await tx.deleteFrom("apps").where("id", "=", appId).execute();
+      if (hostedToCleanup) {
+        await tx
+          .insertInto("appHostedCleanupQueue")
+          .values({ appId, createdAt: new Date() })
+          .onConflict((oc) => oc.column("appId").doNothing())
+          .execute();
+      }
       return tabs;
     });
   }
@@ -1372,8 +1534,10 @@ export class AppStore {
     filter: (query: AppQuery) => AppQuery,
     /** Also whether each is shared, as of this moment, in the same statement. */
     sharedAt?: Date,
+    /** Also whether each server app has a cloud-hosted deployment projection. */
+    includeHosted = false,
   ): Promise<AppRecord[]> {
-    const rows = await filter(appQuery(database, sharedAt)).execute();
+    const rows = await filter(appQuery(database, sharedAt, includeHosted)).execute();
     return rows.map((row) => {
       const servedVersion = effectiveActiveVersion(
         row.latestVersion,
@@ -1415,6 +1579,29 @@ export class AppStore {
                 lastError: row.lastError,
               }
             : null,
+        ...(includeHosted
+          ? {
+              hosted:
+                row.hostedDeploymentId != null &&
+                row.hostedState != null &&
+                row.hostedUrl != null &&
+                row.hostedSourceVersion != null &&
+                row.hostedPersistentData != null &&
+                row.hostedUpdatedAt != null
+                  ? {
+                      deploymentId: row.hostedDeploymentId,
+                      state: row.hostedState,
+                      url: row.hostedUrl,
+                      sourceVersion: row.hostedSourceVersion,
+                      persistentData: row.hostedPersistentData,
+                      envKeys: Array.isArray(row.hostedEnvKeys) ? row.hostedEnvKeys : [],
+                      lastError: row.hostedLastError ?? null,
+                      deployedAt: row.hostedDeployedAt ?? null,
+                      updatedAt: row.hostedUpdatedAt,
+                    }
+                  : null,
+            }
+          : {}),
       };
     });
   }
@@ -1431,7 +1618,7 @@ function effectiveActiveVersion(
 }
 
 type AppQuery = ReturnType<typeof appQuery>;
-function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date) {
+function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHosted = false) {
   return database
     .selectFrom("apps")
     .leftJoin("appVersions", (join) =>
@@ -1442,6 +1629,21 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date) {
         ),
     )
     .leftJoin("appServers", "appServers.appId", "apps.id")
+    .$if(includeHosted, (query) =>
+      query
+        .leftJoin("appHostedDeployments", "appHostedDeployments.appId", "apps.id")
+        .select([
+          "appHostedDeployments.deploymentId as hostedDeploymentId",
+          "appHostedDeployments.state as hostedState",
+          "appHostedDeployments.url as hostedUrl",
+          "appHostedDeployments.sourceVersion as hostedSourceVersion",
+          "appHostedDeployments.persistentData as hostedPersistentData",
+          "appHostedDeployments.envKeys as hostedEnvKeys",
+          "appHostedDeployments.lastError as hostedLastError",
+          "appHostedDeployments.deployedAt as hostedDeployedAt",
+          "appHostedDeployments.updatedAt as hostedUpdatedAt",
+        ]),
+    )
     .select([
       "apps.id",
       "apps.ownerId",
@@ -1525,17 +1727,22 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
  * Ends every live entry of an app's access list, in the caller's transaction under the app's
  * row, and answers which ended.
  */
-async function revokeAllAccess(tx: Transaction<DatabaseSchema>, appId: AppId): Promise<string[]> {
-  const ids = (
-    await tx
-      .selectFrom("appAccess")
-      .select("id")
-      .where("appId", "=", appId)
-      .where("revokedAt", "is", null)
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute()
-  ).map((row) => row.id);
+async function revokeAllAccess(
+  tx: Transaction<DatabaseSchema>,
+  appId: AppId,
+  scope: "all" | "local" | "hosted" = "all",
+): Promise<string[]> {
+  let query = tx
+    .selectFrom("appAccess")
+    .select("id")
+    .where("appId", "=", appId)
+    .where("revokedAt", "is", null);
+  if (scope === "local") {
+    query = query.where("externalLink", "is", null);
+  } else if (scope === "hosted") {
+    query = query.where("externalLink", "is not", null);
+  }
+  const ids = (await query.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
   if (ids.length)
     await tx
       .updateTable("appAccess")

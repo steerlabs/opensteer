@@ -180,7 +180,7 @@ export const operationDescription = (
 export const fixedRouter = (
   operations: Readonly<Record<string, AppOperation>>,
   meta?: RouterMeta,
-): DynamicRouter => ({
+): DynamicRouter & Required<Pick<DynamicRouter, "summaries" | "describe">> => ({
   kind: "dynamic",
   ...(meta === undefined ? {} : { meta: () => Effect.succeed(meta) }),
   list: () =>

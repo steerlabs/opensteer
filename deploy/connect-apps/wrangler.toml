@@ -4,4 +4,4 @@ name = "opensteer-connect-apps"
 main = "../../apps/control-plane/src/account/connect-app-router.ts"
 compatibility_date = "2026-08-01"
 workers_dev = false
-routes = [{ pattern = "*.opensteerapp.com/*", zone_name = "opensteerapp.com" }]
+routes = [{ pattern = "*.opensteerconnect.com/*", zone_name = "opensteerconnect.com" }]

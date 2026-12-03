@@ -35,6 +35,7 @@ export function createAppHandlers(
     | "read"
     | "list"
     | "view"
+    | "hostedLogs"
     | "listVersions"
     | "grantApiAccess"
     | "revokeApiAccess"
@@ -55,6 +56,8 @@ export function createAppHandlers(
       }),
     "apps.get": async (input: { appId: string }, context: HostApiServerContext) =>
       rpcSuccess(await apps.read(requireSession(context).user.id, input.appId)),
+    "apps.hosted.logs": async (input: { appId: string }, context: HostApiServerContext) =>
+      rpcSuccess(await apps.hostedLogs(requireSession(context).user.id, input.appId)),
     "apps.view": async (
       input: { appId: string; theme: AppTheme },
       context: HostApiServerContext,
@@ -115,7 +118,18 @@ export function createAppHandlers(
 
 /** The person's app commands; each one goes through `commands.dispatch`. */
 export async function handleAppCommand(
-  apps: Pick<AppService, "rename" | "start" | "stop" | "delete" | "grantAccess" | "revokeAccess">,
+  apps: Pick<
+    AppService,
+    | "rename"
+    | "start"
+    | "stop"
+    | "delete"
+    | "grantAccess"
+    | "revokeAccess"
+    | "deployHosted"
+    | "stopHosted"
+    | "removeHosted"
+  >,
   command: AppCommand,
   ownerId: UserId,
 ): Promise<AppCommandResult> {
@@ -125,6 +139,12 @@ export async function handleAppCommand(
       return apps.grantAccess(actor, command);
     case "app.access.revoke":
       return apps.revokeAccess(actor, command);
+    case "app.host.deploy":
+      return { type: command.type, app: await apps.deployHosted(actor, command) };
+    case "app.host.stop":
+      return { type: command.type, app: await apps.stopHosted(actor, command) };
+    case "app.host.remove":
+      return { type: command.type, app: await apps.removeHosted(actor, command) };
     case "app.rename":
       return { type: command.type, app: await apps.rename(ownerId, command.appId, command.name) };
     case "app.start":

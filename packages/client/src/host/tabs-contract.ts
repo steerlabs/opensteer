@@ -1,6 +1,7 @@
 import type {
   App,
   AppApiGrantAccess,
+  AppHostedEnv,
   AppId,
   AppUiSlot,
   AppVersionSummary,
@@ -13,6 +14,7 @@ import type {
   UiSurfaceBinding,
 } from "@opensteer/core";
 import type {
+  AppHostedLogsResult,
   TabCloseResult,
   TabGroupUpdateInput,
   TabOrganizeInput,
@@ -71,6 +73,17 @@ export interface TabsClient {
   bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
   /** Resets a UI surface slot back to Opensteer's default UI. */
   resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
+  /** Snapshots and deploys a server app to Opensteer's cloud so it can be shared safely. */
+  deployHostedApp(
+    appId: AppId,
+    input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnv },
+  ): Promise<App>;
+  /** Stops a server app's hosted cloud container. */
+  stopHostedApp(appId: AppId): Promise<App>;
+  /** Removes a server app's hosted cloud deployment, volume, and hosted share links. */
+  removeHostedApp(appId: AppId): Promise<App>;
+  /** Reads recent runtime logs for a cloud-hosted server app. */
+  getHostedAppLogs(appId: AppId): Promise<AppHostedLogsResult>;
 }
 export interface TabsReadModel {
   readonly rows: ReadonlyMap<TabId, Tab>;

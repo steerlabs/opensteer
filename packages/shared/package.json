@@ -72,6 +72,7 @@
     "./test-support/agentSkills": "./src/agentSkills.test-support.ts",
     "./appFrame": "./src/appFrame.ts",
     "./appSdk": "./src/appSdk.ts",
+    "./appArchive": "./src/appArchive.ts",
     "./files/models": "./src/files/models.ts",
     "./files/native-fs-helper": "./src/files/native-fs-helper.ts",
     "./fileHref": "./src/fileHref.ts",

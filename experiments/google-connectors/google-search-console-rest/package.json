@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-search-console-rest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Search Console",
+    "description": "Read verified properties, search performance, sitemaps, and indexed URL status."
+  }
+}

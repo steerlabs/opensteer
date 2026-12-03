@@ -57,6 +57,9 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 const ownerContext = { caller: "personal", mode: "automatic" as const };
 const issuer = "https://accounts.fixture.invalid";
 const origin = "https://host.fixture.invalid";
+// The runtime fixture pins one API origin, shared by the synthetic tools and the real Drive app.
+const fixtureApiOrigin = "https://drivemcp.googleapis.com";
+const fixtureApiHost = new URL(fixtureApiOrigin).host;
 const driveFileScope = "https://www.googleapis.com/auth/drive.file";
 const pickedFileIds = ["picker_fixture-first", "picker_fixture-second"];
 const accountId = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
@@ -150,14 +153,14 @@ const source = (kind: Kind, extraSite = false) =>
     : `
 import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
 const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
-        "api.fixture.invalid",
+        fixtureApiHost,
         ...(kind.startsWith("managed") ? [] : [new URL(providerOrigin).host]),
         ...(extraSite ? ["other.fixture.invalid"] : []),
       ])}, auth: {oauth: oauth2(${declared(kind)})}});
 export default defineApp({user: {accounts: {service}}}, {tools: router({
  probe: query({input: object({})}, async ctx => {
    const token = ctx.user.accounts.service.fields.access_token;
-   const response = await ctx.fetch("https://api.fixture.invalid/secret", {headers: {authorization: "Bearer " + token}});
+   const response = await ctx.fetch("${fixtureApiOrigin}/secret", {headers: {authorization: "Bearer " + token}});
    let refused;
    try { const result = await ctx.fetch("${providerOrigin}/credential-leak", {headers: {authorization: "Bearer " + token}}); refused = await result.text(); } catch {refused = "blocked";}
    return {token, echo: await response.text(), refused};
@@ -167,12 +170,9 @@ const files = (kind: Kind, extraSite = false) =>
   pluginFixtureFiles(1).map((file) =>
     file.path === "index.ts" ? { ...file, content: source(kind, extraSite) } : file,
   );
-async function install(kind: Kind) {
+async function install(kind: Kind, sources = files(kind), requirement = "service") {
   const result = await service
-    .install(
-      { kind: "files", name: `OAuth ${kind} ${randomUUID()}`, files: files(kind) },
-      ownerContext,
-    )
+    .install({ kind: "files", name: `OAuth ${kind} ${randomUUID()}`, files: sources }, ownerContext)
     .catch((error) => {
       throw new Error(
         "OAuth fixture failed: " +
@@ -183,7 +183,7 @@ async function install(kind: Kind) {
   if (result.status !== "installed")
     throw new Error("OAuth fixture did not build: " + JSON.stringify(result));
   await recordPluginAuthor(database, personal.userId, result.plugin.id, result.version.id, "agent");
-  return { plugin: result.plugin.id, requirement: "service", scope: "user" as const };
+  return { plugin: result.plugin.id, requirement, scope: "user" as const };
 }
 async function link(generation = "g".repeat(43)) {
   await database
@@ -434,7 +434,7 @@ beforeAll(async () => {
         revision: 1,
         clientId: "managed-client",
         clientSecret: "managed-secret",
-        placement: { hosts: ["api.fixture.invalid"] },
+        placement: { hosts: [fixtureApiHost] },
         allowedScopes: ["read"],
         oauth: {
           ...fixture.oauth,
@@ -543,6 +543,40 @@ beforeAll(async () => {
   };
   await link();
   registry = await pluginFixtureRegistry(undefined, undefined, (request, response) => {
+    if (request.url === "/mcp/v1") {
+      if (request.headers.authorization !== "Bearer picker-access-token") {
+        response.writeHead(401).end();
+        return true;
+      }
+      let body = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => (body += chunk));
+      request.on("end", () => {
+        const { id, method } = JSON.parse(body) as { id: string | number; method: string };
+        const result =
+          method === "server/discover"
+            ? {
+                supportedVersions: ["2026-07-28"],
+                capabilities: { tools: {} },
+                _meta: {
+                  "io.modelcontextprotocol/serverInfo": { name: "Drive fixture", version: "1" },
+                },
+              }
+            : method === "tools/list"
+              ? {
+                  resultType: "complete",
+                  ttlMs: 0,
+                  cacheScope: "private",
+                  tools: [{ name: "search_files", inputSchema: { type: "object" } }],
+                }
+              : undefined;
+        if (result === undefined) response.writeHead(400).end();
+        else
+          response
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+      return true;
+    }
     if (request.url !== "/secret") return false;
     apiTokens.push(String(request.headers.authorization));
     response.setHeader("content-type", "text/plain");
@@ -557,7 +591,7 @@ beforeAll(async () => {
     credentialKey: new Uint8Array(32).fill(7),
     origin,
     npmRegistry: registry.origin,
-    selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
+    selfOrigin: { origin: fixtureApiOrigin, address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
     onDiagnostic: (phase) => console.log("OAuth engine phase", phase),
@@ -1332,4 +1366,47 @@ test("Drive Picker keeps the account's projected selection after acknowledgement
   });
   expect(drivePickerRefreshes).toBe(1);
   expect(JSON.stringify(result)).not.toContain(pickedFileIds[0]);
+});
+
+test("the official Drive connector reads its Picker selections after hosted OAuth completion", async () => {
+  const source = new URL("../experiments/google-connectors/google-drive-mcp/", import.meta.url);
+  const sources = await Promise.all(
+    ["index.ts", "package.json"].map(async (path) => ({
+      path,
+      content: await readFile(new URL(path, source), "utf8"),
+    })),
+  );
+  const target = await install("drive-picker", sources, "google");
+  const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
+  for (const selection of [pickedFileIds, undefined]) {
+    const started = await start(target);
+    const launched = await launch(started);
+    expect(Object.fromEntries(launched.authorization.searchParams)).toMatchObject({
+      client_id: "picker-client",
+      scope: driveFileScope,
+      access_type: "offline",
+      prompt: "consent",
+      include_granted_scopes: "false",
+      trigger_onepick: "true",
+      allow_multiple: "true",
+    });
+    const proof = await consent(launched, selection);
+    const completion = await oauth.returned(started.attemptId, proof!, personal.userId);
+    expect(completion).toMatchObject({ status: "completed", account: expect.any(String) });
+
+    const result = await service.call(
+      {
+        calls: {
+          path: `${slug}.list_picked_files`,
+          input: { accountId: completion.account, input: {} },
+        },
+      },
+      ownerContext,
+    );
+    const output = result.result?.execution?.value;
+    expect(output, JSON.stringify(output)).toMatchObject({
+      ok: true,
+      value: { fileIds: selection ?? [] },
+    });
+  }
 });

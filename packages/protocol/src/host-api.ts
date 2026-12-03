@@ -45,6 +45,7 @@ import {
   AppViewSchema,
   AppCommandSchema,
   AppCommandResultSchema,
+  AppHostedLogsResultSchema,
   AppsListInputSchema,
   AppsListResultSchema,
   AppsVersionsInputSchema,
@@ -2445,6 +2446,11 @@ const workspaceHostApi = defineRpc({
       theme: UiThemeIdSchema.nullable(),
       approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
     }),
+  ),
+  "apps.hosted.logs": declaration(
+    "GET",
+    z.strictObject({ appId: AppIdSchema }),
+    AppHostedLogsResultSchema,
   ),
 });
 export const hostApi: typeof hostApiGroup1 &

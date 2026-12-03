@@ -2213,6 +2213,8 @@ export interface DatabaseSchema {
   appAccess: AppAccessTable;
   appKv: AppKvTable;
   uiSurfaces: UiSurfaceTable;
+  appHostedDeployments: AppHostedDeploymentTable;
+  appHostedCleanupQueue: AppHostedCleanupQueueTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
   attachments: AttachmentTable;
@@ -2588,6 +2590,24 @@ export interface AppAccessTable {
   expiresAt: NullableTimestamp;
   revokedAt: NullableTimestamp;
   lastUsedAt: NullableTimestamp;
+  /** External cloud share URL when the entry belongs to a hosted server app. */
+  externalLink: string | null;
+}
+export interface AppHostedDeploymentTable {
+  appId: import("@opensteer/core").AppId;
+  deploymentId: import("@opensteer/core").AppHostedDeploymentId;
+  state: import("@opensteer/core").AppHostedState;
+  url: string;
+  sourceVersion: number;
+  persistentData: boolean;
+  envKeys: JsonColumn<readonly string[]>;
+  lastError: string | null;
+  deployedAt: NullableTimestamp;
+  updatedAt: Timestamp;
+}
+export interface AppHostedCleanupQueueTable {
+  appId: import("@opensteer/core").AppId;
+  createdAt: Timestamp;
 }
 export interface AppKvTable {
   appId: import("@opensteer/core").AppId;

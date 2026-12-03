@@ -2694,6 +2694,25 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       client.setUiThemeMock(theme, approvedCssRevision);
       return rpcSuccess({ theme, approvedCssRevision });
     },
+    "apps.hosted.logs": async ({ appId }) => {
+      const app = client.apps.find((value) => value.appId === appId);
+      if (!app?.hosted) {
+        return mockRefusal(
+          new HostClientRequestError({
+            code: "not_found",
+            status: 404,
+            message: "This app is not hosted in the cloud.",
+          }),
+        );
+      }
+      return rpcSuccess({
+        appId: app.appId,
+        deploymentId: app.hosted.deploymentId,
+        state: app.hosted.state,
+        logs: `[hosted] ${app.name} listening on :8080\n`,
+        truncated: false,
+      });
+    },
     "channel.connection.check": async (input) =>
       client
         .checkChannelConnection(input.connectionId)
@@ -3825,6 +3844,9 @@ async function executeMockCommand(
     case "app.delete":
     case "app.access.grant":
     case "app.access.revoke":
+    case "app.host.deploy":
+    case "app.host.stop":
+    case "app.host.remove":
       return rpcSuccess(client.appCommand(command));
     case "browser.session.close":
       await client.closeBrowser(command.sessionId);
@@ -4296,6 +4318,10 @@ export class MockHostClient implements HostClient {
   readonly listUiSurfaces: NonNullable<TabsClient["listUiSurfaces"]>;
   readonly bindUiSurface: NonNullable<TabsClient["bindUiSurface"]>;
   readonly resetUiSurface: NonNullable<TabsClient["resetUiSurface"]>;
+  readonly deployHostedApp: TabsClient["deployHostedApp"];
+  readonly stopHostedApp: TabsClient["stopHostedApp"];
+  readonly removeHostedApp: TabsClient["removeHostedApp"];
+  readonly getHostedAppLogs: TabsClient["getHostedAppLogs"];
 
   readonly renewComputerView: HostClient["renewComputerView"];
   readonly listComputerAppWindows: HostClient["listComputerAppWindows"];
@@ -4520,6 +4546,8 @@ export class MockHostClient implements HostClient {
         unwrapRpcResult(await this.rpc["apps.surface.bind"]({ slot, appId })).surfaces,
       resetUiSurface: async (slot) =>
         unwrapRpcResult(await this.rpc["apps.surface.reset"]({ slot })).surfaces,
+      getHostedAppLogs: async (appId) =>
+        unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
       activated: (tab, viewer, wake) => {
         this.#viewers.set(tab.tabId, viewer, this.#state.getSnapshot().machines);
         // Only the person's explicit Open may wake a phone, and only once.
@@ -4555,6 +4583,10 @@ export class MockHostClient implements HostClient {
     this.listUiSurfaces = tabs.listUiSurfaces!;
     this.bindUiSurface = tabs.bindUiSurface!;
     this.resetUiSurface = tabs.resetUiSurface!;
+    this.deployHostedApp = tabs.deployHostedApp;
+    this.stopHostedApp = tabs.stopHostedApp;
+    this.removeHostedApp = tabs.removeHostedApp;
+    this.getHostedAppLogs = tabs.getHostedAppLogs;
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
@@ -6464,7 +6496,7 @@ class MockHostState {
         this.appsChanged();
         return { type: command.type, appId: app.appId, deleted: true };
       case "app.access.grant": {
-        if (app.server)
+        if (app.server && !app.hosted)
           throw new HostClientRequestError({
             code: "conflict",
             status: 409,
@@ -6472,17 +6504,30 @@ class MockHostState {
               "Only page apps can be shared for now: this app runs a server on your computer.",
           });
         const accessId = `00000000-0000-4000-8000-${String(++this.#appAccessCount).padStart(12, "0")}`;
+        const baseOrigin = app.hosted
+          ? app.hosted.url
+          : `https://${app.appId.slice(4, 12)}.apps.example.test`;
         const access = {
           accessId,
           kind: "link" as const,
-          link: `https://${app.appId.slice(4, 12)}.apps.example.test/?opensteer-share=${accessId}.mock`,
+          link: `${baseOrigin}/?opensteer-share=${accessId}.mock`,
           createdAt: at,
           grantedBy: { kind: "person" as const },
           lastUsedAt: null,
           expiresAt: command.expiresAt ?? null,
         };
         const entries = [...(app.access?.entries ?? []), access];
-        put({ ...app, shared: true, access: { available: true, entries } });
+        put({
+          ...app,
+          shared: true,
+          access: {
+            available: true,
+            ...(app.access?.hostedAvailable !== undefined
+              ? { hostedAvailable: app.access.hostedAvailable }
+              : {}),
+            entries,
+          },
+        });
         return {
           type: command.type,
           appId: app.appId,
@@ -6502,9 +6547,79 @@ class MockHostState {
           put({
             ...app,
             shared: entries.length > 0,
-            access: { available: app.access?.available ?? true, entries },
+            access: {
+              available: app.access?.available ?? true,
+              ...(app.access?.hostedAvailable !== undefined
+                ? { hostedAvailable: app.access.hostedAvailable }
+                : {}),
+              entries,
+            },
           });
         return { type: command.type, appId: app.appId, revoked: before.length - entries.length };
+      }
+      case "app.host.deploy": {
+        if (!app.server) {
+          throw new HostClientRequestError({
+            code: "bad_request",
+            status: 400,
+            message: "Only server apps need cloud hosting; HTML apps can be shared directly.",
+          });
+        }
+        const deploymentId = app.hosted?.deploymentId ?? `had_${app.appId.slice(4)}`;
+        const hosted = {
+          deploymentId,
+          state: "running" as const,
+          url: `https://${app.appId.slice(4, 20).replaceAll("-", "")}abcd.apps.example.test`,
+          sourceVersion: app.version,
+          persistentData: command.persistentData ?? app.hosted?.persistentData ?? false,
+          envKeys: command.env ? Object.keys(command.env).sort() : (app.hosted?.envKeys ?? []),
+          lastError: null,
+          deployedAt: at,
+          updatedAt: at,
+        };
+        return {
+          type: command.type,
+          app: put({
+            ...app,
+            hosted,
+            access: {
+              available: true,
+              hostedAvailable: true,
+              entries: app.access?.entries ?? [],
+            },
+          }),
+        };
+      }
+      case "app.host.stop": {
+        if (!app.hosted) {
+          throw new HostClientRequestError({
+            code: "not_found",
+            status: 404,
+            message: "This app is not hosted in the cloud.",
+          });
+        }
+        return {
+          type: command.type,
+          app: put({
+            ...app,
+            hosted: { ...app.hosted, state: "stopped", updatedAt: at },
+          }),
+        };
+      }
+      case "app.host.remove": {
+        return {
+          type: command.type,
+          app: put({
+            ...app,
+            hosted: null,
+            shared: false,
+            access: {
+              available: false,
+              hostedAvailable: app.access?.hostedAvailable ?? true,
+              entries: [],
+            },
+          }),
+        };
       }
     }
   }

@@ -12,6 +12,64 @@ export const appKvMaxBytesPerApp = 2 * 1_024 * 1_024;
 export const appKvMaxBytesPerOwner = 25 * 1_024 * 1_024;
 export const AppKvKeySchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,200}$/u);
 export const AppIdSchema = z.string().regex(/^app_[0-9a-f-]{36}$/u);
+export const AppHostedDeploymentIdSchema = z.string().regex(/^had_[0-9a-f-]{36}$/u);
+export type AppHostedDeploymentId = z.infer<typeof AppHostedDeploymentIdSchema>;
+export const AppHostedStateSchema = z.enum(["deploying", "running", "stopped", "failed"]);
+export type AppHostedState = z.infer<typeof AppHostedStateSchema>;
+export const hostedAppMaxEnvVars = 64;
+export const hostedAppMaxEnvValueBytes = 16_384;
+export const hostedAppMaxEnvTotalBytes = 65_536;
+export const AppHostedEnvKeySchema = z
+  .string()
+  .regex(/^[A-Z_][A-Z0-9_]{0,127}$/u, "Use uppercase letters, digits, and underscores")
+  .refine((key) => !isReservedHostedAppEnvKey(key), {
+    message: "Environment variable name is reserved by the hosted app runtime",
+  });
+const reservedHostedAppEnvKeys = new Set([
+  "PORT",
+  "HOST",
+  "DATA_DIR",
+  "PATH",
+  "HOME",
+  "OPENSTEER_EDGE_SECRET",
+  "OPENSTEER_PUBLIC_PORT",
+  "OPENSTEER_PUBLIC_BIND",
+  "OPENSTEER_APP_PORT",
+  "OPENSTEER_APP_COMMAND",
+  "OPENSTEER_DATA_DIR",
+]);
+export function isReservedHostedAppEnvKey(key: string): boolean {
+  return reservedHostedAppEnvKeys.has(key);
+}
+export const AppHostedEnvSchema = z
+  .record(AppHostedEnvKeySchema, z.string().max(hostedAppMaxEnvValueBytes))
+  .refine((env) => Object.keys(env).length <= hostedAppMaxEnvVars, {
+    message: `At most ${hostedAppMaxEnvVars} environment variables are allowed`,
+  })
+  .refine(
+    (env) => {
+      let total = 0;
+      for (const [key, value] of Object.entries(env)) {
+        total += key.length + value.length;
+        if (total > hostedAppMaxEnvTotalBytes) return false;
+      }
+      return true;
+    },
+    { message: "Hosted app environment exceeds 64 KiB limit" },
+  );
+export type AppHostedEnv = z.infer<typeof AppHostedEnvSchema>;
+export const AppHostedViewSchema = z.object({
+  deploymentId: AppHostedDeploymentIdSchema,
+  state: AppHostedStateSchema,
+  url: z.url().max(1_024),
+  sourceVersion: z.number().int().positive(),
+  persistentData: z.boolean(),
+  envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
+  lastError: z.string().max(2_000).nullable(),
+  deployedAt: z.iso.datetime({ offset: true }).nullable(),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type AppHostedView = z.infer<typeof AppHostedViewSchema>;
 
 export const AppApiAccessSchema = z.enum(["none", "read", "read-write"]);
 export type AppApiAccess = z.infer<typeof AppApiAccessSchema>;
@@ -131,6 +189,8 @@ export type AppAccessEntry = z.infer<typeof AppAccessEntrySchema>;
  */
 export const AppAccessViewSchema = z.object({
   available: z.boolean(),
+  /** Whether this Home can host server apps in Opensteer's cloud to share them. */
+  hostedAvailable: z.boolean().optional(),
   entries: z.array(AppAccessEntrySchema).max(appAccessLimit),
 });
 export type AppAccessView = z.infer<typeof AppAccessViewSchema>;
@@ -163,6 +223,8 @@ export const AppSchema = z.strictObject({
   /** UI surface slots (`home`, `sidebar`) currently bound to this app. */
   boundSlots: z.array(AppUiSlotSchema).max(2).optional(),
   server: AppServerSchema.nullable(),
+  /** Cloud-hosted deployment of a server app, when deployed to Opensteer's cloud. */
+  hosted: AppHostedViewSchema.nullable().optional(),
   /**
    * Whether anyone other than the person may open it now (a live entry of its access list). Every
    * Home that knows sharing says it; one from before says nothing.

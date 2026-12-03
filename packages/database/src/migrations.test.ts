@@ -3,6 +3,7 @@ import {
   browserSourceHealthMigrationName,
   migrationProvider,
   multiMacScreenDriversMigrationName,
+  appHostedDeploymentsMigrationName,
   personalCurrentStateMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
@@ -119,6 +120,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     runAttemptWorkingMigrationName,
     toolStepsMigrationName,
     multiMacScreenDriversMigrationName,
+    appHostedDeploymentsMigrationName,
     programmableAppsMigrationName,
     threadFoldersAndUiThemesMigrationName,
   ]);

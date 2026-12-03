@@ -3618,6 +3618,78 @@
       }
     },
     {
+      "type": "app.host.deploy",
+      "family": "tabs-apps",
+      "governs": "an app's hosted deployment ← `appId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `deployHosted`: snapshots the server app folder, uploads it to Opensteer's Control Plane, and runs it in an isolated cloud container; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
+      "effect": {
+        "where": "outside",
+        "why": "app-routes.ts:70: deploys a cloud container via the Control Plane",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "app.host.stop",
+      "family": "tabs-apps",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `stopHosted`: stops the app's hosted cloud container; it only takes authority away",
+      "effect": {
+        "where": "outside",
+        "why": "app-routes.ts:78: stops the hosted cloud container via the Control Plane",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "app.host.remove",
+      "family": "tabs-apps",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "destroy",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `removeHosted`: destroys the hosted cloud container, its persistent volume, and all hosted share links",
+      "effect": {
+        "where": "outside",
+        "why": "app-routes.ts:81: destroys the hosted cloud deployment via the Control Plane",
+        "ongoing": false
+      }
+    },
+    {
       "type": "trigger.create",
       "family": "automations",
       "governs": "an automation anchored to a task ← `input`",
@@ -4013,6 +4085,8 @@
     "plugins.install source.pluginId": "same class (widen-self): a new version of that plugin from your own agent's folder, as today's tool deploys one",
     "app.access.grant kind": "same class (widen-self): today only `link`, anyone who has the link (packages/protocol/src/apps.ts)",
     "app.access.grant expiresAt": "same class; omitted: the link works until it is revoked (app-store.ts grantAccess)",
-    "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)"
+    "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
+    "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: keeps existing persistent volume setting (default false on first deploy)",
+    "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env"
   }
 }
