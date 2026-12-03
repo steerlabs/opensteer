@@ -807,7 +807,7 @@ export class AppBridgeService {
       case "tasks.send": {
         const { taskId, text } = parseOrBadRequest(tasksSendParamsSchema, rawParams);
         const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread) {
+        if (!thread || !thread.listed) {
           throw new OpensteerError({ code: "not_found", message: "Task not found." });
         }
         // Security invariant: prevent prompt injection into higher-privilege tasks.
@@ -835,7 +835,7 @@ export class AppBridgeService {
       case "tasks.update": {
         const { taskId, title, done, icon } = parseOrBadRequest(tasksUpdateParamsSchema, rawParams);
         let thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread) {
+        if (!thread || !thread.listed) {
           throw new OpensteerError({ code: "not_found", message: "Task not found." });
         }
         if (title !== undefined) {
@@ -873,7 +873,7 @@ export class AppBridgeService {
       case "tasks.interrupt": {
         const { taskId } = parseOrBadRequest(tasksInterruptParamsSchema, rawParams);
         const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread) {
+        if (!thread || !thread.listed) {
           throw new OpensteerError({ code: "not_found", message: "Task not found." });
         }
         const runId = await this.#activeRunIdForThread(taskId);

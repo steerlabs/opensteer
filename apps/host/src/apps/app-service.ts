@@ -1612,8 +1612,10 @@ export class AppService {
     }
     if (!entry) throw unavailable();
     const blobPath = join(this.#blobsDirectory, entry.sha256);
-    if ((await stat(blobPath)).size !== entry.sizeBytes) throw unavailable();
-    const bytes = await readFile(blobPath);
+    const info = await stat(blobPath).catch(() => null);
+    if (!info || info.size !== entry.sizeBytes) throw unavailable();
+    const bytes = await readFile(blobPath).catch(() => null);
+    if (!bytes) throw unavailable();
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw unavailable();
     const isHtml = entry.contentType.startsWith("text/html");
     const payload = isHtml

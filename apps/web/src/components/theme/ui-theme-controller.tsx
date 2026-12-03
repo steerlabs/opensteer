@@ -6,12 +6,12 @@ import { useHostSelector } from "@opensteer/client/react";
 import { isSafeModeSearch } from "../apps/surface-frame.js";
 import { useToast } from "../toast.js";
 
-const themeStyleSelector = 'style[data-opensteer-ui-theme="1"]';
 const pausedStorageKey = "opensteer:custom-theme-paused";
 
 let pausedListeners = new Set<() => void>();
 let activeThemeTokens: Readonly<Record<string, string>> | null = null;
 let tokenListeners = new Set<() => void>();
+let themeStyleSheet: CSSStyleSheet | null = null;
 
 export function isCustomThemePaused(): boolean {
   try {
@@ -60,22 +60,46 @@ function setActiveThemeTokens(next: Readonly<Record<string, string>> | null): vo
   for (const listener of tokenListeners) listener();
 }
 
-function applyUiThemeToDocument(theme: ActiveUiTheme | null): void {
+function ensureThemeStyleSheet(): CSSStyleSheet | null {
+  if (typeof CSSStyleSheet === "undefined") return null;
+  if (!themeStyleSheet) themeStyleSheet = new CSSStyleSheet();
+  return themeStyleSheet;
+}
+
+function detachThemeStyleSheet(): void {
+  if (typeof document === "undefined" || !themeStyleSheet) return;
+  const adopted = document.adoptedStyleSheets;
+  if (adopted) {
+    const current = Array.from(adopted);
+    if (current.includes(themeStyleSheet)) {
+      document.adoptedStyleSheets = current.filter((sheet) => sheet !== themeStyleSheet);
+    }
+  }
+  themeStyleSheet.replaceSync("");
+}
+
+/**
+ * Applies the active theme via a constructable stylesheet (`document.adoptedStyleSheets`)
+ * rather than an inline `<style>` tag so the shell's strict `style-src 'self'` CSP remains intact.
+ */
+function applyUiThemeToDocument(theme: ActiveUiTheme | null, includeCss: boolean): void {
   if (typeof document === "undefined") return;
-  const existing = document.head.querySelector<HTMLStyleElement>(themeStyleSelector);
   if (!theme) {
-    existing?.remove();
+    detachThemeStyleSheet();
     delete document.documentElement.dataset.theme;
     delete document.documentElement.dataset.customTheme;
     setActiveThemeTokens(null);
     return;
   }
-  const style = existing ?? document.createElement("style");
-  if (!existing) {
-    style.setAttribute("data-opensteer-ui-theme", "1");
-    document.head.appendChild(style);
+  const sheet = ensureThemeStyleSheet();
+  const stylesheet = buildUiThemeStylesheet(theme, { includeCss });
+  if (sheet && document.adoptedStyleSheets) {
+    sheet.replaceSync(stylesheet);
+    const current = Array.from(document.adoptedStyleSheets);
+    if (!current.includes(sheet)) {
+      document.adoptedStyleSheets = [...current, sheet];
+    }
   }
-  style.textContent = buildUiThemeStylesheet(theme);
   document.documentElement.dataset.theme = theme.appearance;
   document.documentElement.dataset.customTheme = theme.id;
   setActiveThemeTokens(deriveUiThemeTokens(theme).appFrameTokens);
@@ -83,8 +107,9 @@ function applyUiThemeToDocument(theme: ActiveUiTheme | null): void {
 
 /**
  * Applies the active `<Agent home>/themes/<id>.json` theme live to the web/desktop
- * shell, respects `?safe-mode=1`, and provides `Cmd+Option+Shift+T` / `Ctrl+Alt+Shift+T`
- * as a zero-latency escape hatch if custom CSS ever makes the UI hard to use.
+ * shell, respects `?safe-mode=1`, gates raw `css` on explicit person approval pinned to
+ * the theme's revision, and provides `Cmd+Option+Shift+T` / `Ctrl+Alt+Shift+T`
+ * as a zero-latency escape hatch if a theme ever makes the UI hard to use.
  */
 export function UiThemeController({ hostClient }: { readonly hostClient: HostClient }) {
   const location = useLocation();
@@ -93,14 +118,17 @@ export function UiThemeController({ hostClient }: { readonly hostClient: HostCli
   const paused = useCustomThemePaused();
   const safeMode = isSafeModeSearch(location.search);
   const active = !safeMode && !paused ? (uiTheme?.active ?? null) : null;
+  const includeCss = Boolean(
+    active?.css?.trim() && uiTheme?.approvedCssRevision === active.revision,
+  );
 
   useEffect(() => {
-    applyUiThemeToDocument(active);
-  }, [active]);
+    applyUiThemeToDocument(active, includeCss);
+  }, [active, includeCss]);
 
   useEffect(() => {
     return () => {
-      applyUiThemeToDocument(null);
+      applyUiThemeToDocument(null, false);
     };
   }, []);
 

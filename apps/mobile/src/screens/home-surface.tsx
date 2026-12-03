@@ -71,7 +71,7 @@ export default function HomeSurfacePane(props: {
           <SecondaryButton
             compact
             disabled={props.resetPending}
-            label="Default Home"
+            label="Reset Home"
             onPress={props.onReset}
           />
         </View>

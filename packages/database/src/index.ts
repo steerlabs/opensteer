@@ -103,7 +103,9 @@ export {
   agentHomeSkillInventory,
 } from "./agent-home-skill-inventory-store.js";
 export {
+  readAgentHomeSettings,
   reportAgentHomeSettings,
+  setApprovedUiThemeCssRevision,
   type AgentHomeSettingsState,
 } from "./agent-home-settings-store.js";
 

@@ -1318,6 +1318,10 @@ export const runnerRestartingCloseCode = 4012;
 export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
 /** A Runner that parses a connected agent session's `alwaysAsk` and `noLaunch` fields. */
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
+/** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
+export const threadFoldersCapability = "thread-folders-v1" as const;
+/** A Runner that accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`. */
+export const uiThemesCapability = "ui-themes-v1" as const;
 
 /** The person stopped agents on this computer; nothing new starts until they resume. */
 export const RunnerAgentsStoppedSchema = z.strictObject({
@@ -1892,6 +1896,8 @@ export const RunnerChallengeSchema = z.object({
   runEventsVersion: z.number().int().positive().optional(),
   /** Advertised by Hosts whose strict catalog schema accepts `usage.windows[].providerIds`. */
   usageWindowProviderIds: z.literal(true).optional(),
+  /** Advertised by Hosts whose strict settings report schema accepts `themeState`. */
+  uiThemes: z.literal(true).optional(),
   type: z.literal("host.challenge"),
 });
 export type RunnerChallenge = z.infer<typeof RunnerChallengeSchema>;

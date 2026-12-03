@@ -4,7 +4,7 @@ Customize Opensteer through `<Agent home>` files and Programmable Apps rather th
 
 ## Themes (`<Agent home>/themes/<id>.json`)
 
-Save a JSON file at `<Agent home>/themes/<id>.json` and set `"theme": "<id>"` in `<Agent home>/settings.json`. Changes apply live.
+Save a JSON file at `<Agent home>/themes/<id>.json` and set `"theme": "<id>"` in `<Agent home>/settings.json`. Palette and token changes apply live; custom `css` requires the person to enable it per revision in **Settings → General → Appearance**.
 
 - **ID:** `^[a-z0-9][a-z0-9_-]{0,63}$` (disallowed: `default`, `stock`, `system`, `light`, `dark`).
 - **Fields:** `name` (required), `appearance` (`"dark"` | `"light"`), `canvas` (hex), `accent` (hex), `tokens` (optional map), `css` (optional, max 48 KB).

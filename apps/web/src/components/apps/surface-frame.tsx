@@ -122,7 +122,7 @@ export function SurfaceFrame({
             onClick={() => void onReset()}
             type="button"
           >
-            Default {slotTitle}
+            Reset {slotTitle}
           </button>
         </span>
       </header>

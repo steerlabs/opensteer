@@ -2689,9 +2689,10 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "apps.surface.reset": async ({ slot }) =>
       rpcSuccess({ surfaces: client.resetUiSurfaceMock(slot) }),
-    "ui.theme.set": async ({ theme }) => {
-      client.setUiThemeMock(theme);
-      return rpcSuccess({ theme });
+    "ui.theme.set": async ({ theme, approveCssRevision }) => {
+      const approvedCssRevision = theme === null ? null : (approveCssRevision ?? null);
+      client.setUiThemeMock(theme, approvedCssRevision);
+      return rpcSuccess({ theme, approvedCssRevision });
     },
     "channel.connection.check": async (input) =>
       client
@@ -5730,8 +5731,18 @@ export class MockHostClient implements HostClient {
     if (result.type !== "viewer.quietTasks.update") throw new Error("Setting command mismatch.");
   }
 
-  async setUiTheme(theme: import("@opensteer/core").UiThemeId | null): Promise<void> {
-    unwrapRpcResult(await this.rpc["ui.theme.set"]({ theme }));
+  async setUiTheme(
+    theme: import("@opensteer/core").UiThemeId | null,
+    options?: { readonly approveCssRevision?: string | null },
+  ): Promise<void> {
+    unwrapRpcResult(
+      await this.rpc["ui.theme.set"]({
+        theme,
+        ...(options?.approveCssRevision !== undefined
+          ? { approveCssRevision: options.approveCssRevision }
+          : {}),
+      }),
+    );
   }
 
   async rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences> {
@@ -7775,22 +7786,33 @@ class MockHostState {
     this.appsChanged();
     return surfaces;
   }
-  setUiThemeMock(theme: import("@opensteer/core").UiThemeId | null): void {
+  setUiThemeMock(
+    theme: import("@opensteer/core").UiThemeId | null,
+    approvedCssRevision: string | null = null,
+  ): void {
     this.#requireOwner();
     const current = this.snapshot.uiTheme ?? { active: null, available: [] };
+    const { approvedCssRevision: _previousApproval, ...rest } = current;
     const nextUiTheme =
       theme === null
-        ? { ...current, active: null }
+        ? { ...rest, active: null }
         : (() => {
             const found = current.available.find((item) => item.id === theme);
             return {
-              ...current,
+              ...rest,
+              ...(approvedCssRevision ? { approvedCssRevision } : {}),
               active: found
                 ? {
                     id: found.id,
                     name: found.name,
                     appearance: found.appearance,
-                    revision: `mock-${found.id}`,
+                    revision:
+                      current.active?.id === found.id
+                        ? current.active.revision
+                        : `mock-${found.id}`,
+                    ...(current.active?.id === found.id && current.active.css
+                      ? { css: current.active.css }
+                      : {}),
                   }
                 : current.active,
             };

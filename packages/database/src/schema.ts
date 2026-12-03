@@ -2194,6 +2194,7 @@ export interface DatabaseSchema {
     uiTheme: JsonColumn<import("@opensteer/core").ActiveUiTheme> | null;
     uiThemeError: JsonColumn<import("@opensteer/core").UiThemeError> | null;
     availableThemes: JsonColumn<import("@opensteer/core").UiThemeSummary[]> | null;
+    uiThemeApprovedCssRevision: string | null;
   };
 
   personalSettings: PersonalSettingsTable;

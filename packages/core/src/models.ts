@@ -199,6 +199,10 @@ export const RunnerCapabilitySchema = z.enum([
   "run-working-v1",
   // Reports persisted signed device facts (`runner.device.facts`) and accepts `host.device.ask`.
   "runner-device-facts-v1",
+  // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
+  "thread-folders-v1",
+  // Accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`.
+  "ui-themes-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 
@@ -378,7 +382,11 @@ export function normalizeThreadFolder(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || hasControlCharacter(trimmed)) return null;
   if (new TextEncoder().encode(trimmed).byteLength > threadFolderMaxBytes) return null;
-  if (isAbsoluteThreadFolder(trimmed)) return trimmed;
+  if (isAbsoluteThreadFolder(trimmed)) {
+    const absSegments = trimmed.replaceAll("\\", "/").split("/");
+    if (absSegments.some((segment) => segment === "." || segment === "..")) return null;
+    return trimmed;
+  }
   const parts = trimmed
     .replaceAll("\\", "/")
     .split("/")

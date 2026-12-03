@@ -13,5 +13,6 @@ alter table threads
 alter table agent_home_settings
   add column if not exists ui_theme jsonb,
   add column if not exists ui_theme_error jsonb,
-  add column if not exists available_themes jsonb;
+  add column if not exists available_themes jsonb,
+  add column if not exists ui_theme_approved_css_revision text;
 `;

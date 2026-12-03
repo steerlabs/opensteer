@@ -43,7 +43,11 @@ function sanitizeDraftFolder(value: unknown): string | null {
   if (new TextEncoder().encode(trimmed).byteLength > draftFolderMaxBytes) return null;
   const isAbs =
     trimmed.startsWith("/") || trimmed.startsWith("\\") || windowsDrivePattern.test(trimmed);
-  if (isAbs) return trimmed;
+  if (isAbs) {
+    const absSegments = trimmed.replaceAll("\\", "/").split("/");
+    if (absSegments.some((segment) => segment === "." || segment === "..")) return null;
+    return trimmed;
+  }
   const parts = trimmed
     .replaceAll("\\", "/")
     .split("/")

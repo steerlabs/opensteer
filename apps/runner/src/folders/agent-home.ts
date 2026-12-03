@@ -82,10 +82,14 @@ export class AgentHomeManager implements AgentHomeAccess {
       ? await resolveTaskFolder(path, input.taskFolder, input.signal)
       : path;
     input.signal.throwIfAborted();
-    const homeInstructions = await readInstructions(path, join(path, "AGENTS.md"));
+    const homeInstructions = await readInstructions(path, join(path, "AGENTS.md"), "Agent home");
     const folderInstructions =
       workingDirectory !== path
-        ? await readInstructions(workingDirectory, join(workingDirectory, "AGENTS.md"))
+        ? await readInstructions(
+            workingDirectory,
+            join(workingDirectory, "AGENTS.md"),
+            "Task folder",
+          )
         : undefined;
     input.signal.throwIfAborted();
     const instructions =
@@ -196,7 +200,11 @@ async function assertCanonicalAncestors(path: string): Promise<void> {
     throw new Error(`Agent home path ${path} now resolves to ${canonical}. Restore it.`);
 }
 
-async function readInstructions(root: string, path: string): Promise<string | undefined> {
+async function readInstructions(
+  root: string,
+  path: string,
+  label: "Agent home" | "Task folder",
+): Promise<string | undefined> {
   const source = await realpath(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -204,19 +212,19 @@ async function readInstructions(root: string, path: string): Promise<string | un
   if (!source) return undefined;
   const inside = relative(root, source);
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
-    throw new Error("Agent home instructions must be a regular file");
+    throw new Error(`${label} instructions must be a regular file`);
   const bytes = await readBoundedRegularFile(source, maximumInstructionBytes, {
-    changedError: () => new Error("Agent home instructions changed during read"),
-    invalidFileError: () => new Error("Agent home instructions must be a regular file"),
+    changedError: () => new Error(`${label} instructions changed during read`),
+    invalidFileError: () => new Error(`${label} instructions must be a regular file`),
     missing: "null",
-    sizeError: () => new Error("Agent home instructions file is too large"),
+    sizeError: () => new Error(`${label} instructions file is too large`),
   });
   if (!bytes) return undefined;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch (cause) {
-    throw new Error("Agent home instructions are not valid UTF-8", { cause });
+    throw new Error(`${label} instructions are not valid UTF-8`, { cause });
   }
   return `Instructions from ${source}:\n${text}`;
 }

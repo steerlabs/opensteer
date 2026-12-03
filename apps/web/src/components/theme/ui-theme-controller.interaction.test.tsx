@@ -42,19 +42,29 @@ const pinkTheme: ActiveUiTheme = {
 
 let root: Root | undefined;
 
+function adoptedThemeCssText(): string {
+  return Array.from(document.adoptedStyleSheets ?? [])
+    .map((sheet) =>
+      Array.from(sheet.cssRules)
+        .map((rule) => rule.cssText)
+        .join("\n"),
+    )
+    .join("\n");
+}
+
 afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
   setCustomThemePaused(false);
   globalThis.sessionStorage?.clear();
-  document.head.querySelector('style[data-opensteer-ui-theme="1"]')?.remove();
+  document.adoptedStyleSheets = [];
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.customTheme;
 });
 
 describe("UiThemeController", () => {
-  it("injects sanitized theme styles live, supports pause shortcut, and cleans up on reset", async () => {
+  it("applies palette via constructable stylesheet without inline <style>, gates raw CSS on approved revision, supports pause shortcut, and cleans up on reset", async () => {
     const { client, setThemeState } = makeClient({
       active: pinkTheme,
       available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true }],
@@ -74,14 +84,42 @@ describe("UiThemeController", () => {
       );
     });
 
-    const styleEl = document.head.querySelector('style[data-opensteer-ui-theme="1"]');
-    expect(styleEl).not.toBeNull();
-    expect(styleEl!.textContent).toContain("--bg: #fff0f6;");
-    expect(styleEl!.textContent).toContain("--ember: #e64980;");
-    expect(styleEl!.textContent).toContain("border-color: #f8bbd0");
-    expect(styleEl!.textContent).not.toContain("evil.example");
+    // Strict CSP (`style-src 'self'`): never inject an inline `<style>` tag.
+    expect(document.head.querySelector("style")).toBeNull();
+    expect(document.adoptedStyleSheets).toHaveLength(1);
+    const unapprovedCss = adoptedThemeCssText();
+    expect(unapprovedCss).toContain("--bg: #fff0f6");
+    expect(unapprovedCss).toContain("--ember: #e64980");
+    // Unapproved raw `css` is NOT injected until explicitly enabled for this revision.
+    expect(unapprovedCss).not.toContain("border-color");
+    expect(unapprovedCss).not.toContain("evil.example");
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(document.documentElement.dataset.customTheme).toBe("rose-pink");
+
+    // Approving the active revision enables sanitized custom CSS live.
+    await act(async () => {
+      setThemeState({
+        active: pinkTheme,
+        available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true }],
+        approvedCssRevision: "rev1",
+      });
+    });
+    expect(document.head.querySelector("style")).toBeNull();
+    const approvedCss = adoptedThemeCssText();
+    expect(approvedCss).toContain("border-color");
+    expect(approvedCss).not.toContain("evil.example");
+
+    // Editing the theme file on disk (new revision) immediately drops custom CSS while keeping palette.
+    await act(async () => {
+      setThemeState({
+        active: { ...pinkTheme, revision: "rev2" },
+        available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true }],
+        approvedCssRevision: "rev1",
+      });
+    });
+    const staleCss = adoptedThemeCssText();
+    expect(staleCss).toContain("--bg: #fff0f6");
+    expect(staleCss).not.toContain("border-color");
 
     // Cmd+Option+Shift+T pauses custom theme immediately on this device.
     await act(async () => {
@@ -95,7 +133,7 @@ describe("UiThemeController", () => {
         }),
       );
     });
-    expect(document.head.querySelector('style[data-opensteer-ui-theme="1"]')).toBeNull();
+    expect(document.adoptedStyleSheets).toHaveLength(0);
     expect(document.documentElement.dataset.customTheme).toBeUndefined();
 
     // Pressing again resumes it.
@@ -110,13 +148,13 @@ describe("UiThemeController", () => {
         }),
       );
     });
-    expect(document.head.querySelector('style[data-opensteer-ui-theme="1"]')).not.toBeNull();
+    expect(document.adoptedStyleSheets).toHaveLength(1);
 
     // Resetting active theme to null cleans up cleanly.
     await act(async () => {
       setThemeState({ active: null, available: [] });
     });
-    expect(document.head.querySelector('style[data-opensteer-ui-theme="1"]')).toBeNull();
+    expect(document.adoptedStyleSheets).toHaveLength(0);
     expect(document.documentElement.dataset.theme).toBeUndefined();
   });
 
@@ -124,6 +162,7 @@ describe("UiThemeController", () => {
     const { client } = makeClient({
       active: pinkTheme,
       available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true }],
+      approvedCssRevision: "rev1",
     });
 
     const node = document.createElement("div");
@@ -140,7 +179,8 @@ describe("UiThemeController", () => {
       );
     });
 
-    expect(document.head.querySelector('style[data-opensteer-ui-theme="1"]')).toBeNull();
+    expect(document.head.querySelector("style")).toBeNull();
+    expect(document.adoptedStyleSheets).toHaveLength(0);
     expect(document.documentElement.dataset.customTheme).toBeUndefined();
   });
 });

@@ -673,4 +673,19 @@ describe("AppBridgeService", () => {
       }),
     ).rejects.toMatchObject({ code: "bad_request" });
   });
+
+  it("refuses bridge write methods (tasks.send, tasks.update, tasks.interrupt) on hidden unlisted tasks", async () => {
+    const fixture = makeFixture({ access: "read-write" });
+    for (const request of [
+      { method: "tasks.send", params: { taskId: fixture.unlistedThreadId, text: "hi" } },
+      { method: "tasks.update", params: { taskId: fixture.unlistedThreadId, title: "Renamed" } },
+      { method: "tasks.interrupt", params: { taskId: fixture.unlistedThreadId } },
+    ] as const) {
+      await expect(
+        fixture.service.rpc(fixture.userId, fixture.appId, request),
+      ).rejects.toMatchObject({
+        code: "not_found",
+      });
+    }
+  });
 });

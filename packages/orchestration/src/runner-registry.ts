@@ -32,6 +32,7 @@ import {
   runnerPowerStateCapability,
   runnerAgentStopCapability,
   runnerRestartingCloseCode,
+  uiThemesCapability,
   type HostAppRequest,
   type HostHomeFileRequest,
   type HostOutputImageUpload,
@@ -2271,6 +2272,12 @@ export class RunnerRegistry {
       throw new OpensteerError({
         code: "runner_offline",
         message: "The hosting computer is offline",
+      });
+    }
+    if (!connection.identity.capabilities.includes(uiThemesCapability)) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Update Opensteer on this computer to manage themes",
       });
     }
     const requestId = CorrelationIdSchema.parse(randomUUID());

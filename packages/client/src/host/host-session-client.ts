@@ -4413,8 +4413,18 @@ export class HttpHostClient {
     if (result.type === "viewer.quietTasks.update")
       this.#update({ ...this.#snapshot, quietTaskDays: result.quietTaskDays });
   }
-  async setUiTheme(theme: import("@opensteer/core").UiThemeId | null): Promise<void> {
-    unwrapRpcResult(await this.rpc["ui.theme.set"]({ theme }));
+  async setUiTheme(
+    theme: import("@opensteer/core").UiThemeId | null,
+    options?: { readonly approveCssRevision?: string | null },
+  ): Promise<void> {
+    unwrapRpcResult(
+      await this.rpc["ui.theme.set"]({
+        theme,
+        ...(options?.approveCssRevision !== undefined
+          ? { approveCssRevision: options.approveCssRevision }
+          : {}),
+      }),
+    );
   }
 
   loadEarlierTasks(): Promise<void> {

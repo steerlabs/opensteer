@@ -30,6 +30,8 @@ import {
   attemptStopStateCapability,
   runnerAgentStopCapability,
   agentSessionGuardsCapability,
+  threadFoldersCapability,
+  uiThemesCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -743,11 +745,8 @@ export class ReconnectingHostConnection {
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
-      const { supportsUsageWindowProviderIds, welcome } = await this.#authenticate(
-        socket,
-        iterator,
-        signal,
-      );
+      const { supportsUiThemes, supportsUsageWindowProviderIds, welcome } =
+        await this.#authenticate(socket, iterator, signal);
       sink = new CausallyOrderedRunnerSink(
         new WebSocketMessageSink(socket, this.#fence),
         (runId) => this.#refreshRunCredentials(socket, runId),
@@ -785,7 +784,7 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        supportsUsageWindowProviderIds,
+        { supportsUiThemes, supportsUsageWindowProviderIds },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );
@@ -839,6 +838,7 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     signal: AbortSignal,
   ): Promise<{
+    readonly supportsUiThemes: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
@@ -852,6 +852,7 @@ export class ReconnectingHostConnection {
     if (this.#agents && first.runEventsVersion !== runEventsVersion)
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
+    const supportsUiThemes = first.uiThemes === true;
     const descriptor = await this.#descriptor();
     const proof = this.#proof(first, descriptor);
     await sendWireMessage(socket, proof);
@@ -933,7 +934,7 @@ export class ReconnectingHostConnection {
         type: "runner.modules.report",
       });
     }
-    return { supportsUsageWindowProviderIds, welcome: response };
+    return { supportsUiThemes, supportsUsageWindowProviderIds, welcome: response };
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
@@ -1496,7 +1497,10 @@ export class ReconnectingHostConnection {
     sink: CausallyOrderedRunnerSink,
     iterator: AsyncIterator<InboundFrame>,
     welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>,
-    supportsUsageWindowProviderIds: boolean,
+    hostCapabilities: {
+      readonly supportsUiThemes: boolean;
+      readonly supportsUsageWindowProviderIds: boolean;
+    },
     handlers: readonly {
       readonly handler: RunnerModuleHandler;
       readonly module: RunnerAuxiliaryModule;
@@ -1525,7 +1529,8 @@ export class ReconnectingHostConnection {
           logger: this.#logger,
           signal,
           sink,
-          supportsUsageWindowProviderIds,
+          supportsUiThemes: hostCapabilities.supportsUiThemes,
+          supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
         })
       : reachOnlyWorkSession(sink);
     this.#work = { socket, work };
@@ -1807,6 +1812,8 @@ interface AgentsWorkSessionOptions {
   readonly sink: CausallyOrderedRunnerSink;
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
+  /** True when the connected Host advertised `uiThemes: true` on `host.challenge`. */
+  readonly supportsUiThemes?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -2691,7 +2698,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       readSequence: ++this.#settingsSequence,
       readAt: new Date().toISOString(),
       result: snapshot.result,
-      themeState: snapshot.themeState,
+      ...(this.#options.supportsUiThemes ? { themeState: snapshot.themeState } : {}),
     });
   }
 
@@ -3288,6 +3295,8 @@ export function runnerCapabilities(
     "full-disk-access-probe-v1",
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
+    threadFoldersCapability,
+    uiThemesCapability,
   ];
 }
 

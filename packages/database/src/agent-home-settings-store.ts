@@ -134,6 +134,7 @@ export async function readAgentHomeSettings(
       "agentHomeSettings.uiTheme",
       "agentHomeSettings.uiThemeError",
       "agentHomeSettings.availableThemes",
+      "agentHomeSettings.uiThemeApprovedCssRevision",
     ])
     .where("personalSettings.ownerId", "=", ownerId)
     .executeTakeFirst();
@@ -149,7 +150,31 @@ export async function readAgentHomeSettings(
     uiTheme: {
       active: activeParsed?.success ? activeParsed.data : null,
       available: availableParsed?.success ? availableParsed.data : [],
+      ...(row.uiThemeApprovedCssRevision
+        ? { approvedCssRevision: row.uiThemeApprovedCssRevision }
+        : {}),
       ...(errorParsed?.success ? { error: errorParsed.data } : {}),
     },
   };
+}
+
+/**
+ * Persists the theme revision whose raw `css` block the person explicitly enabled via Settings.
+ * Never written from Runner filesystem reports so an agent cannot self-approve raw CSS.
+ */
+export async function setApprovedUiThemeCssRevision(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  revision: string | null,
+): Promise<void> {
+  await commitPersonalMutation(database, async (transaction, mutation) => {
+    const personal = await assertPersonalOwner(transaction, ownerId);
+    const updated = await transaction
+      .updateTable("agentHomeSettings")
+      .set({ uiThemeApprovedCssRevision: revision })
+      .where("computerId", "=", personal.hostingComputerId)
+      .returning("uiThemeApprovedCssRevision")
+      .executeTakeFirst();
+    if (updated) mutation.bumpResource("settings");
+  });
 }

@@ -275,7 +275,11 @@ export class AppStore {
     return withDatabaseTransaction(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
         const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
-        const activeVersion = app.activeVersion ?? app.latestVersion;
+        const activeVersion = effectiveActiveVersion(
+          app.latestVersion,
+          app.activeVersion,
+          app.activeVersionBase,
+        );
         const current = await tx
           .selectFrom("appVersions")
           .select("server")
@@ -1624,7 +1628,15 @@ async function lockApp(
   await requireOwner(tx, ownerId);
   const app = await tx
     .selectFrom("apps")
-    .select(["id", "computerId", "latestVersion", "activeVersion", "deleting", "threadId"])
+    .select([
+      "id",
+      "computerId",
+      "latestVersion",
+      "activeVersion",
+      "activeVersionBase",
+      "deleting",
+      "threadId",
+    ])
     .where("id", "=", appId)
     .where("ownerId", "=", ownerId)
     .forNoKeyUpdate()

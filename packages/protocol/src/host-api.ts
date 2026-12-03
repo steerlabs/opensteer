@@ -2436,8 +2436,15 @@ const workspaceHostApi = defineRpc({
   "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
   "ui.theme.set": declaration(
     "POST",
-    z.strictObject({ theme: UiThemeIdSchema.nullable() }),
-    z.object({ theme: UiThemeIdSchema.nullable() }),
+    z.strictObject({
+      theme: UiThemeIdSchema.nullable(),
+      /** Explicit person approval (or revocation when null) for raw CSS on this theme revision. */
+      approveCssRevision: z.string().min(1).max(128).nullable().optional(),
+    }),
+    z.object({
+      theme: UiThemeIdSchema.nullable(),
+      approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
+    }),
   ),
 });
 export const hostApi: typeof hostApiGroup1 &

@@ -184,5 +184,17 @@ describe("Agent home", () => {
         signal: signal(),
       }),
     ).rejects.toThrow(/outside Agent home/);
+
+    // Folder AGENTS.md symlinking outside the folder reports a task-folder error (not Agent home).
+    const linkedFolder = join(f.agentHome.path, "linked-notes");
+    await mkdir(linkedFolder);
+    await symlink(join(outside, "AGENTS.md"), join(linkedFolder, "AGENTS.md"));
+    await expect(
+      f.manager.prepare({
+        agentHome: f.agentHome,
+        taskFolder: "linked-notes",
+        signal: signal(),
+      }),
+    ).rejects.toThrow(/Task folder instructions must be a regular file/);
   });
 });

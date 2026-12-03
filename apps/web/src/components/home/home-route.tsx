@@ -202,11 +202,15 @@ function NewTaskComposer({
     () => (selection ? placementForSelection(placements, selection) : null),
     [placements, selection],
   );
-  const agentHomePath = snapshot.personalSettings?.agentHome.path ?? null;
+  const rawAgentHomePath = snapshot.personalSettings?.agentHome.path ?? null;
+  const agentHomePath = rawAgentHomePath ? normalizeThreadFolder(rawAgentHomePath) : null;
   const folderOutsideHome = Boolean(
     folder &&
     isAbsoluteThreadFolder(folder) &&
-    (!agentHomePath || (folder !== agentHomePath && !folder.startsWith(`${agentHomePath}/`))),
+    (!agentHomePath ||
+      (folder !== agentHomePath &&
+        !folder.startsWith(`${agentHomePath}/`) &&
+        !folder.startsWith(`${agentHomePath}\\`))),
   );
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folder;

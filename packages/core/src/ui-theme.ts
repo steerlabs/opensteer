@@ -79,7 +79,29 @@ export const uiThemeTokenNames = [
 export const UiThemeTokenNameSchema = z.enum(uiThemeTokenNames);
 export type UiThemeTokenName = z.infer<typeof UiThemeTokenNameSchema>;
 
-const forbiddenTokenValuePattern = /[;{}\\\r\n\0]|url\(|image-set\(|\bsrc\(|@import|expression\(/iu;
+const forbiddenTokenValuePattern =
+  /\/\*|\*\/|[;{}\\"'<>@\r\n\0]|url\s*\(|image-set\s*\(|src\s*\(|expression\s*\(/iu;
+
+export function isSafeThemeTokenValue(value: string): boolean {
+  if (forbiddenTokenValuePattern.test(value)) return false;
+  let parens = 0;
+  let brackets = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index]!;
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+    if (ch === "(") parens += 1;
+    else if (ch === ")") {
+      parens -= 1;
+      if (parens < 0) return false;
+    } else if (ch === "[") brackets += 1;
+    else if (ch === "]") {
+      brackets -= 1;
+      if (brackets < 0) return false;
+    }
+  }
+  return parens === 0 && brackets === 0;
+}
 
 export const UiThemeTokenValueSchema = z
   .string()
@@ -87,8 +109,8 @@ export const UiThemeTokenValueSchema = z
   .min(1)
   .max(200)
   .refine(
-    (value) => !forbiddenTokenValuePattern.test(value),
-    "Token value cannot contain CSS blocks, escapes or external resource functions",
+    isSafeThemeTokenValue,
+    "Token value cannot contain comments, quotes, escapes, blocks, unbalanced brackets or resource functions",
   );
 
 export const UiThemeFileSchema = z
@@ -143,6 +165,8 @@ export type UiThemeError = z.infer<typeof UiThemeErrorSchema>;
 export const UiThemeStateSchema = z.object({
   active: ActiveUiThemeSchema.nullable(),
   available: z.array(UiThemeSummarySchema).max(uiThemeMaxFiles),
+  /** Theme revision whose raw `css` block the person explicitly enabled via Settings. */
+  approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
   error: UiThemeErrorSchema.strip().optional(),
 });
 export type UiThemeState = z.infer<typeof UiThemeStateSchema>;
@@ -158,60 +182,37 @@ export function uiThemeErrorText(error: UiThemeError): string {
 }
 
 /* ------------------------------------------------------------------------- *
- * CSS remote-fetch sanitizer (blocks @import, image-set(), src(), non-local url())
+ * CSS remote-fetch sanitizer (fail-closed raw scan: blocks escapes, @import,
+ * image-set(), src(), </style, and any url() other than clean data: or #id)
  * ------------------------------------------------------------------------- */
 
-const fetchesByString = /image-set\(|\bsrc\(/iu;
-const urlNotLocal = /url\((?![ \t\n\f\r]*["']?(?:data:|#))/iu;
-const cssEscape = String.raw`\\(?:(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{1,5}(?![0-9a-fA-F]))(?:\r\n|[\n\r\f])?|\r\n|[^0-9a-fA-F])`;
-const cssString = String.raw`"(?:${cssEscape}|[^"\\\n\r\f])*"|'(?:${cssEscape}|[^'\\\n\r\f])*'`;
-const urlOrString = String.raw`url\((?![ \t\n\f\r]*["'])([^)]*)|url\([ \t\n\f\r]*(${cssString})|${cssString}|${cssEscape}`;
-const cssTokens = new RegExp(String.raw`\/\*[\s\S]*?\*\/|${urlOrString}`, "giu");
+const forbiddenRawCssPattern = /\\|<\/style|@import|image-set\s*\(|src\s*\(/iu;
+const anyUrlCallPattern = /url\s*\(/giu;
+const allowedLocalUrlTail =
+  /^\s*(?:"(?:data:|#)[^"\\\n\r\f]*"|'(?:data:|#)[^'\\\n\r\f]*'|(?:data:|#)[^"'\s()\\]*)\s*\)/iu;
 
-function withoutCssStrings(code: string, stylesheet: boolean): string {
-  return code.replace(cssTokens, (token, address?: string, urlString?: string) => {
-    const url = stylesheet ? (address ?? urlString) : urlString;
-    if (url !== undefined) {
-      return /^[ \t\n\f\r]*["']?(?:data:|#)/iu.test(url) ? "" : "url(";
-    }
-    if (token.startsWith("/*")) {
-      if (stylesheet) return "";
-      return token.includes("\\") ? token : " ";
-    }
-    return /^["']/u.test(token) ? "" : token;
-  });
+/**
+ * Fail-closed raw check: scans the full CSS text (including inside strings and comments)
+ * so identifier-boundary or comment-boundary desync tricks cannot hide a remote fetch.
+ */
+export function themeCssLoadsRemoteFiles(css: string): boolean {
+  if (forbiddenRawCssPattern.test(css)) return true;
+  anyUrlCallPattern.lastIndex = 0;
+  for (let match = anyUrlCallPattern.exec(css); match; match = anyUrlCallPattern.exec(css)) {
+    const tail = css.slice(anyUrlCallPattern.lastIndex);
+    if (!allowedLocalUrlTail.test(tail)) return true;
+  }
+  return false;
 }
 
-function fetchesOutsideStrings(code: string): boolean {
-  return fetchesByString.test(code) || urlNotLocal.test(code);
-}
-
-/** Whether a single CSS declaration or rule candidate can load a remote file (escape-aware). */
+/** Whether a single CSS declaration or rule candidate can load a remote file. */
 export function themeCssValueFetches(value: string): boolean {
-  const code = withoutCssStrings(value, false);
-  return code.includes("\\") || /@import/iu.test(code) || fetchesOutsideStrings(code);
+  return themeCssLoadsRemoteFiles(value);
 }
 
-const cssWs = String.raw`[ \t\n\f\r]`;
-const cssNameEscape = String.raw`\\(?:[0-9a-fA-F]{1,6}(?:\r\n|${cssWs})?|[^\n\r\f0-9a-fA-F])`;
-const cssName = String.raw`(?:${cssNameEscape}|[-\w\u0080-\uffff])+`;
-const blockTokens = new RegExp(
-  String.raw`\/\*[\s\S]*?(?:\*\/|$)|${cssString}|(${cssName})(\()?|[()[\]{};]`,
-  "gu",
-);
-const unquotedUrl = new RegExp(String.raw`(?!${cssWs}*["'])(?:${cssNameEscape}|[^)])*\)?`, "yu");
-const nameEscapes = new RegExp(String.raw`\\(?:([0-9a-fA-F]{1,6})(?:\r\n|${cssWs})?|([^]))`, "gu");
+const cssString = String.raw`"(?:[^"\\\n\r\f])*"|'(?:[^'\\\n\r\f])*'`;
+const blockTokens = new RegExp(String.raw`\/\*[\s\S]*?(?:\*\/|$)|${cssString}|[()[\]{};]`, "gu");
 const blockClosers: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
-
-function isUrlFunctionName(name: string): boolean {
-  return (
-    name
-      .replace(nameEscapes, (_, hex?: string, char?: string) =>
-        hex ? String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff)) : (char ?? ""),
-      )
-      .toLowerCase() === "url"
-  );
-}
 
 /** Strips any CSS declaration or at-rule rejected by `drop`, tracking CSS strings and brackets. */
 export function themeCssWithoutDeclarations(
@@ -223,21 +224,14 @@ export function themeCssWithoutDeclarations(
   let start = 0;
   const cut = (end: number) => {
     const text = css.slice(start, end);
-    const candidate = text.includes("\\") || /@import/iu.test(text) || fetchesOutsideStrings(text);
     const trailing = css.slice(end, end + 1);
-    kept += candidate && drop(text) ? (trailing === "}" ? "}" : "") : text + trailing;
+    kept += drop(text) ? (trailing === "}" ? "}" : "") : text + trailing;
     start = end + 1;
   };
   blockTokens.lastIndex = 0;
   for (let match = blockTokens.exec(css); match; match = blockTokens.exec(css)) {
-    const [token, name, paren] = match;
-    if (name !== undefined) {
-      if (!paren) continue;
-      unquotedUrl.lastIndex = blockTokens.lastIndex;
-      const isUrl = isUrlFunctionName(name) && unquotedUrl.test(css);
-      if (isUrl) blockTokens.lastIndex = unquotedUrl.lastIndex;
-      else open.push(")");
-    } else if (token in blockClosers && (token !== "{" || open.length > 0)) {
+    const [token] = match;
+    if (token in blockClosers && (token !== "{" || open.length > 0)) {
       open.push(blockClosers[token] ?? "");
     } else if (token === open.at(-1)) {
       open.pop();
@@ -249,15 +243,11 @@ export function themeCssWithoutDeclarations(
   return kept;
 }
 
-/** Fast server/Runner check for early validation feedback; clients also run `sanitizeThemeCss`. */
-export function themeCssLoadsRemoteFiles(css: string): boolean {
-  const code = withoutCssStrings(css, true);
-  return code.includes("\\") || /@import/iu.test(code) || fetchesOutsideStrings(code);
-}
-
 /** Client-side defense-in-depth sanitizer removing any remote-fetching CSS declarations/imports. */
 export function sanitizeThemeCss(css: string): string {
-  return themeCssWithoutDeclarations(css, themeCssValueFetches);
+  if (css.includes("\\") || /<\/style/iu.test(css)) return "";
+  const cleaned = themeCssWithoutDeclarations(css, themeCssValueFetches);
+  return themeCssLoadsRemoteFiles(cleaned) ? "" : cleaned;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -406,7 +396,7 @@ export function deriveUiThemeTokens(
 
   if (theme.tokens) {
     for (const [token, value] of Object.entries(theme.tokens)) {
-      if (value !== undefined) root[token] = value;
+      if (value !== undefined && isSafeThemeTokenValue(value)) root[token] = value;
     }
   }
 
@@ -435,9 +425,10 @@ export function deriveUiThemeTokens(
   };
 }
 
-/** Compiles an active theme into one sanitized `<style>` text block for `:root` + custom CSS. */
+/** Compiles an active theme into one sanitized stylesheet text block for `:root` + optional CSS. */
 export function buildUiThemeStylesheet(
   theme: Pick<ActiveUiTheme, "appearance" | "canvas" | "accent" | "tokens" | "css">,
+  options?: { readonly includeCss?: boolean },
 ): string {
   const derived = deriveUiThemeTokens(theme);
   const declarations = [
@@ -445,6 +436,10 @@ export function buildUiThemeStylesheet(
     ...Object.entries(derived.rootTokens).map(([name, value]) => `--${name}: ${value};`),
   ];
   const rootRule = `:root {\n  ${declarations.join("\n  ")}\n}`;
-  const sanitizedCss = theme.css ? sanitizeThemeCss(theme.css).trim() : "";
-  return sanitizedCss ? `${rootRule}\n\n${sanitizedCss}` : rootRule;
+  const includeCss = options?.includeCss !== false;
+  const sanitizedCss = includeCss && theme.css ? sanitizeThemeCss(theme.css).trim() : "";
+  if (!sanitizedCss) return rootRule;
+  const combined = `${rootRule}\n\n${sanitizedCss}`;
+  // Final fail-closed check on the concatenated stylesheet so token/CSS boundaries can never desync.
+  return themeCssLoadsRemoteFiles(combined) ? rootRule : combined;
 }

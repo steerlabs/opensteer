@@ -111,20 +111,38 @@ function AppearanceGroup() {
   const [error, setError] = useState<string | null>(null);
   const active = uiTheme?.active ?? null;
   const available = uiTheme?.available ?? [];
+  const hasCustomCss = Boolean(active?.css?.trim());
+  const customCssEnabled = hasCustomCss && uiTheme?.approvedCssRevision === active?.revision;
 
-  const applyTheme = async (next: UiThemeId | null) => {
+  const applyTheme = async (
+    next: UiThemeId | null,
+    options?: { readonly approveCssRevision?: string | null },
+  ) => {
     if (!hostClient.setUiTheme || saving) return;
     setSaving(true);
     setError(null);
     try {
+      const updatingCssOnly = options?.approveCssRevision !== undefined && next === active?.id;
       await act(
         hostClient,
-        {
-          label: next ? `switch to theme ${next}` : "reset to the default theme",
-          done: next ? "switched" : "reset",
-          happened: next ? `theme changed to ${next}` : "theme reset to default",
-        },
-        () => hostClient.setUiTheme!(next),
+        updatingCssOnly
+          ? options.approveCssRevision
+            ? {
+                label: "enable custom theme CSS",
+                done: "enabled",
+                happened: "custom theme CSS enabled",
+              }
+            : {
+                label: "disable custom theme CSS",
+                done: "disabled",
+                happened: "custom theme CSS disabled",
+              }
+          : {
+              label: next ? `switch to theme ${next}` : "reset to the default theme",
+              done: next ? "switched" : "reset",
+              happened: next ? `theme changed to ${next}` : "theme reset to default",
+            },
+        () => hostClient.setUiTheme!(next, options),
       );
       if (next !== null && paused) setCustomThemePaused(false);
     } catch (caught) {
@@ -184,6 +202,30 @@ function AppearanceGroup() {
         }
         title="Theme"
       />
+      {active && hasCustomCss && hostClient.setUiTheme ? (
+        <SettingsRow
+          action={
+            <button
+              className="btn"
+              disabled={saving}
+              onClick={() =>
+                void applyTheme(active.id, {
+                  approveCssRevision: customCssEnabled ? null : active.revision,
+                })
+              }
+              type="button"
+            >
+              {customCssEnabled ? "Disable custom CSS" : "Enable custom CSS"}
+            </button>
+          }
+          detail={
+            customCssEnabled
+              ? "Enabled for this revision. Theme edits require re-enabling; press Cmd/Ctrl+Alt+Shift+T anytime to pause."
+              : "Palette colors are active. Custom CSS can restyle dialogs and controls — enable it for this revision if you trust this theme."
+          }
+          title="Custom CSS"
+        />
+      ) : null}
       {active || paused ? (
         <SettingsRow
           action={

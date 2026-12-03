@@ -136,6 +136,7 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
         appearance: "light",
         canvas: "#fff0f6",
         accent: "#e64980",
+        css: '[data-slot="sidebar"] { border-color: #f8bbd0; }',
       }),
     );
     await writeFile(
@@ -148,6 +149,7 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
     await rename(join(homePath, "settings.json.tmp"), join(homePath, "settings.json"));
 
     // Live sync: HttpHostClient receives the new theme automatically without reloading.
+    // Raw CSS starts unapproved until the person explicitly enables it for this revision.
     await vi.waitFor(() => {
       const uiTheme = client!.getSnapshot().uiTheme;
       expect(uiTheme?.active).toMatchObject({
@@ -156,13 +158,27 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
         appearance: "light",
         canvas: "#fff0f6",
         accent: "#e64980",
+        css: '[data-slot="sidebar"] { border-color: #f8bbd0; }',
       });
+      expect(uiTheme?.approvedCssRevision).toBeUndefined();
       expect(uiTheme?.available).toEqual([
-        { id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: false },
+        { id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true },
       ]);
     }, waitOptions);
 
-    // Live edit to themes/rose-pink.json propagates automatically over the live stream.
+    // Person enables custom CSS for this exact revision via Settings RPC.
+    const rev1 = client.getSnapshot().uiTheme!.active!.revision;
+    await client.setUiTheme!(UiThemeIdSchema.parse("rose-pink"), { approveCssRevision: rev1 });
+    await vi.waitFor(() => {
+      expect(client!.getSnapshot().uiTheme?.approvedCssRevision).toBe(rev1);
+    }, waitOptions);
+
+    // Reject approving a mismatched/stale revision.
+    await expect(
+      client.setUiTheme!(UiThemeIdSchema.parse("rose-pink"), { approveCssRevision: "stale-rev" }),
+    ).rejects.toThrow(/changed on disk/iu);
+
+    // Live edit to themes/rose-pink.json propagates automatically and advances revision so old CSS approval no longer matches.
     await writeFile(
       join(themesDir, "rose-pink.json.tmp"),
       JSON.stringify({
@@ -170,22 +186,26 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
         appearance: "light",
         canvas: "#ffe4f0",
         accent: "#d6336c",
+        css: '[data-slot="sidebar"] { border-color: #d6336c; }',
       }),
     );
     await rename(join(themesDir, "rose-pink.json.tmp"), join(themesDir, "rose-pink.json"));
     await vi.waitFor(() => {
-      expect(client!.getSnapshot().uiTheme?.active).toMatchObject({
+      const activeTheme = client!.getSnapshot().uiTheme?.active;
+      expect(activeTheme).toMatchObject({
         id: "rose-pink",
         name: "Deep Rose",
         canvas: "#ffe4f0",
         accent: "#d6336c",
       });
+      expect(activeTheme?.revision).not.toBe(rev1);
     }, waitOptions);
 
-    // 2. Settings "Reset to default" (ui.theme.set -> null) preserves taskTitleInstructions and clears theme live.
+    // 2. Settings "Reset to default" (ui.theme.set -> null) preserves taskTitleInstructions, clears theme and clears CSS approval.
     await client.setUiTheme!(null);
     await vi.waitFor(() => {
       expect(client!.getSnapshot().uiTheme?.active).toBeNull();
+      expect(client!.getSnapshot().uiTheme?.approvedCssRevision).toBeUndefined();
     }, waitOptions);
     expect(JSON.parse(await readFile(join(homePath, "settings.json"), "utf8"))).toEqual({
       taskTitleInstructions: "Keep titles under 4 words in lowercase.",

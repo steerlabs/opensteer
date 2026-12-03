@@ -1362,7 +1362,10 @@ export interface HostClient extends TabsClient {
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setQuietTaskDays(days: QuietTaskDays): Promise<void>;
-  setUiTheme?(theme: import("@opensteer/core").UiThemeId | null): Promise<void>;
+  setUiTheme?(
+    theme: import("@opensteer/core").UiThemeId | null,
+    options?: { readonly approveCssRevision?: string | null },
+  ): Promise<void>;
   /** False when the Account already had a newer name, which the snapshot then shows. */
   setOwnerName(
     name: PersonName | null,

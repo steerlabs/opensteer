@@ -51,9 +51,11 @@ import {
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
 import {
   findPersonalSettings,
+  readAgentHomeSettings,
   requirePersonalOwner,
   needsYouPage,
   personTaskReader,
+  setApprovedUiThemeCssRevision,
 } from "@opensteer/database";
 import type { PersonalExecution } from "./runtime/personal-execution.js";
 
@@ -1644,7 +1646,7 @@ export async function createHostServer(
     "automaticModels.get": async (_input, context) =>
       rpcSuccess(await readAutomaticModelPreview(dependencies, requireRpcSession(context).user.id)),
     "ui.theme.set": async (input, context) => {
-      requireRpcSession(context);
+      const session = requireRpcSession(context);
       const personal = await findPersonalSettings(dependencies.store.database);
       if (!personal) {
         throw new OpensteerError({
@@ -1652,11 +1654,36 @@ export async function createHostServer(
           message: "Agent home is not configured yet",
         });
       }
-      await dependencies.runners.setUiTheme(
-        { agentHome: personal.agentHome, theme: input.theme },
-        context.signal,
+      const current = await readAgentHomeSettings(dependencies.store.database, session.user.id);
+      if (input.theme !== null && typeof input.approveCssRevision === "string") {
+        if (
+          current.uiTheme.active?.id !== input.theme ||
+          current.uiTheme.active.revision !== input.approveCssRevision
+        ) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Theme changed on disk — review and enable custom CSS again",
+          });
+        }
+      }
+      const onlyUpdatingCssApproval =
+        input.theme !== null &&
+        input.approveCssRevision !== undefined &&
+        current.uiTheme.active?.id === input.theme &&
+        !current.uiTheme.error;
+      if (!onlyUpdatingCssApproval) {
+        await dependencies.runners.setUiTheme(
+          { agentHome: personal.agentHome, theme: input.theme },
+          context.signal,
+        );
+      }
+      const approvedCssRevision = input.theme === null ? null : (input.approveCssRevision ?? null);
+      await setApprovedUiThemeCssRevision(
+        dependencies.store.database,
+        session.user.id,
+        approvedCssRevision,
       );
-      return rpcSuccess({ theme: input.theme });
+      return rpcSuccess({ theme: input.theme, approvedCssRevision });
     },
     "harness.authentication.get": async (input, context) => {
       const target = await admitHarnessAuthentication(requireRpcSession(context), input);
@@ -3536,6 +3563,7 @@ export function advertisedCapabilities(
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
+    "node-detail-v1",
     "programmable-apps-v1",
     "tool-output-detail-v1",
     "person-show-v1",

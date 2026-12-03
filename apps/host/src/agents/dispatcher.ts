@@ -56,6 +56,7 @@ import {
   ProtocolErrorSchema,
   HarnessInputSchema,
   RunInitialContextSchema,
+  threadFoldersCapability,
   type HarnessInstanceCatalog,
   type MachineAccessRunContext,
   type RunnerCommand,
@@ -339,6 +340,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     }
     const toolsFailure = runnerAgentToolsFailure(identity.capabilities);
     if (toolsFailure) throw new CommandDispatchError(toolsFailure, "failed");
+    if (context.thread.folder && !identity.capabilities.includes(threadFoldersCapability)) {
+      throw new CommandDispatchError(
+        "Update this Runner to run tasks in a custom folder.",
+        "failed",
+      );
+    }
     if (!identity.capabilities.includes("execution-plane-v2")) {
       throw new CommandDispatchError(
         "Update this Runner to the current execution protocol.",
@@ -650,7 +657,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       },
       ...(lineageGrant ? { grant: lineageGrant } : {}),
       settingsError: homeSettings?.file.error,
-      themeError: homeSettings?.uiTheme.error,
+      themeError: homeSettings?.uiTheme?.error,
       voiceCall: Boolean(context.voiceCall),
       token: toolsToken,
       url: this.#agentToolsUrl,
