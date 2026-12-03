@@ -4,6 +4,7 @@ import {
   standardCdpMessageMaxBytes,
 } from "@opensteer/protocol/standard-cdp";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
+import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
@@ -19,6 +20,7 @@ import {
 } from "@opensteer/browser-runtime-core";
 import {
   BrowserCdpConnectionEnded,
+  BrowserCdpAuthorityUnconfirmed,
   standardCdpAuthorityRefused as authorityRefused,
   standardCdpUnconfirmedMs,
   standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
@@ -204,24 +206,32 @@ function relayStandardCdp(
   };
   /**
    * A positive answer before anything passes: a refusal throws at once; a check that does not
-   * answer is asked again until one does, or until the connection has gone unconfirmed too long.
+   * answer is asked again until one does, or until the connection has gone unconfirmed too long
+   * (`BrowserCdpAuthorityUnconfirmed`). Every frame and command waiting on it awaits one loop.
    */
-  const confirm = async (verify: (signal?: AbortSignal) => Promise<void>): Promise<void> => {
-    for (;;) {
-      try {
-        await authorize(verify);
-        unconfirmedSince = undefined;
-        return;
-      } catch (error) {
-        if (stopping.signal.aborted || authorityRefused(error) || unconfirmed()) throw error;
+  let confirming: Promise<void> | undefined;
+  const confirm = (verify: (signal?: AbortSignal) => Promise<void>): Promise<void> =>
+    (confirming ??= (async () => {
+      for (;;) {
+        try {
+          await authorize(verify);
+          unconfirmedSince = undefined;
+          return;
+        } catch (error) {
+          if (stopping.signal.aborted || authorityRefused(error)) throw error;
+          if (unconfirmed()) throw new BrowserCdpAuthorityUnconfirmed();
+        }
+        await delay(unconfirmedRetryMs, stopping.signal);
       }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, unconfirmedRetryMs);
-        timer.unref();
-        stopping.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      if (stopping.signal.aborted) throw new Error("The connection ended.");
-    }
+    })().finally(() => {
+      confirming = undefined;
+    }));
+  /** The close for an authority that ended the connection, named by its cause. */
+  const endForAuthority = (error: unknown, otherwise: string) => {
+    if (error instanceof BrowserCdpAuthorityUnconfirmed)
+      end(1008, "Browser authority could not be confirmed");
+    else if (authorityRefused(error)) end(1008, "Browser authority ended");
+    else end(1008, otherwise);
   };
   const authorize = (verify: (signal?: AbortSignal) => Promise<void>) => {
     const check = AbortSignal.timeout(authorityCheckMs);
@@ -305,7 +315,7 @@ function relayStandardCdp(
               pending.delete(key);
             }
           })
-          .catch(() => end(1008, "Browser authority ended"))
+          .catch((error: unknown) => endForAuthority(error, "Browser authority ended"))
           .finally(() => {
             outBytes -= frame.length;
             outCount--;
@@ -447,7 +457,7 @@ function relayStandardCdp(
             : frame;
         if (!stopping.signal.aborted) await attached.send(sent);
       })
-      .catch(() => end(1008, "Browser authority or runtime ended"));
+      .catch((error: unknown) => endForAuthority(error, "Browser authority or runtime ended"));
   });
 }
 

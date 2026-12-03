@@ -9,11 +9,11 @@ import Fastify from "fastify";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { get } from "node:http";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { installPersonalVersionGate } from "../server/host-api-registration.js";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
-import { BrowserCdpConnectionEnded } from "./browser-service.js";
+import { BrowserCdpAuthorityUnconfirmed, BrowserCdpConnectionEnded } from "./browser-service.js";
 import {
   registerStandardCdpRoute,
   standardCdpRecheckMs,
@@ -450,7 +450,7 @@ it("ends a connection whose store stops answering once its authority has gone un
   await vi.advanceTimersByTimeAsync(2 * standardCdpRecheckMs);
   const [code, reason] = await closed;
   expect(code).toBe(1008);
-  expect(String(reason)).toMatch(/could not be confirmed|authority ended/u);
+  expect(String(reason)).toBe("Browser authority could not be confirmed");
   expect(f.send.mock.calls.length).toBe(sent);
   expect(f.runtime.signal.aborted).toBe(true);
 });
@@ -564,6 +564,111 @@ it("ends at the first refusal after checks that went unanswered, with nothing pa
   expect(f.runtime.signal.aborted).toBe(true);
   expect(f.send.mock.calls.length).toBe(sent);
   expect(toAgent).toEqual([]);
+});
+
+describe("the close names its cause on every path", () => {
+  const open = async () => {
+    const f = await fixture();
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    const socket = await f.connect();
+    socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+    await f.received.promise;
+    return { f, socket, closed: once(socket, "close") };
+  };
+
+  it("a frame from the browser, waiting while no check answers: could not be confirmed", async () => {
+    const { f, closed } = await open();
+    f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+    f.emit(Buffer.from('{ "method": "Page.one" }'));
+    await vi.advanceTimersByTimeAsync(standardCdpUnconfirmedMs + standardCdpRecheckMs);
+    expect(String((await closed)[1])).toBe("Browser authority could not be confirmed");
+  });
+
+  it("a frame from the browser, refused: authority ended", async () => {
+    const { f, closed } = await open();
+    f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
+    f.emit(Buffer.from('{ "method": "Page.one" }'));
+    expect(String((await closed)[1])).toBe("Browser authority ended");
+  });
+
+  it.each([
+    [
+      "unconfirmed past its bound",
+      () => new BrowserCdpAuthorityUnconfirmed(),
+      "Browser authority could not be confirmed",
+    ],
+    ["refused", () => new BrowserCdpConnectionEnded("ended"), "Browser authority ended"],
+    [
+      "lost by the runtime",
+      () => new Error("The runtime went away."),
+      "Browser authority or runtime ended",
+    ],
+  ] as const)(
+    "a command whose check in the browser service is %s",
+    async (_cause, error, reason) => {
+      const { f, socket, closed } = await open();
+      f.send.mockRejectedValueOnce(error());
+      socket.send(
+        JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }),
+      );
+      expect(String((await closed)[1])).toBe(reason);
+    },
+  );
+});
+
+it("asks one check at a time for every frame waiting on an unanswered authority", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  f.reauthorize.mockClear();
+  f.reauthorize.mockImplementation(() =>
+    Promise.reject(new DOMException("The store did not answer.", "TimeoutError")),
+  );
+  for (let index = 0; index < 100; index++) f.emit(Buffer.from(`{ "method": "Page.e${index}" }`));
+  await vi.advanceTimersByTimeAsync(5_000);
+  // One retry loop (every 250 ms) and the once-a-second recheck: about 25 checks in 5 s, not 100
+  // frames' worth of loops.
+  expect(f.reauthorize.mock.calls.length).toBeLessThanOrEqual(30);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+});
+
+it("ends a busy page's connection once its events waiting on an unanswered authority pass the relay's bound", async () => {
+  // What a loaded Home does today to a page that logs or loads fast (300 console events a second)
+  // while no check answers: the relay holds at most `standardCdpMaxPending` frames.
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+  const closed = once(socket, "close");
+  const event = Buffer.from(
+    JSON.stringify({
+      method: "Runtime.consoleAPICalled",
+      params: { type: "log", args: [{ type: "string", value: "x".repeat(200) }], timestamp: 1 },
+    }),
+  );
+  let sent = 0;
+  let closedAt: number | undefined;
+  void closed.then(() => (closedAt = sent));
+  // 5.4 s, the longest span with no answering check measured on a loaded Home.
+  for (let ms = 0; ms < 5_400 && closedAt === undefined; ms += 10) {
+    for (let index = 0; index < 3; index++, sent++) f.emit(event);
+    await vi.advanceTimersByTimeAsync(10);
+  }
+  const [code] = await closed;
+  expect(code).toBe(1013);
+  // Cut at the bound (128 frames), under half a second in: far short of 5.4 s.
+  expect(closedAt).toBeGreaterThan(standardCdpMaxPending);
+  expect(closedAt).toBeLessThan(standardCdpMaxPending + 30);
 });
 
 it("aborts stalled admission while another websocket can attach", async () => {

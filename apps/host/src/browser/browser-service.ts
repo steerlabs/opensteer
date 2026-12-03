@@ -331,6 +331,14 @@ export const standardCdpUnconfirmedMs = 15_000;
 /** How soon an unanswered check is asked again while a frame waits for it. */
 export const standardCdpUnconfirmedRetryMs = 250;
 
+/** A connection's authority went unconfirmed past `standardCdpUnconfirmedMs`: no check answered. */
+export class BrowserCdpAuthorityUnconfirmed extends Error {
+  override readonly name = "BrowserCdpAuthorityUnconfirmed";
+  constructor() {
+    super("This connection's browser authority could not be confirmed.");
+  }
+}
+
 /**
  * An answer that a connection's authority is gone (refused, ended, changed), as opposed to a check
  * that did not answer: a timeout, a cancelled query, a store error.
@@ -6869,18 +6877,10 @@ export class BrowserService {
           let unconfirmedSince: number | undefined;
           const unanswered = async (error: unknown) => {
             unconfirmedSince ??= Date.now();
-            if (
-              life.aborted ||
-              standardCdpAuthorityRefused(error) ||
-              Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs
-            )
-              throw error;
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, standardCdpUnconfirmedRetryMs);
-              timer.unref();
-              life.addEventListener("abort", () => resolve(), { once: true });
-            });
-            life.throwIfAborted();
+            if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
+            if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
+              throw new BrowserCdpAuthorityUnconfirmed();
+            await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
           };
           for (;;) {
             try {
