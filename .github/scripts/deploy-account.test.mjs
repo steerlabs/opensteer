@@ -47,6 +47,8 @@ case "$*" in
       hash=$(node -e 'const c=require("node:crypto"),f=require("node:fs");console.log(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex").slice(0,10))' "$dir/account.env")
       printf 'configMap: account-env-%s\n' "$hash"
       cat "$dir/account.env"
+    elif [[ -n "$dir" && -f "$dir/network-policy.yaml" ]]; then
+      cat "$dir/network-policy.yaml"
     else
       cat "$FAKE_DIR/kustomize-out"
     fi
@@ -189,6 +191,25 @@ test("substitutes environment placeholders, honors ACCOUNT_DEPLOY_DIR, and fails
       second.applied,
       /OPENSTEER_CONTROL_PLANE_DATABASE_URL=postgresql:\/\/b@127\.0\.0\.1:5432\/db2/,
     );
+  } finally {
+    f.cleanup();
+  }
+});
+
+void test("binds Cloud SQL egress to one configured IPv4 address", () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      path.join(f.root, "deploy/account/network-policy.yaml"),
+      'cidr: "@ACCOUNT_CLOUD_SQL_PRIVATE_IP@/32"\n',
+    );
+    const invalid = f.run(f.newer, { env: { ACCOUNT_CLOUD_SQL_PRIVATE_IP: "10.0.0.0/8" } });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /must be an IPv4 address/);
+    assert.doesNotMatch(invalid.calls, /apply/);
+    const valid = f.run(f.newer, { env: { ACCOUNT_CLOUD_SQL_PRIVATE_IP: "10.2.3.4" } });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(valid.applied, 'cidr: "10.2.3.4/32"\n');
   } finally {
     f.cleanup();
   }

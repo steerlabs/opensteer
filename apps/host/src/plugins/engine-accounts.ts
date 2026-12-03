@@ -718,6 +718,7 @@ export function engineAccounts(options: {
         const plugins = yield* RemovingAccount;
         plugins?.push(...affected);
       }),
+    // Hold the same dispatch fence as disconnect until the SDK's settlement transaction ends.
     accountAuthorizationLost: ({ id }) => fence(id).pipe(Effect.andThen(purge(id)), Effect.asVoid),
     oauthClientCreated: (client) => rememberCreation("oauth-client", client),
   };

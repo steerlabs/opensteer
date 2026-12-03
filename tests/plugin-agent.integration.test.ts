@@ -37,6 +37,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  type PluginExecutionRecord,
   TriggerStore,
   AgentConnectionStore,
   beginAgentSession,
@@ -241,6 +242,7 @@ function createPluginService() {
     },
     onExecution: (e) => executions?.report(e),
     purgeAccountData: (plugins) => executions.purgeAccountData(personal.userId, plugins),
+    scrubRemovedWorkspacePlugin: (plugin) => executions.scrubRemovedWorkspacePlugin(plugin),
     onDiagnostic: (phase) => enginePhases.push(phase),
     onState: (s) => events.emit(s.status),
   });
@@ -2248,6 +2250,166 @@ test("raising a task to automatic never answers its existing approval Request", 
   expect(await executions.resume(automatic, String(pending.executionId))).toMatchObject({
     status: "completed",
   });
+});
+
+test("Home startup identifies expired Workspace payloads from stored plugin versions", async () => {
+  const caller = await run();
+  const installed = await service.install(
+    {
+      kind: "files",
+      name: "Workspace retention fixture",
+      files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
+  const id = randomUUID();
+  await records.insert({
+    id,
+    createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000),
+    ownerUserId: caller.userId,
+    threadId: caller.thread.id,
+    runId: caller.claims.runId,
+    occurrenceId: null,
+    watchActivationId: null,
+    caller: "retention-fixture",
+    mode: "automatic",
+    state: "completed",
+    requestId: null,
+    interactionId: null,
+    handoff: false,
+    result: {
+      data: { value: "synthetic workspace content" },
+      targets: [{ plugin: installed.plugin.id, version: installed.version.id, write: false }],
+    },
+    reason: null,
+  });
+  const maintenance = createPluginExecutions(service);
+  try {
+    expect((await records.execution(id))?.result).not.toBeNull();
+    await maintenance.startWorkspacePayloadRetention(7);
+    expect(await records.execution(id)).toMatchObject({ state: "completed", result: null });
+  } finally {
+    await maintenance.close();
+  }
+});
+
+test("removing a Workspace plugin scrubs resolved account Requests and completed results", async () => {
+  const caller = await run();
+  const installed = await service.install(
+    {
+      kind: "files",
+      name: "Workspace removal fixture",
+      files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
+  const pluginId = installed.plugin.id;
+  const canary = "Synthetic private Workspace content";
+  const pending = await call(caller, "plugin_account_request", {
+    pluginId,
+    requirement: "service",
+    scope: "user",
+    reason: canary,
+  });
+  const requestId = RequestIdSchema.parse(pending.requestId);
+  await store.requests.settlePluginRequest({
+    requestId,
+    decision: "declined",
+    resolvedBy: caller.userId,
+  });
+  const accountRequest = await store.requests.get(requestId);
+  expect(accountRequest?.payload).not.toHaveProperty("executionId");
+  expect(accountRequest?.presentation.detail).toContain(canary);
+  const { request: unsettled } = await store.requests.create({
+    callId: "another-account",
+    kind: "plugin.account",
+    mode: "durable",
+    originatingRunId: caller.claims.runId,
+    originatingThreadId: caller.thread.id,
+    requestedBy: caller.userId,
+    requiredActor: "owner",
+    payload: {
+      kind: "plugin.account",
+      plugin: pluginId,
+      requirement: "other-account",
+      scope: "user",
+      consent: { digest: "b".repeat(64), sites: ["api.fixture.invalid"], credential: "sealed" },
+    },
+    presentation: {
+      kind: "external",
+      title: "Another account",
+      detail: canary,
+      subject: { kind: "plugin.account", id: pluginId },
+    },
+  });
+
+  const results: PluginExecutionRecord["result"][] = [
+    {
+      data: { value: canary },
+      targets: [{ plugin: pluginId, version: installed.version.id, write: false }],
+    },
+    {
+      execution: {
+        toolCalls: [{ name: localToolPath(installed.plugin.slug, "read"), value: canary }],
+      },
+    },
+  ];
+  const resultIds: string[] = [];
+  for (const result of results) {
+    const id = randomUUID();
+    resultIds.push(id);
+    await records.insert({
+      id,
+      ownerUserId: caller.userId,
+      threadId: caller.thread.id,
+      runId: caller.claims.runId,
+      occurrenceId: null,
+      watchActivationId: null,
+      caller: "retention-fixture",
+      mode: "automatic",
+      state: "completed",
+      requestId: null,
+      interactionId: null,
+      handoff: false,
+      result,
+      reason: null,
+    });
+  }
+
+  await service.remove({ plugin: pluginId }, ownerContext);
+  expect(await service.installed({ plugins: [pluginId] }, ownerContext)).toEqual([]);
+  const receipt = await store.requests.get(requestId);
+  expect(receipt).toMatchObject({
+    status: "declined",
+    presentation: { title: "Plugin removed" },
+    payload: { kind: "plugin.account", plugin: "disconnected", consent: { sites: [] } },
+  });
+  expect(JSON.stringify(receipt)).not.toContain(canary);
+  for (const id of resultIds)
+    expect(await records.execution(id)).toMatchObject({ state: "completed", result: null });
+
+  // A Request can finish after cleanup. Its deployment history still identifies it as Workspace.
+  await store.requests.settlePluginRequest({
+    requestId: unsettled.id,
+    decision: "declined",
+    resolvedBy: caller.userId,
+  });
+  await database
+    .updateTable("requests")
+    .set({ createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000) })
+    .where("id", "=", unsettled.id)
+    .execute();
+  const maintenance = createPluginExecutions(service);
+  try {
+    await maintenance.startWorkspacePayloadRetention(7);
+    expect((await store.requests.get(unsettled.id))?.presentation).toMatchObject({
+      title: "Plugin data expired",
+    });
+  } finally {
+    await maintenance.close();
+  }
 });
 
 test.each(["off", "remove", "unlink", "delete account"] as const)(

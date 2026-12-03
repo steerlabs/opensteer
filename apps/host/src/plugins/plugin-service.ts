@@ -103,6 +103,7 @@ export interface PluginServiceOptions {
   readonly purgeAccountData?: (
     plugins: readonly { id: string; namespace: string }[],
   ) => Promise<void>;
+  readonly scrubRemovedWorkspacePlugin?: (plugin: string) => Promise<void>;
   readonly onDiagnostic?: (phase: string) => void;
   readonly onState?: (state: PluginServiceState) => void;
 }
@@ -776,6 +777,11 @@ export class PluginService {
       else if (message.operation === "purgeAccountData") {
         await this.#options.purgeAccountData?.(
           callbackOperations.purgeAccountData.input.parse(message.input).plugins,
+        );
+        result = null;
+      } else if (message.operation === "scrubRemovedWorkspacePlugin") {
+        await this.#options.scrubRemovedWorkspacePlugin?.(
+          callbackOperations.scrubRemovedWorkspacePlugin.input.parse(message.input).plugin,
         );
         result = null;
       } else if (message.operation === "providers")

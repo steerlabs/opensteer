@@ -21,6 +21,7 @@ import {
   type CloudComputerOfferResponse,
 } from "@opensteer/control-plane-protocol";
 import type { ConsentGrant } from "../account/account-oauth.js";
+import { denyFraming } from "./browser-http.js";
 
 /**
  * Every page either vhost of this process renders. Routes decide *which* page
@@ -30,8 +31,7 @@ import type { ConsentGrant } from "../account/account-oauth.js";
  * The policy allows the inline stylesheet and this origin's own fonts, and
  * nothing else. A page that needs a script passes its own policy with a nonce.
  */
-export const browserPageContentSecurityPolicy =
-  "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+export const browserPageContentSecurityPolicy = `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; ${denyFraming}`;
 
 export function browserPagePolicyWithScript(nonce: string, extra: readonly string[] = []): string {
   return [
@@ -41,7 +41,7 @@ export function browserPagePolicyWithScript(nonce: string, extra: readonly strin
     "font-src 'self'",
     ...extra,
     "base-uri 'none'",
-    "frame-ancestors 'none'",
+    denyFraming,
   ].join("; ");
 }
 
@@ -60,7 +60,6 @@ export function sendBrowserPage(
   void reply
     .header("cache-control", "no-store")
     .header("content-security-policy", page.policy ?? browserPageContentSecurityPolicy)
-    .header("x-content-type-options", "nosniff")
     .type("text/html; charset=utf-8");
   return renderBrowserPage({
     body: page.body,

@@ -260,6 +260,10 @@ const HostEnvironmentSchema = z.object({
   ),
   /** V8's old space for the plugin engine, sized by a Cloud Computer's Home for its container. */
   OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB: optionalPositiveInteger,
+  OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS: optionalPositiveInteger.refine(
+    (days) => days === undefined || days <= 30,
+    "Workspace payload retention must be at most 30 days",
+  ),
   OPENSTEER_CANONICAL_ORIGIN: z.url(),
   OPENSTEER_RUNTIME_ORIGIN: optionalUrl,
   OPENSTEER_SIGNUP_POLICY: z.enum(["closed", "invite-only", "open"]).default("invite-only"),
@@ -373,6 +377,7 @@ export interface HostConfig {
   readonly portalOrigin?: URL;
   /** V8's old space for the plugin engine in MiB; unset, the engine keeps its own 1,024. */
   readonly pluginEngineOldSpaceMb?: number;
+  readonly workspacePayloadTtlDays?: number;
   /**
    * Optional loopback hook to start an on-demand messaging service (e.g.
    * Desktop's `channel-runtime`) when a client connects or checks a non-computer
@@ -764,6 +769,9 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     ...(portalOrigin ? { portalOrigin } : {}),
     ...(parsed.OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB
       ? { pluginEngineOldSpaceMb: parsed.OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB }
+      : {}),
+    ...(parsed.OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS
+      ? { workspacePayloadTtlDays: parsed.OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS }
       : {}),
     exposure,
     ...(parsed.OPENSTEER_HOME_APP_HOST_SUFFIX

@@ -82,6 +82,7 @@ import {
   CompleteWebhookSetup,
   WebhookSetupView,
   RuntimeProtocolFailed,
+  StorageError,
   type AppCopyOrigin,
   type PluginEngine,
 } from "@opensteer/plugin-engine-sdk/core";
@@ -477,13 +478,17 @@ export async function startEngine(
             ...accountAdapter.hooks,
             beforeResourceWrite,
             appRemoving: (app) =>
-              Effect.flatMap(CurrentPluginRequest, (request) =>
-                request && request.context.caller !== config.owner
-                  ? check({ ...request.context, operation: "remove", plugin: app }).pipe(
-                      Effect.orDie,
-                    )
-                  : Effect.void,
-              ),
+              Effect.gen(function* () {
+                const request = yield* CurrentPluginRequest;
+                if (request && request.context.caller !== config.owner)
+                  yield* check({ ...request.context, operation: "remove", plugin: app }).pipe(
+                    Effect.orDie,
+                  );
+                // Keep the app's ID and namespace available until the Host scrubs its history.
+                yield* callback("scrubRemovedWorkspacePlugin", { plugin: app }).pipe(
+                  Effect.mapError(() => new StorageError()),
+                );
+              }),
             scheduleApprovalDefault: Effect.map(CurrentPluginRequest, (request) =>
               request?.operation.startsWith("resources")
                 ? ("browser" as const)
