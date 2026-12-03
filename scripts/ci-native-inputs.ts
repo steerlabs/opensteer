@@ -36,8 +36,8 @@ export const nativeInputsPath = path.join(root, ".github/scripts/ci-native-input
 // The list holds Git paths, with forward slashes even when generated on Windows.
 const gitPath = (file: string) => file.split(path.sep).join("/");
 
-/** Everything `entries` statically import, from one build. */
-async function bundled(entries: readonly string[]): Promise<string[]> {
+/** Static import graph for `entries`, from one esbuild metafile pass. */
+async function bundledGraph(entries: readonly string[]): Promise<Map<string, string[]>> {
   const result = await build({
     entryPoints: entries.map((entry) => path.join(root, entry)),
     // Several entries need an output directory; nothing is written.
@@ -48,14 +48,17 @@ async function bundled(entries: readonly string[]): Promise<string[]> {
     logLevel: "silent",
     metafile: true,
     platform: "node",
+    splitting: true,
+    treeShaking: false,
     write: false,
     plugins: [
       {
         // Workspace sources are inputs; installed packages are covered by the lockfile.
+        // Filter in Go so relative imports never cross the JS plugin IPC boundary.
         name: "workspace-only",
         setup(builder) {
-          builder.onResolve({ filter: /.*/ }, ({ path: specifier, kind }) =>
-            kind === "entry-point" || /^(?:\.|\/|@opensteer\/)/u.test(specifier)
+          builder.onResolve({ filter: /^[^./]/ }, ({ path: specifier, kind }) =>
+            kind === "entry-point" || specifier.startsWith("@opensteer/")
               ? undefined
               : { external: true },
           );
@@ -63,10 +66,20 @@ async function bundled(entries: readonly string[]): Promise<string[]> {
       },
     ],
   });
-  // A key can carry its import attributes: `data.json with { type: 'json' }`.
-  return Object.keys(result.metafile.inputs)
-    .map((file) => gitPath(file.replace(/ with \{.*\}$/u, "")))
-    .filter((file) => !file.includes("node_modules/"));
+  const normalize = (file: string) => gitPath(file.replace(/ with \{.*\}$/u, ""));
+  const graph = new Map<string, string[]>();
+  for (const [rawFile, info] of Object.entries(result.metafile.inputs)) {
+    const file = normalize(rawFile);
+    if (file.includes("node_modules/")) continue;
+    const deps = graph.get(file) ?? [];
+    for (const imp of info.imports) {
+      if (imp.external) continue;
+      const dep = normalize(imp.path);
+      if (!dep.includes("node_modules/")) deps.push(dep);
+    }
+    graph.set(file, deps);
+  }
+  return graph;
 }
 
 // Code that loads a file through createRequire names it only in a string, through a
@@ -83,22 +96,47 @@ export function requiredFiles(file: string, source: string): string[] {
 }
 
 /**
- * Everything `entries` import, statically or by a relative require through
- * createRequire, which a bundler cannot see; the required files' own requires follow.
+ * Builds the full import graph for all task entry points in one esbuild pass,
+ * following relative `createRequire` edges incrementally without reparsing shared modules.
  */
-async function imports(entries: readonly string[]): Promise<string[]> {
-  const pending = new Set(entries);
-  let files: string[] = [];
-  for (;;) {
-    files = await bundled([...pending]);
-    const more = files.flatMap((file) => {
-      if (!/\.[cm]?[jt]sx?$/u.test(file)) return [];
-      return requiredFiles(file, readFileSync(path.join(root, file), "utf8"));
-    });
-    const before = pending.size;
-    for (const file of more) pending.add(file);
-    if (pending.size === before) return files;
+async function buildImportGraph(allEntries: readonly string[]): Promise<Map<string, string[]>> {
+  const graph = new Map<string, string[]>();
+  const scanned = new Set<string>();
+  let frontier = [...new Set(allEntries)];
+  while (frontier.length > 0) {
+    const partial = await bundledGraph(frontier);
+    const next: string[] = [];
+    for (const [file, deps] of partial) {
+      const existing = graph.get(file);
+      if (existing) {
+        for (const dep of deps) existing.push(dep);
+      } else {
+        graph.set(file, [...deps]);
+      }
+      if (scanned.has(file) || !/\.[cm]?[jt]sx?$/u.test(file)) continue;
+      scanned.add(file);
+      for (const req of requiredFiles(file, readFileSync(path.join(root, file), "utf8"))) {
+        graph.get(file)!.push(req);
+        if (!graph.has(req)) next.push(req);
+      }
+    }
+    frontier = [...new Set(next)];
   }
+  return graph;
+}
+
+function reachable(graph: Map<string, string[]>, entries: readonly string[]): string[] {
+  const visited = new Set<string>();
+  const stack = [...entries];
+  while (stack.length > 0) {
+    const file = stack.pop()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    for (const dep of graph.get(file) ?? []) {
+      if (!visited.has(dep)) stack.push(dep);
+    }
+  }
+  return [...visited];
 }
 
 export async function nativeInputs(): Promise<Record<string, string[]>> {
@@ -108,25 +146,33 @@ export async function nativeInputs(): Promise<Record<string, string[]>> {
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
     .split("\0")
     .filter(Boolean);
+  const trackedSet = new Set(tracked);
+  const testFiles = tracked.filter((file) => /\.test\.tsx?$/u.test(file));
   // An entry ending in "/" names the Vitest files `vitest run <directory>/` runs there.
   const testsIn = (entry: string) =>
     entry.endsWith("/")
-      ? tracked.filter(
+      ? testFiles.filter(
           (file) =>
             file.startsWith(entry) &&
-            /\.test\.tsx?$/u.test(file) &&
             !defaultTestExclude.some((glob) => path.matchesGlob(file, glob)),
         )
       : [entry];
   // Vite and tsx compile each module with the tsconfig files above it, and what
   // those extend.
+  const extendedCache = new Map<string, string[]>();
   const extended = (tsconfig: string): string[] => {
+    const cached = extendedCache.get(tsconfig);
+    if (cached) return cached;
     const target = /"extends"\s*:\s*"([^"]+)"/u.exec(
       readFileSync(path.join(root, tsconfig), "utf8"),
     )?.[1];
-    if (!target?.startsWith(".")) return [tsconfig];
-    const file = path.posix.join(path.posix.dirname(tsconfig), target);
-    return [tsconfig, ...(tracked.includes(file) ? extended(file) : [])];
+    const result =
+      target?.startsWith(".") &&
+      trackedSet.has(path.posix.join(path.posix.dirname(tsconfig), target))
+        ? [tsconfig, ...extended(path.posix.join(path.posix.dirname(tsconfig), target))]
+        : [tsconfig];
+    extendedCache.set(tsconfig, result);
+    return result;
   };
   const tsconfigs = (file: string) =>
     path.posix
@@ -134,36 +180,44 @@ export async function nativeInputs(): Promise<Record<string, string[]>> {
       .split("/")
       .map((_, index, parts) => path.posix.join(...parts.slice(0, index + 1), "tsconfig.json"))
       .concat("tsconfig.json")
-      .filter((candidate) => tracked.includes(candidate))
+      .filter((candidate) => trackedSet.has(candidate))
       .flatMap(extended);
-  const closure = async (entries: readonly string[]) => {
+  const taskWork = config.tasks
+    .map(({ task, scripts = [], vitest = [], lane }) => ({
+      task,
+      entries: [
+        ...scripts,
+        ...vitest.flatMap(testsIn),
+        ...(lane ? darwinOnlyTests : []),
+        ...(vitest.length || lane ? ["vitest.config.ts"] : []),
+      ],
+    }))
+    .filter(({ entries }) => entries.length > 0);
+  const windows = windowsSchema.parse(
+    JSON.parse(readFileSync(path.join(root, ".github/scripts/ci-native-windows.json"), "utf8")),
+  );
+  const windowsEntries = [
+    ...windows.scripts,
+    ...windows.vitest,
+    ...testFiles.filter((file) => windowsTestInclude.some((glob) => path.matchesGlob(file, glob))),
+  ];
+  const graph = await buildImportGraph([
+    ...taskWork.flatMap(({ entries }) => entries),
+    ...windowsEntries,
+  ]);
+  const closure = (entries: readonly string[]) => {
     const files = new Set<string>();
     const collapse = (file: string) =>
       /^packages\/[^/]+\//u.test(file) ? file.split("/").slice(0, 2).join("/") : file;
-    for (const file of await imports(entries)) {
+    for (const file of reachable(graph, entries)) {
       files.add(collapse(file));
       for (const tsconfig of tsconfigs(file)) files.add(collapse(tsconfig));
     }
     return [...files].sort((left, right) => left.localeCompare(right, "en"));
   };
   const inputs: Record<string, string[]> = {};
-  for (const { task, scripts = [], vitest = [], lane } of config.tasks) {
-    const entries = [
-      ...scripts,
-      ...vitest.flatMap(testsIn),
-      ...(lane ? darwinOnlyTests : []),
-      ...(vitest.length || lane ? ["vitest.config.ts"] : []),
-    ];
-    if (entries.length) inputs[task] = await closure(entries);
-  }
-  const windows = windowsSchema.parse(
-    JSON.parse(readFileSync(path.join(root, ".github/scripts/ci-native-windows.json"), "utf8")),
-  );
-  inputs["native-windows"] = await closure([
-    ...windows.scripts,
-    ...windows.vitest,
-    ...tracked.filter((file) => windowsTestInclude.some((glob) => path.matchesGlob(file, glob))),
-  ]);
+  for (const { task, entries } of taskWork) inputs[task] = closure(entries);
+  inputs["native-windows"] = closure(windowsEntries);
   return inputs;
 }
 
