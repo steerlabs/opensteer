@@ -6,6 +6,7 @@ import {
 } from "../cloud-computers/routes.js";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import Fastify, { type FastifyInstance } from "fastify";
+import { randomBytes } from "node:crypto";
 import { decodeJwt } from "jose";
 import { decodeBasicCredentials } from "@better-auth/core/oauth2";
 import { z } from "zod";
@@ -26,12 +27,13 @@ import {
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
 import { escapeHtml, type BrowserPageFonts } from "@opensteer/shared/browserPage";
-import { parseForm, requireExactOrigin } from "../portal/browser-http.js";
+import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
 import { loadPageFonts } from "../portal/page-fonts.js";
 import {
   accountFrontDoorBody,
   authorizationRestartBody,
+  browserPagePolicyWithScript,
   consentBody,
   errorPageBody,
   sendBrowserPage,
@@ -42,7 +44,7 @@ import { registerNotificationRoutes } from "../notifications/notification-routes
 import type { ControlPlaneNotificationStore } from "../notifications/notification-store.js";
 import { AccountDeletionService } from "../account/account-deletion.js";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
-import type { AppleSignInConfig } from "../auth/apple-sign-in.js";
+import { appleOrigin, type AppleSignInConfig } from "../auth/apple-sign-in.js";
 import { createPortalRouter, type PortalRouter } from "../portal/portal.js";
 import type { PortalSessionStore } from "../portal/portal-sessions.js";
 import type { ControlPlaneStore } from "../database/store.js";
@@ -65,8 +67,6 @@ import type { HostedAppsService } from "../hosted-apps/service.js";
 const maxHttpBodyBytes = 1 * 1_024 * 1_024;
 const IssuedIdTokenSchema = z.object({ id_token: z.string().min(1) });
 const OAuthClientBodySchema = z.object({ client_id: z.string() });
-/** Every response from both vhosts, so no Opensteer hostname is ever downgraded. */
-const strictTransportSecurity = "max-age=31536000; includeSubDomains";
 const UiFormSchema = z
   .strictObject({
     oauth_query: z.string().max(maximumOAuthQueryLength).optional(),
@@ -181,17 +181,20 @@ export async function createControlPlaneServer(
       sendErrorPage(request, reply, { message: "Route was not found", status: 404 });
       return;
     }
-    // Fastify's own answer, unchanged for API callers.
     void reply.status(404).send({
       error: "Not Found",
-      message: `Route ${request.method}:${request.url} not found`,
+      message: "Route was not found",
       statusCode: 404,
     });
   });
 
   app.setErrorHandler((error, request, reply) => {
     const normalized = normalizeHttpError(error);
-    if (normalized.status >= 500) request.log.error({ err: error }, "request failed");
+    if (normalized.status >= 500)
+      request.log.error(
+        { route: request.routeOptions.url, status: normalized.status, code: normalized.code },
+        "request failed",
+      );
     if (isPageNavigation(request)) {
       sendErrorPage(request, reply, normalized);
       return;
@@ -250,7 +253,10 @@ export async function createControlPlaneServer(
         store: dependencies.store,
       })
     : undefined;
-  registerTransportSecurity(app);
+  app.addHook("onSend", async (_request, reply, payload) => {
+    secureBrowserResponse(reply);
+    return payload;
+  });
 
   app.get("/healthz", async () => ({ ok: true }));
   pageFonts.register(app);
@@ -316,6 +322,42 @@ export async function createControlPlaneServer(
     requireAccountHost(request);
     assertAuthorizeRequestSecurity(request, dependencies.publicOrigin);
     const url = new URL(request.url, dependencies.publicOrigin);
+    if (url.pathname.startsWith(`${controlPlaneAuthPath}/callback/`)) {
+      void reply.header("cache-control", "no-store");
+      if (request.method === "POST") {
+        if (!dependencies.appleSignIn || url.pathname !== `${controlPlaneAuthPath}/callback/apple`)
+          throw new ControlPlaneError("bad_request", "Invalid sign-in callback");
+        const parameters = appleCallbackParameters(request.body);
+        if (request.headers.origin === appleOrigin) {
+          // Repost from Account so the browser sends its SameSite=Lax state cookie. The
+          // provider's code and state stay in the POST body instead of a Location header.
+          const nonce = randomBytes(16).toString("base64");
+          const fields = Array.from(
+            parameters,
+            ([key, value]) => `<input type="hidden" name="${key}" value="${escapeHtml(value)}">`,
+          ).join("");
+          return sendBrowserPage(reply, {
+            body: `<form id="callback" method="post" action="${url.pathname}">${fields}<button type="submit">Continue sign-in</button></form><script nonce="${nonce}">document.getElementById("callback").submit()</script>`,
+            fonts,
+            layout: "plain",
+            policy: browserPagePolicyWithScript(nonce, ["form-action 'self'"]),
+            title: "Finishing sign-in · Opensteer",
+          });
+        }
+        requireExactOrigin(request, dependencies.publicOrigin.origin);
+        url.search = parameters.toString();
+      } else if (request.method === "GET") {
+        // Better Auth copies provider error text into its redirect. Keep a closed error code.
+        if (url.searchParams.has("error")) url.searchParams.set("error", "provider_sign_in_failed");
+        url.searchParams.delete("error_description");
+      } else {
+        throw new ControlPlaneError("bad_request", "Invalid sign-in callback");
+      }
+      const headers = toWebHeaders(request.headers);
+      headers.delete("content-length");
+      headers.delete("content-type");
+      return sendWebResponse(reply, await dependencies.auth.handler(new Request(url, { headers })));
+    }
     const authorize = url.pathname === `${controlPlaneAuthPath}/oauth2/authorize`;
     const token = url.pathname === `${controlPlaneAuthPath}/oauth2/token`;
     const issue = () =>
@@ -634,6 +676,16 @@ function serializeRequestBody(body: unknown) {
   return JSON.stringify(body);
 }
 
+function appleCallbackParameters(body: unknown): URLSearchParams {
+  const data = parseForm(body);
+  const parameters = new URLSearchParams();
+  for (const name of ["code", "state", "user", "iss", "device_id"]) {
+    if (data[name] !== undefined) parameters.set(name, data[name]);
+  }
+  if (data.error !== undefined) parameters.set("error", "provider_sign_in_failed");
+  return parameters;
+}
+
 function basicClientId(authorization: string | undefined): string | undefined {
   if (!authorization) return;
   try {
@@ -680,13 +732,6 @@ async function signedQueryRefused(response: Response): Promise<boolean> {
     "error" in body &&
     body.error === "invalid_signature"
   );
-}
-
-function registerTransportSecurity(app: FastifyInstance): void {
-  app.addHook("onSend", async (_request, reply, payload) => {
-    void reply.header("strict-transport-security", strictTransportSecurity);
-    return payload;
-  });
 }
 
 function assertAuthorizeRequestSecurity(request: FastifyRequest, publicOrigin: URL): void {

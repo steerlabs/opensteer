@@ -6,9 +6,9 @@ import { OpensteerError } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { HostedOAuthBrokerClient } from "./hosted-oauth-broker-client.js";
 
-function client(respond: () => Response) {
+function client(respond: (input: RequestInfo | URL) => Response) {
   return new HostedOAuthBrokerClient({
-    fetch: async () => respond(),
+    fetch: async (input) => respond(input),
     hostCredential: "osc_test-credential",
     issuer: new URL("https://accounts.example.test"),
   });
@@ -158,10 +158,33 @@ describe("HostedOAuthBrokerClient refusals", () => {
       issuer: "https://accounts.example.test",
     });
     expect(requestedOrigin).toBe("https://account-control.internal.test");
-    expect(requestedPath).toBe("/v1/oauth-broker/metadata?version=4");
+    expect(requestedPath).toBe("/v1/oauth-broker/metadata?version=5");
     expect(broker.callbackUrl("slack")).toBe(
       "https://accounts.example.test/v1/oauth-broker/callback/slack",
     );
+  });
+
+  it("falls back to v4 when the live broker only supports legacy metadata", async () => {
+    const versions: string[] = [];
+    const broker = client((input) => {
+      const version = new URL(input.toString()).searchParams.get("version")!;
+      versions.push(version);
+      if (version === "5")
+        return Response.json(
+          { error: { code: "bad_request", message: "Unsupported" } },
+          { status: 400 },
+        );
+      return Response.json({
+        pluginProviders: {},
+        pluginOAuth: 1,
+        appFinish: 1,
+        appReturnPort: 1,
+        encryptionPublicKey: "A".repeat(43),
+        issuer: "https://accounts.example.test",
+      });
+    });
+    await expect(broker.metadata()).resolves.toMatchObject({ pluginProviders: {} });
+    expect(versions).toEqual(["5", "4"]);
   });
 
   it("surfaces the Account service's code and sentence instead of a 500", async () => {

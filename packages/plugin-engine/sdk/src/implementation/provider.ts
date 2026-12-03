@@ -101,7 +101,7 @@ export const managedPlacement = (placement: ManagedPlacement) => {
  * Where a managed account's token may go in one app: the operator's placement, and only to the
  * operator's pinned hosts that are also among the hosts the app declares and the account was
  * connected for. An app that declares no hosts reaches none. The method's own placements are
- * replaced; `plain()` and `raw()` stay, as the provider's identity, and the runner ignores them.
+ * replaced; `plain()` and `raw()` stay as part of the provider's identity.
  * Without the operator's client, because the operator removed it, there are no hosts and no
  * placements, so nothing is sent.
  */
@@ -155,10 +155,16 @@ export const invocationAccount = (
   };
   if (credential.firstParty === undefined)
     return { ...bound, provider: grantedDefinition(definition, account.allowedHosts) };
+  const client = clients.get(credential.firstParty);
+  const drivePickerSelection =
+    client?.broker?.provider === "google-drive-mcp" &&
+    definition.auth[account.method]?.plain?.includes("picked_file_ids") === true &&
+    Object.hasOwn(bound.fields, "picked_file_ids");
   return {
     ...bound,
-    provider: managedDefinition(definition, account, clients.get(credential.firstParty)),
+    provider: managedDefinition(definition, account, client),
     managed: true,
+    ...(drivePickerSelection ? { drivePickerSelection: true } : {}),
   };
 };
 

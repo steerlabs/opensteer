@@ -15,7 +15,7 @@ const calendar = scope("calendar.events");
 const drive = scope("drive.file");
 const gmail = scope("gmail.send");
 
-function hosted(id: string, hosts: string[], allowedScopes: string[]) {
+function hosted(id: string, hosts: string[], allowedScopes: string[], explicit = false) {
   return Schema.decodeUnknownSync(FirstPartyOAuthClient)({
     id,
     label: "Opensteer",
@@ -23,6 +23,7 @@ function hosted(id: string, hosts: string[], allowedScopes: string[]) {
     defaultScopes: [],
     allowedScopes,
     placement: { hosts },
+    ...(explicit ? { requiresExplicitSelection: true } : {}),
     broker: {
       provider: id,
       revision: 1,
@@ -99,6 +100,52 @@ describe("hosted OAuth client selection", () => {
     const wrongServer = { ...server, token_endpoint: server.issuer };
     expect(
       selectFirstPartyOAuthClient(clients, { ...discovered, server: wrongServer }, hosts, true),
+    ).toBeUndefined();
+  });
+
+  it("binds a declaration to its hosted provider even when hosts and scopes overlap", () => {
+    const host = "googleads.googleapis.com";
+    const scopes = [scope("adwords")];
+    const discovered = { grant: "authorization_code", server, scopes };
+    const legacy = hosted("google", [host], scopes);
+    const ads = hosted("google-ads-rest", [host], scopes, true);
+    const select = (managedProvider?: string) =>
+      selectFirstPartyOAuthClient(
+        [legacy, ads],
+        discovered,
+        [host],
+        true,
+        undefined,
+        managedProvider,
+      );
+    expect(select()?.client).toEqual(legacy);
+    expect(select("google-ads-rest")?.client).toEqual(ads);
+    expect(select("absent-provider")).toBeUndefined();
+    expect(
+      selectFirstPartyOAuthClient([legacy], discovered, [host], true, undefined, "google-ads-rest"),
+    ).toBeUndefined();
+    expect(
+      selectFirstPartyOAuthClient([ads], discovered, [host], false, undefined, "google-ads-rest"),
+    ).toBeUndefined();
+    expect(
+      selectFirstPartyOAuthClient(
+        [ads],
+        discovered,
+        ["www.googleapis.com"],
+        true,
+        undefined,
+        "google-ads-rest",
+      ),
+    ).toBeUndefined();
+    expect(
+      selectFirstPartyOAuthClient(
+        [ads],
+        { ...discovered, scopesAdvertised: true, scopes: [...scopes, scope("cloud-platform")] },
+        [host],
+        true,
+        undefined,
+        "google-ads-rest",
+      ),
     ).toBeUndefined();
   });
 });

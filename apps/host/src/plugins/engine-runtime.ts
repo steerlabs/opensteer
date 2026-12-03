@@ -82,6 +82,7 @@ import {
   CompleteWebhookSetup,
   WebhookSetupView,
   RuntimeProtocolFailed,
+  StorageError,
   type AppCopyOrigin,
   type PluginEngine,
 } from "@opensteer/plugin-engine-sdk/core";
@@ -354,6 +355,7 @@ export async function startEngine(
                 connection: input.connection,
                 owner: input.owner,
                 binding: { ...input.binding, scopes: [...input.binding.scopes] },
+                ...(input.drivePicker ? { drivePicker: input.drivePicker } : {}),
               }),
             pull: (input) =>
               brokerCall("oauthPull", {
@@ -476,13 +478,17 @@ export async function startEngine(
             ...accountAdapter.hooks,
             beforeResourceWrite,
             appRemoving: (app) =>
-              Effect.flatMap(CurrentPluginRequest, (request) =>
-                request && request.context.caller !== config.owner
-                  ? check({ ...request.context, operation: "remove", plugin: app }).pipe(
-                      Effect.orDie,
-                    )
-                  : Effect.void,
-              ),
+              Effect.gen(function* () {
+                const request = yield* CurrentPluginRequest;
+                if (request && request.context.caller !== config.owner)
+                  yield* check({ ...request.context, operation: "remove", plugin: app }).pipe(
+                    Effect.orDie,
+                  );
+                // Keep the app's ID and namespace available until the Host scrubs its history.
+                yield* callback("scrubRemovedWorkspacePlugin", { plugin: app }).pipe(
+                  Effect.mapError(() => new StorageError()),
+                );
+              }),
             scheduleApprovalDefault: Effect.map(CurrentPluginRequest, (request) =>
               request?.operation.startsWith("resources")
                 ? ("browser" as const)
@@ -1271,6 +1277,7 @@ export async function startEngine(
               owner,
             });
             const methods = [];
+            let unavailableManagedMethod: OAuthSetupFailed | undefined;
             for (const [method, definition] of Object.entries(
               connection.provider.definition.auth,
             )) {
@@ -1282,15 +1289,27 @@ export async function startEngine(
                 });
                 continue;
               }
-              const setup = yield* engine.accountConnections.oauthSetup({
-                connection: connection.id,
-                owner,
-                provider: connection.provider.id,
-                method,
-                redirectUri: input.redirectUri,
-              });
+              const managedProvider =
+                definition.grant === "client_credentials" ? undefined : definition.managedProvider;
+              const setup = yield* engine.accountConnections
+                .oauthSetup({
+                  connection: connection.id,
+                  owner,
+                  provider: connection.provider.id,
+                  method,
+                  redirectUri: input.redirectUri,
+                })
+                .pipe(
+                  Effect.catchTag("OAuthSetupFailed", (error) => {
+                    if (managedProvider === undefined || error.reason !== "service_unavailable")
+                      return Effect.fail(error);
+                    unavailableManagedMethod = error;
+                    return Effect.succeed(undefined);
+                  }),
+                );
+              if (setup === undefined) continue;
               const clients =
-                setup.grant === "authorization_code"
+                setup.grant === "authorization_code" && managedProvider === undefined
                   ? yield* engine.oauthClients.list({ owner, issuer: setup.issuer })
                   : [];
               methods.push({
@@ -1299,6 +1318,8 @@ export async function startEngine(
                 setup: { ...setup, kind: "oauth2", clients },
               });
             }
+            if (methods.length === 0 && unavailableManagedMethod)
+              return yield* unavailableManagedMethod;
             return methods;
           }
           case "startOAuth": {

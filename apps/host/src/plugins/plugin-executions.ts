@@ -18,6 +18,7 @@ import {
 } from "@opensteer/core";
 import {
   PluginAgentStore,
+  findPersonalSettings,
   settleAgentOperation,
   type AgentOperationRow,
   type OpensteerStore,
@@ -46,13 +47,18 @@ import {
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
-import { localToolPath } from "./provider-names.js";
+import { localToolPath, pluginNamespace } from "./provider-names.js";
+import { workspaceMcpServers } from "apps/contracts";
+import { sql } from "kysely";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
 const terminal = new Set(["completed", "cancelled", "expired", "interrupted", "failed"]);
 const interactionEnded = new Error("Plugin execution changed before attaching its Request");
 const object = z.record(z.string(), z.json());
+const hourMs = 60 * 60 * 1_000;
+const dayMs = 24 * hourMs;
+const workspaceHosts = Object.keys(workspaceMcpServers);
 
 export function pluginInputNext(executionId: string, taskId: ThreadId) {
   return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId, taskId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
@@ -77,6 +83,8 @@ export class PluginExecutions {
   readonly #answers = new Set<string>();
   readonly #submissions = new Map<string, AbortController>();
   #reports: Promise<void> = Promise.resolve();
+  #retentionTimer?: ReturnType<typeof setInterval>;
+  #retention: Promise<void> | undefined;
   readonly options: {
     service: PluginService;
     store: OpensteerStore;
@@ -101,6 +109,79 @@ export class PluginExecutions {
   }
   settled(): Promise<void> {
     return this.#reports;
+  }
+  startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
+    const run = (owner?: UserId) =>
+      (this.#retention ??= this.#retainWorkspacePayloads(days, owner)
+        .catch(() =>
+          this.options.onError(new Error("Workspace plugin payload retention sweep failed")),
+        )
+        .finally(() => {
+          this.#retention = undefined;
+        }));
+    this.#retentionTimer ??= setInterval(() => void run(), hourMs).unref();
+    return startupOwner === null ? Promise.resolve() : run(startupOwner);
+  }
+  async #retainWorkspacePayloads(days: number, owner?: UserId) {
+    owner ??= (await findPersonalSettings(this.options.records.database))?.ownerId;
+    if (!owner) return;
+    // Sweep up to one interval early so a healthy running Host stays inside the ceiling.
+    const cutoff = new Date(Date.now() - days * dayMs + hourMs);
+    await this.#scrubWorkspacePayloads(owner, cutoff);
+  }
+  async scrubRemovedWorkspacePlugin(plugin: string) {
+    await this.#reports;
+    const settings = await findPersonalSettings(this.options.records.database);
+    if (settings) await this.#scrubWorkspacePayloads(settings.ownerId, undefined, plugin);
+  }
+  async #scrubWorkspacePayloads(owner: UserId, cutoff?: Date, plugin?: string) {
+    const { records } = this.options;
+    const database = records.database;
+    const {
+      rows: [schema],
+    } = await sql<{ installed: boolean }>`
+      select to_regclass('plugin_engine.plugin_engine_deployments') is not null
+        and to_regclass('plugin_engine.plugin_engine_apps') is not null as installed
+    `.execute(database);
+    if (!schema?.installed && !cutoff) return;
+    // The version's recorded credential hosts survive redeploys. A multi-plugin result is
+    // treated as Workspace data when any of its recorded targets is a Workspace version.
+    const rows = schema?.installed
+      ? (
+          await sql<{ version: string; id: string | null; slug: string | null }>`
+      select deployments.id as version, coalesce(apps.id, settings.plugin_id) as id, apps.slug
+      from plugin_engine.plugin_engine_deployments deployments
+      left join plugin_engine.plugin_engine_apps apps
+        on apps.code = deployments.code and apps.owner = deployments.owner
+      left join plugin_agent_settings settings
+        on apps.id is null and settings.owner_user_id = ${owner}
+        and settings.version_authors ? deployments.id
+      where deployments.owner = 'personal'
+        ${plugin === undefined ? sql`` : sql`and apps.id = ${plugin}`}
+        and exists (
+        select 1
+        from jsonb_each(deployments.requirements::jsonb -> 'accounts') as account
+        where (account.value #> '{definition,hosts}') ?| ${workspaceHosts}::text[]
+      )
+    `.execute(database)
+        ).rows
+      : [];
+    const namespaces = new Set(rows.flatMap(({ slug }) => (slug ? [pluginNamespace(slug)] : [])));
+    await records.scrubWorkspacePayloads(
+      owner,
+      {
+        versions: [...new Set(rows.map(({ version }) => version))],
+        // Version authors preserve the plugin ID when a removed app no longer has a namespace.
+        pluginIds: [...new Set(rows.flatMap(({ id }) => (id ? [id] : [])))],
+        namespaces: [...namespaces].map((namespace) => ({
+          namespace,
+          path: localToolPath(namespace),
+        })),
+        // Consent records the credential hosts even after the plugin row has gone.
+        accountSites: cutoff ? workspaceHosts : [],
+      },
+      cutoff,
+    );
   }
   async #record(execution: PluginExecution, contactLost = false) {
     const row = await this.options.records.execution(execution.id);
@@ -1106,6 +1187,8 @@ export class PluginExecutions {
     this.#changes.emit(row.id);
   }
   async close() {
+    clearInterval(this.#retentionTimer);
+    await this.#retention;
     await this.#reports;
     this.#changes.removeAllListeners();
   }

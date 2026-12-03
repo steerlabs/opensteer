@@ -1,4 +1,5 @@
 export * from "./skills.ts";
+export { workspaceMcpServers } from "./workspace-mcp.ts";
 import { type SkillFile } from "./skills.ts";
 import { ProviderError } from "./provider-error.ts";
 import { OpenapiResponseError } from "./api-response-error.ts";
@@ -96,7 +97,7 @@ export { protocol11 } from "./protocols/11.ts";
 export { protocol12 } from "./protocols/12.ts";
 export { protocol13 } from "./protocols/13.ts";
 export {
-  current as protocol14,
+  current as protocol15,
   AccountCheckCommand,
   CredentialHost,
   MigrateCommand,
@@ -177,13 +178,15 @@ export type ResolvedAccountsInput = typeof ResolvedAccounts.Encoded;
 
 /**
  * An account as the host sends it to the runner. `managed` marks a credential issued to the
- * instance operator's own OAuth client: the runner seals every one of its strings, whatever the
- * method exposes, so that only the operator's placement can send it. The runner removes the mark;
+ * instance operator's own OAuth client: the runner seals its credential strings so only the
+ * operator's placement can send them. The runner removes the marks;
  * a bundle reads a `ResolvedAccount`. Not part of any host protocol.
  */
 export const HostAccount = Schema.Struct({
   ...ResolvedAccount.fields,
   managed: Schema.optionalKey(Schema.Literal(true)),
+  /** The Host verified that the projected file IDs came from its managed Drive Picker grant. */
+  drivePickerSelection: Schema.optionalKey(Schema.Literal(true)),
 });
 export type HostAccount = typeof HostAccount.Type;
 

@@ -18,6 +18,7 @@ export function selectFirstPartyOAuthClient(
   hosts: readonly string[],
   brokerAvailable: boolean,
   reconnecting?: FirstPartyOAuthClientId,
+  managedProvider?: string,
 ) {
   if (discovered.grant !== "authorization_code") return undefined;
   const { server } = discovered;
@@ -27,6 +28,12 @@ export function selectFirstPartyOAuthClient(
   for (const client of clients) {
     if (client.broker !== undefined && !brokerAvailable) continue;
     if (client.unlisted === true && client.id !== reconnecting) continue;
+    if (
+      managedProvider === undefined
+        ? client.requiresExplicitSelection === true && client.id !== reconnecting
+        : client.broker?.provider !== managedProvider
+    )
+      continue;
     if (
       !same(server.authorization_endpoint, client.server.authorizationUrl) ||
       !same(server.token_endpoint, client.server.tokenUrl)
@@ -42,7 +49,10 @@ export function selectFirstPartyOAuthClient(
     )
       continue;
     const allowed = allowedScopes(client);
-    const advertised = discovered.scopesAdvertised === true && discovered.scopes.length > 0;
+    const advertised =
+      managedProvider === undefined &&
+      discovered.scopesAdvertised === true &&
+      discovered.scopes.length > 0;
     const scopes = advertised
       ? discovered.scopes.filter((scope) => allowed.includes(scope))
       : discovered.scopes.length === 0

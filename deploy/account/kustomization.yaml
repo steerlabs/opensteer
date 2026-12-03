@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - account.yaml
+  - network-policy.yaml
 configMapGenerator:
   - name: account-env
     namespace: opensteer-system
@@ -13,3 +14,4 @@ configMapGenerator:
       - oauth-google-calendar-mcp.json
       - oauth-google-drive-mcp.json
       - oauth-google-gmail-mcp.json
+      - oauth-google-rollout.json

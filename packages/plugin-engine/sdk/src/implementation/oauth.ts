@@ -797,13 +797,17 @@ export const makeOAuth = (
       )
         return yield* new OAuthBrokerFailed({ reason: "binding_changed" });
       const tokens = value.tokens;
-      if (tokens.tokenType.toLowerCase() !== "bearer")
+      if (
+        tokens.tokenType.toLowerCase() !== "bearer" ||
+        (value.pickedFileIds !== undefined && expected.binding.provider !== "google-drive-mcp")
+      )
         return yield* new OAuthBrokerFailed({ reason: "invalid_response" });
       const now = yield* Clock.currentTimeMillis;
       return {
         access_token: tokens.accessToken,
         token_type: "bearer" as const,
         scope: tokens.grantedScopes.join(" "),
+        ...(value.pickedFileIds === undefined ? {} : { picked_file_ids: [...value.pickedFileIds] }),
         ...(tokens.refreshToken === undefined ? {} : { refresh_token: tokens.refreshToken }),
         ...(tokens.expiresAt === undefined
           ? {}
@@ -1024,6 +1028,7 @@ export const makeOAuth = (
         method,
         redirect,
         discovered,
+        managedProvider: method.grant === "client_credentials" ? undefined : method.managedProvider,
         registration,
         previous,
         issuer,
@@ -1032,7 +1037,7 @@ export const makeOAuth = (
     });
   type Resolved = Effect.Success<ReturnType<typeof resolveSetup>>;
   const firstPartyClient = (
-    { discovered, hosts }: Resolved,
+    { discovered, hosts, managedProvider }: Resolved,
     reconnecting?: FirstPartyOAuthClientId,
   ) =>
     selectFirstPartyOAuthClient(
@@ -1041,6 +1046,7 @@ export const makeOAuth = (
       hosts,
       options?.broker !== undefined,
       reconnecting,
+      managedProvider,
     );
 
   /**
@@ -1329,11 +1335,14 @@ export const makeOAuth = (
   const oauthSetup = (input: typeof CheckOAuthSetup.Type) =>
     Effect.gen(function* () {
       const resolved = yield* resolveSetup(input);
-      const { discovered, method, registration } = resolved;
+      const { discovered, managedProvider, method, registration } = resolved;
       // A registered client the caller is refused still counts, as a start finds it too.
-      const existing = yield* existingAutomatic(input.owner, resolved);
+      const existing =
+        managedProvider === undefined ? yield* existingAutomatic(input.owner, resolved) : undefined;
       // The operator's own client, after the owner's registered clients and before CIMD and DCR.
       const firstParty = existing === undefined ? firstPartyClient(resolved) : undefined;
+      if (managedProvider !== undefined && firstParty === undefined)
+        return yield* new OAuthSetupFailed({ reason: "service_unavailable" });
       const mode =
         existing === undefined && firstParty === undefined && registration === "manual"
           ? ("client-required" as const)
@@ -1682,6 +1691,15 @@ export const makeOAuth = (
     Effect.gen(function* () {
       const { discovered, redirect } = resolved;
       const choice = input.client;
+      if (resolved.managedProvider !== undefined) {
+        const firstParty = firstPartyClient(resolved);
+        if (
+          firstParty === undefined ||
+          (choice !== undefined && !Schema.is(OAuthAutomaticClient)(choice))
+        )
+          return yield* new OAuthClientUnavailable(input);
+        return { kind: "firstParty" as const, firstParty };
+      }
       const scope: ClientScope = { ...input, issuer: resolved.issuer };
       const automatic = choice === undefined || Schema.is(OAuthAutomaticClient)(choice);
       const row =
@@ -1819,6 +1837,7 @@ export const makeOAuth = (
           chosen.firstParty,
           resolved.redirect,
           method.response,
+          discovered.grant === "authorization_code" ? discovered.authorizationParams : undefined,
         );
       const stored = chosen.kind === "stored" ? chosen.use : undefined;
       const save = "save" in chosen && chosen.save === true;
@@ -2000,6 +2019,7 @@ export const makeOAuth = (
     firstParty: { readonly client: FirstPartyOAuthClient; readonly scopes: readonly string[] },
     redirect: URL | undefined,
     response: JsonObject,
+    declaredAuthorizationParams?: Readonly<Record<string, string>>,
   ) =>
     Effect.gen(function* () {
       if (protocol === undefined) return yield* new OAuthClientUnavailable(input);
@@ -2014,6 +2034,20 @@ export const makeOAuth = (
           requirementDigest: yield* requirementDigest(db, input, true),
           clientDigest: yield* clientDigest(firstParty.client),
         };
+        const trigger = declaredAuthorizationParams?.trigger_onepick;
+        const multiple = declaredAuthorizationParams?.allow_multiple;
+        let drivePicker: Parameters<typeof port.start>[0]["drivePicker"];
+        if (
+          binding.provider === "google-drive-mcp" &&
+          (trigger !== undefined || multiple !== undefined)
+        ) {
+          if (trigger !== "true" || (multiple !== undefined && multiple !== "true"))
+            return yield* new OAuthSetupFailed({ reason: "invalid_client" });
+          drivePicker = {
+            trigger_onepick: trigger,
+            ...(multiple === undefined ? {} : { allow_multiple: multiple }),
+          };
+        }
         if (binding.requirementDigest !== (yield* requirementDigest(db, input))) {
           const { target } = yield* openConnection(db, input);
           return yield* new AccountConnectionTargetChanged({
@@ -2022,7 +2056,12 @@ export const makeOAuth = (
           });
         }
         const started = yield* port
-          .start({ connection: input.connection, owner: input.owner, binding })
+          .start({
+            connection: input.connection,
+            owner: input.owner,
+            binding,
+            ...(drivePicker === undefined ? {} : { drivePicker }),
+          })
           .pipe(Effect.mapError(() => new OAuthSetupFailed({ reason: "service_unavailable" })));
         const broker = yield* decode(BrokeredOAuthAttempt, {
           attemptId: started.attemptId,
@@ -2364,6 +2403,7 @@ export const makeOAuth = (
       readonly refresh_token?: string;
       readonly expires_in?: number;
       readonly brokerExpiresAt?: number;
+      readonly picked_file_ids?: readonly string[];
     },
   ) =>
     Effect.gen(function* () {
@@ -2852,6 +2892,7 @@ export const makeOAuth = (
                 outcome,
                 cause: causeOf(stage, error),
                 retry: retryAfterOf(outcome, error),
+                eraseTokens: error.reason === "invalid_grant",
                 refusedGrant: undefined,
               };
             }),
@@ -2864,6 +2905,7 @@ export const makeOAuth = (
                 outcome: "reconnect" as const,
                 cause: { stage, field: "scope" } satisfies OAuthFailureCause,
                 retry: {},
+                eraseTokens: true,
                 refusedGrant: {
                   reason,
                   refreshToken: tokens.refresh_token,
@@ -2878,6 +2920,7 @@ export const makeOAuth = (
                   outcome: "incompatible_response" as const,
                   cause: { stage } satisfies OAuthFailureCause,
                   retry: {},
+                  eraseTokens: false,
                   refusedGrant: undefined,
                 })),
                 Effect.map((fields) => ({ tokens, fields })),
@@ -2886,7 +2929,7 @@ export const makeOAuth = (
             Effect.result,
           );
           if (result._tag === "Failure") {
-            const { outcome, cause, retry, refusedGrant } = result.failure;
+            const { outcome, cause, retry, eraseTokens, refusedGrant } = result.failure;
             yield* Effect.annotateCurrentSpan("oauth.renewal.outcome", outcome);
             const released = `ready_${yield* nextId}`;
             // Only the process holding the claim may settle it. Otherwise another process has
@@ -2894,7 +2937,10 @@ export const makeOAuth = (
             const settlement = Effect.scoped(
               transaction(db, (tx) =>
                 Effect.gen(function* () {
-                  if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost) {
+                  if (
+                    eraseTokens ||
+                    (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
+                  ) {
                     // Account removal and reconnect also lock the account before changing the grant.
                     yield* query(() =>
                       tx.updateMany("accounts", {
@@ -2903,12 +2949,36 @@ export const makeOAuth = (
                       }),
                     );
                   }
+                  // A stale-lease takeover updates the grant directly. Lock the claimed row
+                  // before scrubbing so a losing renewal cannot alter another holder's data.
+                  yield* query(() =>
+                    tx.updateMany("oauthGrants", {
+                      where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
+                      set: { status: claim },
+                    }),
+                  );
                   const current = yield* query(() =>
                     tx.findFirst("oauthGrants", { where: (b) => b("id", "=", account.id) }),
                   );
                   if (current?.status !== claim) return false;
                   if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
                     yield* lifecycle.accountAuthorizationLost(account);
+                  let erased: Uint8Array | undefined;
+                  if (eraseTokens) {
+                    // The projection can contain tokens under provider-defined names and is
+                    // stored on both records. Keep only the grant's reconnect metadata.
+                    const saved = yield* decrypt(account.id, current.encrypted, OAuthGrant);
+                    const metadata = { ...saved, fields: {} };
+                    if ("refreshToken" in metadata) delete metadata.refreshToken;
+                    erased = yield* encrypt(account.id, metadata);
+                    const encryptedCredentials = yield* encrypt(account.id, {});
+                    yield* query(() =>
+                      tx.updateMany("accounts", {
+                        where: (b) => b("id", "=", account.id),
+                        set: { encryptedCredentials },
+                      }),
+                    );
+                  }
                   yield* query(() =>
                     tx.updateMany("oauthGrants", {
                       where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
@@ -2916,7 +2986,10 @@ export const makeOAuth = (
                       // token unchanged, so a later call can renew it.
                       set:
                         outcome === "reconnect"
-                          ? { status: "reconnect" }
+                          ? {
+                              status: "reconnect",
+                              ...(erased === undefined ? {} : { encrypted: erased }),
+                            }
                           : { status: released, updatedAt: row.updatedAt },
                     }),
                   );
@@ -2926,7 +2999,8 @@ export const makeOAuth = (
             );
             // The purge can interrupt the invocation that found the revoked grant. Commit its
             // reconnect state even when that invocation is cancelled while removing its data.
-            const settled = yield* outcome === "reconnect" && lifecycle?.accountAuthorizationLost
+            const settled = yield* eraseTokens ||
+            (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
               ? Effect.uninterruptible(settlement)
               : settlement;
             if (refusedGrant !== undefined && isFirstPartyGrant(grant)) {
@@ -3598,6 +3672,11 @@ export const makeOAuth = (
         yield* Effect.annotateCurrentSpan("oauth.provider.id", removed.provider);
         const stored = yield* decrypt(removed.account, removed.encrypted, OAuthGrant);
         if (isFirstPartyGrant(stored) && stored.broker !== undefined) {
+          if (
+            stored.refreshToken === undefined &&
+            typeof stored.fields["access_token"] !== "string"
+          )
+            return "no_token" as const;
           if (firstPartyClients().get(stored.firstParty)?.server.revocationUrl === undefined)
             return "unsupported" as const;
           yield* revokeBroker(stored.broker, {
@@ -3658,7 +3737,9 @@ export const makeOAuth = (
         const client = firstPartyClients().get(stored.firstParty);
         return {
           revocation:
-            client?.server.revocationUrl !== undefined && options?.broker !== undefined
+            client?.server.revocationUrl !== undefined &&
+            options?.broker !== undefined &&
+            (stored.refreshToken !== undefined || typeof stored.fields["access_token"] === "string")
               ? ("automatic" as const)
               : ("manual" as const),
         };

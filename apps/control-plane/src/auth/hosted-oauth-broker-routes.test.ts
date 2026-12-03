@@ -1,6 +1,8 @@
 import {
   ControlPlaneAccountIdSchema,
   HostedOAuthAttemptIdSchema,
+  oauthBrokerLegacyMetadataVersion,
+  oauthBrokerMetadataVersion,
 } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,30 +20,101 @@ const launchTicket = "T".repeat(43);
 const launchPath = `/v1/oauth-broker/launch/${attemptId}?ticket=${launchTicket}`;
 
 describe("hosted OAuth metadata", () => {
-  it("publishes managed metadata through the current plugin protocol", async () => {
-    const metadata = vi.fn(() => ({
-      installationUrls: { github: "https://github.com/apps/opensteer/installations/new" },
-      encryptionPublicKey: "A".repeat(43),
-      issuer: publicOrigin.toString(),
-    }));
-    const server = Fastify();
-    registerHostedOAuthBrokerRoutes(server, {
-      authenticator: {} as never,
-      broker: { metadata } as never,
-      store: {} as never,
-    });
-    const current = await server.inject({
-      method: "GET",
-      url: "/v1/oauth-broker/metadata?version=4",
-    });
-    await server.close();
+  it.each([oauthBrokerLegacyMetadataVersion, oauthBrokerMetadataVersion])(
+    "publishes managed metadata through plugin protocol %s",
+    async (version) => {
+      const metadata = vi.fn(() => ({
+        installationUrls: { github: "https://github.com/apps/opensteer/installations/new" },
+        encryptionPublicKey: "A".repeat(43),
+        issuer: publicOrigin.toString(),
+      }));
+      const server = Fastify();
+      registerHostedOAuthBrokerRoutes(server, {
+        authenticator: {} as never,
+        broker: { metadata } as never,
+        store: {} as never,
+      });
+      const current = await server.inject({
+        method: "GET",
+        url: `/v1/oauth-broker/metadata?version=${version}`,
+      });
+      await server.close();
 
-    expect(current.json()).toHaveProperty(
-      "installationUrls.github",
-      "https://github.com/apps/opensteer/installations/new",
+      expect(current.json()).toHaveProperty(
+        "installationUrls.github",
+        "https://github.com/apps/opensteer/installations/new",
+      );
+      expect(metadata).toHaveBeenCalledExactlyOnceWith(version);
+    },
+  );
+});
+
+it("applies security headers to both vhosts and keeps callback material out of headers and logs", async () => {
+  const portalOrigin = new URL("https://portal.opensteer.test");
+  const canaries = ["private-code", "private-state", "private-cookie", "private-bearer"];
+  const [code, state, cookie, bearer] = canaries;
+  const query = `?code=${code}&state=${state}`;
+  const completeAuthorization = vi.fn(async () => ({
+    status: "sealed",
+    returnUrl: "https://home.test/connected",
+  }));
+  const lines: string[] = [];
+  const server = await createControlPlaneServer(
+    {
+      auth: {
+        handler: async () => {
+          throw new Error(canaries.join(" "));
+        },
+      } as never,
+      authenticator: {} as never,
+      connectLifecycle: {} as never,
+      portalOrigin,
+      portalSessions: {} as never,
+      publicOrigin,
+      store: {} as never,
+      hostedOAuthBroker: { completeAuthorization } as never,
+    },
+    { logger: { stream: { write: (line: string) => lines.push(line) } } },
+  );
+  try {
+    for (const [host, url, status] of [
+      [publicOrigin.host, "/healthz", 200],
+      [portalOrigin.host, "/open", 200],
+      [portalOrigin.host, "/mac", 302],
+      [portalOrigin.host, `/auth/callback${query}`, 400],
+      [publicOrigin.host, `/v1/oauth-broker/callback/google-calendar-mcp${query}`, 303],
+      [publicOrigin.host, `/v1/unknown${query}`, 404],
+      [publicOrigin.host, `/api/auth/callback/google${query}`, 500],
+    ] as const) {
+      const response = await server.inject({
+        url,
+        headers: { host, cookie: `binding=${cookie}`, authorization: `Bearer ${bearer}` },
+      });
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.headers).toMatchObject({
+        "strict-transport-security": "max-age=31536000; includeSubDomains",
+        "referrer-policy": "same-origin",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "content-security-policy": expect.stringContaining("frame-ancestors 'none'"),
+      });
+      for (const value of canaries) {
+        expect(JSON.stringify(response.headers)).not.toContain(value);
+        expect(response.body).not.toContain(value);
+      }
+    }
+    expect(completeAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parameters: new URLSearchParams(query),
+        cookieHeader: `binding=${cookie}`,
+      }),
     );
-    expect(metadata.mock.calls).toEqual([[]]);
-  });
+    expect(lines.join("")).toContain("request failed");
+    for (const value of canaries) expect(lines.join("")).not.toContain(value);
+  } finally {
+    await server.close();
+  }
 });
 
 describe("retired Host OAuth protocol", () => {

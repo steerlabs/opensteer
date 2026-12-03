@@ -9,6 +9,7 @@ import {
   HostedOAuthAttemptIdSchema,
   HostedOAuthRefreshTransactionIdSchema,
   OAuthBrokerProviderSchema,
+  oauthBrokerLegacyMetadataVersion,
   oauthBrokerMetadataVersion,
   ReturnHostedOAuthAttemptRequestSchema,
 } from "@opensteer/control-plane-protocol";
@@ -36,7 +37,9 @@ const LaunchQuerySchema = z.strictObject({
   ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
 });
 const CallbackParamsSchema = z.strictObject({ provider: OAuthBrokerProviderSchema });
-const MetadataQuerySchema = z.strictObject({ version: z.literal(oauthBrokerMetadataVersion) });
+const MetadataQuerySchema = z.strictObject({
+  version: z.enum([oauthBrokerLegacyMetadataVersion, oauthBrokerMetadataVersion]),
+});
 
 export function registerHostedOAuthBrokerRoutes(
   app: FastifyInstance,
@@ -50,10 +53,10 @@ export function registerHostedOAuthBrokerRoutes(
   },
 ): void {
   app.get("/v1/oauth-broker/metadata", async (request, reply) => {
-    parsePluginRequest(MetadataQuerySchema, request.query);
+    const { version } = parsePluginRequest(MetadataQuerySchema, request.query);
     return reply
       .header("cache-control", "public, max-age=300")
-      .send(dependencies.broker.metadata());
+      .send(dependencies.broker.metadata(version));
   });
 
   app.get("/v1/oauth-broker/mcp/client-metadata.json", async (_request, reply) =>

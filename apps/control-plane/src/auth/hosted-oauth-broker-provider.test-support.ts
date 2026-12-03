@@ -8,6 +8,7 @@ import {
   OAuthBrokerPluginRefreshContextSchema,
   OAuthBrokerPluginRevocationContextSchema,
   OAuthBrokerTokenBundleSchema,
+  OAuthBrokerAuthorizationResultSchema,
   oauthBrokerManagedTokenContextVersion,
   OAuthBrokerSealedEnvelopeSchema,
 } from "@opensteer/control-plane-protocol";
@@ -208,13 +209,14 @@ export function providerScenario(
       };
     },
     authorizationBundle() {
-      return OAuthBrokerTokenBundleSchema.parse(
+      return OAuthBrokerAuthorizationResultSchema.parse(
         openOAuthBrokerPayload(
           OAuthBrokerSealedEnvelopeSchema.parse(attempt.sealedCiphertext),
           recipient.privateKey,
           OAuthBrokerPluginAuthorizationContextSchema.parse({
             ...pins,
             attemptId: request.attemptId,
+            ...(request.drivePicker ? { drivePicker: request.drivePicker } : {}),
           }),
         ),
       );

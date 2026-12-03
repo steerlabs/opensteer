@@ -7,6 +7,7 @@ import {
   SdkHttpError,
   StreamableHTTPClientTransport,
   type FetchLike,
+  type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError as LegacyProtocolError } from "@modelcontextprotocol/sdk/types.js";
@@ -23,26 +24,85 @@ export const modernMcpError = (error: unknown) => {
   return error;
 };
 
+class PinnedMcpTransport extends StreamableHTTPClientTransport {
+  discoveryUnsupported = false;
+  readonly #version: string;
+
+  constructor(url: URL, protocolVersion: string, fetch: FetchLike) {
+    super(url, {
+      fetch,
+      protocolVersion,
+      onInsufficientScope: "throw",
+      reconnectionOptions: {
+        maxRetries: 0,
+        initialReconnectionDelay: 1_000,
+        maxReconnectionDelay: 1_000,
+        reconnectionDelayGrowFactor: 1,
+      },
+    });
+    this.#version = protocolVersion;
+  }
+
+  override setProtocolVersion() {
+    super.setProtocolVersion(this.#version);
+  }
+
+  override send(...[message, options]: Parameters<StreamableHTTPClientTransport["send"]>) {
+    if (!Array.isArray(message) && "method" in message && "id" in message) {
+      if (message.method === "server/discover") {
+        this.#handshakeReply(message.id, (reply) => {
+          this.discoveryUnsupported =
+            "error" in reply && reply.error.code === ErrorCode.MethodNotFound;
+          return reply;
+        });
+      }
+      if (message.method === "initialize") {
+        // These peers use the initialize-style messages at the pinned HTTP version.
+        // The SDK's legacy codec expects its own version label internally.
+        const legacyVersion = message.params?.protocolVersion;
+        this.#handshakeReply(message.id, (reply) => {
+          if (!("result" in reply)) return reply;
+          if (reply.result.protocolVersion !== this.#version)
+            return {
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: ErrorCode.InvalidRequest, message: "MCP protocol version mismatch" },
+            };
+          return { ...reply, result: { ...reply.result, protocolVersion: legacyVersion } };
+        });
+        return super.send(
+          { ...message, params: { ...message.params, protocolVersion: this.#version } },
+          options,
+        );
+      }
+    }
+    return super.send(message, options);
+  }
+
+  #handshakeReply(id: string | number, map: (reply: JSONRPCMessage) => JSONRPCMessage) {
+    const next = this.onmessage;
+    this.onmessage = (reply) => {
+      if ("id" in reply && reply.id === id && !("method" in reply)) {
+        if (next === undefined) delete this.onmessage;
+        else this.onmessage = next;
+        next?.(map(reply));
+      } else next?.(reply);
+    };
+  }
+}
+
 export const modernMcpConnection = (url: URL, protocolVersion: "2026-07-28", fetch: FetchLike) => {
-  const client = new Client(
-    { name: "Opensteer", version: "0.1.0" },
-    {
-      capabilities: { elicitation: { form: {} } },
-      jsonSchemaValidator: mcpJsonSchemaValidator,
-      versionNegotiation: { mode: { pin: protocolVersion } },
-    },
-  );
-  const transport = new StreamableHTTPClientTransport(url, {
-    fetch,
-    protocolVersion,
-    onInsufficientScope: "throw",
-    reconnectionOptions: {
-      maxRetries: 0,
-      initialReconnectionDelay: 1_000,
-      maxReconnectionDelay: 1_000,
-      reconnectionDelayGrowFactor: 1,
-    },
-  });
+  const createClient = (mode: "legacy" | { pin: string }) =>
+    new Client(
+      { name: "Opensteer", version: "0.1.0" },
+      {
+        capabilities: { elicitation: { form: {} } },
+        jsonSchemaValidator: mcpJsonSchemaValidator,
+        versionNegotiation: { mode },
+      },
+    );
+  let client = createClient({ pin: protocolVersion });
+  let transport = new PinnedMcpTransport(url, protocolVersion, fetch);
   const session: McpSession = {
     listTools: (cursor, options) =>
       client
@@ -64,8 +124,22 @@ export const modernMcpConnection = (url: URL, protocolVersion: "2026-07-28", fet
   };
   return {
     session,
-    connect: (signal: AbortSignal, timeout: number) =>
-      client.connect(transport, { signal, timeout }),
-    close: () => client.close(),
+    connect: async (signal: AbortSignal, timeout: number) => {
+      try {
+        await client.connect(transport, { signal, timeout });
+      } catch (error) {
+        if (!transport.discoveryUnsupported || signal.aborted) throw error;
+        client = createClient("legacy");
+        transport = new PinnedMcpTransport(url, protocolVersion, fetch);
+        await client.connect(transport, { signal, timeout });
+      }
+    },
+    close: async () => {
+      try {
+        if (transport.sessionId !== undefined) await transport.terminateSession();
+      } finally {
+        await client.close();
+      }
+    },
   };
 };

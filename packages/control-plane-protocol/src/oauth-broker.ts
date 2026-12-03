@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { IntegrationAuthorizationReturnPortSchema } from "@opensteer/integration-core";
 
-export const oauthBrokerMetadataVersion = "4";
+export const oauthBrokerMetadataVersion = "5";
+export const oauthBrokerLegacyMetadataVersion = "4";
 export const oauthBrokerManagedTokenContextVersion = 3;
 
 const uuidPattern = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
@@ -82,6 +83,22 @@ export const OAuthBrokerTokenBundleSchema = z.strictObject({
   grantedScopes: z.array(z.string().min(1).max(256)).max(512),
   refreshToken: z.string().min(1).max(131_072).optional(),
   tokenType: z.string().min(1).max(128),
+});
+
+export const OAuthBrokerDrivePickerSchema = z.strictObject({
+  trigger_onepick: z.literal("true"),
+  allow_multiple: z.literal("true").optional(),
+});
+
+export const OAuthBrokerPickedFileIdsSchema = z
+  .array(z.string().regex(/^[A-Za-z0-9_-]{1,256}$/u))
+  .min(1)
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length);
+
+/** Callback data is available only in the Host-encrypted authorization result. */
+export const OAuthBrokerAuthorizationResultSchema = OAuthBrokerTokenBundleSchema.extend({
+  pickedFileIds: OAuthBrokerPickedFileIdsSchema.optional(),
 });
 
 /**
@@ -210,6 +227,7 @@ export const OAuthBrokerPublicMetadataSchema = z
         allowedScopes: z.array(z.string().min(1).max(256)).max(512),
         scopeSeparator: z.string().min(1).max(4),
         placement: OAuthBrokerManagedPlacementSchema.optional(),
+        requiresExplicitSelection: z.literal(true).optional(),
       }),
     ),
     pluginOAuth: z.literal(1),
@@ -218,6 +236,7 @@ export const OAuthBrokerPublicMetadataSchema = z
     appFinish: z.literal(1),
     /** The broker accepts `appReturnPort`; a Host drops the port otherwise. */
     appReturnPort: z.literal(1),
+    drivePicker: z.literal(1).optional(),
     encryptionPublicKey: OAuthBrokerPublicKeySchema,
     installationUrls: z.record(OAuthBrokerProviderSchema, z.url()).default({}),
     issuer: z.url(),
@@ -255,13 +274,17 @@ const PluginAuthorizationFieldsSchema = OAuthBrokerPluginProviderSchema.extend({
 });
 export const OAuthBrokerPluginAuthorizationContextSchema = PluginAuthorizationFieldsSchema.extend({
   schemaVersion: z.literal(oauthBrokerManagedTokenContextVersion),
+  drivePicker: OAuthBrokerDrivePickerSchema.optional(),
 }).strict();
-export const CreatePluginOAuthAttemptRequestSchema = PluginAuthorizationFieldsSchema.extend({
+const CreatePluginAuthorizationFieldsSchema = PluginAuthorizationFieldsSchema.extend({
   kind: z.literal("plugin"),
   clientSurface: OAuthBrokerClientSurfaceSchema.default("web"),
   finish: OAuthBrokerFinishSchema.optional(),
   appReturnPort: IntegrationAuthorizationReturnPortSchema.optional(),
   returnPath: OAuthBrokerReturnPathSchema.optional(),
+}).strict();
+export const CreatePluginOAuthAttemptRequestSchema = CreatePluginAuthorizationFieldsSchema.extend({
+  drivePicker: OAuthBrokerDrivePickerSchema.optional(),
 }).strict();
 export type CreatePluginOAuthAttemptRequest = z.infer<typeof CreatePluginOAuthAttemptRequestSchema>;
 
@@ -275,7 +298,7 @@ export const OAuthBrokerPluginRelaySchema = z.strictObject({
   scopeSeparator: z.string().min(1).max(4),
 });
 export const CreatePluginOAuthCallbackRelayRequestSchema =
-  CreatePluginOAuthAttemptRequestSchema.extend({
+  CreatePluginAuthorizationFieldsSchema.extend({
     kind: z.literal("plugin-relay"),
     authorizationUrl: z.url().max(262_144),
     relay: OAuthBrokerPluginRelaySchema,
