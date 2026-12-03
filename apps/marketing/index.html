@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Opensteer: your Personal Cloud Computer for AI</title>
+    <title>Opensteer: the operating system for AI agents</title>
     <meta
       name="description"
-      content="Connect a device once. Every AI agent you use can reach your real accounts and devices, only as far as you allow, and you can watch and stop it from your phone. Free and open source."
+      content="The operating system for AI agents. Give any AI your real browser, desktop apps, and devices—with shared control and OS-level permissions built in. Free and open source."
     />
   </head>
   <body>
@@ -30,6 +30,15 @@
           stroke-linecap="round"
         />
       </symbol>
+      <symbol id="i-star" viewBox="0 0 16 16">
+        <path
+          d="M8 1.9l1.85 3.75 4.15.6-3 2.92.7 4.13L8 11.35l-3.7 1.95.7-4.13-3-2.92 4.15-.6z"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linejoin="round"
+        />
+      </symbol>
       <symbol id="i-download" viewBox="0 0 16 16">
         <path
           d="M8 2v8.5M4.5 7.25L8 10.75l3.5-3.5M2.75 13.25h10.5"
@@ -44,16 +53,6 @@
         <path
           fill="currentColor"
           d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
-        />
-      </symbol>
-      <symbol id="i-down" viewBox="0 0 16 16">
-        <path
-          d="M8 3v10M4 9l4 4 4-4"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
         />
       </symbol>
       <symbol id="i-globe" viewBox="0 0 16 16">
@@ -136,44 +135,61 @@
           stroke="currentColor"
           stroke-width="1.3"
         />
-        <path d="M7 12h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-      </symbol>
-      <symbol id="i-key" viewBox="0 0 16 16">
-        <circle cx="5.5" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4" />
         <path
-          d="M8.5 8h6M12.5 8v2.5M14.5 8v2"
+          d="M7 12h2"
           fill="none"
           stroke="currentColor"
           stroke-width="1.4"
           stroke-linecap="round"
         />
       </symbol>
-      <symbol id="i-card" viewBox="0 0 16 16">
-        <rect
-          x="1.75"
-          y="3.5"
-          width="12.5"
-          height="9"
-          rx="1.8"
+      <symbol id="i-home" viewBox="0 0 16 16">
+        <path
+          d="M2.25 7.5 8 2.75l5.75 4.75M4 6.75v6.5h8v-6.5"
           fill="none"
           stroke="currentColor"
           stroke-width="1.3"
+          stroke-linecap="round"
+          stroke-linejoin="round"
         />
-        <path d="M1.75 6.5h12.5M4 10h3" stroke="currentColor" stroke-width="1.3" />
       </symbol>
-      <symbol id="i-message" viewBox="0 0 16 16">
+      <symbol id="i-clock" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.3" />
         <path
-          d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z"
+          d="M8 5v3.25l2.25 1.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </symbol>
+      <symbol id="i-shield" viewBox="0 0 16 16">
+        <path
+          d="M8 2 3 4v3.8c0 3.2 2.1 5.4 5 6.2 2.9-.8 5-3 5-6.2V4L8 2z"
           fill="none"
           stroke="currentColor"
           stroke-width="1.3"
           stroke-linejoin="round"
         />
+      </symbol>
+      <symbol id="i-cursor" viewBox="0 0 16 16">
         <path
-          d="M5.5 6.75h.01M8 6.75h.01M10.5 6.75h.01"
+          d="M3.25 2.5 6.5 13l2-4.25L12.75 7 3.25 2.5z"
+          fill="none"
           stroke="currentColor"
-          stroke-width="1.8"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+        />
+      </symbol>
+      <symbol id="i-code" viewBox="0 0 16 16">
+        <path
+          d="M5.5 4.5 2.25 8 5.5 11.5M10.5 4.5 13.75 8 10.5 11.5M9 3.25 7 12.75"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
           stroke-linecap="round"
+          stroke-linejoin="round"
         />
       </symbol>
       <symbol id="i-stop" viewBox="0 0 16 16">
@@ -188,58 +204,6 @@
           stroke-width="1.5"
         />
       </symbol>
-      <symbol id="i-unplug" viewBox="0 0 16 16">
-        <path
-          d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2a3.5 3.5 0 0 1-7 0zM8 11v2.5M2.5 2.5l11 11"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </symbol>
-      <symbol id="i-question" viewBox="0 0 16 16">
-        <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4" />
-        <path
-          d="M6.2 6.3a1.9 1.9 0 0 1 3.7.5c0 1.3-1.9 1.6-1.9 2.8M8 11.3h.01"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-        />
-      </symbol>
-      <symbol id="i-moon" viewBox="0 0 16 16">
-        <path
-          d="M13 9.8A5.5 5.5 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linejoin="round"
-        />
-      </symbol>
-      <symbol id="i-pin" viewBox="0 0 16 16">
-        <circle cx="8" cy="8" r="2" fill="currentColor" />
-        <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" />
-      </symbol>
-      <symbol id="i-shield" viewBox="0 0 16 16">
-        <path
-          d="M8 1.75l5 2v4c0 3.25-2.25 5.5-5 6.5-2.75-1-5-3.25-5-6.5v-4z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linejoin="round"
-        />
-      </symbol>
-      <symbol id="i-undo" viewBox="0 0 16 16">
-        <path
-          d="M5 4.5 2.5 7 5 9.5M2.75 7H10a3.25 3.25 0 0 1 0 6.5H7"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </symbol>
       <symbol id="i-eye" viewBox="0 0 16 16">
         <path
           d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"
@@ -249,6 +213,24 @@
           stroke-linejoin="round"
         />
         <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3" />
+      </symbol>
+      <symbol id="i-copy" viewBox="0 0 16 16">
+        <rect
+          x="5.5"
+          y="5.5"
+          width="8"
+          height="8"
+          rx="1.6"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+        />
+        <path
+          d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+        />
       </symbol>
       <symbol id="m-chevr" viewBox="0 0 16 16">
         <path
@@ -325,484 +307,163 @@
             ><svg class="pill__mark" aria-hidden="true"><use href="#i-github" /></svg>Free and open
             source<svg aria-hidden="true"><use href="#m-chevr" /></svg
           ></a>
-          <h1 data-in style="--d: 1">Your Personal Cloud Computer <em>for AI.</em></h1>
+          <h1 data-in style="--d: 1">The operating system <br /><em>for AI agents.</em></h1>
           <p class="hero__sub" data-in style="--d: 2">
-            Connect a device once. Every AI agent you use can reach your real accounts and devices,
-            only as far as you allow. Watch it and stop it from your phone.
+            Give any AI your real browser, desktop apps, and devices—with shared control and
+            permissions built in.
           </p>
           <div class="hero__ctas" data-in style="--d: 3">
             <a class="btn btn--accent" href="{{macDownload}}"
               ><svg aria-hidden="true"><use href="#i-download" /></svg>Download for Mac</a
             >
-            <a class="btn" href="#how"
-              ><svg aria-hidden="true"><use href="#i-down" /></svg>How it works</a
+            <a
+              class="btn"
+              href="https://github.com/steerlabs/opensteer"
+              target="_blank"
+              rel="noopener"
+              ><svg aria-hidden="true"><use href="#i-star" /></svg>Star on GitHub</a
             >
           </div>
         </div>
       </section>
 
-      <section
-        class="show"
-        aria-label="Picture: two connected agents, each with only what it was given, and the phone where you answer and stop them"
-      >
+      <section class="show">
         <div class="wrap">
-          <div class="rig" data-in style="--d: 4">
-            <div class="rig__side rig__side--left">
-              <p class="rig__label">Connected agents</p>
-              <div class="arow plate" data-agent="claude">
-                <span class="amark" aria-hidden="true">C</span>
-                <span class="arow__text"
-                  ><b>Claude</b
-                  ><span class="arow__state" data-part="claudeState"
-                    >Working now · Travel profile</span
-                  ></span
-                >
-              </div>
-              <div class="arow plate">
-                <span class="amark" aria-hidden="true">G</span>
-                <span class="arow__text"
-                  ><b>Grok</b><span class="arow__state">Calendar (read) · Supervised</span></span
-                >
-              </div>
-              <p class="rig__note">
-                Each agent sees only what you gave it. Grok can't see the Travel profile.
-              </p>
-            </div>
-            <div class="rig__phone" id="watchPhone"></div>
-            <div class="rig__side rig__side--right">
-              <p class="rig__label">Your Home · Mac mini</p>
-              <ul class="homelist plate">
-                <li>
-                  <svg aria-hidden="true"><use href="#i-globe" /></svg
-                  ><span><b>Travel</b>Browser profile</span><i class="amark amark--sm">C</i>
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-globe" /></svg
-                  ><span><b>Work</b>Browser profile</span>
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-app" /></svg
-                  ><span><b>Notes</b>Mac app</span>
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-puzzle" /></svg
-                  ><span><b>Calendar</b>Plugin</span><i class="amark amark--sm">G</i>
-                </li>
-              </ul>
-              <p class="rig__note">Your browser profiles, apps and plugins stay in your Home.</p>
-            </div>
-          </div>
-          <p class="show__hint" id="showHint">Try it: answer on the phone, or stop the agent.</p>
+          <div class="fleet" id="fleet" data-in style="--d: 4"></div>
         </div>
       </section>
 
-      <section class="row" id="locked-out">
+      <section class="band" id="why">
         <div class="wrap">
-          <div class="row__head reveal">
-            <h2>Your agent can do the work. <br /><em>It just can't get in.</em></h2>
+          <header class="head reveal">
+            <h2>Agents shouldn’t start <em>from zero.</em></h2>
             <p>
-              It can't sign in as you. Sites turn it away. It stops at the first code sent to your
-              phone. And handing it your passwords is not something a careful person does.
+              Cloud sandboxes start blank and signed out. Opensteer runs on the computer where you
+              already work.
             </p>
-          </div>
-          <ul class="stories reveal">
-            <li class="story">
-              <h3>Change a DNS record</h3>
-              <p>The site only lets you in through your Google sign-in, on your own computer.</p>
-              <span class="story__stop"
-                ><svg aria-hidden="true"><use href="#i-xmark" /></svg>Stops at the sign-in</span
-              >
-              <p class="story__fix">
-                Give the agent a browser profile you're already signed in to, on your Mac.
-              </p>
-            </li>
-            <li class="story">
-              <h3>Book a trip</h3>
-              <p>Travel sites turn away automated browsers that show up with no history.</p>
-              <span class="story__stop"
-                ><svg aria-hidden="true"><use href="#i-xmark" /></svg>Turned away</span
-              >
-              <p class="story__fix">
-                It uses your own signed-in browser, not an empty one in someone's data centre.
-              </p>
-            </li>
-            <li class="story">
-              <h3>Pay for it</h3>
-              <p>
-                Filling in credit card info is always a pain, and you won't paste it into a chat.
-              </p>
-              <span class="story__stop"
-                ><svg aria-hidden="true"><use href="#i-xmark" /></svg>Stops at the card form</span
-              >
-              <p class="story__fix">
-                Opensteer fills your saved card after you allow it. The number is not sent to the
-                agent, though an agent working in that page can read it.
-              </p>
-            </li>
-            <li class="story">
-              <h3>Run payroll</h3>
-              <p>Halfway through, the site sends a verification code to your phone.</p>
-              <span class="story__stop"
-                ><svg aria-hidden="true"><use href="#i-xmark" /></svg>Stops at the code</span
-              >
-              <p class="story__fix">
-                The ask comes to your phone. Type the code into the page yourself, and the agent
-                carries on.
-              </p>
-            </li>
-            <li class="story story--wide">
-              <h3>Use what's only on your Mac</h3>
-              <p>
-                Your password manager, your Mac apps, the setup you trust. Out of reach the moment
-                you leave the desk.
-              </p>
-              <p class="story__fix">
-                Approve a Mac app once, then give it to the agents you choose. Or share a tab from
-                your own Chrome, password manager and all, with Opensteer tab sharing. Watch both
-                from your phone.
-              </p>
-            </li>
-          </ul>
+          </header>
+
+          <div class="reveal" id="why-demo"></div>
         </div>
       </section>
 
-      <section class="row" id="how">
+      <section class="band" id="collaborate">
         <div class="wrap">
-          <div class="row__head reveal">
-            <h2>How it <em>works.</em></h2>
-          </div>
-          <ol class="steps3 reveal">
-            <li>
-              <span class="steps3__n">1</span>
-              <h3>Connect a device</h3>
-              <p>
-                Install Opensteer on your Mac, or get an Opensteer Cloud Computer. That becomes your
-                Home: where your browser profiles, apps, plugins, tasks and rules live. Add your
-                phone too.
-              </p>
-            </li>
-            <li>
-              <span class="steps3__n">2</span>
-              <h3>Connect an agent, and choose</h3>
-              <p>
-                Add Opensteer to ChatGPT, Claude, Cursor or Codex. It signs in the ordinary way, and
-                you pick what it may use and how often it has to ask.
-              </p>
-            </li>
-            <li>
-              <span class="steps3__n">3</span>
-              <h3>Watch and stop from your phone</h3>
-              <p>
-                See each thing it does as it happens. Answer when it asks. Stop it with one tap,
-                wherever you are.
-              </p>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      <section class="row" id="choose">
-        <div class="wrap">
-          <div class="row__head reveal">
-            <h2>You decide what <em>each agent</em> may use.</h2>
+          <header class="head reveal">
+            <h2>Collaborate with <em>your agents.</em></h2>
             <p>
-              One browser profile, one app, one plugin, or everything. And how often it has to ask.
+              Your mouse stays yours. Edit the same app together and steer your agent as it works.
             </p>
-          </div>
-          <div class="pair reveal">
-            <div class="pair__pic" id="consent"></div>
-            <ul class="points">
-              <li>
-                <svg aria-hidden="true"><use href="#i-globe" /></svg>
-                <div>
-                  <h3>A browser profile of its own</h3>
-                  <p>
-                    Start it in a new profile that is signed out, or share one you're already signed
-                    in to. Opensteer tells you plainly what sharing means.
-                  </p>
-                </div>
-              </li>
-              <li>
-                <svg aria-hidden="true"><use href="#i-shield" /></svg>
-                <div>
-                  <h3>A second agent starts with nothing</h3>
-                  <p>It sees only what you give it. The first agent's work stays its own.</p>
-                </div>
-              </li>
-              <li>
-                <svg aria-hidden="true"><use href="#i-check" /></svg>
-                <div>
-                  <h3>It asks before it changes something</h3>
-                  <p>
-                    In Supervised mode each change waits for you: Allow once, or Don't allow.
-                    Allowing once never gives it more access.
-                  </p>
-                </div>
-              </li>
-              <li>
-                <svg aria-hidden="true"><use href="#i-key" /></svg>
-                <div>
-                  <h3>Passwords and cards stay with Opensteer</h3>
-                  <p>
-                    When a page needs one, the agent asks, you allow it, and Opensteer fills it in
-                    on your Mac. It is not sent to the agent, but an agent working in that page can
-                    read it.
-                  </p>
-                </div>
-              </li>
-            </ul>
-          </div>
+          </header>
+
+          <div class="collab reveal" id="collab"></div>
         </div>
       </section>
 
-      <section class="row" id="watch">
+      <section class="band" id="models">
         <div class="wrap">
-          <div class="row__head reveal">
-            <h2>Watch it work. <br />Stop it from <em>your phone.</em></h2>
+          <header class="head reveal">
+            <h2>Use any model, harness, or <em>subscription.</em></h2>
             <p>
-              Every action shows up as it happens. Open the page it is using and type into it
-              yourself. When something is off, stop it.
+              Sign in with the plans you already pay for, run local models for free, or plug in any
+              agent over MCP.
             </p>
-          </div>
-          <ul class="devs reveal">
-            <li class="dev">
-              <div class="dev__pic" aria-hidden="true">
-                <div class="mini">
-                  <div class="mini__bar">
-                    <span class="amark">C</span><span><b>Claude is working</b></span
-                    ><span class="mini__btn"
-                      ><svg><use href="#i-stop" /></svg>Stop Claude</span
-                    >
-                  </div>
-                  <div class="mini__menu">
-                    <span>This Mac</span><b>Stop everything on this Mac</b>
-                  </div>
-                </div>
-              </div>
-              <h3>Stop</h3>
-              <p>
-                Stop ends what the agent is doing right now. On a Mac, Stop everything on this Mac
-                works from the menu bar even when nothing else can reach it.
-              </p>
-            </li>
-            <li class="dev">
-              <div class="dev__pic" aria-hidden="true">
-                <div class="mini">
-                  <p class="mini__title">Claude can't do anything now</p>
-                  <p class="mini__body">Its access ended at 9:42.</p>
-                  <ol class="mini__steps">
-                    <li data-state="done"><i></i>Access removed</li>
-                    <li data-state="now"><i></i>Stopping its work</li>
-                    <li data-state="next"><i></i>Stopped</li>
-                  </ol>
-                </div>
-              </div>
-              <h3>Disconnect</h3>
-              <p>
-                Disconnect takes away everything you gave an agent at once, then shows each piece of
-                its work stopping until all of it has.
-              </p>
-            </li>
-            <li class="dev">
-              <div class="dev__pic" aria-hidden="true">
-                <div class="mini">
-                  <p class="mini__title mini__title--warn">Check its last action</p>
-                  <p class="mini__body">
-                    Contact with Mac mini was lost while Claude was running a script. It may have
-                    finished.
-                  </p>
-                  <span class="mini__chip">Uncertain</span>
-                </div>
-              </div>
-              <h3>Uncertain, not guessed</h3>
-              <p>
-                If Opensteer can't know whether something finished, it says Uncertain and tells you
-                what to check.
-              </p>
-            </li>
-          </ul>
+          </header>
+
+          <div class="reveal" id="ais"></div>
         </div>
       </section>
 
-      <section class="row" id="agents">
+      <section class="band" id="control">
         <div class="wrap">
-          <div class="row__head reveal">
-            <h2>Works with the agents <em>you already use.</em></h2>
+          <header class="head reveal">
+            <h2>Like a real OS, <em>you own the permissions.</em></h2>
             <p>
-              They connect with an ordinary sign-in and a consent screen. No passwords to hand over,
-              no keys to copy.
+              Grant an agent one browser profile, one app, or one device. Approve sensitive steps—or
+              kill any run—from your phone.
             </p>
-          </div>
-          <div class="agents reveal">
-            <p class="agents__label">Connect</p>
-            <ul class="names">
-              <li>ChatGPT</li>
-              <li>Claude</li>
-              <li>Cursor</li>
-              <li>Codex</li>
-              <li>Grok</li>
-              <li class="names__any">Any agent that speaks the Model Context Protocol</li>
-            </ul>
-            <p class="agents__label">
-              And run on your own devices, on the plans you already pay for
-            </p>
-            <ul class="names names--quiet">
-              <li>Claude Code</li>
-              <li>Codex</li>
-              <li>Cursor</li>
-              <li>Grok</li>
-              <li>OpenCode</li>
-              <li>Pi</li>
-              <li>Antigravity</li>
-              <li>Muse Code</li>
-            </ul>
-            <!-- TODO(owner): link "How to connect an agent" to docs/connecting-an-agent.md once it is published. -->
-          </div>
-        </div>
-      </section>
+          </header>
 
-      <section class="row" id="home">
-        <div class="wrap">
-          <div class="row__head reveal">
-            <h2>Your own Mac, or one that <em>never sleeps.</em></h2>
-            <p>Your Home runs on either. Your phone and your agents reach it the same way.</p>
+          <div class="pair pair--control reveal">
+            <div class="card card--demo" id="access"></div>
+            <div class="card card--demo" id="approve"></div>
           </div>
-          <div class="homes reveal">
-            <div class="homecard">
-              <p class="homecard__who">
-                <svg aria-hidden="true"><use href="#i-laptop" /></svg>Your own Mac
-              </p>
-              <p class="homecard__price">Free</p>
-              <ul>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Your real browser profiles
-                  and Mac apps, already signed in
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Saved passwords and cards
-                  filled for you on this Mac
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Lives in the menu bar, with
-                  Stop everything on this Mac
-                </li>
-                <li class="homecard__con">
-                  <svg aria-hidden="true"><use href="#i-moon" /></svg>While your Mac sleeps, agents
-                  wait
-                </li>
-              </ul>
-              <a class="btn btn--accent" href="{{macDownload}}"
-                ><svg aria-hidden="true"><use href="#i-download" /></svg>Download for Mac</a
-              >
-            </div>
-            <div class="homecard homecard--cloud">
-              <p class="homecard__who">
-                <svg aria-hidden="true"><use href="#i-cloud" /></svg>Opensteer Cloud Computer
-              </p>
-              <!-- The price is the account service's own plan, read when the page loads. -->
-              <p class="homecard__price" data-offer="{{cloudComputerOffer}}" aria-live="polite">
-                Paid monthly · cancel any time
-              </p>
-              <ul>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Always on: agents keep
-                  working while your Mac sleeps
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>A browser with a steady IP
-                  address
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Encrypted backups every day
-                </li>
-                <li>
-                  <svg aria-hidden="true"><use href="#i-check" /></svg>Your Mac can be added as one
-                  of its devices
-                </li>
-              </ul>
-              <p class="homecard__note">
-                It starts as a new Home, so connected agents connect again to its new address. You
-                can also set it up in the Opensteer app, under Settings, then Account.
-              </p>
-              <a class="btn btn--accent" href="{{cloudComputer}}">Get a Cloud Computer</a>
-            </div>
-          </div>
-          <p class="row__facts reveal">
-            The desktop app is for Mac · The phone app is for iPhone and Android · A Cloud Computer
-            runs Linux
+          <p class="note reveal">
+            <span>Passwords stay in your local vault</span><span>Stop any agent in one tap</span
+            ><span>Every action is logged</span>
           </p>
         </div>
       </section>
 
-      <section class="row" id="limits">
+      <section class="band" id="features">
         <div class="wrap">
-          <div class="row__head reveal">
-            <h2>What it <em>won't</em> do.</h2>
-            <p>Better to know now than to find out halfway through a task.</p>
-          </div>
-          <ul class="limits reveal">
+          <header class="head reveal">
+            <h2>Everything an <em>agent OS needs.</em></h2>
+          </header>
+
+          <ul class="features reveal">
             <li>
-              <svg aria-hidden="true"><use href="#i-undo" /></svg>
-              <p>
-                <b>It can't undo.</b> Opensteer can stop what happens next, but it can't undo what
-                an agent already did.
-              </p>
+              <span class="fx fx--apps" aria-hidden="true"
+                ><span class="sq" style="--s: 16px" data-ico="chrome"></span
+                ><span class="sq" style="--s: 16px" data-ico="excel"></span
+                ><span class="sq" style="--s: 16px" data-ico="sap"></span
+              ></span>
+              <h3>Real browsers and desktop apps</h3>
+              <p>Your Chrome, Excel, PowerPoint, SAP, and legacy apps with no API.</p>
             </li>
             <li>
-              <svg aria-hidden="true"><use href="#i-eye" /></svg>
-              <p>
-                <b>It doesn't hide the agent.</b> Opensteer doesn't disguise automation from
-                websites, and it doesn't solve CAPTCHAs for an agent. If a site wants a check, you
-                can do it yourself in the page.
-              </p>
+              <span class="fx" aria-hidden="true" data-ico="vault"></span>
+              <h3>Local credential vault</h3>
+              <p>Saved logins and cards stay on your device and fill only after you approve.</p>
             </li>
             <li>
-              <svg aria-hidden="true"><use href="#i-moon" /></svg>
-              <p>
-                <b>A sleeping Mac can't help.</b> Agents can't use your Mac while it is asleep or
-                offline. An Opensteer Cloud Computer stays on.
-              </p>
+              <span class="fx" aria-hidden="true" data-ico="phoneGlyph"></span>
+              <h3>Remote phone steering</h3>
+              <p>Mirror live sessions on iPhone or Android and jump in from anywhere.</p>
             </li>
             <li>
-              <svg aria-hidden="true"><use href="#i-card" /></svg>
-              <p>
-                <b>Filled is not hidden.</b> Saved passwords and cards are filled in the browser on
-                your own Mac, not on other devices, and are not sent to the agent. An agent working
-                in that page can still read what is on it.
-              </p>
+              <span class="fx" aria-hidden="true" data-ico="devices"></span>
+              <h3>Multi-device mesh</h3>
+              <p>Reach your Mac, Windows PC, phone apps, home devices, or a Cloud Computer.</p>
+            </li>
+            <li>
+              <span class="fx" aria-hidden="true" data-ico="clock"></span>
+              <h3>Background jobs and schedules</h3>
+              <p>Run daily routines, watch pages, and wake you only when something needs you.</p>
+            </li>
+            <li>
+              <span class="fx fx--lit" aria-hidden="true" data-ico="mcp"></span>
+              <h3>Plugins, skills, and MCP</h3>
+              <p>Extend the OS with sandboxed tools and open standards under MIT.</p>
             </li>
           </ul>
         </div>
       </section>
 
-      <section class="closing">
+      <section class="closing" id="start">
         <div class="wrap reveal">
-          <span class="closing__icon" aria-hidden="true"><span class="orb"></span></span>
-          <h2>Connect a device <em>once.</em></h2>
-          <p>Then let in the agents you use, only as far as you allow.</p>
-          <a class="btn btn--accent" href="{{macDownload}}"
-            ><svg aria-hidden="true"><use href="#i-download" /></svg>Download for Mac</a
-          >
-          <small
-            >macOS 13 or later · Apple silicon · Free and open source, MIT licensed ·
-            <a
-              href="https://github.com/steerlabs/opensteer/blob/main/docs/telemetry.md"
-              target="_blank"
-              rel="noopener"
-              >Anonymous Mac setup &amp; crash counts</a
+          <span class="closing__orb" aria-hidden="true"><span class="orb"></span></span>
+          <h2>Free and <em>open source.</em></h2>
+          <p class="closing__sub">
+            The operating system for AI agents—on your Mac, your PC, or your own cloud.
+          </p>
+          <div class="closing__ctas">
+            <a class="btn btn--accent" href="{{macDownload}}"
+              ><span class="closing__apple" aria-hidden="true" data-ico="apple"></span>Download for
+              Mac</a
             >
-            can be turned off in setup or Settings</small
-          >
-          <!-- TODO(owner): App Store and Google Play links for the phone app. -->
-          <div class="closing__links">
             <a
-              class="closing__link"
+              class="btn"
               href="https://github.com/steerlabs/opensteer"
               target="_blank"
               rel="noopener"
-              ><svg aria-hidden="true"><use href="#i-github" /></svg>View on GitHub</a
+              ><svg aria-hidden="true"><use href="#i-github" /></svg>Star on GitHub</a
             >
           </div>
+          <p class="closing__meta">
+            <span>macOS 13 or later</span><span>Apple silicon</span><span>iPhone &amp; Android</span
+            ><span>MIT license</span>
+          </p>
         </div>
       </section>
     </main>

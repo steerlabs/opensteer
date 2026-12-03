@@ -1,6 +1,6 @@
 # Architecture
 
-Opensteer is the personal computer for AI agents. A person connects their devices once, brings any
+Opensteer is the operating system for AI agents. A person connects their devices once, brings any
 AI agent onto their real browser, apps, phone and files, and works alongside them from desktop,
 web or phone.
 

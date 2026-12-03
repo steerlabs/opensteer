@@ -1,6 +1,6 @@
 # Opensteer
 
-The personal computer for AI agents.
+The operating system for AI agents.
 
 Bring any agent onto your devices and work alongside them from anywhere.
 
