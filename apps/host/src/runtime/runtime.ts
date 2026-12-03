@@ -3767,7 +3767,7 @@ export async function createHostRuntime(
       agentHome: async () => (await personalExecution()).options.agentHome,
       tokens: runToolTokens,
     });
-    await apps.collectGarbage();
+    await apps.collectGarbage({ drainHostedCleanups: false });
     const plugins = new PluginPackageService({
       stillGranted: packageStillGranted({
         store,
@@ -4348,6 +4348,9 @@ export async function createHostRuntime(
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
+        void apps
+          .drainPendingHostedCleanups()
+          .catch((error: unknown) => app.log.warn({ err: error }, "Hosted app cleanup failed"));
         void attachments
           .collectGarbage()
           .catch((error: unknown) => app.log.warn({ err: error }, "Attachment cleanup failed"));

@@ -251,6 +251,9 @@ const AccountEnvironmentSchema = z
     OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX: z.string().trim().min(1).max(256).optional(),
     OPENSTEER_HOSTED_APPS_PROXY_IMAGE: z.string().trim().min(1).max(512).optional(),
     OPENSTEER_HOSTED_APPS_BUILDKIT_HOST: z.string().trim().min(1).max(512).optional(),
+    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA: z.string().trim().min(1).max(32_768).optional(),
+    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT: z.string().trim().min(1).max(32_768).optional(),
+    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY: z.string().trim().min(1).max(32_768).optional(),
     OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
@@ -321,6 +324,11 @@ export interface ControlPlaneConfig {
     readonly registryPrefix: string;
     readonly proxyImage: string;
     readonly buildkitHost?: string;
+    readonly buildkitTls?: {
+      readonly caPem: string;
+      readonly certPem: string;
+      readonly keyPem: string;
+    };
     readonly maxAppsPerAccount: number;
   };
   /** Optional PostHog sink for validated, IP-stripped desktop telemetry batches. */
@@ -590,6 +598,10 @@ function hostedAppsConfig(
   const flyApiToken = parsed.OPENSTEER_HOSTED_APPS_FLY_API_TOKEN;
   const flyOrgSlug = parsed.OPENSTEER_HOSTED_APPS_FLY_ORG;
   const proxyImage = parsed.OPENSTEER_HOSTED_APPS_PROXY_IMAGE;
+  const buildkitTlsCa = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA;
+  const buildkitTlsCert = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT;
+  const buildkitTlsKey = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY;
+  const anyBuildkitTls = Boolean(buildkitTlsCa || buildkitTlsCert || buildkitTlsKey);
   const anySet = Boolean(
     domain ||
     flyApiToken ||
@@ -597,12 +609,18 @@ function hostedAppsConfig(
     proxyImage ||
     parsed.OPENSTEER_HOSTED_APPS_FLY_REGION ||
     parsed.OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX ||
-    parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST,
+    parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST ||
+    anyBuildkitTls,
   );
   if (!anySet) return undefined;
   if (!domain || !flyApiToken || !flyOrgSlug || !proxyImage) {
     throw new Error(
       "Hosted server apps require OPENSTEER_HOSTED_APPS_DOMAIN, OPENSTEER_HOSTED_APPS_FLY_API_TOKEN, OPENSTEER_HOSTED_APPS_FLY_ORG, and OPENSTEER_HOSTED_APPS_PROXY_IMAGE together",
+    );
+  }
+  if (anyBuildkitTls && (!buildkitTlsCa || !buildkitTlsCert || !buildkitTlsKey)) {
+    throw new Error(
+      "Hosted server apps BuildKit mTLS requires OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA, OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT, and OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY together",
     );
   }
   const checked = validateCloudComputerAppsDomain({
@@ -628,6 +646,15 @@ function hostedAppsConfig(
     proxyImage,
     ...(parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST
       ? { buildkitHost: parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST }
+      : {}),
+    ...(buildkitTlsCa && buildkitTlsCert && buildkitTlsKey
+      ? {
+          buildkitTls: {
+            caPem: buildkitTlsCa,
+            certPem: buildkitTlsCert,
+            keyPem: buildkitTlsKey,
+          },
+        }
       : {}),
     maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
   };

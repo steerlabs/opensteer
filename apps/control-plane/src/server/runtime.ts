@@ -176,6 +176,7 @@ export async function startControlPlane(
               proxyImage: hostedConfig.proxyImage,
               flyApiToken: hostedConfig.flyApiToken,
               ...(hostedConfig.buildkitHost ? { buildkitHost: hostedConfig.buildkitHost } : {}),
+              ...(hostedConfig.buildkitTls ? { buildkitTls: hostedConfig.buildkitTls } : {}),
             });
           const runtime =
             dependencies.hostedAppRuntime ??

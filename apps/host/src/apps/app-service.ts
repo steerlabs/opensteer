@@ -426,8 +426,10 @@ export class AppService {
   }
 
   /** Retires abandoned reservations, then deletes HTML bytes no version references. */
-  async collectGarbage(): Promise<void> {
-    await this.drainPendingHostedCleanups().catch(() => undefined);
+  async collectGarbage(options?: { readonly drainHostedCleanups?: boolean }): Promise<void> {
+    if (options?.drainHostedCleanups !== false) {
+      await this.drainPendingHostedCleanups().catch(() => undefined);
+    }
     for (const reservation of await this.#options.apps.abandonedReservations()) {
       if (reservation.deleting) continue;
       await this.#options.apps.markDeleting(

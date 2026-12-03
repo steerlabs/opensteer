@@ -56,6 +56,7 @@ export interface HostedAppsGatewayOptions {
  */
 export class HostedAppsGateway {
   readonly #store: HostedAppsStore;
+  readonly #domain: string;
   readonly #domainSuffix: string;
   readonly #secureCookies: boolean;
   readonly #nowMs: () => number;
@@ -69,7 +70,8 @@ export class HostedAppsGateway {
 
   constructor(options: HostedAppsGatewayOptions) {
     this.#store = options.store;
-    this.#domainSuffix = `.${options.hostedAppsDomain.toLowerCase()}`;
+    this.#domain = options.hostedAppsDomain.toLowerCase();
+    this.#domainSuffix = `.${this.#domain}`;
     this.#secureCookies = options.secureCookies ?? true;
     this.#nowMs = options.nowMs ?? (() => Date.now());
     this.#livenessRecheckIntervalMs =
@@ -101,6 +103,13 @@ export class HostedAppsGateway {
     const label = hostname.slice(0, hostname.length - this.#domainSuffix.length);
     if (!/^[a-z0-9]{16,48}$/u.test(label)) return null;
     return label;
+  }
+
+  /** True for the hosted-apps apex or any subdomain so Account/Portal routes never answer on it. */
+  ownsHost(hostHeader: string | undefined): boolean {
+    if (!hostHeader) return false;
+    const hostname = stripPort(hostHeader).toLowerCase();
+    return hostname === this.#domain || hostname.endsWith(this.#domainSuffix);
   }
 
   matchesHost(hostHeader: string | undefined): boolean {
@@ -148,7 +157,7 @@ export class HostedAppsGateway {
       return;
     }
 
-    const clientIp = req.socket.remoteAddress ?? "unknown";
+    const clientIp = requestClientIp(req);
     if (!this.#allowRequest(this.#generalBuckets, `${clientIp}:${appKey}`, generalRateLimitMax)) {
       sendRefusal(res, 429, "Too many requests");
       return;
@@ -225,7 +234,7 @@ export class HostedAppsGateway {
       writeSocketHttpError(socket, 404, "Not Found");
       return;
     }
-    const clientIp = req.socket.remoteAddress ?? "unknown";
+    const clientIp = requestClientIp(req);
     if (!this.#allowRequest(this.#generalBuckets, `${clientIp}:${appKey}`, generalRateLimitMax)) {
       writeSocketHttpError(socket, 429, "Too Many Requests");
       return;
@@ -557,6 +566,45 @@ function buildUpstreamHeaders(
   out.host = upstreamHost;
   out[edgeAuthHeader] = edgeSecret;
   return out;
+}
+
+function isTrustedIngressProxyIp(address: string): boolean {
+  const normalized = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+  if (normalized === "::1" || normalized === "127.0.0.1" || normalized.startsWith("127.")) {
+    return true;
+  }
+  if (normalized.startsWith("10.") || normalized.startsWith("192.168.")) return true;
+  if (normalized.startsWith("172.")) {
+    const second = Number(normalized.split(".")[1]);
+    return Number.isInteger(second) && second >= 16 && second <= 31;
+  }
+  if (normalized.startsWith("35.191.")) return true;
+  if (normalized.startsWith("130.211.")) {
+    const third = Number(normalized.split(".")[2]);
+    return Number.isInteger(third) && third >= 0 && third <= 3;
+  }
+  const lower = normalized.toLowerCase();
+  return lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:");
+}
+
+function requestClientIp(req: IncomingMessage): string {
+  const peerRaw = req.socket.remoteAddress;
+  const peerIp = peerRaw && net.isIP(peerRaw) !== 0 ? peerRaw : undefined;
+  if (peerIp && isTrustedIngressProxyIp(peerIp)) {
+    const forwarded = req.headers["x-forwarded-for"];
+    const raw = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+    if (typeof raw === "string") {
+      const hops = raw
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => net.isIP(entry) !== 0);
+      for (let index = hops.length - 1; index >= 0; index -= 1) {
+        if (!isTrustedIngressProxyIp(hops[index]!)) return hops[index]!;
+      }
+      if (hops.length > 0) return hops[hops.length - 1]!;
+    }
+  }
+  return peerIp ?? "unknown";
 }
 
 function stripPort(hostHeader: string): string {

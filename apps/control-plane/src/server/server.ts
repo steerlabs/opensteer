@@ -137,12 +137,12 @@ export async function createControlPlaneServer(
   if (dependencies.hostedApps) {
     const gateway = dependencies.hostedApps.gateway;
     app.addHook("onRequest", async (request, reply) => {
-      if (!gateway.matchesHost(request.headers.host)) return;
+      if (!gateway.ownsHost(request.headers.host)) return;
       reply.hijack();
       await gateway.handleHttp(request.raw, reply.raw);
     });
     app.server.on("upgrade", (request, socket, head) => {
-      if (!gateway.matchesHost(request.headers.host)) {
+      if (!gateway.ownsHost(request.headers.host)) {
         socket.destroy();
         return;
       }

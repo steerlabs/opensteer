@@ -79,6 +79,18 @@ export class HostedAppsService {
     });
 
     try {
+      const runtimeAppName = material.row.runtimeAppName ?? `os-app-${material.row.appKey}`;
+      if (this.#runtime.ensureApp) {
+        await this.#runtime.ensureApp(runtimeAppName);
+        if (!material.row.runtimeAppName) {
+          await this.#store.recordRuntimeResources(material.row.id, material.leaseId, {
+            runtimeAppName,
+            runtimeVolumeId: material.row.runtimeVolumeId,
+            runtimeMachineId: material.row.runtimeMachineId,
+          });
+        }
+      }
+
       const built = await this.#builder.build({
         hostedAppId: material.row.id,
         appKey: material.row.appKey,
@@ -95,7 +107,9 @@ export class HostedAppsService {
         edgeSecret: material.edgeSecret,
         env: material.env,
         persistentData: material.persistentData,
-        existingRuntimeAppName: material.row.runtimeAppName,
+        existingRuntimeAppName: this.#runtime.ensureApp
+          ? runtimeAppName
+          : material.row.runtimeAppName,
         existingMachineId: material.row.runtimeMachineId,
         existingVolumeId: material.row.runtimeVolumeId,
         onResourcesProvisioned: async (resources) => {

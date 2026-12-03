@@ -1,3 +1,3 @@
 module opensteer.dev/hosted-app-proxy
 
-go 1.22
+go 1.26.11

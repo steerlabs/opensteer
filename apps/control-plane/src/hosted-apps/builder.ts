@@ -47,8 +47,14 @@ export interface RailpackHostedAppBuilderConfig {
   readonly railpackBin?: string;
   /** BuildKit CLI binary path (defaults to `buildctl` on PATH). */
   readonly buildctlBin?: string;
-  /** BuildKit daemon address (e.g. `tcp://127.0.0.1:1234` or `unix:///run/buildkit/buildkitd.sock`). */
+  /** BuildKit daemon address (e.g. `tcp://127.0.0.1:1234`, `tls://host:443`, or `unix:///run/buildkit/buildkitd.sock`). */
   readonly buildkitHost?: string;
+  /** Optional mutual TLS credentials for remote `tls://` BuildKit daemons. */
+  readonly buildkitTls?: {
+    readonly caPem: string;
+    readonly certPem: string;
+    readonly keyPem: string;
+  };
   /** Railpack BuildKit frontend image (defaults to `ghcr.io/railwayapp/railpack-frontend:latest`). */
   readonly railpackFrontendImage?: string;
   /** Maximum build duration in milliseconds (defaults to 5 minutes). */
@@ -76,6 +82,8 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
     const sourceDir = join(workDir, "src");
     const wrapperDir = join(workDir, "wrapper");
     const dockerConfigDir = join(workDir, "docker-config");
+    const buildkitTlsDir = join(workDir, "buildkit-tls");
+    const homeDir = join(workDir, "home");
     const timeoutMs = this.#config.timeoutMs ?? defaultBuildTimeoutMs;
     const buildctlBin = this.#config.buildctlBin ?? "buildctl";
     const railpackBin = this.#config.railpackBin ?? "railpack";
@@ -105,6 +113,9 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           maxBuffer: 4 * 1_024 * 1_024,
           env: {
             ...process.env,
+            HOME: homeDir,
+            XDG_CACHE_HOME: join(homeDir, ".cache"),
+            XDG_CONFIG_HOME: join(homeDir, ".config"),
             ...(this.#config.buildkitHost ? { BUILDKIT_HOST: this.#config.buildkitHost } : {}),
             ...(useFlyRegistryAuth ? { DOCKER_CONFIG: dockerConfigDir } : {}),
             ...envOverrides,
@@ -125,6 +136,7 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
     try {
       await mkdir(sourceDir, { recursive: true });
       await mkdir(wrapperDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true, mode: 0o700 });
       if (useFlyRegistryAuth && this.#config.flyApiToken) {
         await mkdir(dockerConfigDir, { recursive: true, mode: 0o700 });
         const encodedAuth = Buffer.from(`x:${this.#config.flyApiToken}`, "utf8").toString("base64");
@@ -135,6 +147,18 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         );
       }
 
+      const buildctlTlsArgs: string[] = [];
+      if (this.#config.buildkitTls) {
+        await mkdir(buildkitTlsDir, { recursive: true, mode: 0o700 });
+        const caPath = join(buildkitTlsDir, "ca.pem");
+        const certPath = join(buildkitTlsDir, "cert.pem");
+        const keyPath = join(buildkitTlsDir, "key.pem");
+        await writeFile(caPath, this.#config.buildkitTls.caPem, { mode: 0o600 });
+        await writeFile(certPath, this.#config.buildkitTls.certPem, { mode: 0o600 });
+        await writeFile(keyPath, this.#config.buildkitTls.keyPem, { mode: 0o600 });
+        buildctlTlsArgs.push("--tlscacert", caPath, "--tlscert", certPath, "--tlskey", keyPath);
+      }
+
       for (const entry of entries) {
         const destination = join(sourceDir, entry.path);
         await mkdir(dirname(destination), { recursive: true });
@@ -142,9 +166,10 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
       }
 
       const hasDockerfile = await fileExists(join(sourceDir, "Dockerfile"));
-      const buildctlAddrArgs = this.#config.buildkitHost
-        ? ["--addr", this.#config.buildkitHost]
-        : [];
+      const buildctlAddrArgs = [
+        ...(this.#config.buildkitHost ? ["--addr", this.#config.buildkitHost] : []),
+        ...buildctlTlsArgs,
+      ];
       const platformOptArgs = ["--opt", `platform=${targetPlatform}`];
 
       if (hasDockerfile) {

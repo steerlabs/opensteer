@@ -34,6 +34,8 @@ export interface HostedAppRuntimeLogs {
 }
 
 export interface HostedAppRuntime {
+  /** Ensures the runtime app/registry repository and public routing exist before image push. */
+  ensureApp?(appName: string): Promise<void>;
   deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment>;
   stop(deployment: {
     readonly runtimeAppName: string;
@@ -55,6 +57,7 @@ export interface FlyMachinesHostedAppRuntimeConfig {
   readonly orgSlug: string;
   readonly region: string;
   readonly apiBaseUrl?: string;
+  readonly graphqlUrl?: string;
   readonly guestMemoryMb?: number;
   readonly guestCpus?: number;
   readonly volumeSizeGb?: number;
@@ -62,7 +65,14 @@ export interface FlyMachinesHostedAppRuntimeConfig {
 }
 
 const defaultFlyApiBaseUrl = "https://api.machines.dev/v1";
+const defaultFlyGraphqlUrl = "https://api.fly.io/graphql";
 const maxLogsBytes = 64 * 1_024;
+
+function flyAuthorizationHeader(apiToken: string): string {
+  const trimmed = apiToken.trim();
+  if (/^(?:FlyV1|Bearer)\s+/iu.test(trimmed)) return trimmed;
+  return `Bearer ${trimmed}`;
+}
 
 /**
  * Runs each hosted server app in its own isolated Fly.io Firecracker microVM
@@ -73,7 +83,8 @@ const maxLogsBytes = 64 * 1_024;
  */
 export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
   readonly #apiBaseUrl: string;
-  readonly #apiToken: string;
+  readonly #graphqlUrl: string | undefined;
+  readonly #authHeader: string;
   readonly #orgSlug: string;
   readonly #region: string;
   readonly #guestMemoryMb: number;
@@ -83,7 +94,10 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
 
   constructor(config: FlyMachinesHostedAppRuntimeConfig) {
     this.#apiBaseUrl = (config.apiBaseUrl ?? defaultFlyApiBaseUrl).replace(/\/+$/u, "");
-    this.#apiToken = config.apiToken;
+    this.#graphqlUrl =
+      config.graphqlUrl ??
+      (this.#apiBaseUrl === defaultFlyApiBaseUrl ? defaultFlyGraphqlUrl : undefined);
+    this.#authHeader = flyAuthorizationHeader(config.apiToken);
     this.#orgSlug = config.orgSlug;
     this.#region = config.region;
     this.#guestMemoryMb = config.guestMemoryMb ?? 512;
@@ -92,9 +106,14 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     this.#fetch = config.fetch ?? fetch;
   }
 
+  async ensureApp(appName: string): Promise<void> {
+    await this.#ensureApp(appName);
+    await this.#ensureSharedIp(appName);
+  }
+
   async deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment> {
     const appName = input.existingRuntimeAppName ?? `os-app-${input.appKey}`;
-    await this.#ensureApp(appName);
+    await this.ensureApp(appName);
     if (!input.existingRuntimeAppName) {
       await input.onResourcesProvisioned?.({
         runtimeAppName: appName,
@@ -293,7 +312,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       const response = await this.#fetch(url, {
         method: "GET",
         headers: {
-          authorization: `Bearer ${this.#apiToken}`,
+          authorization: this.#authHeader,
           accept: "application/json",
         },
         signal: AbortSignal.timeout(10_000),
@@ -339,6 +358,69 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     }
     const detail = (await response.text().catch(() => "")).slice(0, 400);
     throw new Error(`Fly app create failed (HTTP ${response.status}): ${detail}`);
+  }
+
+  async #ensureSharedIp(appName: string): Promise<void> {
+    if (!this.#graphqlUrl) return;
+    const inspect = await this.#graphqlRequest<{
+      readonly app?: {
+        readonly ipAddresses?: {
+          readonly nodes?: readonly { readonly type?: string; readonly address?: string }[];
+        };
+      } | null;
+    }>(
+      `query($appName: String!) {
+        app(name: $appName) {
+          ipAddresses {
+            nodes { type address }
+          }
+        }
+      }`,
+      { appName },
+    );
+    const nodes = inspect.app?.ipAddresses?.nodes ?? [];
+    if (nodes.some((node) => node.type === "shared_v4" || node.type === "v4")) {
+      return;
+    }
+    await this.#graphqlRequest(
+      `mutation($appId: ID!) {
+        allocateIpAddress(input: { appId: $appId, type: shared_v4 }) {
+          ipAddress { id address type }
+        }
+      }`,
+      { appId: appName },
+    );
+  }
+
+  async #graphqlRequest<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    if (!this.#graphqlUrl) {
+      throw new Error("Fly GraphQL URL is not configured");
+    }
+    const response = await this.#fetch(this.#graphqlUrl, {
+      method: "POST",
+      headers: {
+        authorization: this.#authHeader,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).slice(0, 400);
+      throw new Error(`Fly GraphQL API failed (HTTP ${response.status}): ${detail}`);
+    }
+    const payload = (await response.json()) as {
+      readonly data?: T;
+      readonly errors?: readonly { readonly message?: string }[];
+    };
+    if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+      const detail = payload.errors
+        .map((err) => err.message ?? "GraphQL error")
+        .join("; ")
+        .slice(0, 400);
+      throw new Error(`Fly GraphQL API error: ${detail}`);
+    }
+    return payload.data as T;
   }
 
   async #createVolume(appName: string): Promise<string> {
@@ -390,7 +472,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     return this.#fetch(`${this.#apiBaseUrl}${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${this.#apiToken}`,
+        authorization: this.#authHeader,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
