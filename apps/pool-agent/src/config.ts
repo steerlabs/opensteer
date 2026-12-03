@@ -140,6 +140,13 @@ export const agentConfigSchema = z
        * so a guest holds, and its save writes, what it is using rather than all it ever used.
        */
       freePageReporting: z.boolean().default(true),
+      /**
+       * The program that puts a saved guest's memory back before it runs (host/restore-memory.c,
+       * installed by setup-host.sh from the installer bundle). Where it is installed (root's,
+       * written by no one else), a disk wake leaves the guest on 2 MiB pages and a save writes
+       * only the memory in use; where it is not, or with null, Firecracker's file-backed restore.
+       */
+      restoreHelper: path.nullable().default("/opt/opensteer-pool/bin/restore-memory"),
       /** Diagnostics: each slot proxy's refusals go to the journal. Off by default. */
       egressLog: z.boolean().default(false),
     }),
