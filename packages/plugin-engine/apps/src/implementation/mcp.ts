@@ -411,7 +411,7 @@ function withClient<A, E>(
   );
 }
 
-/** Per-request MCP has no legacy negotiation fallback or session to end. */
+/** The pinned HTTP version supports both discovery- and initialize-style peers. */
 const withModernClient =
   (connection: McpConnection, protocolVersion: "2026-07-28"): WithMcpClient =>
   (mode, use) =>

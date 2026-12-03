@@ -33,6 +33,7 @@ type RequestMessage = {
 };
 
 function mockEndpoint({
+  endpoint = url,
   repeatedForm = false,
   expiresOnContinuation = false,
   adminBlock = false,
@@ -43,20 +44,23 @@ function mockEndpoint({
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     if (request.method === "GET") return new Response(null, { status: 405 });
-    expect(request.url).toBe(url);
+    expect(request.url).toBe(endpoint);
     expect(request.headers.get("Authorization")).toBe("Bearer fixture-token");
     expect(request.headers.get("MCP-Protocol-Version")).toBe(protocolVersion);
     expect(request.headers.get("Accept-Language")).toBe("en-US");
     expect(request.headers.get("Content-Type")).toContain("application/json");
     expect(request.headers.get("Accept")).toContain("text/event-stream");
     const message = (await request.json()) as RequestMessage;
+    expect(request.headers.get("MCP-Method")).toBe(message.method);
     methods.push(message.method);
     const json = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result });
     if (message.method === "server/discover")
       return json({
         supportedVersions: [protocolVersion],
         capabilities: { tools: {} },
-        _meta: { "io.modelcontextprotocol/serverInfo": { name: "Calendar fixture", version: "1" } },
+        _meta: {
+          "io.modelcontextprotocol/serverInfo": { name: "Workspace fixture", version: "1" },
+        },
       });
     if (message.method === "tools/list") {
       expect(message.params?._meta).toMatchObject({
@@ -129,10 +133,10 @@ function mockEndpoint({
   return { calls, methods, writes: () => writes };
 }
 
-const client = () =>
+const client = (endpoint = url) =>
   Effect.runPromise(
     mcpClientEffect({
-      url,
+      url: endpoint,
       protocolVersion,
       headers: { Authorization: "Bearer fixture-token" },
     }),
@@ -140,12 +144,80 @@ const client = () =>
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("discovers Calendar tools with the per-request MCP protocol", async () => {
-  const server = mockEndpoint();
-  const catalog = await Effect.runPromise((await client()).list);
-  expect(catalog.server).toMatchObject({ name: "Calendar fixture" });
+test.each([
+  "https://calendarmcp.googleapis.com/mcp/v1",
+  "https://chatmcp.googleapis.com/mcp/v1",
+  "https://docsmcp.googleapis.com/mcp/v1",
+  "https://drivemcp.googleapis.com/mcp/v1",
+  "https://gmailmcp.googleapis.com/mcp/v1",
+  "https://sheetsmcp.googleapis.com/mcp/v1",
+  "https://slidesmcp.googleapis.com/mcp/v1",
+  "https://tasksmcp.googleapis.com/mcp/v1",
+])("discovers Workspace tools at %s with the per-request MCP protocol", async (endpoint) => {
+  const server = mockEndpoint({ endpoint });
+  const catalog = await Effect.runPromise((await client(endpoint)).list);
+  expect(catalog.server).toMatchObject({ name: "Workspace fixture" });
   expect(catalog.tools.map(({ name }) => name)).toEqual(["create_event"]);
   expect(server.methods).toEqual(["server/discover", "tools/list"]);
+});
+
+test.each([
+  ["https://people.googleapis.com/mcp/v1", "search_contacts", "en-US"],
+  ["https://bigquery.googleapis.com/mcp", "list_dataset_ids", null],
+])("uses initialize-style MCP at the pinned version for %s", async (endpoint, tool, language) => {
+  const methods: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.method === "GET") return new Response(null, { status: 405 });
+    expect(request.url).toBe(endpoint);
+    expect(request.headers.get("MCP-Protocol-Version")).toBe(protocolVersion);
+    expect(request.headers.get("Accept-Language")).toBe(language);
+    const message = (await request.json()) as RequestMessage;
+    methods.push(message.method);
+    const json = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result });
+    switch (message.method) {
+      case "server/discover":
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32601, message: "Method not supported" },
+        });
+      case "initialize":
+        expect(message.params?.protocolVersion).toEqual(protocolVersion);
+        return json({
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "StatelessServer", version: "ESF" },
+        });
+      case "notifications/initialized":
+        return new Response(null, { status: 202 });
+      case "tools/list":
+        return json({ tools: [{ name: tool, inputSchema: { type: "object" } }] });
+      default:
+        expect(message.method).toBe("tools/call");
+        expect(message.params?.name).toBe(tool);
+        return json({ content: [{ type: "text", text: "OK" }] });
+    }
+  });
+  const client = await Effect.runPromise(mcpClientEffect({ url: endpoint, protocolVersion }));
+  const catalog = await Effect.runPromise(client.list);
+  expect(catalog.server).toMatchObject({ name: "StatelessServer" });
+  expect(catalog.tools.map(({ name }) => name)).toEqual([tool]);
+  expect(methods.splice(0)).toEqual([
+    "server/discover",
+    "initialize",
+    "notifications/initialized",
+    "tools/list",
+  ]);
+  expect(await Effect.runPromise(client.call(tool, {}, {}))).toMatchObject({
+    content: [{ type: "text", text: "OK" }],
+  });
+  expect(methods).toEqual([
+    "server/discover",
+    "initialize",
+    "notifications/initialized",
+    "tools/call",
+  ]);
 });
 
 test.each<[string, ElicitationResponse, boolean]>([

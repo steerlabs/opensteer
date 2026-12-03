@@ -232,6 +232,7 @@ type ClientGuide = { readonly clientGuide?: string };
  * Declare OAuth discovery/endpoints and an optional app-visible response projection.
  * `authorizationParams` adds service-defined sign-in parameters; a declared `authorizationUrl`
  * keeps its own query. Neither can set host-owned parameters, and each parameter appears once.
+ * `managedProvider` requires a specific hosted OAuth broker registration.
  * `request` says where the projected secret fields may be sent, such as
  * `({ access_token }) => bearer(access_token)`; it runs once, here.
  */

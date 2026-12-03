@@ -1,3 +1,11 @@
+/**
+ * Google Workspace MCP labels for approval prompts. Each host has an HTTPS `/mcp/v1`
+ * primary endpoint with Streamable HTTP and OAuth 2.0 bearer authentication.
+ * Form-enabled servers use MCP `2026-07-28` stateless discovery and per-request
+ * protocol, client info and form capability metadata. People uses initialize-style
+ * MCP and has no form elicitation or `/mcp/v1self` endpoint.
+ * https://developers.google.com/workspace/guides/mcp-elicitation
+ */
 export const workspaceMcpServers: Readonly<Record<string, string>> = {
   "calendarmcp.googleapis.com": "Google Calendar",
   "chatmcp.googleapis.com": "Google Chat",
@@ -8,6 +16,7 @@ export const workspaceMcpServers: Readonly<Record<string, string>> = {
   "sheetsmcp.googleapis.com": "Google Sheets",
   "slidesmcp.googleapis.com": "Google Slides",
   "tasksmcp.googleapis.com": "Google Tasks",
+  // Universal Search is a Developer Preview server.
   "workspacemcp.googleapis.com": "Google Workspace",
 };
 

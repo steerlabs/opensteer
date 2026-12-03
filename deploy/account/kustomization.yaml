@@ -13,3 +13,4 @@ configMapGenerator:
       - oauth-google-calendar-mcp.json
       - oauth-google-drive-mcp.json
       - oauth-google-gmail-mcp.json
+      - oauth-google-rollout.json

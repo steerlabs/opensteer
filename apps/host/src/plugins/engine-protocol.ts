@@ -1,6 +1,10 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
 import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
 import {
+  OAuthBrokerDrivePickerSchema,
+  OAuthBrokerPickedFileIdsSchema,
+} from "@opensteer/control-plane-protocol";
+import {
   PluginAccountReadinessSchema,
   PluginOAuthClientChoiceSchema,
   PluginResourceCategorySchema,
@@ -600,6 +604,7 @@ export const brokerCallbackOperations = {
       connection: id,
       owner: id,
       binding: BrokerBindingSchema.omit({ accountLinkGeneration: true }),
+      drivePicker: OAuthBrokerDrivePickerSchema.optional(),
     }),
     output: z.strictObject({
       attemptId: id,
@@ -608,7 +613,10 @@ export const brokerCallbackOperations = {
       accountLinkGeneration: id,
     }),
   },
-  oauthPull: { input: z.strictObject(brokerAttempt), output: brokerResult },
+  oauthPull: {
+    input: z.strictObject(brokerAttempt),
+    output: brokerResult.extend({ pickedFileIds: OAuthBrokerPickedFileIdsSchema.optional() }),
+  },
   oauthRefresh: {
     input: z.strictObject({
       ...brokerAttempt,

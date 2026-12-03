@@ -354,6 +354,7 @@ export async function startEngine(
                 connection: input.connection,
                 owner: input.owner,
                 binding: { ...input.binding, scopes: [...input.binding.scopes] },
+                ...(input.drivePicker ? { drivePicker: input.drivePicker } : {}),
               }),
             pull: (input) =>
               brokerCall("oauthPull", {
@@ -1271,6 +1272,7 @@ export async function startEngine(
               owner,
             });
             const methods = [];
+            let unavailableManagedMethod: OAuthSetupFailed | undefined;
             for (const [method, definition] of Object.entries(
               connection.provider.definition.auth,
             )) {
@@ -1282,15 +1284,27 @@ export async function startEngine(
                 });
                 continue;
               }
-              const setup = yield* engine.accountConnections.oauthSetup({
-                connection: connection.id,
-                owner,
-                provider: connection.provider.id,
-                method,
-                redirectUri: input.redirectUri,
-              });
+              const managedProvider =
+                definition.grant === "client_credentials" ? undefined : definition.managedProvider;
+              const setup = yield* engine.accountConnections
+                .oauthSetup({
+                  connection: connection.id,
+                  owner,
+                  provider: connection.provider.id,
+                  method,
+                  redirectUri: input.redirectUri,
+                })
+                .pipe(
+                  Effect.catchTag("OAuthSetupFailed", (error) => {
+                    if (managedProvider === undefined || error.reason !== "service_unavailable")
+                      return Effect.fail(error);
+                    unavailableManagedMethod = error;
+                    return Effect.succeed(undefined);
+                  }),
+                );
+              if (setup === undefined) continue;
               const clients =
-                setup.grant === "authorization_code"
+                setup.grant === "authorization_code" && managedProvider === undefined
                   ? yield* engine.oauthClients.list({ owner, issuer: setup.issuer })
                   : [];
               methods.push({
@@ -1299,6 +1313,8 @@ export async function startEngine(
                 setup: { ...setup, kind: "oauth2", clients },
               });
             }
+            if (methods.length === 0 && unavailableManagedMethod)
+              return yield* unavailableManagedMethod;
             return methods;
           }
           case "startOAuth": {

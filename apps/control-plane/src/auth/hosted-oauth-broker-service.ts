@@ -23,11 +23,16 @@ import {
   HostedOAuthAttemptStatusResponseSchema,
   HostedOAuthProviderErrorSchema,
   OAuthBrokerAuthorizationResponseSchema,
+  OAuthBrokerAuthorizationResultSchema,
   OAuthBrokerDigestSchema,
+  OAuthBrokerDrivePickerSchema,
+  OAuthBrokerPickedFileIdsSchema,
   OAuthBrokerPublicMetadataSchema,
   OAuthBrokerRevocationCredentialSchema,
   OAuthBrokerSealedEnvelopeSchema,
   OAuthBrokerTokenBundleSchema,
+  oauthBrokerLegacyMetadataVersion,
+  oauthBrokerMetadataVersion,
   oauthBrokerManagedTokenContextVersion,
   PullHostedOAuthRefreshResponseSchema,
   PullHostedOAuthResultResponseSchema,
@@ -61,6 +66,7 @@ import {
 import {
   HostedOAuthProviderRegistrySchema,
   registryOAuthConfig,
+  requiresExplicitOAuthProviderSelection,
   type HostedOAuthProviderApplication,
 } from "./hosted-oauth-provider-registry.js";
 export type { HostedOAuthProviderApplication } from "./hosted-oauth-provider-registry.js";
@@ -82,6 +88,7 @@ const refreshLifetimeMilliseconds = 2 * 60 * 1_000;
 const BrokerAuthorizationContextSchema = OAuthBrokerPluginProviderSchema.extend({
   authorizationUrl: z.url().max(262_144),
   codeVerifier: z.string().min(43).max(256).nullable(),
+  drivePicker: OAuthBrokerDrivePickerSchema.optional(),
   clientSurface: z.enum(["desktop", "native", "web"]),
   finish: z.literal("app").optional(),
   appReturnPort: IntegrationAuthorizationReturnPortSchema.optional(),
@@ -144,17 +151,21 @@ export class HostedOAuthBrokerService {
     this.#store = options.store;
   }
 
-  metadata() {
+  metadata(version: string = oauthBrokerMetadataVersion) {
+    const legacy = version === oauthBrokerLegacyMetadataVersion;
+    const applications = [...this.#applications.values()].filter(
+      ({ provider }) => !legacy || !requiresExplicitOAuthProviderSelection(provider),
+    );
     return OAuthBrokerPublicMetadataSchema.parse({
       encryptionPublicKey: this.#brokerKeyPair.publicKey,
       installationUrls: Object.fromEntries(
-        [...this.#applications.values()].flatMap(({ installationUrl, provider }) =>
+        applications.flatMap(({ installationUrl, provider }) =>
           installationUrl ? [[provider, installationUrl]] : [],
         ),
       ),
       issuer: this.#issuer,
       pluginProviders: Object.fromEntries(
-        [...this.#applications.values()].map((application) => [
+        applications.map((application) => [
           application.provider,
           {
             revision: application.revision,
@@ -166,6 +177,9 @@ export class HostedOAuthBrokerService {
             allowedScopes: application.allowedScopes,
             scopeSeparator: application.oauth.scopeSeparator,
             ...(application.placement ? { placement: application.placement } : {}),
+            ...(requiresExplicitOAuthProviderSelection(application.provider)
+              ? { requiresExplicitSelection: true }
+              : {}),
           },
         ]),
       ),
@@ -173,6 +187,7 @@ export class HostedOAuthBrokerService {
       pluginCallbackRelay: 1,
       appFinish: 1,
       appReturnPort: 1,
+      ...(legacy ? {} : { drivePicker: 1 }),
     });
   }
 
@@ -183,6 +198,7 @@ export class HostedOAuthBrokerService {
     await this.#assertAccountAccess(binding, input.binding.accountSubject);
     assertAuthorityDigest(input.binding.deploymentAuthorityDigest, binding);
     const { application, oauth, scopes } = this.#qualifiedProvider(input);
+    if (input.drivePicker && input.provider !== "google-drive-mcp") throw invalidAttempt();
     const now = this.#now();
     const expiresAt = new Date(input.expiresAt);
     if (
@@ -195,7 +211,18 @@ export class HostedOAuthBrokerService {
     const launchTicket = createOAuthState();
     const authorization = await buildDeclarativeAuthorizationUrl({
       clientId: application.clientId,
-      config: oauth,
+      config: input.drivePicker
+        ? {
+            ...oauth,
+            extraAuthorizeParams: {
+              ...oauth.extraAuthorizeParams,
+              trigger_onepick: input.drivePicker.trigger_onepick,
+              ...(input.drivePicker.allow_multiple
+                ? { allow_multiple: input.drivePicker.allow_multiple }
+                : {}),
+            },
+          }
+        : oauth,
       redirectUrl: this.callbackUrl(input.provider),
       state,
     });
@@ -204,6 +231,7 @@ export class HostedOAuthBrokerService {
       ...pluginProvider(input),
       authorizationUrl: authorization.authorizationUrl,
       codeVerifier: authorization.codeVerifier ?? null,
+      ...(input.drivePicker ? { drivePicker: input.drivePicker } : {}),
       clientSurface: input.clientSurface,
       ...(input.finish ? { finish: input.finish } : {}),
       ...(input.appReturnPort === undefined ? {} : { appReturnPort: input.appReturnPort }),
@@ -236,6 +264,8 @@ export class HostedOAuthBrokerService {
     const durableContext = await this.#openAttemptContext(persisted, input.attemptId);
     if (
       durableContext.mode !== "managed" ||
+      durableContext.drivePicker?.trigger_onepick !== input.drivePicker?.trigger_onepick ||
+      durableContext.drivePicker?.allow_multiple !== input.drivePicker?.allow_multiple ||
       durableContext.finish !== input.finish ||
       durableContext.appReturnPort !== input.appReturnPort ||
       durableContext.clientSurface !== input.clientSurface ||
@@ -597,6 +627,18 @@ export class HostedOAuthBrokerService {
         providerError: failure.providerError,
       };
     }
+    let pickedFileIds: string[] | undefined;
+    if (context.drivePicker) {
+      try {
+        pickedFileIds = readPickedFileIds(
+          input.parameters,
+          context.drivePicker.allow_multiple === "true",
+        );
+      } catch {
+        await this.#store.failAttempt(attemptId, "failed", "invalid-provider-response", now);
+        return authorizationCompletion(attemptId, "failed", returnUrl, "invalid-provider-response");
+      }
+    }
     let response: Awaited<ReturnType<typeof exchangeDeclarativeAuthorizationToken>>;
     try {
       response = await exchangeDeclarativeAuthorizationToken({
@@ -627,13 +669,15 @@ export class HostedOAuthBrokerService {
         attemptId,
         expiresAt: row.expiresAt.toISOString(),
         schemaVersion: oauthBrokerManagedTokenContextVersion,
+        ...(context.drivePicker ? { drivePicker: context.drivePicker } : {}),
       });
-      const bundle = OAuthBrokerTokenBundleSchema.parse({
+      const bundle = OAuthBrokerAuthorizationResultSchema.parse({
         accessToken: response.access_token,
         ...(typeof response.expires_in === "number"
           ? { expiresAt: now.getTime() + Math.max(0, response.expires_in) * 1_000 }
           : {}),
         grantedScopes,
+        ...(pickedFileIds === undefined ? {} : { pickedFileIds }),
         ...(response.refresh_token ? { refreshToken: response.refresh_token } : {}),
         tokenType:
           oauth.tokenResponseProfile === "slack-bot" ? "Bearer" : (response.token_type ?? "Bearer"),
@@ -1088,6 +1132,17 @@ export class HostedOAuthBrokerService {
   }
 }
 
+function readPickedFileIds(parameters: URLSearchParams, allowMultiple: boolean) {
+  const values = parameters.getAll("picked_file_ids");
+  if (values.length === 0) return undefined;
+  const [value] = values;
+  // Limit the input before splitting, then validate the length and syntax of each ID.
+  if (value === undefined || values.length !== 1 || value.length > 25_699) throw invalidAttempt();
+  const ids = OAuthBrokerPickedFileIdsSchema.parse(value.split(","));
+  if (!allowMultiple && ids.length !== 1) throw invalidAttempt();
+  return ids;
+}
+
 export function scopeDigest(scopes: readonly string[]): string {
   return createHash("sha256")
     .update(JSON.stringify([...new Set(scopes)].sort()))
@@ -1176,6 +1231,12 @@ function grantScopeRefusal(
 ): string | undefined {
   if (grantedScopes.some((scope) => !application.allowedScopes.includes(scope))) {
     return "Hosted OAuth grant scope exceeds the provider registry";
+  }
+  if (
+    requiresExplicitOAuthProviderSelection(application.provider) &&
+    grantedScopes.some((scope) => !oauth.scopes.includes(scope))
+  ) {
+    return "Hosted OAuth grant contains scopes outside the requested grant";
   }
   // offline_access requests renewal, so providers may omit it from access-token scopes.
   if (
