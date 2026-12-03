@@ -3,7 +3,7 @@ import { OpensteerError, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { cancelPending } from "./request-cancellation.js";
+import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
 
@@ -108,7 +108,7 @@ export class PluginAgentStore {
       // Older executions have no app ID. The engine's trusted call log names their tool namespace.
       const executions = await tx
         .selectFrom("pluginExecutions")
-        .select(["id", "state", "caller", "mode"])
+        .select("id")
         .where("ownerUserId", "=", owner)
         .where((eb) =>
           eb.or([
@@ -147,26 +147,18 @@ export class PluginAgentStore {
         .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
         .orderBy("id")
         .execute();
+      const now = mutation.state.now;
+      const cancellation = requests.length
+        ? await preparePendingCancellation(tx, {
+            requestIds: requests.map(({ id }) => id),
+            reason: "plugin-interrupted",
+            resolvedAt: now,
+          })
+        : undefined;
       await lockRequestThreads(
         tx,
         requests.map(({ originatingThreadId }) => originatingThreadId),
       );
-      const now = mutation.state.now;
-      const live = executions.filter(({ state }) =>
-        ["running", "waiting", "answered"].includes(state),
-      );
-      if (ids.length)
-        await tx
-          .updateTable("pluginExecutions")
-          .set({
-            result: null,
-            reason: pluginAccountDisconnected,
-            state: "interrupted",
-            updatedAt: now,
-          })
-          .where("id", "in", ids)
-          .execute();
-      const requestIds = requests.map(({ id }) => id);
       // Keep a valid historical receipt. Drop its message, schema, arguments, consent and answer.
       for (const request of requests) {
         const payload =
@@ -196,20 +188,41 @@ export class PluginAgentStore {
           .where("id", "=", request.id)
           .execute();
       }
-      const cancelled = new Set(
-        await cancelPending(tx, {
-          requestIds,
-          reason: "plugin-interrupted",
-          resolvedAt: now,
-        }),
-      );
+      // Request rows precede executions, which precede any response commands locked by cancellation.
+      const lockedExecutions = ids.length
+        ? await tx
+            .selectFrom("pluginExecutions")
+            .select(["id", "state", "caller", "mode"])
+            .where("id", "in", ids)
+            .orderBy("id")
+            .forNoKeyUpdate()
+            .execute()
+        : [];
+      if (lockedExecutions.length)
+        await tx
+          .updateTable("pluginExecutions")
+          .set({
+            result: null,
+            reason: pluginAccountDisconnected,
+            state: "interrupted",
+            updatedAt: now,
+          })
+          .where(
+            "id",
+            "in",
+            lockedExecutions.map(({ id }) => id),
+          )
+          .execute();
+      const cancelled = new Set(await cancellation?.apply());
       for (const request of requests) {
         if (!cancelled.has(request.id)) await refreshRequestState(tx, request.id);
         mutation.purge(`thread:${request.originatingThreadId}`);
         if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
       }
       if (requests.length) mutation.fence("shell");
-      return live;
+      return lockedExecutions.filter(({ state }) =>
+        ["running", "waiting", "answered"].includes(state),
+      );
     });
   }
   takeForRun(row: PluginExecutionRecord, runId: import("@opensteer/core").RunId) {
