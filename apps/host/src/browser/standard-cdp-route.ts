@@ -21,7 +21,9 @@ import {
 import {
   BrowserCdpConnectionEnded,
   BrowserCdpAuthorityUnconfirmed,
+  StandardCdpFreshness,
   standardCdpAuthorityRefused as authorityRefused,
+  standardCdpCheckDeadlineMs,
   standardCdpUnconfirmedMs,
   standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
   type BrowserService,
@@ -169,7 +171,6 @@ function relayStandardCdp(
   const aliasRequests = new Set<string>();
   let inBytes = 0;
   let outBytes = 0;
-  let outCount = 0;
   let sending = Promise.resolve();
   let checking: Promise<void> | undefined;
   let recheck: NodeJS.Timeout | undefined;
@@ -199,11 +200,11 @@ function relayStandardCdp(
   // The last frame from the browser to have its turn: the next is handed over only after it.
   let delivered: Promise<void> = Promise.resolve();
   // When the authority checks stopped being answered; undefined while the last one was.
-  let unconfirmedSince: number | undefined;
-  const unconfirmed = (now = Date.now()) => {
-    unconfirmedSince ??= now;
-    return now - unconfirmedSince >= standardCdpUnconfirmedMs;
-  };
+  // When the connection opened: its authority counts as confirmed from then until a check answers.
+  const openedAt = Date.now();
+  /** No positive check has begun for `standardCdpUnconfirmedMs`, whatever each check's deadline. */
+  const unconfirmed = () =>
+    Date.now() - (freshness.confirmedAt ?? openedAt) >= standardCdpUnconfirmedMs;
   /**
    * A positive answer before anything passes: a refusal throws at once; a check that does not
    * answer is asked again until one does, or until the connection has gone unconfirmed too long
@@ -211,21 +212,23 @@ function relayStandardCdp(
    */
   let confirming: Promise<void> | undefined;
   const confirm = (verify: (signal?: AbortSignal) => Promise<void>): Promise<void> =>
-    (confirming ??= (async () => {
-      for (;;) {
-        try {
-          await authorize(verify);
-          unconfirmedSince = undefined;
-          return;
-        } catch (error) {
-          if (stopping.signal.aborted || authorityRefused(error)) throw error;
-          if (unconfirmed()) throw new BrowserCdpAuthorityUnconfirmed();
-        }
-        await delay(unconfirmedRetryMs, stopping.signal);
-      }
-    })().finally(() => {
-      confirming = undefined;
-    }));
+    // Fresh from the periodic recheck: the frame passes without asking the store.
+    freshness.fresh
+      ? Promise.resolve()
+      : (confirming ??= (async () => {
+          for (;;) {
+            try {
+              await authorize(verify);
+              return;
+            } catch (error) {
+              if (stopping.signal.aborted || authorityRefused(error)) throw error;
+              if (unconfirmed()) throw new BrowserCdpAuthorityUnconfirmed();
+            }
+            await delay(unconfirmedRetryMs, stopping.signal);
+          }
+        })().finally(() => {
+          confirming = undefined;
+        }));
   /** The close for an authority that ended the connection, named by its cause. */
   const endForAuthority = (error: unknown, otherwise: string) => {
     if (error instanceof BrowserCdpAuthorityUnconfirmed)
@@ -233,14 +236,19 @@ function relayStandardCdp(
     else if (authorityRefused(error)) end(1008, "Browser authority ended");
     else end(1008, otherwise);
   };
+  const freshness = new StandardCdpFreshness();
   const authorize = (verify: (signal?: AbortSignal) => Promise<void>) => {
-    const check = AbortSignal.timeout(authorityCheckMs);
-    checking ??= withTimeout(verify(AbortSignal.any([check, stopping.signal])), authorityCheckMs, {
-      signal: stopping.signal,
-      timeoutError: () => new Error("Browser authority could not be rechecked."),
-    }).finally(() => {
-      checking = undefined;
-    });
+    const check = AbortSignal.timeout(standardCdpCheckDeadlineMs);
+    checking ??= freshness
+      .confirm(() =>
+        withTimeout(verify(AbortSignal.any([check, stopping.signal])), standardCdpCheckDeadlineMs, {
+          signal: stopping.signal,
+          timeoutError: () => new Error("Browser authority could not be rechecked."),
+        }),
+      )
+      .finally(() => {
+        checking = undefined;
+      });
     return checking;
   };
   const initial = new AbortController();
@@ -288,16 +296,16 @@ function relayStandardCdp(
       );
       attached.onFrame((frame) => {
         if (stopping.signal.aborted) return;
+        // Frames waiting to go back to the agent are bounded by their bytes, as the Home's memory
+        // is; how many a page sends while a check is slow is the page's business.
         if (
           frame.length > standardCdpMessageMaxBytes ||
-          inBytes + outBytes + frame.length > standardCdpBufferedMaxBytes ||
-          outCount >= standardCdpMaxPending
+          inBytes + outBytes + frame.length > standardCdpBufferedMaxBytes
         ) {
           overload();
           return;
         }
         outBytes += frame.length;
-        outCount++;
         // Each frame waits for a positive check (joining the one in flight), and is handed to the
         // agent only after the frame before it: a retried check never lets a later frame overtake.
         const confirmed = confirm(attached.reauthorize);
@@ -318,7 +326,6 @@ function relayStandardCdp(
           .catch((error: unknown) => endForAuthority(error, "Browser authority ended"))
           .finally(() => {
             outBytes -= frame.length;
-            outCount--;
           });
         delivered = turn.then(
           () => undefined,
@@ -328,9 +335,7 @@ function relayStandardCdp(
       recheck = setInterval(() => {
         if (!stopping.signal.aborted)
           void authorize(attached.reauthorize).then(
-            () => {
-              unconfirmedSince = undefined;
-            },
+            () => {},
             (error: unknown) => {
               if (authorityRefused(error)) end(1008, "Browser authority ended");
               else if (unconfirmed()) end(1008, "Browser authority could not be confirmed");

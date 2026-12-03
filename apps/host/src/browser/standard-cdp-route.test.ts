@@ -13,7 +13,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { installPersonalVersionGate } from "../server/host-api-registration.js";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
-import { BrowserCdpAuthorityUnconfirmed, BrowserCdpConnectionEnded } from "./browser-service.js";
+import {
+  BrowserCdpAuthorityUnconfirmed,
+  BrowserCdpConnectionEnded,
+  standardCdpCheckDeadlineMs,
+  standardCdpFreshMs,
+} from "./browser-service.js";
 import {
   registerStandardCdpRoute,
   standardCdpRecheckMs,
@@ -423,7 +428,11 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
     else {
       f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
       if (reason === "idle recheck") await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
-      else f.emit(Buffer.from('{ "method": "Runtime.bindingCalled" }'));
+      else {
+        f.emit(Buffer.from('{ "method": "Runtime.bindingCalled" }'));
+        // A refusal takes effect at the next check, within the authority's freshness window.
+        await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
+      }
     }
     expect((await closed)[0]).toBe(reason === "client" || reason === "runtime" ? 1000 : 1008);
     await ended.promise;
@@ -440,6 +449,8 @@ it("ends a connection whose store stops answering once its authority has gone un
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
   await f.received.promise;
   f.reauthorize.mockReturnValue(new Promise<void>(() => {}));
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   const sent = f.send.mock.calls.length;
   const closed = once(socket, "close");
   socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "1" } }));
@@ -468,13 +479,16 @@ it("keeps a working connection whose authority checks go unanswered for a while 
   f.reauthorize.mockImplementation(() =>
     answering ? Promise.resolve() : new Promise<void>(() => {}),
   );
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   const sent = f.send.mock.calls.length;
   socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
   await vi.advanceTimersByTimeAsync(5_000);
   expect(f.runtime.signal.aborted).toBe(false);
   expect(f.send.mock.calls.length).toBe(sent);
   answering = true;
-  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+  // The check in flight times out at its deadline; the next one answers.
+  await vi.advanceTimersByTimeAsync(standardCdpCheckDeadlineMs + standardCdpRecheckMs);
   await vi.waitFor(() => expect(f.send.mock.calls.length).toBe(sent + 1));
   expect(JSON.parse(String(f.send.mock.calls.at(-1)![0]))).toMatchObject({ id: 2 });
   // And it stays: well past the bound, while the checks answer again.
@@ -500,12 +514,14 @@ it("passes nothing in either direction between an unanswered check and the next 
   f.reauthorize.mockImplementation(() =>
     answering ? Promise.resolve() : new Promise<void>(() => {}),
   );
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
   f.emit(Buffer.from('{ "method": "Page.one" }'));
   await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
   socket.send(JSON.stringify({ id: 3, method: "Runtime.evaluate", params: { expression: "3" } }));
   f.emit(Buffer.from('{ "method": "Page.two" }'));
-  await vi.advanceTimersByTimeAsync(3 * standardCdpRecheckMs);
+  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
   expect(toBrowser()).toEqual([]);
   expect(toAgent.filter((text) => text.includes("Page."))).toEqual([]);
   // Then the store fails at once without an answer (a dropped connection to it), so the frames
@@ -515,6 +531,8 @@ it("passes nothing in either direction between an unanswered check and the next 
       ? Promise.resolve()
       : Promise.reject(new DOMException("The store did not answer.", "TimeoutError")),
   );
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   await vi.advanceTimersByTimeAsync(2 * standardCdpRecheckMs);
   expect(toBrowser()).toEqual([]);
   expect(toAgent.filter((text) => text.includes("Page."))).toEqual([]);
@@ -523,7 +541,7 @@ it("passes nothing in either direction between an unanswered check and the next 
   answering = true;
   f.emit(Buffer.from('{ "method": "Page.three" }'));
   socket.send(JSON.stringify({ id: 4, method: "Runtime.evaluate", params: { expression: "4" } }));
-  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+  await vi.advanceTimersByTimeAsync(standardCdpCheckDeadlineMs + standardCdpRecheckMs);
   await vi.waitFor(() => {
     expect(toBrowser().map(({ id }) => id)).toEqual([2, 3, 4]);
     expect(toAgent.filter((text) => text.includes("Page."))).toHaveLength(3);
@@ -551,6 +569,8 @@ it("ends at the first refusal after checks that went unanswered, with nothing pa
   await f.received.promise;
   const sent = f.send.mock.calls.length;
   f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
   f.emit(Buffer.from('{ "method": "Page.one" }'));
   await vi.advanceTimersByTimeAsync(3 * standardCdpRecheckMs);
@@ -558,7 +578,8 @@ it("ends at the first refusal after checks that went unanswered, with nothing pa
   const closed = once(socket, "close");
   // The grant is revoked: the next check that answers, refuses.
   f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
-  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs / 2);
+  // Once the check in flight times out, the next one is refused: the connection ends at once.
+  await vi.advanceTimersByTimeAsync(standardCdpCheckDeadlineMs + standardCdpRecheckMs);
   const [code] = await closed;
   expect(code).toBe(1008);
   expect(f.runtime.signal.aborted).toBe(true);
@@ -581,6 +602,8 @@ describe("the close names its cause on every path", () => {
   it("a frame from the browser, waiting while no check answers: could not be confirmed", async () => {
     const { f, closed } = await open();
     f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+    // Stale: no check has answered since the last positive one, older than its window.
+    await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
     f.emit(Buffer.from('{ "method": "Page.one" }'));
     await vi.advanceTimersByTimeAsync(standardCdpUnconfirmedMs + standardCdpRecheckMs);
     expect(String((await closed)[1])).toBe("Browser authority could not be confirmed");
@@ -590,6 +613,7 @@ describe("the close names its cause on every path", () => {
     const { f, closed } = await open();
     f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
     f.emit(Buffer.from('{ "method": "Page.one" }'));
+    await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
     expect(String((await closed)[1])).toBe("Browser authority ended");
   });
 
@@ -630,6 +654,8 @@ it("asks one check at a time for every frame waiting on an unanswered authority"
   f.reauthorize.mockImplementation(() =>
     Promise.reject(new DOMException("The store did not answer.", "TimeoutError")),
   );
+  // Stale: no check has answered since the last positive one, older than its window.
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   for (let index = 0; index < 100; index++) f.emit(Buffer.from(`{ "method": "Page.e${index}" }`));
   await vi.advanceTimersByTimeAsync(5_000);
   // One retry loop (every 250 ms) and the once-a-second recheck: about 25 checks in 5 s, not 100
@@ -638,9 +664,7 @@ it("asks one check at a time for every frame waiting on an unanswered authority"
   expect(socket.readyState).toBe(WebSocket.OPEN);
 });
 
-it("ends a busy page's connection once its events waiting on an unanswered authority pass the relay's bound", async () => {
-  // What a loaded Home does today to a page that logs or loads fast (300 console events a second)
-  // while no check answers: the relay holds at most `standardCdpMaxPending` frames.
+it("holds a busy page's events while no check answers, never cut by their count: only the unconfirmed bound ends it", async () => {
   const f = await fixture();
   vi.useFakeTimers({
     toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
@@ -656,19 +680,145 @@ it("ends a busy page's connection once its events waiting on an unanswered autho
       params: { type: "log", args: [{ type: "string", value: "x".repeat(200) }], timestamp: 1 },
     }),
   );
+  let reason: string | undefined;
+  void closed.then(([, why]) => (reason = String(why)));
+  // 300 events a second until the connection ends: about 5,000 waiting, far past 128.
+  for (let ms = 0; ms < standardCdpUnconfirmedMs + 5_000 && reason === undefined; ms += 1_000) {
+    for (let index = 0; index < 300; index++) f.emit(event);
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  const [code] = await closed;
+  expect(code).toBe(1008);
+  expect(reason).toBe("Browser authority could not be confirmed");
+});
+
+it("ends a connection whose events waiting on an unanswered authority pass the byte bound", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+  await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
+  const closed = once(socket, "close");
+  // A heavy page: one-MiB frames (a large response body, a screenshot).
+  const event = Buffer.from(
+    JSON.stringify({ method: "Page.screencastFrame", params: { data: "x".repeat(1024 * 1024) } }),
+  );
   let sent = 0;
-  let closedAt: number | undefined;
-  void closed.then(() => (closedAt = sent));
-  // 5.4 s, the longest span with no answering check measured on a loaded Home.
-  for (let ms = 0; ms < 5_400 && closedAt === undefined; ms += 10) {
-    for (let index = 0; index < 3; index++, sent++) f.emit(event);
+  let reason: string | undefined;
+  void closed.then(([, why]) => (reason = String(why)));
+  for (; sent < 40 && reason === undefined; sent++) {
+    f.emit(event);
     await vi.advanceTimersByTimeAsync(10);
   }
   const [code] = await closed;
   expect(code).toBe(1013);
-  // Cut at the bound (128 frames), under half a second in: far short of 5.4 s.
-  expect(closedAt).toBeGreaterThan(standardCdpMaxPending);
-  expect(closedAt).toBeLessThan(standardCdpMaxPending + 30);
+  expect(sent).toBeLessThanOrEqual(20);
+});
+
+describe("an authority fresh from the periodic recheck", () => {
+  const open = async () => {
+    const f = await fixture();
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    const socket = await f.connect();
+    const toAgent: string[] = [];
+    socket.on("message", (data) => toAgent.push(String(data)));
+    socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+    await f.received.promise;
+    const toBrowser = () => f.send.mock.calls.length - 1;
+    return { f, socket, toAgent, toBrowser };
+  };
+
+  it("lets a busy connection's frames pass unasked: it asks the store no more than an idle one", async () => {
+    const { f, socket, toAgent, toBrowser } = await open();
+    await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+    f.reauthorize.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const idle = f.reauthorize.mock.calls.length;
+    f.reauthorize.mockClear();
+    for (let tick = 0; tick < 50; tick++) {
+      socket.send(
+        JSON.stringify({ id: 10 + tick, method: "Runtime.evaluate", params: { expression: "1" } }),
+      );
+      f.emit(Buffer.from(`{ "method": "Page.e${tick}" }`));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    await vi.waitFor(() => expect(toBrowser()).toBe(50));
+    expect(toAgent.filter((text) => text.includes("Page.e"))).toHaveLength(50);
+    expect(f.reauthorize.mock.calls.length).toBeLessThanOrEqual(idle + 1);
+  });
+
+  it.each([900, 1_500, 3_400])(
+    "delivers a busy page's events in full while every check takes %i ms to answer",
+    async (answerMs) => {
+      const { f, socket, toAgent } = await open();
+      // A Home under load: each check answers late. Up to about a second, a check begins every
+      // second and the last positive one is never older than the window, so nothing waits;
+      // slower, events wait between answers, bounded by their bytes, not by their count.
+      const answers: { readonly at: number; readonly answer: () => void }[] = [];
+      const release = () => {
+        for (const due of answers.filter(({ at }) => at <= Date.now())) {
+          answers.splice(answers.indexOf(due), 1);
+          due.answer();
+        }
+      };
+      f.reauthorize.mockImplementation(
+        () =>
+          new Promise<void>((answer) => {
+            answers.push({ at: Date.now() + answerMs, answer });
+          }),
+      );
+      const event = Buffer.from('{ "method": "Runtime.consoleAPICalled", "params": {} }');
+      for (let ms = 0; ms < 5_400; ms += 100) {
+        for (let index = 0; index < 30; index++) f.emit(event);
+        await vi.advanceTimersByTimeAsync(100);
+        release();
+      }
+      // The page stops; the checks still in flight answer, and every waiting event is delivered.
+      for (let ms = 0; ms < 10_000 && answers.length > 0; ms += 100) {
+        await vi.advanceTimersByTimeAsync(100);
+        release();
+      }
+      await vi.waitFor(() =>
+        expect(toAgent.filter((text) => text.includes("consoleAPICalled"))).toHaveLength(1_620),
+      );
+      expect(socket.readyState).toBe(WebSocket.OPEN);
+    },
+  );
+
+  it("holds every frame once the last positive check is older than its window", async () => {
+    const { f, socket, toAgent, toBrowser } = await open();
+    f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+    // Within the window of the last positive check: still passes.
+    socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
+    await vi.waitFor(() => expect(toBrowser()).toBe(1));
+    await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
+    // Past it, with no check answering: nothing passes in either direction.
+    socket.send(JSON.stringify({ id: 3, method: "Runtime.evaluate", params: { expression: "3" } }));
+    f.emit(Buffer.from('{ "method": "Page.late" }'));
+    await vi.advanceTimersByTimeAsync(standardCdpRecheckMs * 2);
+    expect(toBrowser()).toBe(1);
+    expect(toAgent.filter((text) => text.includes("Page.late"))).toEqual([]);
+  });
+
+  it("passes nothing after a refusal, even within the window of the last positive check", async () => {
+    const { f, socket, toAgent, toBrowser } = await open();
+    const closed = once(socket, "close");
+    f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
+    // The periodic recheck is refused: the connection ends at once.
+    await vi.advanceTimersByTimeAsync(standardCdpRecheckMs / 2);
+    socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
+    f.emit(Buffer.from('{ "method": "Page.after" }'));
+    expect(String((await closed)[1])).toBe("Browser authority ended");
+    await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+    expect(toBrowser()).toBe(0);
+    expect(toAgent).toEqual([]);
+  });
 });
 
 it("aborts stalled admission while another websocket can attach", async () => {

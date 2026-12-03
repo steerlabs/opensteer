@@ -370,7 +370,9 @@ it("asks again when a command's grant check does not answer, and ends at once wh
     expect(JSON.parse(String(frames[0])).id).toBe(1);
     expect(client.signal.aborted).toBe(false);
 
-    // A refusal is not asked again, and nothing is written.
+    // The person lowers the agent to read-only right after that positive check (within any
+    // freshness window): a command to the person's own Chrome is checked as it is written, always,
+    // so the next one is refused. A refusal is not asked again, and nothing is written.
     const before = admitExecution.mock.calls.length;
     admitExecution.mockResolvedValueOnce({
       ...(await admitExecution.mock.results[0]!.value),

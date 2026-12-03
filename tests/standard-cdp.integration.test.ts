@@ -498,6 +498,63 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "asks the store once per command, the browser service's own check, and no more for the relay",
+  async ({ signal }) => {
+    const { first, browser, store, clients, homeUrl, origin } = await startRelayFixture(
+      false,
+      signal,
+    );
+    const authority = { agentBindingId: `run:${first.runId}`, ownerId: first.userId };
+    const profile = await browser.createProfile({
+      homeRunnerId: first.runnerId,
+      ownerId: first.userId,
+      name: "Standard CDP check rate",
+      idempotencyKey: "standard-cdp-check-rate",
+    });
+    const { session } = await browser.openAgentSession({ ...authority, profileId: profile.id });
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: session.id,
+      mode: "whole-context",
+    });
+    const client = await chromium.connectOverCDP(homeUrl + ticket.path);
+    clients.push(client);
+    const page = client.contexts()[0]!.pages()[0]!;
+    await page.goto(origin);
+    // One read of the binding's sessions per authority check.
+    const checks = vi.spyOn(store, "listActiveBrowserSessionsForAgentBinding");
+    const window = 5_000;
+    const count = async (work: (until: number) => Promise<number>) => {
+      checks.mockClear();
+      const until = Date.now() + window;
+      const commands = await work(until);
+      await vi.waitUntil(() => Date.now() >= until, { timeout: window + 1_000, interval: 50 });
+      return { checks: checks.mock.calls.length, commands };
+    };
+    try {
+      const idle = await count(async () => 0);
+      const busy = await count(async (until) => {
+        let commands = 0;
+        while (Date.now() < until) {
+          await page.evaluate((value) => value + 1, commands);
+          commands++;
+        }
+        return commands;
+      });
+      console.log(
+        `standard CDP checks in ${window} ms: idle ${idle.checks}; busy ${busy.checks} for ${busy.commands} commands`,
+      );
+      expect(busy.commands).toBeGreaterThan(20);
+      // The periodic recheck keeps the relay's authority fresh: a command adds only the browser
+      // service's own check as it writes it, which also readies the session it reaches.
+      expect(busy.checks).toBeLessThanOrEqual(idle.checks + busy.commands + 3);
+    } finally {
+      checks.mockRestore();
+    }
+  },
+);
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
   "relays a command and a full-page screenshot larger than 1 MiB through Home and a Device",
   async ({ signal }) => {
     const { first, browser, clients, homeUrl, origin } = await startRelayFixture(false, signal);
