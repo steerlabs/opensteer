@@ -805,6 +805,38 @@ export function installEditingObserver(
   };
 
   let blurTimer = 0;
+  let viewportObserved = false;
+  let resizeObserver: ResizeObserver | null = null;
+
+  const onViewportChange = () => {
+    syncSelection();
+    schedule();
+  };
+
+  const setViewportObserved = (shouldObserve: boolean) => {
+    if (shouldObserve === viewportObserved) return;
+    viewportObserved = shouldObserve;
+    if (shouldObserve) {
+      document.addEventListener("scroll", onViewportChange, { capture: true, passive: true });
+      window.addEventListener("resize", onViewportChange, { capture: true, passive: true });
+      const viewport = globalThis.visualViewport;
+      if (viewport) {
+        viewport.addEventListener("resize", schedule, { capture: true, passive: true });
+        viewport.addEventListener("scroll", schedule, { capture: true, passive: true });
+      }
+      resizeObserver ??= new ResizeObserver(schedule);
+      if (document.documentElement) resizeObserver.observe(document.documentElement);
+    } else {
+      document.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange, true);
+      const viewport = globalThis.visualViewport;
+      if (viewport) {
+        viewport.removeEventListener("resize", schedule, true);
+        viewport.removeEventListener("scroll", schedule, true);
+      }
+      resizeObserver?.disconnect();
+    }
+  };
 
   const publish = () => {
     publishPerson();
@@ -812,19 +844,20 @@ export function installEditingObserver(
     scheduled = 0;
     if (blurTimer) clearTimeout(blurTimer);
     blurTimer = 0;
-    if (!remote) return;
-    syncSelection();
     const element = active();
     const kind = mechanism(element);
     const editable = element as HTMLInputElement | null;
-    if (
-      !document.hasFocus() ||
-      !kind ||
-      !element ||
-      !editable ||
-      editable.disabled ||
-      editable.readOnly
-    ) {
+    const hasEditableFocus =
+      document.hasFocus() &&
+      kind !== null &&
+      element !== null &&
+      editable !== null &&
+      !editable.disabled &&
+      !editable.readOnly;
+    setViewportObserved((remote && hasEditableFocus) || personBinding !== null);
+    if (!remote) return;
+    syncSelection();
+    if (!hasEditableFocus || !kind || !element || !editable) {
       const message = JSON.stringify({ fieldId: null, field: null, caret: null });
       if (last !== message) {
         last = message;
@@ -1033,18 +1066,16 @@ export function installEditingObserver(
     return accept();
   };
 
-  for (const event of [
-    "focusin",
-    "selectionchange",
-    "input",
-    "compositionupdate",
-    "scroll",
-    "resize",
-  ])
-    on(event === "resize" ? window : document, event, () => {
+  for (const event of ["focusin", "input", "compositionupdate"])
+    on(document, event, () => {
       syncSelection();
       schedule();
     });
+  on(document, "selectionchange", () => {
+    if (!mechanism(active()) && !personBinding) return;
+    syncSelection();
+    schedule();
+  });
   on(document, "compositionstart", () => {
     composing = { element: active(), text: "" };
   });
@@ -1096,17 +1127,12 @@ export function installEditingObserver(
     false,
   );
 
-  const resize = new ResizeObserver(schedule);
-  if (document.documentElement) resize.observe(document.documentElement);
-  else
+  if (!document.documentElement)
     on(document, "DOMContentLoaded", () => {
-      resize.observe(document.documentElement);
+      if (viewportObserved && document.documentElement)
+        resizeObserver?.observe(document.documentElement);
       schedule();
     });
-  if (visualViewport) {
-    on(visualViewport, "resize", schedule);
-    on(visualViewport, "scroll", schedule);
-  }
 
   const isSensitive = (element: Element | null | undefined): boolean => {
     if (!element) return false;
@@ -1352,6 +1378,8 @@ export function installEditingObserver(
         last = null;
         lastCaretKey = "";
         schedule();
+      } else if (!personBinding) {
+        setViewportObserved(false);
       }
     },
     publish: () => {
@@ -1384,8 +1412,9 @@ export function installEditingObserver(
       pendingSaves.clear();
       saveWatch?.disconnect();
       listeners.forEach((fn) => fn());
+      setViewportObserved(false);
       stopEditContext();
-      resize.disconnect();
+      resizeObserver?.disconnect();
       cancelAnimationFrame(scheduled);
       clearTimeout(blurTimer);
       mirror?.remove();

@@ -69,7 +69,6 @@ import {
   DesktopBrowserPresentationUpdateInputSchema,
   DesktopBrowserPresentationUpdateResultSchema,
   DesktopBrowserPresentationTargetSchema,
-  DesktopBrowserOverlayBackingSchema,
   DesktopBrowserOverlayInputSchema,
   DesktopBrowserFindInputSchema,
   DesktopBrowserGlassInputSchema,
@@ -304,10 +303,6 @@ const browserPresentation: DesktopBrowserPresentationBridge =
     },
     windowFocused: async () =>
       z.boolean().parse(await invokePresentation(desktopBridgeChannels.browserWindowFocused)),
-    captureOverlayBacking: async () =>
-      DesktopBrowserOverlayBackingSchema.parse(
-        await invokePresentation(desktopBridgeChannels.browserCaptureOverlayBacking),
-      ),
     acquireOverlay: async (input) => {
       await invokePresentation(
         desktopBridgeChannels.browserAcquireOverlay,

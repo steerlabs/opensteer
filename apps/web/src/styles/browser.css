@@ -1112,19 +1112,6 @@ button.surface-chip:hover {
   outline: 1px solid var(--line-strong);
   box-shadow: 0 0 0 100vmax var(--surface-elevated);
 }
-.browser-page-backing {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-  object-position: left top;
-  pointer-events: none;
-  opacity: 0;
-}
-.browser-page-backing.is-visible {
-  opacity: 1;
-}
 .browser-well__brackets {
   position: absolute;
   inset: 8px;

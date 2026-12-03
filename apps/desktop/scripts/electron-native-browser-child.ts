@@ -1118,8 +1118,7 @@ registerHooks({load(url,context,next){const result=next(url,context);if(!url.end
   const nativeMountReady = () =>
     Promise.resolve(
       pages.size > 0 &&
-        ((kit.ownStage()?.contentView.children.length ?? 0) > 0 ||
-          (kit.shell?.contentView.children.length ?? 0) > 1) &&
+        (kit.shell?.contentView.children.length ?? 0) > 1 &&
         completedInitialPresentation &&
         kit.presentationEvents.some(
           (event) => z.object({ type: z.literal("placed") }).safeParse(event).success,
