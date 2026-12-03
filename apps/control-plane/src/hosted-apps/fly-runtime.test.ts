@@ -6,6 +6,7 @@ describe("FlyMachinesHostedAppRuntime", () => {
   it("creates an isolated Firecracker app, 1 GB /data volume, and scale-to-zero machine, then updates, stops, and destroys", async () => {
     const requests: Array<{ method: string; path: string; body: unknown; auth: string | null }> =
       [];
+    let sharedIpAllocated = false;
     const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
@@ -22,6 +23,38 @@ describe("FlyMachinesHostedAppRuntime", () => {
 
       if (url.pathname === "/v1/apps" && init?.method === "POST") {
         return new Response(JSON.stringify({ ok: true }), { status: 201 });
+      }
+      if (url.pathname === "/graphql" && init?.method === "POST") {
+        const query = (body as { query?: string } | undefined)?.query ?? "";
+        if (query.includes("ipAddresses")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                app: {
+                  ipAddresses: {
+                    nodes: sharedIpAllocated
+                      ? [{ type: "shared_v4", address: "66.241.124.1" }]
+                      : [],
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (query.includes("allocateIpAddress")) {
+          sharedIpAllocated = true;
+          return new Response(
+            JSON.stringify({
+              data: {
+                allocateIpAddress: {
+                  ipAddress: { id: "ip_1", address: "66.241.124.1", type: "shared_v4" },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
       }
       if (url.pathname.endsWith("/volumes") && init?.method === "POST") {
         return new Response(JSON.stringify({ id: "vol_test_123" }), { status: 201 });
@@ -86,16 +119,18 @@ describe("FlyMachinesHostedAppRuntime", () => {
       upstreamUrl: "https://os-app-abcdefghijklmnop12345678.fly.dev",
     });
 
-    // Verify Fly app creation, 1 GB volume, scale-to-zero Firecracker machine, and edge secret.
+    // Verify Fly app creation, shared_v4 IP allocation, 1 GB volume, scale-to-zero Firecracker machine, and edge secret.
     expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
       "POST /v1/apps",
+      "POST /graphql",
+      "POST /graphql",
       "POST /v1/apps/os-app-abcdefghijklmnop12345678/volumes",
       "POST /v1/apps/os-app-abcdefghijklmnop12345678/machines",
       "GET /v1/apps/os-app-abcdefghijklmnop12345678/machines/mach_test_456/wait?state=started&timeout=60&instance_id=inst_1",
     ]);
     expect(requests.every((r) => r.auth === "Bearer fly_secret_token")).toBe(true);
 
-    const createMachineBody = requests[2]!.body as {
+    const createMachineBody = requests[4]!.body as {
       config: {
         env: Record<string, string>;
         guest: { cpu_kind: string; cpus: number; memory_mb: number };
@@ -140,8 +175,9 @@ describe("FlyMachinesHostedAppRuntime", () => {
       existingMachineId: deployed.runtimeMachineId,
       existingVolumeId: deployed.runtimeVolumeId,
     });
-    expect(requests.slice(4).map((r) => `${r.method} ${r.path}`)).toEqual([
+    expect(requests.slice(6).map((r) => `${r.method} ${r.path}`)).toEqual([
       "POST /v1/apps",
+      "POST /graphql",
       "POST /v1/apps/os-app-abcdefghijklmnop12345678/machines/mach_test_456",
       "GET /v1/apps/os-app-abcdefghijklmnop12345678/machines/mach_test_456/wait?state=started&timeout=60&instance_id=inst_2",
     ]);
