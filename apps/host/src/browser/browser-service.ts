@@ -353,6 +353,23 @@ export function standardCdpAuthorityRefused(error: unknown): boolean {
   );
 }
 
+/**
+ * What a command does with an authority check that failed before the command was written: a
+ * refusal is thrown at once; a check that did not answer waits a moment so the caller asks again,
+ * until `standardCdpUnconfirmedMs` from this command's first unanswered check
+ * (`BrowserCdpAuthorityUnconfirmed`). One per command.
+ */
+export function standardCdpUnansweredRetry(life: AbortSignal): (error: unknown) => Promise<void> {
+  let unconfirmedSince: number | undefined;
+  return async (error) => {
+    unconfirmedSince ??= Date.now();
+    if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
+    if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
+      throw new BrowserCdpAuthorityUnconfirmed();
+    await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
+  };
+}
+
 function browserCommandOutcomeUnknown(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
@@ -6874,14 +6891,7 @@ export class BrowserService {
           // A check that does not answer is asked again (the frame waits, unsent) until one does,
           // within the bound from this frame's first unanswered check; only a refusal, or the
           // bound passing, ends the connection.
-          let unconfirmedSince: number | undefined;
-          const unanswered = async (error: unknown) => {
-            unconfirmedSince ??= Date.now();
-            if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
-            if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
-              throw new BrowserCdpAuthorityUnconfirmed();
-            await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
-          };
+          const unanswered = standardCdpUnansweredRetry(life);
           for (;;) {
             try {
               await verify(AbortSignal.timeout(1_000), Date.now() + 1_000);

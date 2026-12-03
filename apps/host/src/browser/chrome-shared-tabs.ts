@@ -40,7 +40,7 @@ import {
   type BrowserUsePort,
   type BrowserUseTarget,
 } from "../browser-use/browser-repl-service.js";
-import { BrowserCdpConnectionEnded } from "./browser-service.js";
+import { BrowserCdpConnectionEnded, standardCdpUnansweredRetry } from "./browser-service.js";
 import { ChromeTabBackend, ChromeTabReplyLost } from "./chrome-tab-backend.js";
 import {
   StandardCdpTickets,
@@ -381,7 +381,18 @@ export class ChromeSharedTabs {
       ...transport,
       reauthorize,
       send: async (frame: Buffer) => {
-        await reauthorize();
+        // The grant is checked before the frame is written. A check that does not answer is asked
+        // again, the frame unsent, within the bound; a refusal ends at once. A failure of the
+        // write itself is never retried: the command may have run.
+        const unanswered = standardCdpUnansweredRetry(life);
+        for (;;) {
+          try {
+            await reauthorize();
+            break;
+          } catch (error) {
+            await unanswered(error);
+          }
+        }
         life.throwIfAborted();
         await transport.send(frame);
       },
