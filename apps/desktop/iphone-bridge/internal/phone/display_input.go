@@ -332,7 +332,7 @@ func (s *screenSession) abortOwnerBatch(ref wire.DisplayRef, stop bool) {
 	if d := s.display; d != nil && d.ref == ref {
 		if stop {
 			d.ending = true
-			d.hide("protected", "session-ended")
+			d.hidden, d.reason = "protected", "session-ended"
 			s.privacyRevision++
 		}
 		if s.ownerBatchCancel != nil {

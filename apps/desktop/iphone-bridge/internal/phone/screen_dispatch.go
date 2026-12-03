@@ -206,7 +206,7 @@ func (m *Manager) displayOperation(ctx context.Context, method string, params in
 		}
 		switch method {
 		case "display.stop":
-			return wire.Empty{}, s.stopDisplay(&ref)
+			return wire.Empty{}, s.stopDisplay(ctx, &ref)
 		case "display.inputReset":
 			return wire.Empty{}, s.resetOwnerInput()
 		}

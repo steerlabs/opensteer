@@ -141,6 +141,10 @@ export interface IphoneServiceOptions {
   }>;
   readonly mac?: IphoneMacSupport;
   readonly supported?: boolean;
+  readonly log?: (
+    event: string,
+    fields?: Readonly<Record<string, string | number | boolean>>,
+  ) => void;
 }
 function sameOwner(a: IphoneRunnerOwner, b: IphoneRunnerOwner): boolean {
   return (
@@ -1244,9 +1248,13 @@ export class IphoneService {
       .catch(() => undefined)
       .then(async () => {
         if (this.#native === entry.native)
-          await entry.native.request("display.stop", entry.ref, empty, { timeoutMs: 2000 });
+          await entry.native.request("display.stop", entry.ref, empty, { timeoutMs: 4000 });
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        this.#options.log?.("desktop.iphone.display-stop-failed", {
+          reason: error instanceof IphoneServiceError ? error.code : "unknown",
+        });
+      })
       .finally(() => {
         if (this.#displays.get(entry.ref.streamId) === entry)
           this.#displays.delete(entry.ref.streamId);

@@ -621,6 +621,7 @@ async function runDesktop(
     store: new IphoneStore(privateFiles, iphoneFiles),
     supported: process.platform === "darwin",
     mac: iphoneMacSupport,
+    log: (event, fields) => reportEvent(event, fields),
     startNative: async () => {
       const binary = await verifyIphoneBridge({
         binary: bundledIphoneBridgePath({
