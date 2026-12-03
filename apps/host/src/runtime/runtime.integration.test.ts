@@ -33,8 +33,12 @@ import {
   OpensteerStore,
   TriggerStore,
   createDatabase,
+  findPersonalSettings,
 } from "@opensteer/database";
-import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
+import {
+  createPersonalRunFixturePort,
+  startPersonalQueuedRunFixture,
+} from "@opensteer/database/test-support/personal-run";
 import {
   testModelSelection as fixtureModel,
   testReadyHarnessCatalog,
@@ -489,6 +493,78 @@ integration("Host vertical slice", () => {
     expect((await testResourceData(origin, "environment", noHome)).environments).toEqual([]);
     expect((await testResourceData(origin, "settings", noHome)).settings).toBeNull();
     expect(bootstrap.session.can).toMatchObject({ createTasks: false, useVoice: false });
+  });
+
+  it("starts before Personal setup and sweeps expired Workspace Requests after setup", async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-retention-bootstrap-"));
+    const config = testHostConfig(await freePort(), dataDirectory, new URL("http://127.0.0.1:9"));
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const hourlyTicks = await createHostRuntime(config)
+      .then((host) => {
+        runtime = host;
+        return intervals.mock.calls
+          .filter(([, delay]) => delay === 60 * 60 * 1_000)
+          .map(([tick]) => tick);
+      })
+      .finally(() => intervals.mockRestore());
+    expect(hourlyTicks.length).toBeGreaterThan(0);
+    const host = runtime!;
+    const { store } = host;
+    await expect(findPersonalSettings(store.database)).resolves.toBeNull();
+
+    await host.listen();
+    await initializeOwnerSession(config.runtimeOrigin.origin);
+    accountCaller = await attachHostingComputer(host, config, ownerSessionHeaders!);
+    const { ownerId } = await vi.waitFor(() => personalSettings(store.database));
+    const { threadId } = await createPersonalRunFixturePort(store).createTask({
+      ownerId,
+      suffix: "workspace-retention",
+    });
+    const { request } = await store.requests.create({
+      callId: "retention-fixture",
+      kind: "plugin.account",
+      mode: "durable",
+      originatingThreadId: threadId,
+      originatingHomeKey: "retention-fixture",
+      requestedBy: ownerId,
+      requiredActor: "owner",
+      payload: {
+        kind: "plugin.account",
+        plugin: "previously-removed-calendar",
+        requirement: "calendar",
+        scope: "user",
+        consent: {
+          digest: "a".repeat(64),
+          sites: ["calendarmcp.googleapis.com"],
+          credential: "sealed",
+        },
+      },
+      presentation: {
+        kind: "external",
+        title: "Connect Calendar",
+        detail: "Workspace fixture content",
+        subject: { kind: "plugin.account", id: "previously-removed-calendar" },
+      },
+    });
+    await store.requests.settlePluginRequest({
+      requestId: request.id,
+      decision: "declined",
+      resolvedBy: ownerId,
+    });
+    await store.database
+      .updateTable("requests")
+      .set({ createdAt: new Date(Date.now() - 40 * 24 * 60 * 60_000) })
+      .where("id", "=", request.id)
+      .execute();
+    for (const tick of hourlyTicks) tick();
+    await vi.waitFor(async () => {
+      const receipt = await store.requests.get(request.id);
+      expect(receipt).toMatchObject({
+        status: "declined",
+        presentation: { title: "Plugin data expired" },
+      });
+      expect(JSON.stringify(receipt)).not.toContain("Workspace fixture content");
+    });
   });
 
   it("settles already-revoked Run and retired Trigger attempts with contact loss on a different Runner boot", async () => {

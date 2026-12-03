@@ -709,6 +709,18 @@ describe("configuration", () => {
     ).toThrow(/OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB/u);
   });
 
+  it("lets a Home shorten the Workspace payload retention period", () => {
+    expect(parseHostConfig(hostEnvironment).workspacePayloadTtlDays).toBeUndefined();
+    expect(
+      parseHostConfig({ ...hostEnvironment, OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS: "7" })
+        .workspacePayloadTtlDays,
+    ).toBe(7);
+    for (const value of ["0", "1.5", "31"])
+      expect(() =>
+        parseHostConfig({ ...hostEnvironment, OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS: value }),
+      ).toThrow(/OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS/u);
+  });
+
   it("requires normalized HTTP origins for canonical and runtime identity", () => {
     for (const [name, value] of [
       ["OPENSTEER_CANONICAL_ORIGIN", "https://host.example/path"],

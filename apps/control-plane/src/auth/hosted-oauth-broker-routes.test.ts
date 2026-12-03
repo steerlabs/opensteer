@@ -49,6 +49,74 @@ describe("hosted OAuth metadata", () => {
   );
 });
 
+it("applies security headers to both vhosts and keeps callback material out of headers and logs", async () => {
+  const portalOrigin = new URL("https://portal.opensteer.test");
+  const canaries = ["private-code", "private-state", "private-cookie", "private-bearer"];
+  const [code, state, cookie, bearer] = canaries;
+  const query = `?code=${code}&state=${state}`;
+  const completeAuthorization = vi.fn(async () => ({
+    status: "sealed",
+    returnUrl: "https://home.test/connected",
+  }));
+  const lines: string[] = [];
+  const server = await createControlPlaneServer(
+    {
+      auth: {
+        handler: async () => {
+          throw new Error(canaries.join(" "));
+        },
+      } as never,
+      authenticator: {} as never,
+      connectLifecycle: {} as never,
+      portalOrigin,
+      portalSessions: {} as never,
+      publicOrigin,
+      store: {} as never,
+      hostedOAuthBroker: { completeAuthorization } as never,
+    },
+    { logger: { stream: { write: (line: string) => lines.push(line) } } },
+  );
+  try {
+    for (const [host, url, status] of [
+      [publicOrigin.host, "/healthz", 200],
+      [portalOrigin.host, "/open", 200],
+      [portalOrigin.host, "/mac", 302],
+      [portalOrigin.host, `/auth/callback${query}`, 400],
+      [publicOrigin.host, `/v1/oauth-broker/callback/google-calendar-mcp${query}`, 303],
+      [publicOrigin.host, `/v1/unknown${query}`, 404],
+      [publicOrigin.host, `/api/auth/callback/google${query}`, 500],
+    ] as const) {
+      const response = await server.inject({
+        url,
+        headers: { host, cookie: `binding=${cookie}`, authorization: `Bearer ${bearer}` },
+      });
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.headers).toMatchObject({
+        "strict-transport-security": "max-age=31536000; includeSubDomains",
+        "referrer-policy": "same-origin",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "content-security-policy": expect.stringContaining("frame-ancestors 'none'"),
+      });
+      for (const value of canaries) {
+        expect(JSON.stringify(response.headers)).not.toContain(value);
+        expect(response.body).not.toContain(value);
+      }
+    }
+    expect(completeAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parameters: new URLSearchParams(query),
+        cookieHeader: `binding=${cookie}`,
+      }),
+    );
+    expect(lines.join("")).toContain("request failed");
+    for (const value of canaries) expect(lines.join("")).not.toContain(value);
+  } finally {
+    await server.close();
+  }
+});
+
 describe("retired Host OAuth protocol", () => {
   it.each([
     "attempts",

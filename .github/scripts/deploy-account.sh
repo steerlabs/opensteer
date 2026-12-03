@@ -13,6 +13,12 @@ source=$2
 namespace=opensteer-system
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || { echo "Image must be pinned by digest: $image" >&2; exit 1; }
 [[ $source =~ ^[0-9a-f]{40}$ ]] || { echo "Source must be a full commit SHA: $source" >&2; exit 1; }
+if [[ -n ${ACCOUNT_CLOUD_SQL_PRIVATE_IP:-} ]]; then
+  node -e 'if (!require("node:net").isIPv4(process.env.ACCOUNT_CLOUD_SQL_PRIVATE_IP)) {
+    console.error("ACCOUNT_CLOUD_SQL_PRIVATE_IP must be an IPv4 address");
+    process.exit(1);
+  }'
+fi
 
 live=$(kubectl -n "$namespace" get deployment account --ignore-not-found \
   -o jsonpath='{.metadata.annotations.opensteer\.dev/source-revision}')

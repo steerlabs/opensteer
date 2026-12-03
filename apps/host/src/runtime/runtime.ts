@@ -1706,6 +1706,9 @@ export async function createHostRuntime(
         const { ownerId } = await personalSettings(database);
         await pluginExecutions?.purgeAccountData(ownerId, plugins);
       },
+      scrubRemovedWorkspacePlugin: async (plugin) => {
+        await pluginExecutions?.scrubRemovedWorkspacePlugin(plugin);
+      },
       onState: (state) => {
         const engine = pluginEngineStateView(state);
         const status = JSON.stringify(engine);
@@ -4506,7 +4509,12 @@ export async function createHostRuntime(
     triggerScheduleLoop.start();
     watchService.start();
     channels.start();
-    await initializePersonal();
+    const personal = await initializePersonal();
+    // The timer will look up the owner after setup if Personal is still initializing.
+    await pluginExecutions.startWorkspacePayloadRetention(
+      config.workspacePayloadTtlDays,
+      personal?.options.ownerId ?? null,
+    );
     assignmentReturns.start();
     await assignmentReturns.settled();
     const executionLeases = executionLeaseDrain(

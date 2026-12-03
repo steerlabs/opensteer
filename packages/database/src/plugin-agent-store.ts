@@ -1,7 +1,7 @@
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
-import type { DatabaseSchema } from "./schema.js";
+import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
@@ -11,6 +11,60 @@ export type PluginAgentAccess = "all" | "read-only" | "off";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
   "Plugin account disconnected. Reconnect it before starting new work.";
+const liveExecutionStates = ["running", "waiting", "answered"] as const;
+const pluginRequestKinds = ["plugin.account", "plugin.approval", "plugin.input"] as const;
+const expiredPayloadTitle = "Plugin data expired";
+
+type PluginToolNamespace = { namespace: string; path: string };
+type PluginPayloadTarget = PluginToolNamespace & { id: string };
+
+function callsToPlugins(plugins: readonly PluginToolNamespace[]) {
+  return sql<boolean>`exists (
+    select 1 from jsonb_array_elements(
+      coalesce(result #> '{data,execution,toolCalls}', result #> '{execution,toolCalls}', '[]'::jsonb)
+    ) as call
+    where split_part(call ->> 'name', '.', 1) = any(${plugins.map(({ namespace }) => namespace)}::text[])
+      or exists (
+        select 1 from unnest(${plugins.map(({ path }) => path)}::text[]) as prefix
+        where starts_with(call ->> 'name', prefix || '.')
+          or starts_with(call ->> 'name', prefix || '[')
+      )
+  )`;
+}
+
+async function scrubRequest(
+  tx: Transaction<DatabaseSchema>,
+  request: Pick<RequestRow, "id" | "kind" | "status" | "payload">,
+  title: string,
+) {
+  // Keep a valid historical receipt. Drop its message, schema, arguments, consent and answer.
+  const payload =
+    request.payload.kind === "plugin.account"
+      ? {
+          kind: request.payload.kind,
+          plugin: "disconnected",
+          requirement: "disconnected",
+          scope: request.payload.scope,
+          consent: { digest: "0".repeat(64), sites: [], credential: "sealed" as const },
+        }
+      : request.payload;
+  await tx
+    .updateTable("requests")
+    .set({
+      payload: jsonValue(payload),
+      presentation: jsonValue({
+        kind: "external",
+        title,
+        subject: { kind: request.kind, id: request.id },
+      }),
+      response:
+        request.status === "fulfilled" || request.status === "declined"
+          ? jsonValue({ kind: "external", value: { decision: request.status } })
+          : null,
+    })
+    .where("id", "=", request.id)
+    .execute();
+}
 
 export class PluginAgentStore {
   readonly database: Kysely<DatabaseSchema>;
@@ -87,9 +141,128 @@ export class PluginAgentStore {
       .where("id", "=", id)
       .executeTakeFirst();
   }
+  async scrubWorkspacePayloads(
+    owner: UserId,
+    targets: {
+      versions: readonly string[];
+      pluginIds: readonly string[];
+      namespaces: readonly PluginToolNamespace[];
+      accountSites?: readonly string[];
+    },
+    cutoff?: Date,
+  ) {
+    const accountSites = targets.accountSites ?? [];
+    if (!targets.versions.length && !accountSites.length) return;
+    const { pluginIds } = targets;
+    const removedPluginIds = cutoff ? [] : pluginIds;
+    const title = cutoff ? expiredPayloadTitle : "Plugin removed";
+    await commitPersonalMutation(this.database, async (tx, mutation) => {
+      await requirePersonalOwner(tx, owner);
+      const related = tx
+        .selectFrom("requests")
+        .where("requestedBy", "=", owner)
+        .where("kind", "in", pluginRequestKinds);
+      const pluginRequest = sql<boolean>`(
+        presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])
+        or (kind = 'plugin.account' and (
+          payload ->> 'plugin' = any(${pluginIds}::text[])
+          or coalesce((payload #> '{consent,sites}') ?| ${accountSites}::text[], false)
+        ))
+      )`;
+      const executionId = sql<string>`payload ->> 'executionId'`;
+      const workspaceExecutions = tx
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .where("ownerUserId", "=", owner)
+        .where((eb) => (cutoff ? eb("createdAt", "<=", cutoff) : eb.val(true)))
+        .where("state", "not in", liveExecutionStates)
+        .where((eb) =>
+          eb.or([
+            eb("id", "in", related.where(pluginRequest).select(executionId.as("execution"))),
+            sql<boolean>`exists (
+              select 1 from jsonb_array_elements(coalesce(result -> 'targets', '[]'::jsonb)) as target
+              where target ->> 'version' = any(${targets.versions}::text[])
+                or target ->> 'plugin' = any(${removedPluginIds}::text[])
+            )`,
+            sql<boolean>`result -> 'targets' is null and ${callsToPlugins(targets.namespaces)}`,
+          ]),
+        );
+      const ids = targets.versions.length
+        ? (await workspaceExecutions.execute()).map(({ id }) => id)
+        : [];
+      const requestsToScrub = related
+        .where("status", "!=", "pending")
+        .where(
+          sql<boolean>`not (
+          presentation ->> 'title' = ${title}
+          and coalesce(presentation #>> '{subject,id}' = id, false)
+          and not (presentation ? 'plugin')
+        )`,
+        )
+        .where((eb) =>
+          eb.or([
+            cutoff ? eb.and([pluginRequest, eb("createdAt", "<=", cutoff)]) : pluginRequest,
+            sql<boolean>`${executionId} = any(${ids}::text[])`,
+          ]),
+        )
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("pluginExecutions as live")
+                .whereRef("live.ownerUserId", "=", "requests.requestedBy")
+                .where("live.state", "in", liveExecutionStates)
+                .where((eb) =>
+                  eb.or([
+                    eb("live.id", "=", executionId),
+                    eb("live.requestId", "=", eb.ref("requests.id")),
+                  ]),
+                )
+                .select("live.id"),
+            ),
+          ),
+        );
+      await lockRequestThreads(
+        tx,
+        (await requestsToScrub.select("originatingThreadId").execute()).map(
+          ({ originatingThreadId }) => originatingThreadId,
+        ),
+      );
+      const requests = await requestsToScrub
+        .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
+      for (const request of requests) {
+        await scrubRequest(tx, request, title);
+        await refreshRequestState(tx, request.id);
+        mutation.purge(`thread:${request.originatingThreadId}`);
+        if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
+      }
+      if (requests.length) mutation.fence("shell");
+      if (ids.length) {
+        // Match the disconnect lock order: requests first, then executions in ID order.
+        const completed = await tx
+          .selectFrom("pluginExecutions")
+          .select("id")
+          .where(sql<boolean>`id = any(${ids}::text[])`)
+          .where("state", "=", "completed")
+          .where("result", "is not", null)
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        if (completed.length)
+          await tx
+            .updateTable("pluginExecutions")
+            .set({ result: null })
+            .where(sql<boolean>`id = any(${completed.map(({ id }) => id)}::text[])`)
+            .execute();
+      }
+    });
+  }
   async purgeAccountData(
     owner: UserId,
-    plugins: readonly { id: string; namespace: string; path: string }[],
+    plugins: readonly PluginPayloadTarget[],
     active: readonly string[],
   ) {
     if (!plugins.length) return [];
@@ -98,13 +271,11 @@ export class PluginAgentStore {
       const related = tx
         .selectFrom("requests")
         .where("requestedBy", "=", owner)
-        .where("kind", "in", ["plugin.account", "plugin.approval", "plugin.input"]);
+        .where("kind", "in", pluginRequestKinds);
       const pluginIds = plugins.map(({ id }) => id);
       const requestsForPlugins = related.where(
         sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`,
       );
-      const paths = plugins.map(({ namespace }) => namespace);
-      const expressions = plugins.map(({ path }) => path);
       // Older executions have no app ID. The engine's trusted call log names their tool namespace.
       const executions = await tx
         .selectFrom("pluginExecutions")
@@ -122,17 +293,7 @@ export class PluginAgentStore {
               select 1 from jsonb_array_elements(coalesce(result -> 'targets', '[]'::jsonb)) as target
               where target ->> 'plugin' = any(${pluginIds}::text[])
             )`,
-            sql<boolean>`exists (
-              select 1 from jsonb_array_elements(
-                coalesce(result #> '{data,execution,toolCalls}', result #> '{execution,toolCalls}', '[]'::jsonb)
-              ) as call
-              where split_part(call ->> 'name', '.', 1) = any(${paths}::text[])
-                or exists (
-                  select 1 from unnest(${expressions}::text[]) as prefix
-                  where starts_with(call ->> 'name', prefix || '.')
-                    or starts_with(call ->> 'name', prefix || '[')
-                )
-            )`,
+            callsToPlugins(plugins),
           ]),
         )
         .execute();
@@ -159,34 +320,8 @@ export class PluginAgentStore {
         tx,
         requests.map(({ originatingThreadId }) => originatingThreadId),
       );
-      // Keep a valid historical receipt. Drop its message, schema, arguments, consent and answer.
       for (const request of requests) {
-        const payload =
-          request.payload.kind === "plugin.account"
-            ? {
-                kind: request.payload.kind,
-                plugin: "disconnected",
-                requirement: "disconnected",
-                scope: request.payload.scope,
-                consent: { digest: "0".repeat(64), sites: [], credential: "sealed" as const },
-              }
-            : request.payload;
-        await tx
-          .updateTable("requests")
-          .set({
-            payload: jsonValue(payload),
-            presentation: jsonValue({
-              kind: "external",
-              title: "Plugin account disconnected",
-              subject: { kind: request.kind, id: request.id },
-            }),
-            response:
-              request.status === "fulfilled" || request.status === "declined"
-                ? jsonValue({ kind: "external", value: { decision: request.status } })
-                : null,
-          })
-          .where("id", "=", request.id)
-          .execute();
+        await scrubRequest(tx, request, "Plugin account disconnected");
       }
       // Request rows precede executions, which precede any response commands locked by cancellation.
       const lockedExecutions = ids.length

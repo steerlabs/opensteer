@@ -1,4 +1,5 @@
 export * from "./skills.ts";
+export { workspaceMcpServers } from "./workspace-mcp.ts";
 import { type SkillFile } from "./skills.ts";
 import { ProviderError } from "./provider-error.ts";
 import { OpenapiResponseError } from "./api-response-error.ts";
