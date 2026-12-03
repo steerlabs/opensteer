@@ -2106,6 +2106,7 @@ function supervisorFixture(
   };
   const credentials = {
     ensure: vi.fn(async (): Promise<PersonalDeploymentSecrets> => ({
+      credentialKey: "k".repeat(43),
       databasePassword: "d".repeat(64),
       hostAuthSecret: "h".repeat(64),
       hostKeyFingerprint: `sha256:${"a".repeat(43)}`,

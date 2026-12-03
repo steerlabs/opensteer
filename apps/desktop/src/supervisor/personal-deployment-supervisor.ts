@@ -42,6 +42,10 @@ import { delay } from "@opensteer/shared/delay";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
+import {
+  personalCredentialKeySecret,
+  personalCredentialKeySource,
+} from "@opensteer/shared/processSecrets";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -73,6 +77,7 @@ import {
   ProtectedStateUnreadableError,
   ProtectedStorageUnavailableError,
 } from "../secrets/protected-json-file.js";
+import { PersonalSnapshotRestorePendingError } from "./personal-database-snapshot.js";
 import type { ComputerUseRunnerTargetResult } from "./local-runner-authority.js";
 import {
   PersonalHostAuthorityMismatchError,
@@ -2401,7 +2406,7 @@ function postgresSpec(
   };
 }
 
-/** The Host's process as this supervisor starts it: its environment is all it is given. */
+/** The Host receives the wrapping key once, on its inherited startup pipe. */
 export function hostSpec(
   release: VerifiedPersonalRuntimeRelease,
   manifest: PersonalDeploymentManifest,
@@ -2432,7 +2437,7 @@ export function hostSpec(
         ...(agentHome ? { OPENSTEER_AGENT_HOME: agentHome } : {}),
         OPENSTEER_BIND_ADDRESS: "127.0.0.1",
         OPENSTEER_CANONICAL_ORIGIN: origin,
-        OPENSTEER_CREDENTIAL_KEY_PATH: paths.credentialKeyPath,
+        OPENSTEER_CREDENTIAL_KEY_PATH: personalCredentialKeySource,
         OPENSTEER_DEPLOYMENT_ID: manifest.deploymentId,
         OPENSTEER_DEPLOYMENT_NAME: manifest.name,
         OPENSTEER_DEPLOYMENT_KIND: "personal",
@@ -2466,6 +2471,7 @@ export function hostSpec(
       ...(extraCertificateAuthorities ? { NODE_EXTRA_CA_CERTS: extraCertificateAuthorities } : {}),
     },
     executable: release.entrypoints.host,
+    secretInput: { [personalCredentialKeySecret]: secrets.credentialKey },
     secretEnvironment: {
       OPENSTEER_AUTH_SECRET: secrets.hostAuthSecret,
       OPENSTEER_DATABASE_URL: databaseUrl(manifest, secrets),
@@ -2717,6 +2723,12 @@ function classifyFailure(
       state: "repair-required",
     };
   }
+  if (error instanceof PersonalSnapshotRestorePendingError) {
+    return {
+      issue: issue("database-initialization-failed", "postgresql", detail, "open-diagnostics"),
+      state: "repair-required",
+    };
+  }
   if (error instanceof PersonalRuntimeReleaseError) {
     return {
       issue: issue(`release-${error.kind}`, "desktop", detail, "install-compatible-release"),
@@ -2923,6 +2935,7 @@ function permanentStartFailure(error: unknown): boolean {
     error instanceof PersonalPrivatePortUnavailableError ||
     error instanceof PersonalUserEnvironmentError ||
     error instanceof PersonalRuntimeReleaseError ||
+    error instanceof PersonalSnapshotRestorePendingError ||
     error instanceof ProtectedStorageUnavailableError ||
     error instanceof ProtectedStateUnreadableError
   );

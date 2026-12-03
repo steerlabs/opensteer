@@ -1,10 +1,16 @@
 import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
+import {
+  readPrivateFileText,
+  serializePrivateFileCommit,
+} from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import {
+  ensurePrivateDirectory,
   noFollowFlag,
   readBoundedRegularFile,
   setPrivateFileMode,
+  syncDirectory,
 } from "@opensteer/shared/privateFiles";
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
@@ -16,7 +22,18 @@ import type {
   PersonalDeploymentManifest,
   PersonalDeploymentPreparedPaths,
 } from "./personal-deployment-store.js";
-import { ProtectedJsonFile, type DesktopSecretCryptography } from "./protected-json-file.js";
+import {
+  ProtectedJsonFile,
+  ProtectedStateUnreadableError,
+  type DesktopSecretCryptography,
+} from "./protected-json-file.js";
+
+const EncodedCredentialKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const PersonalCredentialKeySchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  key: EncodedCredentialKeySchema,
+  schemaVersion: z.literal(1),
+});
 
 const PersonalDeploymentSecretStateSchema = z.strictObject({
   databasePassword: z.string().regex(/^[A-Za-z0-9_-]{64}$/u),
@@ -40,6 +57,7 @@ const PersonalDeploymentSecretStateSchema = z.strictObject({
 });
 
 export interface PersonalDeploymentSecrets {
+  readonly credentialKey: string;
   readonly databasePassword: string;
   readonly hostAuthSecret: string;
   readonly hostKeyFingerprint: z.infer<typeof HostKeyFingerprintSchema>;
@@ -57,13 +75,18 @@ export interface PersonalDeploymentCredentialPort {
 export class NativePersonalDeploymentCredentials implements PersonalDeploymentCredentialPort {
   readonly #cryptography: DesktopSecretCryptography;
   readonly #privateFiles: DesktopPrivateFilesystem | undefined;
+  readonly #excludeKeyDirectoryFromBackup: ((directory: string) => Promise<void>) | undefined;
 
   constructor(
     cryptography: DesktopSecretCryptography,
-    options: { readonly privateFiles?: DesktopPrivateFilesystem } = {},
+    options: {
+      readonly privateFiles?: DesktopPrivateFilesystem;
+      readonly excludeKeyDirectoryFromBackup?: (directory: string) => Promise<void>;
+    } = {},
   ) {
     this.#cryptography = cryptography;
     this.#privateFiles = options.privateFiles;
+    this.#excludeKeyDirectoryFromBackup = options.excludeKeyDirectoryFromBackup;
   }
 
   async ensure(
@@ -109,38 +132,90 @@ export class NativePersonalDeploymentCredentials implements PersonalDeploymentCr
       throw new Error("Personal messaging enrollment token was not stored.");
     }
     const hostKeyFingerprint = await ensureHostKeyPair(paths, this.#privateFiles);
-    await ensureHostDataEncryptionKey(paths.credentialKeyPath, this.#privateFiles);
-    return { ...state, hostKeyFingerprint, messagingEnrollmentToken };
+    const credentialKey = await serializePrivateFileCommit(paths.credentialKeyPath, () =>
+      this.#ensureCredentialKey(manifest, paths),
+    );
+    return { ...state, credentialKey, hostKeyFingerprint, messagingEnrollmentToken };
+  }
+
+  async #ensureCredentialKey(
+    manifest: PersonalDeploymentManifest,
+    paths: PersonalDeploymentPreparedPaths,
+  ): Promise<string> {
+    const directory = path.join(paths.rootDirectory, "credential-keys");
+    if (this.#privateFiles) await this.#privateFiles.ensureDirectory(directory);
+    else await ensurePrivateDirectory(directory);
+    await this.#excludeKeyDirectoryFromBackup?.(directory);
+
+    const store = new ProtectedJsonFile({
+      content: "critical",
+      cryptography: this.#cryptography,
+      filePath: path.join(directory, "host-credential-key.v1.json"),
+      maxFileBytes: 4_096,
+      maxPlaintextBytes: 1_024,
+      messages: {
+        protectedState: "Personal Host credential key",
+        protectedStore: "Personal Host credential key store",
+      },
+      schema: PersonalCredentialKeySchema,
+      ...(this.#privateFiles === undefined ? {} : { privateFiles: this.#privateFiles }),
+    });
+    let state = await store.read();
+    if (state && state.deploymentId !== manifest.deploymentId) {
+      throw new ProtectedStateUnreadableError(
+        "Personal Host credential key belongs to another Deployment.",
+      );
+    }
+    const legacyKey = await readLegacyCredentialKey(paths.credentialKeyPath, this.#privateFiles);
+    if (!state) {
+      if (!legacyKey && (manifest.databaseInitialized || manifest.hostKeyFingerprint !== null)) {
+        throw new ProtectedStateUnreadableError(
+          "Personal Host credential key is missing. Recover the original key before starting this Home.",
+        );
+      }
+      const key = legacyKey ?? randomBytes(32).toString("base64url");
+      await store.write({ deploymentId: manifest.deploymentId, key, schemaVersion: 1 });
+      state = await store.read();
+      if (state?.key !== key || state.deploymentId !== manifest.deploymentId) {
+        throw new ProtectedStateUnreadableError(
+          "Personal Host credential key could not be verified after saving.",
+        );
+      }
+    }
+    if (legacyKey) {
+      if (!Buffer.from(state.key, "base64url").equals(Buffer.from(legacyKey, "base64url"))) {
+        throw new ProtectedStateUnreadableError(
+          "Personal Host credential keys disagree. Recover the original key before starting this Home.",
+        );
+      }
+      if (this.#privateFiles) await this.#privateFiles.removeFile(paths.credentialKeyPath);
+      else {
+        await rm(paths.credentialKeyPath, { force: true });
+        await syncDirectory(path.dirname(paths.credentialKeyPath));
+      }
+    }
+    return state.key;
   }
 }
 
-async function ensureHostDataEncryptionKey(
+async function readLegacyCredentialKey(
   keyPath: string,
   privateFiles?: DesktopPrivateFilesystem,
-): Promise<void> {
-  const exists = privateFiles
-    ? await privateFiles.fileExists(keyPath)
-    : await regularFileExists(keyPath);
-  if (!exists) {
-    const encoded = `${randomBytes(32).toString("base64url")}\n`;
-    if (privateFiles) await privateFiles.writeFileExclusive(keyPath, encoded);
-    else await writeExclusivePrivateFile(keyPath, encoded, 0o600);
-  }
-  let contents: Buffer | null;
+): Promise<string | undefined> {
+  const invalid = () =>
+    new ProtectedStateUnreadableError("Personal Host data encryption key is invalid.");
+  let contents: string | undefined;
   try {
     contents = privateFiles
-      ? await privateFiles.readFile(keyPath, 4_096)
-      : await readBoundedKey(keyPath, 4_096);
-  } catch (error) {
-    throw new Error("Personal Host data encryption key is invalid.", { cause: error });
+      ? (await privateFiles.readFile(keyPath, 4_096))?.toString("utf8")
+      : await readPrivateFileText(keyPath, 4_096, { invalid, exposed: invalid });
+  } catch {
+    throw invalid();
   }
-  const encoded = contents?.toString("utf8").trim() ?? "";
-  if (
-    !/^[A-Za-z0-9_-]{43}$/u.test(encoded) ||
-    Buffer.from(encoded, "base64url").byteLength !== 32
-  ) {
-    throw new Error("Personal Host data encryption key is invalid.");
-  }
+  if (contents === undefined) return undefined;
+  const parsed = EncodedCredentialKeySchema.safeParse(contents.trim());
+  if (!parsed.success) throw invalid();
+  return parsed.data;
 }
 
 async function ensureHostKeyPair(

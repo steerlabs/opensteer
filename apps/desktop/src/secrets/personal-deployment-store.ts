@@ -34,6 +34,7 @@ import {
   type DesktopDeploymentPaths,
 } from "../app/application-paths.js";
 import {
+  assertPersonalSnapshotReady,
   markPersonalStateConverted,
   personalStateConverted,
   pinnedSnapshotSourceVersion,
@@ -305,7 +306,6 @@ export class NativePersonalDeploymentFilesystem implements PersonalDeploymentFil
     const paths = desktopDeploymentPaths(this.#dataDirectory, manifest.deploymentId);
     return snapshotDatabase({
       createdAt,
-      dataDirectory: paths.postgresDataDirectory,
       deploymentRoot: paths.rootDirectory,
       fromRelease: manifest.release,
       pinned,
@@ -448,6 +448,7 @@ export class NativePersonalDeploymentFilesystem implements PersonalDeploymentFil
     await ensurePersonalDirectory(paths.rootDirectory);
     await ensurePersonalDirectory(paths.hostDataDirectory);
     await ensurePersonalDirectory(paths.postgresDataDirectory);
+    await assertPersonalSnapshotReady(paths.postgresDataDirectory);
     await ensurePersonalDirectory(paths.runnerDataDirectory);
     const messagingDataDirectory = path.join(paths.rootDirectory, "channel-runtime");
     await ensurePersonalDirectory(messagingDataDirectory);

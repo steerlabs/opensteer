@@ -1,4 +1,5 @@
 import { createId } from "@opensteer/core";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,16 +45,67 @@ describe("NativePersonalDeploymentCredentials", () => {
     expect(first.messagingEnrollmentToken).toMatch(/^[A-Za-z0-9_-]{64}$/u);
     expect(second.messagingEnrollmentToken).toBe(first.messagingEnrollmentToken);
     expect(first.hostKeyFingerprint).toMatch(/^sha256:[A-Za-z0-9_-]{43}$/u);
-    for (const keyPath of [paths.credentialKeyPath]) {
-      expect((await readFile(keyPath, "utf8")).trim()).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-      if (process.platform !== "win32") expect((await stat(keyPath)).mode & 0o077).toBe(0);
-    }
+    expect(first.credentialKey).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    await expect(stat(paths.credentialKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const protectedKey = path.join(
+      paths.rootDirectory,
+      "credential-keys",
+      "host-credential-key.v1.json",
+    );
+    expect(await readFile(protectedKey, "utf8")).not.toContain(first.credentialKey);
+    if (process.platform !== "win32") expect((await stat(protectedKey)).mode & 0o077).toBe(0);
     // The durable key is reported as it is; whether it still matches the
     // recorded authority is the supervisor's typed decision, which a restart
     // must not mistake for unavailable protected storage.
     await expect(
       credentials.ensure({ ...created, hostKeyFingerprint: `sha256:${"z".repeat(43)}` }, paths),
     ).resolves.toEqual(first);
+  });
+
+  it("migrates the same legacy key, verifying protected storage before unlinking the file", async () => {
+    const { created, paths, protectedKey } = await deployment();
+    const legacy = randomBytes(32).toString("base64url");
+    await writeFile(paths.credentialKeyPath, `${legacy}\n`, { mode: 0o600 });
+    const crypto = cryptography();
+    const decrypt = crypto.decryptStringAsync;
+    let deny = true;
+    crypto.decryptStringAsync = async (ciphertext) => {
+      if (deny && ciphertext.includes(legacy)) throw new Error("Keychain refused");
+      return decrypt(ciphertext);
+    };
+    const excluded: string[] = [];
+    const credentials = new NativePersonalDeploymentCredentials(crypto, {
+      excludeKeyDirectoryFromBackup: async (directory) => {
+        excluded.push(directory);
+      },
+    });
+    await expect(credentials.ensure(created, paths)).rejects.toThrow(/cannot be decrypted/u);
+    expect((await readFile(paths.credentialKeyPath, "utf8")).trim()).toBe(legacy);
+    const stored = await readFile(protectedKey);
+    await expect(credentials.ensure(created, paths)).rejects.toThrow(/cannot be decrypted/u);
+    expect(await readFile(protectedKey)).toEqual(stored);
+
+    deny = false;
+    expect((await credentials.ensure(created, paths)).credentialKey).toBe(legacy);
+    await expect(stat(paths.credentialKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(excluded).toEqual(Array(3).fill(path.dirname(protectedKey)));
+
+    deny = true;
+    await expect(credentials.ensure(created, paths)).rejects.toThrow(/cannot be decrypted/u);
+    expect(await readFile(protectedKey)).toEqual(stored);
+    await expect(stat(paths.credentialKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("does not generate a replacement for an initialized Home with a missing key", async () => {
+    const { created, paths, protectedKey } = await deployment();
+    const credentials = new NativePersonalDeploymentCredentials(cryptography());
+    await credentials.ensure(created, paths);
+    await rm(protectedKey);
+    await expect(
+      credentials.ensure({ ...created, databaseInitialized: true }, paths),
+    ).rejects.toThrow(/credential key is missing/u);
+    await expect(stat(protectedKey)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(paths.credentialKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("fills in a messaging enrollment token for a secret store written before messaging existed", async () => {
@@ -126,6 +178,22 @@ describe("NativePersonalDeploymentCredentials", () => {
     ).rejects.toThrow(/macOS Keychain|protected credential storage is unavailable/u);
   });
 });
+
+async function deployment() {
+  const root = await mkdtemp(path.join(tmpdir(), "opensteer-personal-credentials-"));
+  temporaryDirectories.push(root);
+  const files = new NativePersonalDeploymentFilesystem({
+    dataDirectory: root,
+    minimumFreeBytes: 0,
+  });
+  const created = await files.create(manifest());
+  const paths = await files.prepare(created);
+  return {
+    created,
+    paths,
+    protectedKey: path.join(paths.rootDirectory, "credential-keys", "host-credential-key.v1.json"),
+  };
+}
 
 function cryptography(): DesktopSecretCryptography {
   return {

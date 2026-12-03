@@ -16,6 +16,11 @@ import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import {
+  personalCredentialKeySecret,
+  personalCredentialKeySource,
+  readProcessSecrets,
+} from "@opensteer/shared/processSecrets";
+import {
   noFollowFlag,
   setPrivateDirectoryMode,
   setPrivateFileMode,
@@ -28,7 +33,17 @@ import { dirname, join, resolve } from "node:path";
 export async function loadOrCreateCredentialKey(options: {
   readonly dataDirectory: string;
   readonly keyPath?: string;
+  readonly environment?: NodeJS.ProcessEnv;
 }): Promise<Buffer> {
+  if (options.keyPath === personalCredentialKeySource) {
+    const encoded = readProcessSecrets(options.environment ?? process.env)[
+      personalCredentialKeySecret
+    ];
+    if (encoded === undefined || !/^[A-Za-z0-9_-]{43}$/u.test(encoded)) {
+      throw new Error("The Desktop did not supply a valid Personal Host credential key.");
+    }
+    return Buffer.from(encoded, "base64url");
+  }
   return loadOrCreateHostEncryptionKey({
     dataDirectory: options.dataDirectory,
     fileName: "credential-v1.key",
