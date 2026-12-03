@@ -332,16 +332,34 @@ export async function callBrowserPoolAgent(
   term: number,
   request: BrowserPoolAgentRequest,
 ): Promise<Exclude<BrowserPoolAgentReply, { op: "refused" }>> {
-  const envelope: BrowserPoolAgentEnvelope = {
-    v: 1,
-    slotId,
-    term,
-    issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
-    nonce: randomUUID(),
-    request,
+  // A call the agent closed before reading it is sent again, as a new envelope: one that did
+  // arrive is answered again from the agent's record of that call's id, and a read is a read.
+  let attempt = 0;
+  let sent: {
+    bytes: Buffer;
+    parsed: { readonly reply: BrowserPoolAgentReply; readonly signature?: string };
   };
-  const bytes = browserPoolAgentRequestBytes(envelope);
-  const parsed = await post<BrowserPoolAgentReply>(endpoint, bytes, envelope, endpoint.homeKey);
+  for (;;) {
+    try {
+      sent = await post<BrowserPoolAgentReply>(endpoint, endpoint.homeKey, () => {
+        const envelope: BrowserPoolAgentEnvelope = {
+          v: 1,
+          slotId,
+          term,
+          issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
+          nonce: randomUUID(),
+          request,
+        };
+        return { envelope, bytes: browserPoolAgentRequestBytes(envelope) };
+      });
+      break;
+    } catch (error) {
+      if (!undelivered(error) || attempt >= undeliveredRetries.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, undeliveredRetries[attempt]));
+      attempt += 1;
+    }
+  }
+  const { bytes, parsed } = sent;
   const reply = parsed.reply;
   // A deleted slot has no key any more: its deletion is signed by the host key, and by nothing
   // else. Every other answer is the slot's control key's.
@@ -374,19 +392,19 @@ export async function callBrowserPoolAgentAdmin(
   },
   request: BrowserPoolAgentAdminRequest,
 ): Promise<Exclude<BrowserPoolAgentAdminReply, { op: "refused" }>> {
-  const envelope: BrowserPoolAgentAdminEnvelope = {
-    v: 1,
-    host: endpoint.host,
-    issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
-    nonce: randomUUID(),
-    request,
-  };
-  const bytes = browserPoolAgentAdminBytes(envelope);
-  const parsed = await post<BrowserPoolAgentAdminReply>(
+  const { bytes, parsed } = await post<BrowserPoolAgentAdminReply>(
     endpoint,
-    bytes,
-    envelope,
     endpoint.provisionerKey,
+    () => {
+      const envelope: BrowserPoolAgentAdminEnvelope = {
+        v: 1,
+        host: endpoint.host,
+        issuedAt: new Date((endpoint.now ?? Date.now)()).toISOString(),
+        nonce: randomUUID(),
+        request,
+      };
+      return { envelope, bytes: browserPoolAgentAdminBytes(envelope) };
+    },
   );
   const reply = parsed.reply;
   if (
@@ -402,7 +420,80 @@ export async function callBrowserPoolAgentAdmin(
   return reply;
 }
 
+/**
+ * At most this many requests in flight to one agent from this process: the agent's port takes
+ * 16 connections from one address and closes any more unread, and a Home that wakes many of its
+ * browsers on one host at once would otherwise lose the calls over that share.
+ * The limit is per process and per agent origin, while the agent's share is per source address:
+ * each Home is one Host process, and two processes at one address (8 each) still fit the share;
+ * a third would not.
+ */
+export const browserPoolAgentRequestsInFlight = 8;
+/** Waits before each new attempt of a call the agent closed unread. */
+const undeliveredRetries = [100, 300, 1_000] as const;
+
+const inFlight = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+async function turn(agent: string): Promise<() => void> {
+  let lane = inFlight.get(agent);
+  if (!lane) {
+    lane = { active: 0, waiting: [] };
+    inFlight.set(agent, lane);
+  }
+  const held = lane;
+  if (held.active >= browserPoolAgentRequestsInFlight)
+    await new Promise<void>((resolve) => held.waiting.push(resolve));
+  else held.active += 1;
+  return () => {
+    const next = held.waiting.shift();
+    if (next) next();
+    else {
+      held.active -= 1;
+      if (held.active === 0) inFlight.delete(agent);
+    }
+  };
+}
+
+/**
+ * A request that failed on its connection before any answer came. It may still have reached the
+ * agent (a reset after the request was sent); sending it again is safe because the agent answers
+ * a call id it has seen from its record of that call, and a read is a read.
+ */
+function undelivered(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false;
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return (
+    code === "UND_ERR_SOCKET" ||
+    code === "UND_ERR_CLOSED" ||
+    code === "ECONNRESET" ||
+    code === "ECONNREFUSED" ||
+    code === "EPIPE"
+  );
+}
+
+/**
+ * One request in its turn. The envelope is made only once the turn has come: the agent refuses
+ * an envelope older than its window, so one dated when it joined the queue could be refused,
+ * unrun, after waiting behind slow calls.
+ */
 async function post<Reply>(
+  endpoint: BrowserPoolAgentEndpoint,
+  key: KeyObject,
+  make: () => { readonly envelope: unknown; readonly bytes: Buffer },
+): Promise<{
+  readonly bytes: Buffer;
+  readonly parsed: { readonly reply: Reply; readonly signature?: string };
+}> {
+  const done = await turn(new URL(endpoint.url).origin);
+  try {
+    const { envelope, bytes } = make();
+    return { bytes, parsed: await postNow<Reply>(endpoint, bytes, envelope, key) };
+  } finally {
+    done();
+  }
+}
+
+async function postNow<Reply>(
   endpoint: BrowserPoolAgentEndpoint,
   bytes: Buffer,
   envelope: unknown,

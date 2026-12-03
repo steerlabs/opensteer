@@ -1563,6 +1563,10 @@ esac
         mkdirSync(join(fakeEtc, "systemd/system.conf.d"), { recursive: true });
         writeFileSync(join(fakeSys, "thp/enabled"), "[madvise]\n");
         writeFileSync(join(fakeSys, "thp/defrag"), "[madvise]\n");
+        // khugepaged at the kernel's default pace, which boot replaces.
+        mkdirSync(join(fakeSys, "thp/khugepaged"), { recursive: true });
+        writeFileSync(join(fakeSys, "thp/khugepaged/pages_to_scan"), "4096\n");
+        writeFileSync(join(fakeSys, "thp/khugepaged/scan_sleep_millisecs"), "10000\n");
         writeFileSync(join(fakeEtc, "fstab"), "# test fstab\n");
         writeFileSync(join(fakeEtc, "nftables.conf"), "#!/usr/sbin/nft -f\n");
 
@@ -1752,6 +1756,10 @@ esac
         mkdirSync(join(fakeEtc, "systemd/system.conf.d"), { recursive: true });
         writeFileSync(join(fakeSys, "thp/enabled"), "[madvise]\n");
         writeFileSync(join(fakeSys, "thp/defrag"), "[madvise]\n");
+        // khugepaged at the kernel's default pace, which boot replaces.
+        mkdirSync(join(fakeSys, "thp/khugepaged"), { recursive: true });
+        writeFileSync(join(fakeSys, "thp/khugepaged/pages_to_scan"), "4096\n");
+        writeFileSync(join(fakeSys, "thp/khugepaged/scan_sleep_millisecs"), "10000\n");
         writeFileSync(join(fakeEtc, "fstab"), "# test fstab\n");
         writeFileSync(join(fakeEtc, "nftables.conf"), "#!/usr/sbin/nft -f\n");
 
@@ -1841,6 +1849,11 @@ esac
           .some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reexec")),
         "setup-host.sh boot must not call systemctl daemon-reexec",
       ).toBe(false);
+      // Boot paces khugepaged so a guest woken by the restore helper is back on 2 MiB pages in
+      // seconds: the kernel's default pace takes the better part of an hour.
+      const khugepaged = join(bootHarness.h.root, "sys/thp/khugepaged");
+      expect(readFileSync(join(khugepaged, "pages_to_scan"), "utf8").trim()).toBe("65536");
+      expect(readFileSync(join(khugepaged, "scan_sleep_millisecs"), "utf8").trim()).toBe("100");
 
       // 2. `setup-host.sh install` calls `systemctl daemon-reexec` once when drop-ins change, and
       //    does not re-exec again on an idempotent re-run when the files are unchanged.

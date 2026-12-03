@@ -16,8 +16,14 @@ export function firecrackerApi(
   path: string,
   body?: unknown,
   timeoutMs = 10_000,
+  /** Ends the request when it fires (a caller's deadline), as the timeout does. */
+  signal?: AbortSignal,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error(`${method} ${path}: not sent, its deadline had passed`));
+      return;
+    }
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const outgoing = request(
       {
@@ -71,6 +77,9 @@ export function firecrackerApi(
     outgoing.on("timeout", () =>
       outgoing.destroy(new Error(`${method} ${path}: no answer in ${timeoutMs} ms`)),
     );
+    const abort = () => outgoing.destroy(new Error(`${method} ${path}: given up at its deadline`));
+    signal?.addEventListener("abort", abort, { once: true });
+    outgoing.on("close", () => signal?.removeEventListener("abort", abort));
     outgoing.on("error", reject);
     outgoing.end(payload);
   });

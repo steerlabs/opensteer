@@ -15,12 +15,16 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomBytes,
   randomUUID,
+  timingSafeEqual,
   type KeyObject,
 } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
+import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import {
   callBrowserPoolAgent,
   callBrowserPoolAgentAdmin,
@@ -117,6 +121,8 @@ class Slot {
   #agentKey!: KeyObject;
   readonly #guest: {
     readonly memoryMib: number;
+    readonly vcpus: number;
+    readonly profileMib: number;
     readonly upstreamPort: number;
     readonly egress: boolean;
   };
@@ -126,6 +132,8 @@ class Slot {
     index: number,
     guest: {
       readonly memoryMib?: number;
+      readonly vcpus?: number;
+      readonly profileMib?: number;
       readonly upstreamPort?: number;
       /** Round H: false on a host that pulls its slots' egress. */
       readonly egress?: boolean;
@@ -138,6 +146,8 @@ class Slot {
     this.#home = generateKeyPairSync("ed25519").privateKey;
     this.#guest = {
       memoryMib: guest.memoryMib ?? 2048,
+      vcpus: guest.vcpus ?? 2,
+      profileMib: guest.profileMib ?? 1024,
       upstreamPort: guest.upstreamPort ?? options.upstreamPort,
       egress: guest.egress ?? true,
     };
@@ -170,10 +180,10 @@ class Slot {
         .export({ format: "der", type: "spki" })
         .toString("base64"),
       guest: {
-        vcpus: 2,
+        vcpus: this.#guest.vcpus,
         memoryMib: this.#guest.memoryMib,
         // Round G: the agent makes the slot's profile under its root.
-        profileMib: 1024,
+        profileMib: this.#guest.profileMib,
         ...(this.#guest.egress
           ? {
               egress: {
@@ -2113,6 +2123,7 @@ async function main() {
       if (slot.slotId.startsWith("bench-"))
         await admin({ op: "delete", slotId: slot.slotId, term: slot.term });
   await helper({ cmd: "bench-credentials", action: "restore" });
+  if (options.phases.includes("serve")) return serve();
   const slots = [0, 1, 2, 3, 4].map((index) => new Slot(`bench-${index}`, index));
   for (const slot of slots) await slot.create();
   const [first] = slots;
@@ -2161,6 +2172,168 @@ async function main() {
   if (options.phases.includes("pull-wake")) await pullWake(slots);
   assertAll();
   emit({ kind: "done" });
+}
+
+/** A request the bench's `serve` cannot read: answered 400, and the bench goes on. */
+class BadServeRequest extends Error {}
+
+/**
+ * `--phases serve`: the agent's signed calls for slots made on request, on 127.0.0.1:7399, for
+ * a harness elsewhere (a device with a viewer, through an SSH tunnel to this port) that measures
+ * what a person sees. Every slot's bridge port is passed through at /door/<slot>/ (this process
+ * is the relay user, the one local peer allowed to reach it), HTTP and WebSocket alike.
+ *   POST /slot/<id>/create {memoryMib, vcpus, profileMib}   POST /slot/<id>/call {kind}
+ *   GET  /slot/<id>/status   GET /slot/<id>/summary   POST /slot/<id>/wait-disk
+ *   GET  /slot/<id>/memory   POST /slot/<id>/delete
+ *   POST /drop (the host's page cache)   POST /configure {saveAfterSeconds} (restarts the agent)
+ *
+ * Loopback is open to every local user, and these paths reach the root helper and the slots'
+ * bridge ports. So every path above is under /<secret>/, for HTTP and WebSocket alike, and
+ * anything else is answered 404 before it is read. The secret is OPENSTEER_BENCH_SERVE_SECRET
+ * (at least 32 hex characters) or, without it, made here and written to `bench-serve.secret`
+ * (mode 0600) in the working directory. As the first path segment it also covers what a viewer
+ * page loads by relative address.
+ */
+async function serve(): Promise<void> {
+  const slots = new Map<string, Slot>();
+  const given = process.env.OPENSTEER_BENCH_SERVE_SECRET;
+  if (given !== undefined && !/^[0-9a-f]{32,}$/u.test(given))
+    throw new Error("OPENSTEER_BENCH_SERVE_SECRET must be at least 32 hex characters");
+  const secret = Buffer.from(given ?? randomBytes(24).toString("hex"));
+  if (given === undefined) {
+    writeFileSync("bench-serve.secret", `${secret.toString()}\n`, { mode: 0o600 });
+    await setPrivateFileMode("bench-serve.secret");
+  }
+  /** The path under the secret, or nothing for a request that does not carry it. */
+  const admitted = (path: string): string | undefined => {
+    const match = /^\/([0-9a-f]+)(\/.*)$/u.exec(path);
+    if (!match) return undefined;
+    const offered = Buffer.from(match[1]!);
+    return offered.length === secret.length && timingSafeEqual(offered, secret)
+      ? match[2]!
+      : undefined;
+  };
+  const body = (request: import("node:http").IncomingMessage) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      let text = "";
+      request.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+      request.on("error", reject);
+      request.on("end", () => {
+        try {
+          resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+        } catch {
+          reject(new BadServeRequest("the request body is not JSON"));
+        }
+      });
+    });
+  const door = (path: string) => {
+    const match = /^\/door\/([a-z0-9-]+)(\/.*)$/u.exec(path);
+    const slot = match ? slots.get(match[1]!) : undefined;
+    return slot && match ? { host: vethInside(slot.index), path: match[2]! } : undefined;
+  };
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://bench");
+    const path = admitted(url.pathname);
+    if (path === undefined) {
+      request.resume();
+      response.writeHead(404).end();
+      return;
+    }
+    const through = door(path);
+    if (through) {
+      const upstream = httpRequest(
+        {
+          host: through.host,
+          port: 4312,
+          method: request.method,
+          path: through.path + url.search,
+          headers: request.headers,
+        },
+        (answer) => {
+          response.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(response);
+        },
+      );
+      upstream.on("error", () => response.writeHead(502).end());
+      request.pipe(upstream);
+      return;
+    }
+    void (async () => {
+      const match = /^\/slot\/([a-z0-9-]+)\/([a-z-]+)$/u.exec(path);
+      const id = match?.[1];
+      const what = match?.[2];
+      const input = await body(request);
+      if (path === "/drop") return helper({ cmd: "drop" });
+      if (path === "/configure")
+        return helper({ cmd: "configure", saveAfterSeconds: input.saveAfterSeconds });
+      if (!id || !what) throw new Error("no such path");
+      if (what === "create") {
+        const slot = new Slot(id, 0, input as { memoryMib?: number });
+        await slot.create();
+        await slot.learnIndex();
+        slots.set(id, slot);
+        return { index: slot.index };
+      }
+      const slot = slots.get(id);
+      if (!slot) throw new Error("no such slot");
+      if (what === "call") {
+        const started = Date.now();
+        const { result, ms } = await slot.call(input.kind as BrowserPoolAgentKind);
+        return { ms, started, result };
+      }
+      if (what === "status") return slot.status();
+      if (what === "summary") return (await slot.summary()) ?? null;
+      if (what === "wait-disk") return { writeMs: await slot.waitForDisk(600_000) };
+      if (what === "memory") return helper({ cmd: "memory-facts", slotId: id });
+      if (what === "delete") {
+        await slot.ensureStopped().catch(() => undefined);
+        await helper({ cmd: "bench-credentials", action: "save" });
+        await admin({ op: "delete", slotId: id, term: slot.term });
+        // A delete erases the slot's credential files, which every bench slot shares.
+        await helper({ cmd: "bench-credentials", action: "restore" });
+        slots.delete(id);
+        return { ok: true };
+      }
+      throw new Error("no such action");
+    })().then(
+      (answer) =>
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)),
+      (error: unknown) =>
+        response
+          .writeHead(error instanceof BadServeRequest ? 400 : 500, {
+            "content-type": "application/json",
+          })
+          .end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) })),
+    );
+  });
+  server.on("upgrade", (request, client, head) => {
+    const url = new URL(request.url ?? "/", "http://bench");
+    const path = admitted(url.pathname);
+    const through = path === undefined ? undefined : door(path);
+    if (!through) {
+      client.destroy();
+      return;
+    }
+    const upstream = connect(4312, through.host, () => {
+      const lines = [`${request.method} ${through.path}${url.search} HTTP/1.1`];
+      for (let i = 0; i < request.rawHeaders.length; i += 2)
+        lines.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
+      upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+      if (head.length) upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    client.on("error", () => upstream.destroy());
+    upstream.on("error", () => client.destroy());
+    client.on("close", () => upstream.destroy());
+    upstream.on("close", () => client.destroy());
+  });
+  server.listen(7399, "127.0.0.1");
+  emit({
+    kind: "serving",
+    port: 7399,
+    secret: given === undefined ? "bench-serve.secret" : "OPENSTEER_BENCH_SERVE_SECRET",
+  });
+  await new Promise(() => {});
 }
 
 main().catch((error: unknown) => {
