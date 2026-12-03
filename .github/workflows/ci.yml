@@ -97,7 +97,7 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
           echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" detect --source . --no-git --config .gitleaks.toml
+          "$RUNNER_TEMP/gitleaks" detect --source . --no-git --redact --config .gitleaks.toml
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - shell: bash
         run: |
@@ -106,6 +106,8 @@ jobs:
             pnpm format:check
             pnpm lint
             pnpm audit --prod --audit-level=high
+            node --test scripts/security/casa-readiness-check.test.mjs
+            node scripts/security/casa-readiness-check.mjs
             node .github/scripts/ci-stable-api.mjs
             pnpm exec tsx scripts/quarantine.ts
             # Prose guards: docs-only changes run no test lane, so lint carries them.

@@ -48,6 +48,7 @@ import { DesktopDownloads } from "./downloads/desktop-downloads.js";
 
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
 import { configureElectronBrowserCommandLine } from "./browser/browser-session-policy.js";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
@@ -809,7 +810,12 @@ async function runDesktop(
     agentHome: loaded.config.trial?.agentHome ?? null,
     catalog: deploymentCatalog,
     computerUse: computerUseForSlots,
-    credentials: new NativePersonalDeploymentCredentials(protectedStorage, { privateFiles }),
+    credentials: new NativePersonalDeploymentCredentials(protectedStorage, {
+      privateFiles,
+      ...(process.platform === "darwin"
+        ? { excludeKeyDirectoryFromBackup: excludeCredentialKeysFromTimeMachine }
+        : {}),
+    }),
     dataReset,
     files: personalFiles,
     host: hostControl,
@@ -2433,6 +2439,22 @@ function reportEvent(
   fields: Readonly<Record<string, string | number | boolean>> = {},
 ): void {
   writeDiagnostic("stdout", { event, ...fields });
+}
+
+function excludeCredentialKeysFromTimeMachine(directory: string): Promise<void> {
+  return new Promise((resolve) => {
+    execFile("/usr/bin/tmutil", ["addexclusion", directory], { timeout: 2_000 }, (error) => {
+      if (error) {
+        reportNonFatal(
+          "desktop.credential-keys.backup-exclusion-failed",
+          new Error(
+            "Time Machine did not confirm the Personal credential key directory exclusion.",
+          ),
+        );
+      }
+      resolve();
+    });
+  });
 }
 
 function reportNonFatal(event: string, error: unknown): void {

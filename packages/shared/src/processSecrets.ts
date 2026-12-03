@@ -14,6 +14,10 @@ import { readFileSync } from "node:fs";
  */
 export const processSecretsDescriptorVariable = "OPENSTEER_SECRETS_FD";
 
+/** An explicit source for OPENSTEER_CREDENTIAL_KEY_PATH, never a filesystem fallback. */
+export const personalCredentialKeySource = "process-secrets:credential-key";
+export const personalCredentialKeySecret = "OPENSTEER_PERSONAL_CREDENTIAL_KEY";
+
 /** Far more than a handful of tokens; a bound on what one read may allocate. */
 const maximumSecretsBytes = 64 * 1_024;
 

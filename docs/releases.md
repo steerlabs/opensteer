@@ -178,7 +178,8 @@ has started healthy after it, no copy means no update, and that copy is pinned p
 retention. A failed conversion offers Try again or Start fresh and names the version that opens the
 kept copy; the new app cannot restore in place because it would rerun the conversion. Restore by
 hand with Opensteer and PostgreSQL stopped, setting the current data aside; an older binary alone
-is not a restore. Snapshots exclude native browser storage: a restored pre-conversion database
+is not a restore. Complete [Personal snapshot OAuth recovery](security/casa-key-custody-and-verification.md#restore-a-personal-database)
+before starting either app version with restored data. Snapshots exclude native browser storage: a restored pre-conversion database
 must never recreate or replace an established native directory, and named profiles stay
 unavailable until every owning storage root reconciles its inventory ([profile
 authority](browser-sessions.md#profile-state)). Restoring runtime storage backwards too is outside

@@ -1,7 +1,66 @@
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { OpensteerStore } from "@opensteer/database";
+import {
+  personalCredentialKeySecret,
+  personalCredentialKeySource,
+} from "@opensteer/shared/processSecrets";
 import { describe, expect, it, vi } from "vitest";
-import { CredentialService } from "./credential-service.js";
+import { CredentialService, loadOrCreateCredentialKey } from "./credential-service.js";
+
+describe("Personal Host startup key", () => {
+  it("reads and validates the key from the startup descriptor once", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-"));
+    const key = randomBytes(32);
+    const secrets = path.join(directory, "process-input");
+    writeFileSync(
+      secrets,
+      JSON.stringify({ [personalCredentialKeySecret]: key.toString("base64url") }),
+      { mode: 0o600 },
+    );
+    const descriptor = openSync(secrets, "r");
+    try {
+      const environment = { OPENSTEER_SECRETS_FD: String(descriptor) };
+      const options = {
+        dataDirectory: directory,
+        environment,
+        keyPath: personalCredentialKeySource,
+      };
+      await expect(loadOrCreateCredentialKey(options)).resolves.toEqual(key);
+      await expect(loadOrCreateCredentialKey(options)).rejects.toThrow(/did not supply a valid/u);
+    } finally {
+      closeSync(descriptor);
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("fails closed even when a fallback file and an environment key exist", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-"));
+    try {
+      const existing = await loadOrCreateCredentialKey({ dataDirectory: directory });
+      await expect(
+        loadOrCreateCredentialKey({
+          dataDirectory: directory,
+          environment: { [personalCredentialKeySecret]: existing.toString("base64url") },
+          keyPath: personalCredentialKeySource,
+        }),
+      ).rejects.toThrow(/did not supply a valid/u);
+      await expect(loadOrCreateCredentialKey({ dataDirectory: directory })).resolves.toEqual(
+        existing,
+      );
+      await expect(
+        loadOrCreateCredentialKey({
+          dataDirectory: directory,
+          keyPath: path.join(directory, "keys", "credential-v1.key"),
+        }),
+      ).resolves.toEqual(existing);
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+});
 
 describe("CredentialService vault startup", () => {
   it("fails immediately when a restored database is paired with the wrong key", async () => {

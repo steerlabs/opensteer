@@ -205,6 +205,7 @@ function hostEnvironment(agentHome: string | null): Readonly<Record<string, stri
       hostPublicKeyPath: "/data/host.pub",
     } as never,
     {
+      credentialKey: "c".repeat(43),
       databasePassword: "database",
       hostAuthSecret: "auth-secret",
       messagingEnrollmentToken: "messaging-enrollment",
