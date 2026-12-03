@@ -39,9 +39,12 @@ import type { RelayDecision } from "./relay.js";
 import {
   DriverStateUncertain,
   NoSaveRoom,
+  SavedImageFault,
+  SavedImageUnreadable,
   type GuestBoot,
   type GuestProcessState,
   type HypervisorDriver,
+  type SavedImage,
   type SlotEgress,
 } from "./driver.js";
 import { fits, guestCharge } from "./capacity.js";
@@ -207,6 +210,10 @@ export interface SlotAuthority {
 }
 
 const tombstoneRetentionMs = 30 * 24 * 60 * 60_000;
+/** Counted image faults at least this far apart: one bad minute cannot spend all three. */
+const imageFaultSpacingMs = 5 * 60_000;
+/** A saved image Firecracker refused to load this many times (spaced as above) is lost. */
+const maxFailedWakes = 3;
 
 export class AgentUnavailable extends Error {
   override readonly name = "AgentUnavailable";
@@ -1373,11 +1380,21 @@ export class PoolAgent {
     });
     step("journal");
     this.#checkpoint("resume:consumed");
+    // Until the vCPUs are asked to run, nothing has run from a saved image: a disk wake that
+    // fails before then leaves the image as it was, the person's state, for another attempt.
+    // A saved state taken on another generation of the profile disk can never be woken: it is
+    // lost now, not kept for another attempt.
+    if (saved.tier === "disk" && (!saved.image || saved.diskGeneration !== before.diskGeneration))
+      return this.#fail(
+        slot,
+        call,
+        "resume-failed",
+        new Error("The saved state does not match the profile disk."),
+      );
+    let vcpusMayHaveRun = false;
     try {
       delete slot.wakeProxyDown;
       if (saved.tier === "disk") {
-        if (!saved.image || saved.diskGeneration !== before.diskGeneration)
-          throw new Error("The saved state does not match the profile disk.");
         await this.#kill(slot);
         step("kill");
       }
@@ -1393,6 +1410,7 @@ export class PoolAgent {
         step("restore");
         this.#checkpoint("resume:restored");
       }
+      vcpusMayHaveRun = true;
       await within(this.#deadlines.resume, "The guest resume", (signal) =>
         this.#driver.resume(before.slotId, jailId!, signal),
       );
@@ -1418,8 +1436,22 @@ export class PoolAgent {
     } catch (error) {
       if (error instanceof AgentCrashed) throw error;
       if (error instanceof DriverStateUncertain) this.#die(error);
+      if (saved.tier === "disk" && !vcpusMayHaveRun) {
+        // An image that changed since it was saved, or can never load here, is lost now.
+        if (error instanceof SavedImageFault && error.now)
+          return this.#fail(slot, call, "resume-failed", error);
+        return this.#keepSaved(slot, call, before, jailGeneration, error);
+      }
       return this.#fail(slot, call, "resume-failed", error);
     }
+    // Woken: the saved image has served its one wake.
+    if (saved.tier === "disk")
+      await this.#step("discard", () => this.#driver.discard(before.slotId, saved.id)).catch(
+        (error: unknown) => {
+          if (error instanceof AgentCrashed) throw error;
+          this.#log({ event: "discard.failed", slotId: before.slotId, message: messageOf(error) });
+        },
+      );
     const fence = {
       slot: before.slotId,
       term: before.term,
@@ -1511,6 +1543,60 @@ export class PoolAgent {
       message: messageOf(error),
     });
     return this.#store(slot, slot.record, refused(call.id, reason, slot.record));
+  }
+
+  /**
+   * A disk wake that failed before the guest's vCPUs were asked to run (the restore, or what
+   * comes before it): nothing ran from the saved image, which is still on the array as it was
+   * saved. The half-made VMM is ended and the slot is parked on disk again with that image, so
+   * the next resume wakes the same state (the driver has already tried the file-backed restore
+   * after a failed helper in the same call).
+   *
+   * Only a failure that shows the image itself is bad (Firecracker refusing to load it) counts:
+   * the third loses the saved state. Anything else (no room for the jail, a jailer or cgroup
+   * error, the deadline under contention) is the host's, not the image's, and leaves it parked
+   * however often it happens, until its retention ends. A VMM that cannot be ended loses the
+   * guest as before.
+   */
+  async #keepSaved(
+    slot: Slot,
+    call: BrowserPoolAgentCall,
+    before: SlotRecord,
+    jailGeneration: number,
+    error: unknown,
+  ): Promise<BrowserPoolAgentResult> {
+    const saved = before.saved!;
+    const imageFault = error instanceof SavedImageFault;
+    // Counted image faults are spaced in time, so one bad minute cannot spend all three.
+    const last = saved.imageFaultAt ? Date.parse(saved.imageFaultAt) : null;
+    const counted = imageFault && (last === null || this.#now() - last >= imageFaultSpacingMs);
+    const failedWakes = (saved.failedWakes ?? 0) + (counted ? 1 : 0);
+    if (failedWakes >= maxFailedWakes) return this.#fail(slot, call, "resume-failed", error);
+    try {
+      await this.#kill(slot);
+    } catch (killError) {
+      if (killError instanceof AgentCrashed) throw killError;
+      if (killError instanceof DriverStateUncertain) this.#die(killError);
+      return this.#fail(slot, call, "resume-failed", error);
+    }
+    this.#log({
+      event: "call.failed",
+      slotId: call.slotId,
+      kind: call.kind,
+      reason: "resume-failed",
+      message: messageOf(error),
+      savedStateKept: true,
+      imageFault,
+      counted,
+      failedWakes,
+    });
+    const parked: SlotRecord = {
+      ...before,
+      jailGeneration,
+      pending: null,
+      saved: { ...saved, failedWakes, ...(counted ? { imageFaultAt: this.#iso() } : {}) },
+    };
+    return this.#store(slot, parked, refused(call.id, "resume-failed", parked));
   }
 
   /**
@@ -1857,7 +1943,7 @@ export class PoolAgent {
     if (
       pending.step === "ending-vmm" &&
       saved?.image &&
-      (await this.#step("verify", () => this.#driver.verify(slot.record.slotId, saved.image!)))
+      (await this.#verified(slot.record.slotId, saved.image)) === true
     ) {
       await this.#kill(slot);
       await this.#commit(slot, {
@@ -1907,13 +1993,24 @@ export class PoolAgent {
       return;
     }
     if (record.phase === "paused" && saved?.tier === "disk") {
-      if (
-        saved.image &&
-        (await this.#step("verify", () => this.#driver.verify(record.slotId, saved.image!)))
-      )
-        return;
+      const verified = saved.image ? await this.#verified(record.slotId, saved.image) : false;
+      // An image that could not be read (EIO, EMFILE) is the host's trouble: it stays parked,
+      // and its wake verifies it again.
+      if (verified === "unreadable")
+        this.#log({ event: "saved.unreadable", slotId: record.slotId, savedStateId: saved.id });
+      if (verified !== false) return;
       this.#log({ event: "saved.lost", slotId: record.slotId, savedStateId: saved.id });
       await this.#lose(slot);
+    }
+  }
+
+  /** The driver's verify, with an image it could not read told apart from one that changed. */
+  async #verified(slotId: string, image: SavedImage): Promise<boolean | "unreadable"> {
+    try {
+      return await this.#step("verify", () => this.#driver.verify(slotId, image));
+    } catch (error) {
+      if (error instanceof SavedImageUnreadable) return "unreadable";
+      throw error;
     }
   }
 

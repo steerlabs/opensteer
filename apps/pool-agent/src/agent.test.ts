@@ -8,6 +8,7 @@ import type {
   BrowserPoolAgentStatus,
 } from "@opensteer/browser-runtime-core/browser-pool-agent-wire";
 import { AgentCrashed } from "./agent.js";
+import { SavedImageFault, SavedImageUnreadable } from "./driver.js";
 import { FakeHypervisorDriver } from "./fake-driver.test-support.js";
 import { homeKeyPair, startTestPoolAgent, testGuest, type TestPoolAgent } from "./test-support.js";
 
@@ -342,13 +343,11 @@ describe("saved state", () => {
 
 describe("failures and deadlines", () => {
   it("ends a guest whose step failed and refuses the call, so the next start is cold", async () => {
-    for (const operation of ["boot", "pause", "resume", "restore", "stepClock"] as const) {
+    for (const operation of ["boot", "pause", "resume", "stepClock"] as const) {
       const f = await fixture();
       if (operation !== "boot") {
         await f.call("start");
         await f.call("pause");
-        if (operation === "restore")
-          await f.agent.agent.saveToDisk(slotId, (await f.status()).savedState!.id);
         if (operation === "pause") await f.call("resume");
       }
       f.driver.fail(operation, new Error(`${operation} broke`));
@@ -362,6 +361,156 @@ describe("failures and deadlines", () => {
       expect((await f.call("start")).applied).toBe(true);
       expect(f.driver.violations).toEqual([]);
     }
+  });
+
+  it("keeps the saved state when a disk wake fails before the guest ran, and wakes it next time", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("restore", new Error("restore-memory exited with SIGKILL"));
+    const failed = await f.call("resume");
+    expect(failed).toMatchObject({
+      applied: false,
+      reason: "resume-failed",
+      status: { phase: "paused", savedState: { id: saved } },
+    });
+    expect(f.driver.writers(slotId)).toBe(0);
+    expect(f.driver.images.has(saved)).toBe(true);
+    const woken = await f.call("resume");
+    expect(woken).toMatchObject({ applied: true, status: { phase: "running" } });
+    // The one image, loaded once (by the second attempt), and gone once it had served its wake.
+    expect(f.driver.operations.filter((op) => op.startsWith("restore"))).toHaveLength(2);
+    expect(f.driver.images.size).toBe(0);
+    expect(f.effects()).toEqual(["start", "pause", "save", "resume"]);
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("loses the saved state on the third disk wake whose image Firecracker refused, five minutes apart", async () => {
+    let now = Date.parse("2026-12-03T05:00:00Z");
+    const f = await fixture({ now: () => now });
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("restore", new SavedImageFault("PUT /snapshot/load: 400", false), 3);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await f.call("resume")).toMatchObject({
+        applied: false,
+        status: { phase: "paused", savedState: { id: saved } },
+      });
+      now += 5 * 60_000;
+    }
+    expect(await f.call("resume")).toMatchObject({
+      applied: false,
+      reason: "resume-failed",
+      status: { phase: "stopped", savedState: null },
+    });
+    expect(f.driver.images.size).toBe(0);
+    expect(f.driver.writers(slotId)).toBe(0);
+    expect((await f.call("start")).applied).toBe(true);
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("counts at most one image refusal in five minutes, so one bad minute loses nothing", async () => {
+    const f = await fixture({ now: () => Date.parse("2026-12-03T05:00:00Z") });
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("restore", new SavedImageFault("PUT /snapshot/load: 400", false), 4);
+    for (let attempt = 0; attempt < 4; attempt += 1)
+      expect(await f.call("resume")).toMatchObject({
+        applied: false,
+        status: { phase: "paused", savedState: { id: saved } },
+      });
+    expect(await f.call("resume")).toMatchObject({ applied: true, status: { phase: "running" } });
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("keeps a parked image the host could not read when the agent restarts", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("verify", new SavedImageUnreadable("EIO reading the saved image"));
+    await f.restart();
+    expect(await f.status()).toMatchObject({ phase: "paused", savedState: { id: saved } });
+    expect(await f.call("resume")).toMatchObject({ applied: true, status: { phase: "running" } });
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("keeps the saved state however often the host, not the image, fails its wake", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("restore", new Error("ENOSPC: no room for the jail"), 5);
+    for (let attempt = 0; attempt < 5; attempt += 1)
+      expect(await f.call("resume")).toMatchObject({
+        applied: false,
+        status: { phase: "paused", savedState: { id: saved } },
+      });
+    expect(await f.call("resume")).toMatchObject({ applied: true, status: { phase: "running" } });
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("loses at once a saved image that changed since it was saved", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    f.driver.fail("restore", new SavedImageFault("The saved image changed.", true));
+    expect(await f.call("resume")).toMatchObject({
+      applied: false,
+      reason: "resume-failed",
+      status: { phase: "stopped", savedState: null },
+    });
+    expect(f.driver.images.size).toBe(0);
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("loses at once a saved state taken on another generation of the profile disk", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    const saved = (await f.status()).savedState!.id;
+    expect(await f.agent.agent.saveToDisk(slotId, saved)).toBe("saved");
+    const record = (await f.agent.journal.list()).find(
+      (found) => "saved" in found && found.slotId === slotId,
+    )!;
+    if (!("saved" in record) || !record.saved) throw new Error("no saved state");
+    await f.agent.journal.write({
+      ...record,
+      saved: { ...record.saved, diskGeneration: record.diskGeneration + 1 },
+    });
+    await f.restart();
+    expect(await f.call("resume")).toMatchObject({
+      applied: false,
+      reason: "resume-failed",
+      status: { phase: "stopped", savedState: null },
+    });
+    expect(f.driver.operations.filter((op) => op.startsWith("restore"))).toHaveLength(0);
+    expect(f.driver.images.size).toBe(0);
+    expect(f.driver.violations).toEqual([]);
+  });
+
+  it("ends a guest whose disk wake failed after its vCPUs were asked to run", async () => {
+    const f = await fixture();
+    await f.call("start");
+    await f.call("pause");
+    expect(await f.agent.agent.saveToDisk(slotId, (await f.status()).savedState!.id)).toBe("saved");
+    f.driver.fail("stepClock", new Error("stepClock broke"));
+    expect(await f.call("resume")).toMatchObject({
+      applied: false,
+      status: { phase: "stopped", savedState: null },
+    });
+    expect(f.driver.images.size).toBe(0);
+    expect(f.driver.violations).toEqual([]);
   });
 
   it("bounds a step that never answers by its deadline", async () => {

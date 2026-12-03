@@ -30,8 +30,9 @@ import type {
   SavedImage,
   SlotEgress,
 } from "../driver.js";
+import { SavedImageFault, SavedImageUnreadable } from "../driver.js";
 import { slotKey } from "../agent.js";
-import { firecrackerApi } from "./api.js";
+import { FirecrackerApiError, firecrackerApi } from "./api.js";
 import { GuestCgroups } from "./cgroup.js";
 import { requireEncryptedArray } from "./array.js";
 import { confine } from "./paths.js";
@@ -715,12 +716,14 @@ export class FirecrackerDriver implements HypervisorDriver {
   }
 
   async restore(boot: GuestBoot, image: SavedImage, signal: AbortSignal): Promise<void> {
-    const index = this.#require(boot.slotId);
+    // A provable mismatch loses the image at once; an error reading it (SavedImageUnreadable)
+    // is the host's and leaves it parked.
     if (!(await this.verify(boot.slotId, image)))
-      throw new Error("The saved image changed or is not loadable here.");
+      throw new SavedImageFault("The saved image changed or is not loadable here.", true);
+    const index = this.#require(boot.slotId);
     const source = this.#savedDirectory(boot.slotId, image.savedStateId);
-    // The saved image is read where it is (a reflink of it in the jail where Firecracker needs
-    // a file), so a failed helper leaves it for the file-backed restore in the same call.
+    // The saved image stays as it was until a wake has succeeded (the agent then discards it),
+    // so a wake that fails before the guest runs leaves the person's state for another.
     await restoreWithFallback(this.#helper, {
       helper: (file, share) => this.#restoreByHelper(boot, index, source, file, share),
       reset: async () => {
@@ -731,8 +734,6 @@ export class FirecrackerDriver implements HypervisorDriver {
       signal,
       log: (event) => this.#log({ ...event, slotId: boot.slotId }),
     });
-    // Consumed: the guest's memory is its own now (or mapped from the reflink in its jail).
-    await rm(source, { recursive: true, force: true });
     await this.#adoptPit(boot);
   }
 
@@ -794,7 +795,11 @@ export class FirecrackerDriver implements HypervisorDriver {
     await this.#jail(boot, index, signal);
     const socket = join(root, "api.sock");
     await this.#waitForApi(socket, signal);
-    await this.#load(socket, { backend_type: "File", backend_path: "/snap/memory" }, signal);
+    await this.#load(socket, { backend_type: "File", backend_path: "/snap/memory" }, signal).catch(
+      (error: unknown) => {
+        throw fileLoadFailure(error);
+      },
+    );
     // Consumed: the names are gone; the mapping keeps the memory until this VMM ends.
     await rm(join(root, "snap", "vmstate"), { force: true });
     await rm(join(root, "snap", "memory"), { force: true });
@@ -841,7 +846,16 @@ export class FirecrackerDriver implements HypervisorDriver {
     const directory = this.#savedDirectory(slotId, image.savedStateId);
     for (const expected of image.files) {
       const found = await describe(join(directory, expected.name), expected.sha256 !== null).catch(
-        () => null,
+        (error: unknown) => {
+          // Gone, or not a regular file: provably not what was saved. Anything else is an error
+          // reading it.
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === undefined || code === "ENOENT" || code === "ENOTDIR") return null;
+          throw new SavedImageUnreadable(
+            `The saved image could not be read: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        },
       );
       if (
         !found ||
@@ -1211,6 +1225,50 @@ export class FirecrackerDriver implements HypervisorDriver {
       hash.update(cpu.split("\n").find((line) => line.startsWith(field)) ?? "");
     return hash.digest("hex");
   }
+}
+
+/**
+ * What Firecracker 1.18's answer to a refused file-backed snapshot load says about the image.
+ * Its fault message nests the error chain of `LoadSnapshotError::RestoreFromSnapshot`
+ * (src/vmm/src/persist.rs, snapshot/mod.rs, vstate/memory.rs, builder.rs at v1.18.0). Only these
+ * describe the saved state itself, so only they count against the image:
+ * - the state file's content (SnapshotError): "CRC64 validation failed", "Invalid data version",
+ *   "Magic value does not match arch", "bitcode serialization", "Snapshot size exceeds limit";
+ * - the sanity check (SnapShotStateSanityCheckError): "Invalid snapshot state";
+ * - the memory layout it describes (MemoryError): "exceeds largest possible file offset",
+ *   "Memory region has zero size", "Memory region has zero slots", "is not evenly divisible",
+ *   "Size too large for i64 conversion";
+ * - "TSC, frequency not present in the given snapshot".
+ * Everything else is the host's, and leaves the image parked: an I/O error opening or reading a
+ * file ("Failed to open snapshot file", "IO Error", "Failed to load guest memory", "Seek error",
+ * "Cannot retrieve snapshot file metadata"), an mmap or memfd failing ("Cannot create mmap
+ * region", "Cannot create memfd"), KVM ("Could not access KVM", "Failed to create microVM and
+ * vCPUs", "Failed to restore microVM state", "Failed to restore vCPUs"), and the devices
+ * ("Failed to restore devices": the slot's tap missing or busy).
+ */
+const imageFaultMessages = [
+  "CRC64 validation failed",
+  "Invalid data version",
+  "Magic value does not match arch",
+  "bitcode serialization",
+  "Snapshot size exceeds limit",
+  "Invalid snapshot state",
+  "exceeds largest possible file offset",
+  "Memory region has zero size",
+  "Memory region has zero slots",
+  "is not evenly divisible",
+  "Size too large for i64 conversion",
+  "TSC, frequency not present in the given snapshot",
+] as const;
+
+/** A failed file-backed load, as the agent should take it: the image's fault, or the host's. */
+export function fileLoadFailure(error: unknown): unknown {
+  if (
+    error instanceof FirecrackerApiError &&
+    imageFaultMessages.some((marker) => error.message.includes(marker))
+  )
+    return new SavedImageFault(error.message, false, { cause: error });
+  return error;
 }
 
 async function describe(path: string, hashed: boolean): Promise<SavedFile> {

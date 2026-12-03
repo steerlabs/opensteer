@@ -30,6 +30,10 @@ export interface SavedStateRecord {
   /** The disk generation the live state was taken on; a restore requires the same one. */
   readonly diskGeneration: number;
   readonly image: SavedImage | null;
+  /** Disk wakes of this state that Firecracker refused to load (each kept it for another). */
+  readonly failedWakes?: number;
+  /** When the last counted one was (ISO time). */
+  readonly imageFaultAt?: string;
 }
 
 export type PendingRecord =

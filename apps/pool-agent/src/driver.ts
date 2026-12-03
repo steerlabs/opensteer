@@ -57,6 +57,25 @@ export class NoSaveRoom extends Error {
   override readonly name = "NoSaveRoom";
 }
 
+/** The saved image could not be read to verify it (an I/O error): the host's trouble. */
+export class SavedImageUnreadable extends Error {
+  override readonly name = "SavedImageUnreadable";
+}
+
+/**
+ * A restore failed because of the saved image itself: it changed since it was saved, or is not
+ * loadable on this host (`now`: it never will be), or Firecracker refused to load it (counted:
+ * the third such wake loses it). Any other restore failure leaves the image parked as it was.
+ */
+export class SavedImageFault extends Error {
+  override readonly name = "SavedImageFault";
+  readonly now: boolean;
+  constructor(message: string, now: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.now = now;
+  }
+}
+
 export type GuestProcessState = "running" | "paused" | "absent" | "unknown";
 
 export interface HypervisorDriver {
@@ -189,7 +208,12 @@ export interface HypervisorDriver {
    * (pool-runtime-in-guest.md, decision 3); vCPUs must be running.
    */
   deliverToken(slotId: string, jailId: string, token: string, signal: AbortSignal): Promise<void>;
-  /** Whether the image is exactly as written and loadable here. Reads metadata only. */
+  /**
+   * Whether the image is exactly as written and loadable here: false only when it provably is
+   * not (another host fingerprint, a file gone, or one whose facts or hash differ). An error that
+   * stops it being read (EIO, EMFILE, EACCES) throws SavedImageUnreadable: host trouble, not the
+   * image's.
+   */
   verify(slotId: string, image: SavedImage): Promise<boolean>;
   /** Deletes the image's files. Idempotent. */
   discard(slotId: string, savedStateId: string): Promise<void>;

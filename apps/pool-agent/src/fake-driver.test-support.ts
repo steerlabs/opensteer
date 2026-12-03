@@ -488,8 +488,8 @@ export class FakeHypervisorDriver implements HypervisorDriver {
     if (this.loaded.get(image.savedStateId)! > 1)
       this.violations.push(`loaded ${image.savedStateId} twice`);
     this.#oneWriter(boot.slotId);
-    // Loading consumes the image: its files are unlinked once mapped.
-    this.images.delete(image.savedStateId);
+    // Loading leaves the image where it was (the driver loads a reflink of it); the agent
+    // discards it once the wake has succeeded.
     this.processes.set(boot.jailId, {
       slotId: boot.slotId,
       jailId: boot.jailId,
