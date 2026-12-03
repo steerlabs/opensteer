@@ -334,7 +334,7 @@ export async function upsertSelfDeviceInTransaction(
       createdAt: runner.createdAt,
       updatedAt: runner.updatedAt,
     })
-    .onConflict((c) => c.columns(["deviceId", "role", "runnerId"]).doNothing())
+    .onConflict((c) => c.doNothing())
     .execute();
 }
 

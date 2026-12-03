@@ -157,7 +157,10 @@ export class AdministrationToolHandlers {
         const deviceBindings = drivers.filter((binding) => binding.deviceId === device.id);
         const selfBinding = deviceBindings.find((binding) => binding.role === "self");
         const screenBindings = deviceBindings.filter((binding) => binding.role === "screen");
-        const activeScreenId = hub.activeScreenRunnerId(device.id);
+        const activeScreenId =
+          typeof hub.activeScreenRunnerId === "function"
+            ? hub.activeScreenRunnerId(device.id)
+            : null;
         const primaryScreen =
           screenBindings.find(
             (binding) => binding.runnerId === activeScreenId && binding.detachedAt === null,
@@ -184,19 +187,22 @@ export class AdministrationToolHandlers {
               a.generation - b.generation,
           )
           .slice(0, 16);
-        const screenDrivers = visibleScreenBindings.map((binding) => {
-          const live = hub.screenDriverLiveState(device.id, binding.runnerId);
-          return {
-            runnerId: binding.runnerId,
-            runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
-            generation: binding.generation,
-            attached: binding.detachedAt === null,
-            active: binding.detachedAt === null && live.active,
-            online: live.online,
-            transport: live.transport,
-            ...(live.availability ? { availability: live.availability } : {}),
-          };
-        });
+        const screenDrivers =
+          typeof hub.screenDriverLiveState === "function"
+            ? visibleScreenBindings.map((binding) => {
+                const live = hub.screenDriverLiveState(device.id, binding.runnerId);
+                return {
+                  runnerId: binding.runnerId,
+                  runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
+                  generation: binding.generation,
+                  attached: binding.detachedAt === null,
+                  active: binding.detachedAt === null && live.active,
+                  online: live.online,
+                  transport: live.transport,
+                  ...(live.availability ? { availability: live.availability } : {}),
+                };
+              })
+            : [];
         const screenDriver = primaryScreen?.detachedAt === null ? primaryScreen : undefined;
         const screenRunner = screenDriver && byRunner.get(screenDriver.runnerId);
         return {
