@@ -122,6 +122,8 @@ export interface FirecrackerDriverConfig {
   readonly guestMode: "runtime" | "bench";
   /** The 8250 serial console; off in production (the guest could fill the host's stdout). */
   readonly serialConsole?: boolean;
+  /** A balloon that takes the guest's free page reports and is never inflated (default on). */
+  readonly freePageReporting?: boolean;
   /** Each slot proxy's refusals go to the journal (diagnostics). */
   readonly egressLog?: boolean;
   /**
@@ -554,6 +556,13 @@ export class FirecrackerDriver implements HypervisorDriver {
     });
     await api("PUT", "/vsock", { guest_cid: 3, uds_path: "/v.sock" });
     await api("PUT", "/entropy", {});
+    if (this.#config.freePageReporting ?? true)
+      await api("PUT", "/balloon", {
+        amount_mib: 0,
+        deflate_on_oom: false,
+        stats_polling_interval_s: 0,
+        free_page_reporting: true,
+      });
     await api("PUT", "/actions", { action_type: "InstanceStart" });
     await this.#adoptPit(boot);
     await waitForHelper(join(root, "v.sock"), signal);

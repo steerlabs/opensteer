@@ -134,6 +134,12 @@ export const agentConfigSchema = z
       /** The mode that works today is the default (review G5); `runtime` is refused at start. */
       guestMode: z.enum(["runtime", "bench"]).default("bench"),
       serialConsole: z.boolean().default(false),
+      /**
+       * A balloon that only takes the guest's reports of its free memory (virtio free page
+       * reporting) and is never inflated: the host lets go of the memory the guest has freed,
+       * so a guest holds, and its save writes, what it is using rather than all it ever used.
+       */
+      freePageReporting: z.boolean().default(true),
       /** Diagnostics: each slot proxy's refusals go to the journal. Off by default. */
       egressLog: z.boolean().default(false),
     }),
