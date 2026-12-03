@@ -40,7 +40,11 @@ import {
   type BrowserUsePort,
   type BrowserUseTarget,
 } from "../browser-use/browser-repl-service.js";
-import { BrowserCdpConnectionEnded, standardCdpUnansweredRetry } from "./browser-service.js";
+import {
+  BrowserCdpConnectionEnded,
+  standardCdpCheckDeadlineMs,
+  standardCdpUnansweredRetry,
+} from "./browser-service.js";
 import { ChromeTabBackend, ChromeTabReplyLost } from "./chrome-tab-backend.js";
 import {
   StandardCdpTickets,
@@ -374,8 +378,8 @@ export class ChromeSharedTabs {
     life.addEventListener("abort", close, { once: true });
     if (life.aborted) close();
     const transport = routerStandardTransport(client, "session", life);
-    const reauthorize = async (check = AbortSignal.timeout(1_000)) => {
-      await verify(AbortSignal.any([life, check]), Date.now() + 1_000);
+    const reauthorize = async (check = AbortSignal.timeout(standardCdpCheckDeadlineMs)) => {
+      await verify(AbortSignal.any([life, check]), Date.now() + standardCdpCheckDeadlineMs);
     };
     return {
       ...transport,
