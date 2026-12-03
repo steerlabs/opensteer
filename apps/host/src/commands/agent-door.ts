@@ -31,14 +31,24 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
   "trigger.secrets.set",
 ]);
 
-/** The app commands a handler runs for agents as well as the person: an app's access list. */
+/** The app commands a handler runs for agents as well as the person: access list and cloud hosting. */
 export const agentAppTypes: ReadonlySet<CommandType> = new Set([
   "app.access.grant",
   "app.access.revoke",
+  "app.host.deploy",
+  "app.host.stop",
+  "app.host.remove",
 ]);
-type AppAccessCommand = Extract<
+type AppDoorCommand = Extract<
   HostApiCommand,
-  { readonly type: "app.access.grant" | "app.access.revoke" }
+  {
+    readonly type:
+      | "app.access.grant"
+      | "app.access.revoke"
+      | "app.host.deploy"
+      | "app.host.stop"
+      | "app.host.remove";
+  }
 >;
 
 export interface AgentAutomationExecutor {
@@ -57,7 +67,10 @@ export interface AgentAutomationExecutor {
 export function agentCommandRegistry(
   administration: AdministrationService,
   automations?: AgentAutomationExecutor,
-  apps?: Pick<AppService, "grantAccess" | "revokeAccess">,
+  apps?: Pick<
+    AppService,
+    "grantAccess" | "revokeAccess" | "deployHosted" | "stopHosted" | "removeHosted"
+  >,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -101,10 +114,20 @@ export function agentCommandRegistry(
                 if (actor.kind === "person" || !authority)
                   throw new OpensteerError({ code: "internal", message: "Not the person's door" });
                 // The store admits it again where it writes, as the door admitted it.
-                const access = command as AppAccessCommand;
-                return access.type === "app.access.grant"
-                  ? apps.grantAccess({ kind: "agent", authority }, access)
-                  : apps.revokeAccess({ kind: "agent", authority }, access);
+                const appCmd = command as AppDoorCommand;
+                const agentActor = { kind: "agent" as const, authority };
+                switch (appCmd.type) {
+                  case "app.access.grant":
+                    return apps.grantAccess(agentActor, appCmd);
+                  case "app.access.revoke":
+                    return apps.revokeAccess(agentActor, appCmd);
+                  case "app.host.deploy":
+                    return { type: appCmd.type, app: await apps.deployHosted(agentActor, appCmd) };
+                  case "app.host.stop":
+                    return { type: appCmd.type, app: await apps.stopHosted(agentActor, appCmd) };
+                  case "app.host.remove":
+                    return { type: appCmd.type, app: await apps.removeHosted(agentActor, appCmd) };
+                }
               },
             }
           : automations && agentAutomationTypes.has(type)

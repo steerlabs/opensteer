@@ -138,6 +138,7 @@ export const hostApiScopes = {
   "references.resolve": "session",
   "triggers.get": "session",
   "triggers.list": "session",
+  "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 
 export function registerHostApi(

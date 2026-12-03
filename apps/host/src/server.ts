@@ -2902,7 +2902,10 @@ export async function createHostServer(
       case "app.stop":
       case "app.delete":
       case "app.access.grant":
-      case "app.access.revoke": {
+      case "app.access.revoke":
+      case "app.host.deploy":
+      case "app.host.stop":
+      case "app.host.remove": {
         const result = await handleAppCommand(dependencies.apps, command, userId);
         if (command.type === "app.start") {
           dependencies.personalTelemetry?.emitFeature("app_publish");

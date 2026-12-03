@@ -187,3 +187,42 @@ it("reads no app again for its share control on the Apps page: the rows already 
   await act(async () => undefined);
   expect(getApp).not.toHaveBeenCalled();
 });
+
+it("hosts a server app in the cloud, shares its link, views logs, and removes it from the cloud", async () => {
+  const { app, dialog, option } = await shown("Ferry tracker", (held) => ({
+    ...held,
+    access: {
+      available: Boolean(held.hosted),
+      hostedAvailable: true,
+      entries: held.access?.entries ?? [],
+    },
+  }));
+  expect(dialog.textContent).toContain("Host an isolated copy in Opensteer’s cloud");
+  const hostAndShare = [...dialog.querySelectorAll("button")].find(
+    (b) => b.textContent === "Host in cloud & share",
+  )!;
+  expect(hostAndShare).toBeDefined();
+
+  await act(async () => hostAndShare.click());
+  const link = await vi.waitFor(() => {
+    const code = dialog.querySelector("code");
+    expect(code?.textContent).toMatch(/^https:\/\/.*\?opensteer-share=/u);
+    return code!.textContent!;
+  });
+  expect(link).toContain("opensteer-share=");
+  expect(option("Anyone with the link").getAttribute("aria-checked")).toBe("true");
+  expect((await client!.getApp(app.appId)).hosted?.state).toBe("running");
+
+  const logsBtn = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Logs")!;
+  await act(async () => logsBtn.click());
+  await vi.waitFor(() =>
+    expect(dialog.querySelector("pre")?.textContent).toContain("Ferry tracker listening on :8080"),
+  );
+
+  const removeBtn = [...dialog.querySelectorAll("button")].find(
+    (b) => b.textContent === "Remove cloud",
+  )!;
+  await act(async () => removeBtn.click());
+  await vi.waitFor(() => expect(dialog.querySelector("code")).toBeNull());
+  expect((await client!.getApp(app.appId)).hosted).toBeNull();
+});

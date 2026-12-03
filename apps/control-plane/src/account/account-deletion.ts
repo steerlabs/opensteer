@@ -24,6 +24,7 @@ export class AccountDeletionService {
   readonly #fetch: typeof fetch;
   readonly #store: ControlPlaneStore;
   readonly #afterDelete: (() => void) | undefined;
+  readonly #destroyHostedApps: ((accountId: ControlPlaneAccountId) => Promise<void>) | undefined;
 
   constructor(dependencies: {
     /**
@@ -35,12 +36,14 @@ export class AccountDeletionService {
     readonly appleSignIn?: AppleSignInConfig;
     readonly auth: ControlPlaneAuth;
     readonly connectLifecycle: ConnectLifecycleService;
+    readonly destroyHostedApps?: (accountId: ControlPlaneAccountId) => Promise<void>;
     readonly fetch?: typeof fetch;
     readonly store: ControlPlaneStore;
   }) {
     this.#apple = dependencies.appleSignIn;
     this.#auth = dependencies.auth;
     this.#connectLifecycle = dependencies.connectLifecycle;
+    this.#destroyHostedApps = dependencies.destroyHostedApps;
     this.#fetch = dependencies.fetch ?? fetch;
     this.#store = dependencies.store;
     this.#afterDelete = dependencies.afterDelete;
@@ -72,6 +75,10 @@ export class AccountDeletionService {
           // The Host unlinked itself first, which is what this step wanted.
           if (!isNotFound(error)) throw error;
         }
+      }
+      if (this.#destroyHostedApps) {
+        await this.#store.renewAccountDeletion(accountId, attemptId);
+        await this.#destroyHostedApps(accountId);
       }
       // The token row goes with the Account, and Apple must only hear of a deletion
       // that committed.

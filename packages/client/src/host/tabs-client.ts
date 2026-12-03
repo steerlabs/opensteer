@@ -1,7 +1,8 @@
-import type { App, AppId, Tab, TabId } from "@opensteer/core";
+import type { App, AppHostedEnv, AppId, Tab, TabId } from "@opensteer/core";
 import type {
   AppCommand,
   AppCommandResult,
+  AppHostedLogsResult,
   TabCommand,
   TabCommandResult,
   TabViewer,
@@ -24,6 +25,7 @@ export interface TabsClientPort {
   ): Promise<TabCommandResult | AppCommandResult>;
   listApps(query?: string): Promise<App[]>;
   getApp(appId: AppId): Promise<App>;
+  getHostedAppLogs?(appId: AppId): Promise<AppHostedLogsResult>;
   readonly store: TabStore;
   /** The page session the Host bound for this device's view of a tab. */
   activated?(tab: Tab, viewer: TabViewer, wake: boolean): void;
@@ -134,6 +136,31 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     async unshareApp(appId: AppId, accessId?: string) {
       return (await send({ type: "app.access.revoke", appId, ...(accessId ? { accessId } : {}) }))
         .revoked;
+    },
+    async deployHostedApp(
+      appId: AppId,
+      input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnv },
+    ) {
+      return (
+        await send({
+          type: "app.host.deploy",
+          appId,
+          ...(input?.persistentData !== undefined ? { persistentData: input.persistentData } : {}),
+          ...(input?.env !== undefined ? { env: input.env } : {}),
+        })
+      ).app as App;
+    },
+    async stopHostedApp(appId: AppId) {
+      return (await send({ type: "app.host.stop", appId })).app as App;
+    },
+    async removeHostedApp(appId: AppId) {
+      return (await send({ type: "app.host.remove", appId })).app as App;
+    },
+    getHostedAppLogs: (appId: AppId) => {
+      if (!port.getHostedAppLogs) {
+        return Promise.reject(new Error("Hosted app logs are unavailable on this client."));
+      }
+      return port.getHostedAppLogs(appId);
     },
   };
 }

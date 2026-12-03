@@ -641,6 +641,8 @@ export class HttpHostClient {
     listApps: async (query) =>
       unwrapRpcResult(await this.rpc["apps.list"](query ? { query } : {})).apps as App[],
     getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
+    getHostedAppLogs: async (appId) =>
+      unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
     activated: (tab, viewer, wake) => {
       // A tab the stream closed while its activation was answering stays closed;
       // one a still-loading list has not reached yet is bound as answered.
@@ -676,6 +678,10 @@ export class HttpHostClient {
   readonly deleteApp = this.#tabsClient.deleteApp;
   readonly shareApp = this.#tabsClient.shareApp;
   readonly unshareApp = this.#tabsClient.unshareApp;
+  readonly deployHostedApp = this.#tabsClient.deployHostedApp;
+  readonly stopHostedApp = this.#tabsClient.stopHostedApp;
+  readonly removeHostedApp = this.#tabsClient.removeHostedApp;
+  readonly getHostedAppLogs = this.#tabsClient.getHostedAppLogs;
   /** A person's own view of a window or phone, opened by activating its tab. */
   #acceptOwnerView(view: import("@opensteer/protocol").ComputerView, wake: boolean): void {
     this.#update({

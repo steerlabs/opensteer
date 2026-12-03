@@ -419,8 +419,42 @@ USER 10001:10001
 EXPOSE 4310
 CMD ["node", "dist/main.js"]
 
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS hosted-app-build-tools
+ARG TARGETARCH
+ARG RAILPACK_VERSION=0.45.0
+ARG BUILDKIT_VERSION=0.35.1
+RUN apt-get update && apt-get install --no-install-recommends --yes ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /output
+RUN case "$TARGETARCH" in \
+      amd64) \
+        railpack_target=x86_64-unknown-linux-musl; \
+        railpack_sha256=532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2; \
+        buildkit_sha256=b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408 ;; \
+      arm64) \
+        railpack_target=arm64-unknown-linux-musl; \
+        railpack_sha256=83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d; \
+        buildkit_sha256=46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965 ;; \
+      *) exit 1 ;; \
+    esac && \
+    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
+      "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/railpack-v${RAILPACK_VERSION}-${railpack_target}.tar.gz" \
+      -o railpack.tar.gz && \
+    echo "${railpack_sha256}  railpack.tar.gz" | sha256sum --check --strict && \
+    tar --extract --gzip --file railpack.tar.gz railpack && \
+    rm railpack.tar.gz && \
+    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
+      "https://github.com/moby/buildkit/releases/download/v${BUILDKIT_VERSION}/buildkit-v${BUILDKIT_VERSION}.linux-${TARGETARCH}.tar.gz" \
+      -o buildkit.tar.gz && \
+    echo "${buildkit_sha256}  buildkit.tar.gz" | sha256sum --check --strict && \
+    tar --extract --gzip --file buildkit.tar.gz --strip-components=1 bin/buildctl && \
+    rm buildkit.tar.gz && \
+    chmod 0555 railpack buildctl
+
 FROM node-runtime AS control-plane
 WORKDIR /app
+COPY --from=hosted-app-build-tools --chmod=0555 /output/railpack /usr/local/bin/railpack
+COPY --from=hosted-app-build-tools --chmod=0555 /output/buildctl /usr/local/bin/buildctl
 COPY --from=control-plane-build --chown=10001:10001 /output/control-plane ./
 COPY --from=package-stamps --chown=10001:10001 /output/control-plane/package.json ./package.json
 ARG OPENSTEER_RELEASE_VERSION

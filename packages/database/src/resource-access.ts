@@ -1282,6 +1282,7 @@ export async function admitAppVisitor(
   const admits = sql`app_access.id = ${input.accessId}::uuid
     and app_access.app_id = ${input.appId}
     and app_access.kind = 'link'
+    and app_access.external_link is null
     and app_access.revoked_at is null
     and (app_access.expires_at is null or app_access.expires_at > ${at})
     and apps.id = app_access.app_id
