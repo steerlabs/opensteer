@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-slides-mcp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Slides",
+    "description": "Read and update Google Slides by presentation ID."
+  }
+}

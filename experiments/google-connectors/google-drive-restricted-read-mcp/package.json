@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-drive-restricted-read-mcp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Google Drive Read",
+    "description": "Read files and shared drives through the official Google Drive MCP server."
+  }
+}
