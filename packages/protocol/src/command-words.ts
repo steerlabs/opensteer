@@ -153,6 +153,9 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "app.delete": "Delete an app",
   "app.access.grant": "Share an app with anyone who has the link",
   "app.access.revoke": "Stop sharing an app",
+  "app.host.deploy": "Host an app in the cloud",
+  "app.host.stop": "Stop a hosted app",
+  "app.host.remove": "Remove a hosted app",
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",
   "trigger.status.set": "Pause, resume or archive an automation",
@@ -249,6 +252,7 @@ const pastTense: Readonly<Record<string, string>> = {
   End: "ended",
   Enter: "entered",
   Finish: "finished",
+  Host: "hosted",
   Install: "installed",
   Keep: "kept",
   Let: "let",
@@ -450,6 +454,8 @@ export function commandGives(
       return "That app could use this device's data.";
     case "app.access.grant":
       return "Anyone who has the link could open this app, without an Opensteer account, until you turn the link off.";
+    case "app.host.deploy":
+      return "A snapshot of this app's folder would be built and run in Opensteer's cloud.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "plugins.account.link":

@@ -172,9 +172,15 @@ spec:
                 if (typeof value !== "string" || value.length === 0) throw new Error(`Missing ${key}`);
                 writeFileSync(`/var/run/opensteer-runtime/secrets/${key}`, value, { mode: 0o600 });
               }
-              // The managed Home offers are optional. Mount only keys configured in the secret.
+              // The managed Home and hosted-apps offers are optional. Mount only keys configured in the secret.
               for (const [key, value] of Object.entries(document)) {
-                if (!/^OPENSTEER_CLOUD_COMPUTER_[A-Z0-9_]+$/.test(key) || key.endsWith("_FILE")) continue;
+                if (
+                  (!/^OPENSTEER_CLOUD_COMPUTER_[A-Z0-9_]+$/.test(key) &&
+                    !/^OPENSTEER_HOSTED_APPS_[A-Z0-9_]+$/.test(key)) ||
+                  key.endsWith("_FILE")
+                ) {
+                  continue;
+                }
                 if (typeof value !== "string" || value.length === 0) throw new Error(`Invalid ${key}`);
                 writeFileSync(`/var/run/opensteer-runtime/secrets/${key}`, value, { mode: 0o600 });
               }

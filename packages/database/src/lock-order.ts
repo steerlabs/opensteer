@@ -199,6 +199,7 @@ export const databaseLockOrder = [
   "app_servers",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
+  "app_hosted_deployments",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.
@@ -327,6 +328,8 @@ export const databaseLockOrder = [
   "control-plane:oauth_consents",
   "control-plane:agent_directory_state",
   "control-plane:agent_directory_entries",
+  "control-plane:hosted_apps",
+  "control-plane:hosted_app_access",
 ] as const;
 
 export function databaseLockRank(resource: string): number {

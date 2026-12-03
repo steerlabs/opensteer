@@ -1,8 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import {
+  AppHostedDeploymentIdSchema,
   AppIdSchema,
   AppPublishInputSchema,
   OpensteerError,
@@ -28,6 +29,7 @@ import {
   lineageAllowsPersonalContext,
   type AppAccessRecord,
   type AppAuthorization,
+  type AppHostedRecord,
   type AppRecord,
   type AppStore,
   type AppVisitorAdmission,
@@ -37,6 +39,7 @@ import {
 import {
   appShareNext,
   type AppAccessGranted,
+  type AppHostedLogsResult,
   type AppRuntimeSpec,
   type RunnerAppState,
   type RunnerConnectionId,
@@ -62,6 +65,9 @@ import {
 import { AppTunnelError, type AppRunnerConnection, type AppTunnelHub } from "./app-tunnel-hub.js";
 import type { AppVisitorRequest } from "./app-gateway.js";
 import type { AppShareLinks } from "./app-share.js";
+import { snapshotAppFolder } from "./app-snapshot.js";
+import type { HostedAppsClientPort } from "./hosted-apps-client.js";
+import type { HostedAppSummary } from "@opensteer/control-plane-protocol";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
@@ -77,10 +83,14 @@ type AppReader = AppActor | { kind: "connection"; caller: ConnectionCaller };
 export type AppAccessActor =
   | { readonly kind: "person"; readonly ownerId: UserId }
   | { readonly kind: "agent"; readonly authority: CommandAuthority };
-type AccessCommand<K extends "app.access.grant" | "app.access.revoke"> = Extract<
-  Command,
-  { readonly type: K }
->;
+type AccessCommand<
+  K extends
+    | "app.access.grant"
+    | "app.access.revoke"
+    | "app.host.deploy"
+    | "app.host.stop"
+    | "app.host.remove",
+> = Extract<Command, { readonly type: K }>;
 type AppPublishActor =
   | { readonly kind: "run"; readonly claims: RunToolScope }
   | { readonly kind: "program"; readonly caller: ProgramCaller };
@@ -106,6 +116,8 @@ interface AppServiceOptions {
   readonly changed: (ownerId: UserId, appIds: AppId[]) => void;
   /** Only where other people can reach this Home's apps (an app host suffix): their links. */
   readonly shareLinks?: AppShareLinks;
+  /** Cloud-hosted server apps client backed by the linked Opensteer Account. */
+  readonly hostedApps?: HostedAppsClientPort;
 }
 
 interface Actual {
@@ -406,6 +418,9 @@ export class AppService {
       await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
         () => undefined,
       );
+    // Publishing HTML over a cloud-hosted server app tears down its cloud container.
+    if (previous?.hosted && this.#options.hostedApps)
+      await this.#options.hostedApps.remove(previous.id).catch(() => undefined);
     return result;
   }
 
@@ -488,13 +503,62 @@ export class AppService {
     actor: AppAccessActor,
     command: AccessCommand<"app.access.grant">,
   ): Promise<AppAccessGranted> {
-    if (!this.#options.shareLinks)
+    const { ownerId, identity } = accessIdentity(actor, command);
+    const appId = parseAppId(command.appId);
+    const current = this.#options.hostedApps
+      ? await this.#options.apps.get(ownerId, appId)
+      : undefined;
+
+    if (current?.version.server && current.hosted && this.#options.hostedApps) {
+      const expiresAt = command.expiresAt ? new Date(command.expiresAt) : null;
+      if (expiresAt && expiresAt <= new Date()) {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Choose an end for this link that is still to come.",
+        });
+      }
+      const proposedAccessId = randomUUID();
+      const remote = await this.#options.hostedApps.grantAccess(appId, {
+        accessId: proposedAccessId,
+        expiresAt: expiresAt?.toISOString() ?? null,
+      });
+      let grant: Awaited<ReturnType<AppStore["grantAccess"]>>;
+      try {
+        grant = await this.#options.apps.grantAccess({
+          ownerId,
+          appId,
+          kind: command.kind,
+          expiresAt,
+          identity,
+          accessId: proposedAccessId,
+          externalLink: remote.link,
+        });
+      } catch (error) {
+        await this.#options.hostedApps.revokeAccess(appId, proposedAccessId).catch(() => undefined);
+        throw error;
+      }
+      // Idempotent replay returned an earlier accessId: revoke the unused remote entry.
+      if (grant.accessId !== proposedAccessId) {
+        await this.#options.hostedApps.revokeAccess(appId, proposedAccessId).catch(() => undefined);
+      }
+      this.#options.changed(ownerId, [appId]);
+      return {
+        type: command.type,
+        appId,
+        shared: true,
+        accessId: grant.accessId,
+        createdAt: grant.createdAt,
+        expiresAt: grant.expiresAt,
+        next: appShareNext,
+      };
+    }
+
+    if (!current?.version.server && !this.#options.shareLinks)
       throw new OpensteerError({
         code: "conflict",
         reason: "app-share-unavailable",
         message: "This Home has no address other people can reach, so its apps can't be shared.",
       });
-    const { ownerId, identity } = accessIdentity(actor, command);
     const grant = await this.#options.apps.grantAccess({
       ownerId,
       appId: command.appId,
@@ -502,7 +566,6 @@ export class AppService {
       expiresAt: command.expiresAt ? new Date(command.expiresAt) : null,
       identity,
     });
-    const appId = parseAppId(command.appId);
     this.#options.changed(ownerId, [appId]);
     return {
       type: command.type,
@@ -521,16 +584,198 @@ export class AppService {
     command: AccessCommand<"app.access.revoke">,
   ): Promise<{ type: "app.access.revoke"; appId: AppId; revoked: number }> {
     const { ownerId, identity } = accessIdentity(actor, command);
+    const appId = parseAppId(command.appId);
+    const current = this.#options.hostedApps
+      ? await this.#options.apps.get(ownerId, appId).catch(() => undefined)
+      : undefined;
     const { revoked } = await this.#options.apps.revokeAccess({
       ownerId,
       appId: command.appId,
       ...(command.accessId ? { accessId: command.accessId } : {}),
       identity,
     });
-    const appId = parseAppId(command.appId);
+    if (revoked.length && current?.hosted && this.#options.hostedApps) {
+      try {
+        await this.#options.hostedApps.revokeAccess(appId, command.accessId);
+      } catch {
+        this.#options.changed(ownerId, [appId]);
+        throw outcomeUnknown(
+          "Opensteer could not confirm the hosted share link stopped in the cloud. Try revoking again.",
+        );
+      }
+    }
     if (revoked.length) this.#endVisits(appId, revoked);
     this.#options.changed(ownerId, [appId]);
     return { type: command.type, appId, revoked: revoked.length };
+  }
+
+  /**
+   * Snapshots a published server app folder, uploads it to Opensteer's Control
+   * Plane builder (Railpack / Dockerfile), and deploys it to an isolated cloud
+   * container behind Opensteer's share-link gateway.
+   */
+  async deployHosted(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.host.deploy">,
+    lifetime: AppCallLifetime = {},
+  ): Promise<App> {
+    const ownerId = actor.kind === "person" ? actor.ownerId : actor.authority.caller.userId;
+    const appId = parseAppId(command.appId);
+    return this.#locks.run(appId, async () => {
+      await this.#readmitCommandActor(actor, ownerId, command);
+      if (!this.#options.hostedApps) {
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "hosted-apps-unavailable",
+          message: "Sign in to your Opensteer account to host server apps in the cloud.",
+        });
+      }
+      const app = await this.#options.apps.get(ownerId, appId);
+      if (!app.version.server) {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Only server apps need cloud hosting; HTML apps can be shared directly.",
+        });
+      }
+      const agentHome = await this.#options.agentHome();
+      const snapshot = await snapshotAppFolder({
+        files: this.#options.files,
+        agentHome,
+        folder: app.version.server.folder,
+        ...(lifetime.signal ? { signal: lifetime.signal } : {}),
+      });
+      await this.#readmitCommandActor(actor, ownerId, command);
+      const summary = await this.#options.hostedApps.deploy(
+        {
+          appId: app.id,
+          name: app.name,
+          sourceVersion: app.version.version,
+          sourceSha256: snapshot.sha256,
+          startCommand: app.version.server.command,
+          ...(command.persistentData !== undefined
+            ? { persistentData: command.persistentData }
+            : {}),
+          ...(command.env !== undefined ? { env: command.env } : {}),
+        },
+        snapshot.archive,
+      );
+      await this.#options.apps.upsertHostedDeployment(ownerId, app.id, toHostedRecord(summary));
+      this.#options.changed(ownerId, [app.id]);
+      return actor.kind === "person" ? this.read(ownerId, app.id) : this.get(ownerId, app.id);
+    });
+  }
+
+  /** Stops the app's hosted cloud container while keeping its deployment and data volume. */
+  async stopHosted(actor: AppAccessActor, command: AccessCommand<"app.host.stop">): Promise<App> {
+    const ownerId = actor.kind === "person" ? actor.ownerId : actor.authority.caller.userId;
+    const appId = parseAppId(command.appId);
+    return this.#locks.run(appId, async () => {
+      await this.#readmitCommandActor(actor, ownerId, command);
+      const app = await this.#options.apps.get(ownerId, appId);
+      if (!app.hosted) {
+        throw new OpensteerError({
+          code: "not_found",
+          message: "This app is not hosted in the cloud.",
+        });
+      }
+      if (!this.#options.hostedApps) {
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "hosted-apps-unavailable",
+          message: "Sign in to your Opensteer account to manage hosted apps.",
+        });
+      }
+      let summary: HostedAppSummary;
+      try {
+        summary = await this.#options.hostedApps.stop(app.id);
+      } catch {
+        throw outcomeUnknown(
+          "Opensteer could not confirm this hosted app stopped. Check its status and try again.",
+        );
+      }
+      await this.#options.apps.upsertHostedDeployment(ownerId, app.id, toHostedRecord(summary));
+      this.#options.changed(ownerId, [app.id]);
+      return actor.kind === "person" ? this.read(ownerId, app.id) : this.get(ownerId, app.id);
+    });
+  }
+
+  /** Destroys the hosted cloud container, its persistent volume, and all hosted share links. */
+  async removeHosted(
+    actor: AppAccessActor,
+    command: AccessCommand<"app.host.remove">,
+  ): Promise<App> {
+    const ownerId = actor.kind === "person" ? actor.ownerId : actor.authority.caller.userId;
+    const appId = parseAppId(command.appId);
+    return this.#locks.run(appId, async () => {
+      await this.#readmitCommandActor(actor, ownerId, command);
+      const app = await this.#options.apps.get(ownerId, appId);
+      if (app.hosted) {
+        if (!this.#options.hostedApps) {
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "hosted-apps-unavailable",
+            message: "Sign in to your Opensteer account to manage hosted apps.",
+          });
+        }
+        try {
+          await this.#options.hostedApps.remove(app.id);
+        } catch {
+          throw outcomeUnknown(
+            "Opensteer could not confirm the hosted app was removed from the cloud. Try again.",
+          );
+        }
+        await this.#options.apps.deleteHostedDeployment(ownerId, app.id);
+        this.#options.changed(ownerId, [app.id]);
+      }
+      return actor.kind === "person" ? this.read(ownerId, app.id) : this.get(ownerId, app.id);
+    });
+  }
+
+  /** Fetches recent runtime logs/events for a cloud-hosted server app (owner only). */
+  async hostedLogs(ownerId: UserId, appIdInput: string): Promise<AppHostedLogsResult> {
+    const appId = parseAppId(appIdInput);
+    const app = await this.#options.apps.get(ownerId, appId);
+    if (!app.hosted) {
+      throw new OpensteerError({
+        code: "not_found",
+        message: "This app is not hosted in the cloud.",
+      });
+    }
+    if (!this.#options.hostedApps) {
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "hosted-apps-unavailable",
+        message: "Sign in to your Opensteer account to read hosted app logs.",
+      });
+    }
+    const result = await this.#options.hostedApps.logs(app.id);
+    return {
+      appId: app.id,
+      deploymentId: AppHostedDeploymentIdSchema.parse(result.hostedAppId),
+      state: result.state,
+      logs: result.logs,
+      truncated: result.truncated,
+    };
+  }
+
+  async #readmitCommandActor(
+    actor: AppAccessActor,
+    ownerId: UserId,
+    command: Command,
+  ): Promise<void> {
+    if (actor.kind !== "agent") return;
+    const admission = await admitCommand(this.#options.apps.database, {
+      ownerUserId: ownerId,
+      subject: actor.authority.subject,
+      command,
+    });
+    if (admission.answer !== "now") {
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "asks-person",
+        message: "This needs the person in Opensteer.",
+      });
+    }
   }
 
   async #withAccess(
@@ -542,27 +787,65 @@ export class AppService {
       apps.map((app) => app.appId),
     );
     const links = this.#options.shareLinks;
+    const hasServerApps = apps.some((app) => app.kind === "server");
+    const hostedAvailable =
+      this.#options.hostedApps && hasServerApps
+        ? await this.#options.hostedApps.isAvailable()
+        : undefined;
     const byApp = new Map<AppId, AppAccessRecord[]>();
     for (const record of records)
       byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
     return apps.map((app) => {
       const entries = byApp.get(app.appId) ?? [];
+      if (app.kind === "server") {
+        const hostedEntries = entries.flatMap((entry) =>
+          entry.externalLink
+            ? [
+                {
+                  accessId: entry.id,
+                  kind: entry.kind,
+                  link: entry.externalLink,
+                  createdAt: entry.createdAt.toISOString(),
+                  grantedBy: grantor(entry.grantedBy),
+                  lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
+                  expiresAt: entry.expiresAt?.toISOString() ?? null,
+                },
+              ]
+            : [],
+        );
+        return {
+          ...app,
+          shared: hostedEntries.length > 0,
+          access: {
+            available: Boolean(app.hosted),
+            ...(hostedAvailable !== undefined ? { hostedAvailable } : {}),
+            entries: hostedEntries,
+          },
+        };
+      }
+      const localEntries = links
+        ? entries.flatMap((entry) =>
+            entry.externalLink === null
+              ? [
+                  {
+                    accessId: entry.id,
+                    kind: entry.kind,
+                    link: links.link(entry.appId, entry.id),
+                    createdAt: entry.createdAt.toISOString(),
+                    grantedBy: grantor(entry.grantedBy),
+                    lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
+                    expiresAt: entry.expiresAt?.toISOString() ?? null,
+                  },
+                ]
+              : [],
+          )
+        : [];
       return {
         ...app,
-        shared: entries.length > 0,
+        shared: localEntries.length > 0,
         access: {
           available: links !== undefined,
-          entries: links
-            ? entries.map((entry) => ({
-                accessId: entry.id,
-                kind: entry.kind,
-                link: links.link(entry.appId, entry.id),
-                createdAt: entry.createdAt.toISOString(),
-                grantedBy: grantor(entry.grantedBy),
-                lastUsedAt: entry.lastUsedAt?.toISOString() ?? null,
-                expiresAt: entry.expiresAt?.toISOString() ?? null,
-              }))
-            : [],
+          entries: localEntries,
         },
       };
     });
@@ -675,6 +958,15 @@ export class AppService {
         this.#options.changed(ownerId, [id]);
         throw outcomeUnknown(
           "Opensteer could not confirm this app's server stopped. The app is hidden and its deletion finishes when its computer reconnects.",
+        );
+      }
+    if (record.hosted && this.#options.hostedApps)
+      try {
+        await this.#options.hostedApps.remove(id);
+      } catch {
+        this.#options.changed(ownerId, [id]);
+        throw outcomeUnknown(
+          "Opensteer could not confirm this app's cloud deployment was removed. Delete it again once online.",
         );
       }
     await this.#locks.run(id, () => this.#remove(record));
@@ -882,6 +1174,21 @@ export class AppService {
             lastError: server.lastError,
           }
         : null,
+      ...(app.hosted
+        ? {
+            hosted: {
+              deploymentId: app.hosted.deploymentId,
+              state: app.hosted.state,
+              url: app.hosted.url,
+              sourceVersion: app.hosted.sourceVersion,
+              persistentData: app.hosted.persistentData,
+              envKeys: [...app.hosted.envKeys],
+              lastError: app.hosted.lastError,
+              deployedAt: app.hosted.deployedAt?.toISOString() ?? null,
+              updatedAt: app.hosted.updatedAt.toISOString(),
+            },
+          }
+        : {}),
       ...(app.shared === undefined ? {} : { shared: app.shared }),
       createdAt: app.createdAt.toISOString(),
       updatedAt: app.updatedAt.toISOString(),
@@ -1231,6 +1538,20 @@ function accessIdentity(
  * Who granted an entry, in the person's words, from the ledger's record of its sender. A
  * connected agent's grant is always the person's approval of its ask, so it reads as the person.
  */
+function toHostedRecord(summary: HostedAppSummary): AppHostedRecord {
+  return {
+    deploymentId: AppHostedDeploymentIdSchema.parse(summary.hostedAppId),
+    state: summary.state,
+    url: summary.url,
+    sourceVersion: summary.sourceVersion,
+    persistentData: summary.persistentData,
+    envKeys: [...summary.envKeys],
+    lastError: summary.lastError,
+    deployedAt: summary.deployedAt ? new Date(summary.deployedAt) : null,
+    updatedAt: new Date(summary.updatedAt),
+  };
+}
+
 function grantor(source: Readonly<Record<string, unknown>>): AppAccessGrantor {
   if (source.kind !== "mcp") return { kind: "person" };
   return source.callerKind === "program" ? { kind: "automation" } : { kind: "your-own-agent" };

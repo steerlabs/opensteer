@@ -39,6 +39,7 @@ export * from "./cloud-computers.js";
 export * from "./cloud-computer-deletion.js";
 export * from "./cloud-computer-copy.js";
 export * from "./home-kind-copy.js";
+export * from "./hosted-apps.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
 export * from "./telemetry.js";

@@ -18,6 +18,8 @@ import {
   type NativeOAuthClient,
 } from "@opensteer/core";
 import { createPrivateKey, type KeyObject } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -237,6 +239,19 @@ const AccountEnvironmentSchema = z
     OPENSTEER_FCM_SERVICE_ACCOUNT_JSON: FcmServiceAccountSchema.optional(),
     OPENSTEER_TELEMETRY_POSTHOG_API_KEY: z.string().trim().min(1).max(256).optional(),
     OPENSTEER_TELEMETRY_POSTHOG_HOST: BareOriginSchema.optional(),
+    OPENSTEER_HOSTED_APPS_DOMAIN: DeploymentDomainSchema.optional(),
+    OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL: z.enum(["0", "1"]).optional(),
+    OPENSTEER_HOSTED_APPS_FLY_API_TOKEN: z.string().trim().min(1).max(2_048).optional(),
+    OPENSTEER_HOSTED_APPS_FLY_ORG: z.string().trim().min(1).max(120).optional(),
+    OPENSTEER_HOSTED_APPS_FLY_REGION: z
+      .string()
+      .trim()
+      .regex(/^[a-z]{3}$/u)
+      .optional(),
+    OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX: z.string().trim().min(1).max(256).optional(),
+    OPENSTEER_HOSTED_APPS_PROXY_IMAGE: z.string().trim().min(1).max(512).optional(),
+    OPENSTEER_HOSTED_APPS_BUILDKIT_HOST: z.string().trim().min(1).max(512).optional(),
+    OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
   })
@@ -296,6 +311,18 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
+  /** Cloud-hosted server apps (Railpack + Fly.io Machines + Edge Gateway). */
+  readonly hostedApps?: {
+    readonly domain: string;
+    readonly domainTrial: boolean;
+    readonly flyApiToken: string;
+    readonly flyOrgSlug: string;
+    readonly flyRegion: string;
+    readonly registryPrefix: string;
+    readonly proxyImage: string;
+    readonly buildkitHost?: string;
+    readonly maxAppsPerAccount: number;
+  };
   /** Optional PostHog sink for validated, IP-stripped desktop telemetry batches. */
   readonly telemetryPosthog?: {
     readonly apiKey: string;
@@ -319,7 +346,8 @@ export function loadControlPlaneMigrationConfig(
 export function loadControlPlaneConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): ControlPlaneConfig {
-  const parsed = AccountEnvironmentSchema.parse(environment);
+  const effectiveEnvironment = withHostedAppsConfigFiles(environment);
+  const parsed = AccountEnvironmentSchema.parse(effectiveEnvironment);
   if (
     parsed.NODE_ENV === "production" &&
     parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.protocol !== "https:"
@@ -370,8 +398,10 @@ export function loadControlPlaneConfig(
     });
     cloudComputers.appsDomainTrial = checked.isTrial;
   }
+  const hostedApps = hostedAppsConfig(parsed, cloudComputers);
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),
+    ...(hostedApps ? { hostedApps } : {}),
     environment: parsed.NODE_ENV,
     databaseUrl: parsed.OPENSTEER_CONTROL_PLANE_DATABASE_URL,
     publicOrigin: parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL,
@@ -515,6 +545,91 @@ function hostedOAuthConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
     applications,
     encryptionPrivateKey: parsed.OPENSTEER_HOSTED_OAUTH_ENCRYPTION_KEY!,
     attemptContextEncryptionKey: parsed.OPENSTEER_HOSTED_OAUTH_STATE_KEY!,
+  };
+}
+
+function withHostedAppsConfigFiles(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const directory = environment.OPENSTEER_MANAGED_HOME_CONFIG_DIRECTORY;
+  const resolved: NodeJS.ProcessEnv = { ...environment };
+  if (directory !== undefined) {
+    for (const file of readdirSync(directory, { withFileTypes: true })) {
+      if (
+        !file.isFile() ||
+        !/^OPENSTEER_HOSTED_APPS_[A-Z0-9_]+$/u.test(file.name) ||
+        file.name.endsWith("_FILE")
+      ) {
+        continue;
+      }
+      const fileVar = `${file.name}_FILE`;
+      if (resolved[file.name] === undefined && resolved[fileVar] === undefined) {
+        resolved[fileVar] = join(directory, file.name);
+      }
+    }
+  }
+  for (const [key, path] of Object.entries(resolved)) {
+    if (!key.startsWith("OPENSTEER_HOSTED_APPS_") || !key.endsWith("_FILE") || !path) continue;
+    const variable = key.slice(0, -"_FILE".length);
+    if (resolved[variable] !== undefined) {
+      throw new Error(`Configure one of ${variable} and ${key}`);
+    }
+    try {
+      resolved[variable] = readFileSync(path, "utf8").trimEnd();
+    } catch {
+      throw new Error(`Could not read ${key}`);
+    }
+    delete resolved[key];
+  }
+  return resolved;
+}
+
+function hostedAppsConfig(
+  parsed: z.infer<typeof AccountEnvironmentSchema>,
+  cloudComputers: CloudComputerConfig | undefined,
+): ControlPlaneConfig["hostedApps"] {
+  const domain = parsed.OPENSTEER_HOSTED_APPS_DOMAIN;
+  const flyApiToken = parsed.OPENSTEER_HOSTED_APPS_FLY_API_TOKEN;
+  const flyOrgSlug = parsed.OPENSTEER_HOSTED_APPS_FLY_ORG;
+  const proxyImage = parsed.OPENSTEER_HOSTED_APPS_PROXY_IMAGE;
+  const anySet = Boolean(
+    domain ||
+    flyApiToken ||
+    flyOrgSlug ||
+    proxyImage ||
+    parsed.OPENSTEER_HOSTED_APPS_FLY_REGION ||
+    parsed.OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX ||
+    parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST,
+  );
+  if (!anySet) return undefined;
+  if (!domain || !flyApiToken || !flyOrgSlug || !proxyImage) {
+    throw new Error(
+      "Hosted server apps require OPENSTEER_HOSTED_APPS_DOMAIN, OPENSTEER_HOSTED_APPS_FLY_API_TOKEN, OPENSTEER_HOSTED_APPS_FLY_ORG, and OPENSTEER_HOSTED_APPS_PROXY_IMAGE together",
+    );
+  }
+  const checked = validateCloudComputerAppsDomain({
+    appsDomain: domain,
+    otherDomains: [
+      parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL.hostname,
+      parsed.OPENSTEER_PORTAL_ORIGIN.hostname,
+      parsed.OPENSTEER_WEBSITE_ORIGIN.hostname,
+      parsed.OPENSTEER_CONNECT_DOMAIN,
+      ...(cloudComputers ? [cloudComputers.domain] : []),
+    ],
+    trial: parsed.OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL === "1",
+    envName: "OPENSTEER_HOSTED_APPS_DOMAIN",
+    trialEnvName: "OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL",
+  });
+  return {
+    domain,
+    domainTrial: checked.isTrial,
+    flyApiToken,
+    flyOrgSlug,
+    flyRegion: parsed.OPENSTEER_HOSTED_APPS_FLY_REGION ?? "iad",
+    registryPrefix: parsed.OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX ?? "registry.fly.io",
+    proxyImage,
+    ...(parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST
+      ? { buildkitHost: parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST }
+      : {}),
+    maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
   };
 }
 

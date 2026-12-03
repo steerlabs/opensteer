@@ -221,6 +221,7 @@ import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService } from "../apps/app-service.js";
 import { appShareLinks } from "../apps/app-share.js";
+import { HostedAppsClient } from "../apps/hosted-apps-client.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
 import { BrowserService } from "../browser/browser-service.js";
@@ -3730,10 +3731,26 @@ export async function createHostRuntime(
     const appOriginSigningKey = createHmac("sha256", config.authSecret)
       .update("opensteer-app-cookie-v1")
       .digest();
+    const hostedAppsClient = new HostedAppsClient({
+      ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+      accountLink: async () => {
+        const row = await database
+          .selectFrom("personalRemoteAccountLink")
+          .select(["issuer", "hostCredential"])
+          .where("singletonKey", "=", "opensteer-account")
+          .where("state", "=", "active")
+          .executeTakeFirst();
+        if (!row?.hostCredential) return null;
+        const issuer = config.personalAccountIssuer?.origin ?? row.issuer;
+        if (!issuer) return null;
+        return { issuer, hostCredential: row.hostCredential };
+      },
+    });
     apps = new AppService({
       ...(config.appHostSuffix
         ? { shareLinks: appShareLinks(appOriginSigningKey, config.appHostSuffix) }
         : {}),
+      hostedApps: hostedAppsClient,
       tunnels: new AppTunnelHub(runners),
       dataDirectory,
       apps: new AppStore(database),

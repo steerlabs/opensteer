@@ -34,6 +34,10 @@ export const appTunnelMaxFrameBytes = 64 * 1_024;
 
 import {
   AppAccessIdSchema,
+  AppHostedDeploymentIdSchema,
+  AppHostedEnvSchema,
+  AppHostedStateSchema,
+  AppHostedViewSchema,
   AppServerSchema,
   AppSchema,
   AppIdSchema as PublishedAppIdSchema,
@@ -109,11 +113,25 @@ export const AppCommandSchema = z.discriminatedUnion("type", [
       "The one entry to end. Left out, every entry ends and the app is private.",
     ),
   }),
+  z.strictObject({
+    ...appCommand,
+    type: z.literal("app.host.deploy"),
+    persistentData: z
+      .boolean()
+      .optional()
+      .describe("Mount a persistent volume at ./data so files written there survive redeploys."),
+    env: AppHostedEnvSchema.optional().describe(
+      "Optional runtime environment variables for the hosted cloud container. Omitted keeps the existing hosted environment.",
+    ),
+  }),
+  z.strictObject({ ...appCommand, type: z.literal("app.host.stop") }),
+  z.strictObject({ ...appCommand, type: z.literal("app.host.remove") }),
 ]);
 export type AppCommand = z.infer<typeof AppCommandSchema>;
 export const AppViewSchema = z.object({
   ...AppSchema.shape,
   server: z.object(AppServerSchema.shape).nullable(),
+  hosted: AppHostedViewSchema.nullable().optional(),
 });
 /** Where a granted link is found: never in a result, only the person's own read of the app. */
 export const appShareNext =
@@ -144,8 +162,19 @@ export const AppCommandResultSchema = z.discriminatedUnion("type", [
     appId: AppIdSchema,
     revoked: z.number().int().min(0),
   }),
+  z.object({ type: z.literal("app.host.deploy"), app: AppViewSchema }),
+  z.object({ type: z.literal("app.host.stop"), app: AppViewSchema }),
+  z.object({ type: z.literal("app.host.remove"), app: AppViewSchema }),
 ]);
 export type AppCommandResult = z.infer<typeof AppCommandResultSchema>;
+export const AppHostedLogsResultSchema = z.object({
+  appId: AppIdSchema,
+  deploymentId: AppHostedDeploymentIdSchema,
+  state: AppHostedStateSchema,
+  logs: z.string().max(128 * 1_024),
+  truncated: z.boolean(),
+});
+export type AppHostedLogsResult = z.infer<typeof AppHostedLogsResultSchema>;
 export const AppsListInputSchema = z.strictObject({
   query: z.string().trim().min(1).max(200).optional(),
 });

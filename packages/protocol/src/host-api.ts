@@ -45,6 +45,7 @@ import {
   AppViewSchema,
   AppCommandSchema,
   AppCommandResultSchema,
+  AppHostedLogsResultSchema,
   AppsListInputSchema,
   AppsListResultSchema,
 } from "./apps.js";
@@ -2412,6 +2413,11 @@ const workspaceHostApi = defineRpc({
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
   "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
   "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
+  "apps.hosted.logs": declaration(
+    "GET",
+    z.strictObject({ appId: AppIdSchema }),
+    AppHostedLogsResultSchema,
+  ),
 });
 export const hostApi: typeof hostApiGroup1 &
   typeof hostApiGroup2 &

@@ -1,6 +1,11 @@
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
 import {
+  APP_HOSTED_DEPLOYMENTS_SQL,
+  appHostedDeploymentsMigrationName,
+} from "./app-hosted-migration.js";
+export { appHostedDeploymentsMigrationName } from "./app-hosted-migration.js";
+import {
   MULTI_MAC_SCREEN_DRIVERS_SQL,
   multiMacScreenDriversMigrationName,
 } from "./multi-mac-screen-drivers-migration.js";
@@ -1228,6 +1233,11 @@ export function migrationProvider(options?: {
               [multiMacScreenDriversMigrationName]: {
                 async up(database) {
                   await sql.raw(MULTI_MAC_SCREEN_DRIVERS_SQL).execute(database);
+                },
+              },
+              [appHostedDeploymentsMigrationName]: {
+                async up(database) {
+                  await sql.raw(APP_HOSTED_DEPLOYMENTS_SQL).execute(database);
                 },
               },
             }

@@ -1,5 +1,6 @@
 import type {
   App,
+  AppHostedEnv,
   AppId,
   Tab,
   TabGroup,
@@ -9,6 +10,7 @@ import type {
   TabTarget,
 } from "@opensteer/core";
 import type {
+  AppHostedLogsResult,
   TabCloseResult,
   TabGroupUpdateInput,
   TabOrganizeInput,
@@ -53,6 +55,17 @@ export interface TabsClient {
   shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<string>;
   /** Ends one entry of the app's access list, or every one (the app is private again). */
   unshareApp(appId: AppId, accessId?: string): Promise<number>;
+  /** Snapshots and deploys a server app to Opensteer's cloud so it can be shared safely. */
+  deployHostedApp(
+    appId: AppId,
+    input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnv },
+  ): Promise<App>;
+  /** Stops a server app's hosted cloud container. */
+  stopHostedApp(appId: AppId): Promise<App>;
+  /** Removes a server app's hosted cloud deployment, volume, and hosted share links. */
+  removeHostedApp(appId: AppId): Promise<App>;
+  /** Reads recent runtime logs for a cloud-hosted server app. */
+  getHostedAppLogs(appId: AppId): Promise<AppHostedLogsResult>;
 }
 export interface TabsReadModel {
   readonly rows: ReadonlyMap<TabId, Tab>;
