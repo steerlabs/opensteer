@@ -358,6 +358,14 @@ export function FinishSetupBar({
       void device.retryBind().finally(() => setPending(false));
       return;
     }
+    if (cause.kind === "runner-offline") {
+      setPending(true);
+      void device
+        .retryConnection()
+        .catch(() => undefined)
+        .finally(() => setPending(false));
+      return;
+    }
     device.openSetup();
   };
   return (

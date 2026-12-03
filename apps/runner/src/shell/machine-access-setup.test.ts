@@ -1,4 +1,4 @@
-import { createId, harnessKinds, type ThreadAccessMode } from "@opensteer/core";
+import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import {
   ShellRelayResponseSchema,
@@ -79,99 +79,49 @@ afterEach(async () => {
 });
 
 describe("machine access eligibility", () => {
-  it("refuses Windows and unknown drivers with the reason each carries", () => {
-    expect(isMachineAccessEligible("win32", "claude", "full-access")).toBe(false);
-    expect(machineAccessUnavailableReason("win32", "claude", "full-access")).toBe("platform");
-    expect(machineAccessUnavailableReason("win32", "codex", "auto")).toBe("platform");
-    expect(isMachineAccessEligible("linux", "other", "full-access")).toBe(false);
-    expect(machineAccessUnavailableReason("linux", "other", "full-access")).toBe(
-      "driver-unsupported",
-    );
-    expect(machineAccessUnavailableReason("darwin", "other", "auto")).toBe("driver-unsupported");
+  const accessModes: readonly ThreadAccessMode[] = [
+    "approval-required",
+    "auto-accept-edits",
+    "auto",
+    "full-access",
+  ];
+
+  it("allows every access mode on macOS and Linux by default", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      for (const accessMode of accessModes) {
+        expect(isMachineAccessEligible(platform, accessMode)).toBe(true);
+        expect(machineAccessUnavailableReason(platform, accessMode)).toBeUndefined();
+      }
+    }
   });
 
-  it("agrees with the measured machine-access support matrix", () => {
-    // The matrix as measured: platform, engine, access mode, reachable. This
-    // table is its written record; the catalog is what the Runner reads, so an
-    // engine cannot arrive, or a cell change, without the measurement moving too.
-    const matrix: readonly [NodeJS.Platform, string, ThreadAccessMode, boolean][] = [
-      ["darwin", "claude", "approval-required", true],
-      ["darwin", "claude", "auto-accept-edits", true],
-      ["darwin", "claude", "auto", true],
-      ["darwin", "claude", "full-access", true],
-      ["linux", "claude", "approval-required", true],
-      ["linux", "claude", "auto-accept-edits", true],
-      ["linux", "claude", "auto", true],
-      ["linux", "claude", "full-access", true],
-      ["darwin", "codex", "approval-required", false],
-      ["darwin", "codex", "auto-accept-edits", false],
-      ["darwin", "codex", "auto", false],
-      ["darwin", "codex", "full-access", true],
-      ["linux", "codex", "approval-required", false],
-      ["linux", "codex", "auto-accept-edits", false],
-      ["linux", "codex", "auto", false],
-      ["linux", "codex", "full-access", true],
-      ["win32", "claude", "full-access", false],
-      ["win32", "codex", "full-access", false],
-      // Grok's command sandbox has not been qualified against the relay, so
-      // every cell remains denied until a real measurement proves otherwise.
-      ["darwin", "grok", "approval-required", false],
-      ["darwin", "grok", "auto", false],
-      ["darwin", "grok", "full-access", false],
-      ["linux", "grok", "approval-required", false],
-      ["linux", "grok", "auto", false],
-      ["linux", "grok", "full-access", false],
-      ["win32", "grok", "full-access", false],
-      // OpenCode, Pi and Cursor have no command sandbox of their own, so a
-      // model-run command reaches the relay
-      // in every mode. The darwin rows were measured 2026-09-17; the linux rows
-      // are inferred from the absence of a command sandbox, which holds because
-      // for these engines the access mode decides only whether a command is
-      // asked about, never what a running command may reach.
-      ["darwin", "opencode", "approval-required", true],
-      ["darwin", "opencode", "full-access", true],
-      ["linux", "opencode", "full-access", true],
-      ["win32", "opencode", "full-access", false],
-      ["darwin", "pi", "approval-required", true],
-      ["darwin", "pi", "full-access", true],
-      ["linux", "pi", "full-access", true],
-      ["win32", "pi", "full-access", false],
-      ["darwin", "cursor", "approval-required", true],
-      ["darwin", "cursor", "full-access", true],
-      ["linux", "cursor", "full-access", true],
-      ["win32", "cursor", "full-access", false],
-      ["darwin", "grok", "approval-required", false],
-      ["darwin", "grok", "full-access", false],
-      ["linux", "grok", "approval-required", false],
-      ["linux", "grok", "full-access", false],
-      ["win32", "grok", "approval-required", false],
-      ["win32", "grok", "full-access", false],
-      ["darwin", "antigravity", "approval-required", false],
-      ["darwin", "antigravity", "full-access", false],
-      ["linux", "antigravity", "approval-required", false],
-      ["linux", "antigravity", "full-access", false],
-      ["win32", "antigravity", "approval-required", false],
-      ["win32", "antigravity", "full-access", false],
-      ["darwin", "muse", "approval-required", false],
-      ["darwin", "muse", "full-access", false],
-      ["linux", "muse", "approval-required", false],
-      ["linux", "muse", "full-access", false],
-      ["win32", "muse", "approval-required", false],
-      ["win32", "muse", "full-access", false],
-    ];
-    for (const [platform, driverKind, accessMode, reachable] of matrix) {
-      expect({
-        accessMode,
-        driverKind,
-        eligible: isMachineAccessEligible(platform, driverKind, accessMode),
-        platform,
-      }).toEqual({ accessMode, driverKind, eligible: reachable, platform });
+  it("refuses Windows regardless of access mode or driver restriction", () => {
+    for (const accessMode of accessModes) {
+      expect(isMachineAccessEligible("win32", accessMode)).toBe(false);
+      expect(machineAccessUnavailableReason("win32", accessMode)).toBe("platform");
+      expect(
+        machineAccessUnavailableReason("win32", accessMode, { requiresFullAccess: true }),
+      ).toBe("platform");
     }
-    // Every engine the product ships a driver for is in the matrix above, so a
-    // new catalog entry cannot arrive with its machine access unmeasured.
-    expect([...new Set(matrix.map(([, driverKind]) => driverKind))].sort()).toEqual(
-      [...harnessKinds].sort(),
-    );
+  });
+
+  it("gates requiresFullAccess drivers to full-access on macOS and Linux", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(isMachineAccessEligible(platform, "full-access", { requiresFullAccess: true })).toBe(
+        true,
+      );
+      expect(
+        machineAccessUnavailableReason(platform, "full-access", { requiresFullAccess: true }),
+      ).toBeUndefined();
+      for (const accessMode of ["approval-required", "auto-accept-edits", "auto"] as const) {
+        expect(isMachineAccessEligible(platform, accessMode, { requiresFullAccess: true })).toBe(
+          false,
+        );
+        expect(
+          machineAccessUnavailableReason(platform, accessMode, { requiresFullAccess: true }),
+        ).toBe("driver-access-mode");
+      }
+    }
   });
 });
 
@@ -182,7 +132,6 @@ describe("machine access launch setup", () => {
     const setup = ready(
       await setupInWorkspace({
         accessMode: "full-access",
-        driverKind: "codex",
         environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
         helperBinary: nativeFsHelper,
         machineAccess: machineContext(),
@@ -223,7 +172,6 @@ describe("machine access launch setup", () => {
     const setup = ready(
       await setupInWorkspace({
         accessMode: "full-access",
-        driverKind: "codex",
         environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
         helperBinary: nativeFsHelper,
         machineAccess: machineContext(),
@@ -251,7 +199,6 @@ describe("machine access launch setup", () => {
     const setup = ready(
       await setupInWorkspace({
         accessMode: "auto",
-        driverKind: "claude",
         environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
         helperBinary: nativeFsHelper,
         machineAccess: machineContext(),
@@ -292,7 +239,6 @@ describe("machine access launch setup", () => {
       const setup = ready(
         await setupInWorkspace({
           accessMode: "auto",
-          driverKind: "claude",
           environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
           helperBinary: nativeFsHelper,
           machineAccess: machineContext(),
@@ -341,7 +287,6 @@ describe("machine access launch setup", () => {
       const logger = { error: vi.fn(), info: vi.fn() };
       const setup = await setupInWorkspace({
         accessMode: "auto",
-        driverKind: "claude",
         environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
         helperBinary: nativeFsHelper,
         logger,
@@ -392,7 +337,6 @@ describe("machine access launch setup", () => {
         const setup = ready(
           await setupInWorkspace({
             accessMode: "auto",
-            driverKind: "claude",
             environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
             helperBinary: nativeFsHelper,
             logger,
@@ -424,7 +368,6 @@ describe("machine access launch setup", () => {
     const setup = ready(
       await setupInWorkspace({
         accessMode: "auto",
-        driverKind: "claude",
         environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
         helperBinary: nativeFsHelper,
         machineAccess: machineContext(),
@@ -458,7 +401,6 @@ describe("machine access launch setup", () => {
     const setup = ready(
       await setupInWorkspace({
         accessMode: "full-access",
-        driverKind: "claude",
         // scp and sftp are absent: ssh alone is the prerequisite.
         environment: { PATH: clientBin },
         helperBinary: nativeFsHelper,
@@ -488,7 +430,6 @@ describe("machine access launch setup", () => {
     const logger = { error: vi.fn(), info: vi.fn() };
     const setup = await setupInWorkspace({
       accessMode: "full-access",
-      driverKind: "claude",
       environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       helperBinary: nativeFsHelper,
       logger,
@@ -522,7 +463,6 @@ describe("machine access launch setup", () => {
     await mkdir(longBase);
     const setup = await setupInWorkspace({
       accessMode: "full-access",
-      driverKind: "claude",
       environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       helperBinary: process.execPath,
       machineAccess: machineContext(),
@@ -544,7 +484,6 @@ describe("machine access launch setup", () => {
     expect(
       await setupInWorkspace({
         accessMode: "full-access",
-        driverKind: "claude",
         environment: { PATH: root },
         helperBinary: process.execPath,
         machineAccess: machineContext(),
@@ -559,19 +498,19 @@ describe("machine access launch setup", () => {
     ).toEqual({ reason: "no-ssh" });
   });
 
-  it("reports why a Codex Run outside Full access has no computers", async () => {
+  it("reports why a requiresFullAccess driver outside Full access has no computers", async () => {
     const root = await temporaryDirectory("codex-sandboxed-");
     const execute = vi.fn<MachineAccessValidationHook["execute"]>();
     // The sandbox denies connect() outside Full access, so nothing is built
     // and the Run is told why.
     const setup = await setupInWorkspace({
       accessMode: "auto",
-      driverKind: "codex",
       environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       helperBinary: process.execPath,
       machineAccess: machineContext(),
       platform: "linux",
       privateStateRoot: join(root, "private"),
+      requiresFullAccess: true,
       transport: {
         controlCaPath: undefined,
         hostUrl: new URL("http://127.0.0.1:1"),
@@ -1063,7 +1002,6 @@ async function createSetup(context: MachineAccessRunContext, hostUrl: URL) {
   const setup = ready(
     await setupInWorkspace({
       accessMode: "full-access",
-      driverKind: "claude",
       environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       helperBinary: nativeFsHelper,
       machineAccess: context,

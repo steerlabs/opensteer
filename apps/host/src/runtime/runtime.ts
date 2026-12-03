@@ -1702,6 +1702,10 @@ export async function createHostRuntime(
       },
       onResourcesChanged: (categories) => pluginsChanged(undefined, { categories }),
       onExecution: (execution) => pluginExecutions?.report(execution),
+      purgeAccountData: async (plugins) => {
+        const { ownerId } = await personalSettings(database);
+        await pluginExecutions?.purgeAccountData(ownerId, plugins);
+      },
       onState: (state) => {
         const engine = pluginEngineStateView(state);
         const status = JSON.stringify(engine);

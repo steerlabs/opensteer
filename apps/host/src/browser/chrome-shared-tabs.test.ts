@@ -321,6 +321,72 @@ it.each(["binding stop", "unshare", "source disconnect", "client disconnect"] as
   },
 );
 
+it("asks again when a command's grant check does not answer, and ends at once when it is refused", async () => {
+  const admitExecution = vi.fn<OpensteerStore["admitExecution"]>(
+    async ({ ownerUserId, subject }) => ({
+      ownerUserId,
+      subject,
+      actor: "native",
+      agentConnection: null,
+      mode: "full-access",
+      runId: null,
+      runMode: null,
+      threadId: null,
+      taskMode: null,
+    }),
+  );
+  const service = new ChromeSharedTabs({ admitExecution });
+  const ownerId = createId("user");
+  const tab = shared();
+  const authority = { agentBindingId: "run:fixture", ownerId };
+  const peer = chromePeer((frame) => {
+    expect(source.receive(frame)).toBeUndefined();
+  });
+  const source = service.connectSource({
+    ownerId,
+    sourceId: createId("browserSource"),
+    fail: () => {},
+    name: "Chrome",
+    write: peer.write,
+  });
+  try {
+    await source.receive(tab);
+    const ticket = await service.issueStandardCdpTicket({ authority, tabId: tab.shareId });
+    const claims = service.standardCdpTickets.consume(ticket.ticket)!;
+    const client = await service.attachStandardCdpForAgent(claims, new AbortController().signal);
+    const frames: Buffer[] = [];
+    client.onFrame((frame) => frames.push(frame));
+    const command = (id: number) =>
+      client.send(Buffer.from(JSON.stringify({ id, method: "Target.getTargets" })));
+
+    // The store does not answer twice (a busy Home), then does: the command is written once.
+    const asked = admitExecution.mock.calls.length;
+    admitExecution
+      .mockRejectedValueOnce(new Error("the store did not answer"))
+      .mockRejectedValueOnce(new Error("the store did not answer"));
+    await command(1);
+    expect(admitExecution.mock.calls.length - asked).toBe(3);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(JSON.parse(String(frames[0])).id).toBe(1);
+    expect(client.signal.aborted).toBe(false);
+
+    // The person lowers the agent to read-only right after that positive check (within any
+    // freshness window): a command to the person's own Chrome is checked as it is written, always,
+    // so the next one is refused. A refusal is not asked again, and nothing is written.
+    const before = admitExecution.mock.calls.length;
+    admitExecution.mockResolvedValueOnce({
+      ...(await admitExecution.mock.results[0]!.value),
+      mode: "read-only",
+    });
+    await expect(command(2)).rejects.toThrow("access mode");
+    expect(admitExecution.mock.calls.length - before).toBe(1);
+    expect(frames).toHaveLength(1);
+  } finally {
+    source.close();
+    service.close();
+  }
+});
+
 it("checks the current Chrome grant before each command and awaits detach evidence on Stop", async () => {
   const ownerId = createId("user");
   const sourceId = createId("browserSource");

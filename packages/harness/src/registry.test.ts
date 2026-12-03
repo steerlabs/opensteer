@@ -424,6 +424,22 @@ describe("HarnessRegistry inspection contract", () => {
       new HarnessRegistry().registerDriver(driver({ environmentVariables: ["invalid-name"] })),
     ).toThrow(/environment variable name/u);
   });
+
+  it("reports machineAccessRequiresFullAccess only for drivers that opt in", () => {
+    const registry = new HarnessRegistry();
+    const defaultKind = HarnessIdSchema.parse("default-driver");
+    const restrictedKind = HarnessIdSchema.parse("restricted-driver");
+    registry.registerDriver(driver({ kind: defaultKind }));
+    registry.registerDriver(
+      driver({ kind: restrictedKind, machineAccessRequiresFullAccess: true }),
+    );
+
+    expect(registry.machineAccessRequiresFullAccess(defaultKind)).toBe(false);
+    expect(registry.machineAccessRequiresFullAccess(restrictedKind)).toBe(true);
+    expect(registry.machineAccessRequiresFullAccess(HarnessIdSchema.parse("unknown-driver"))).toBe(
+      false,
+    );
+  });
 });
 
 describe("HarnessRegistry instance reconciliation", () => {

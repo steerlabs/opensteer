@@ -6,9 +6,11 @@
  * from durable storage. Restores are the stock file-backed load with transparent huge pages.
  */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import {
   chown,
+  copyFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -18,7 +20,7 @@ import {
   statfs,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setFileMode, syncDirectory } from "@opensteer/shared/privateFiles";
 import type {
   GuestBoot,
@@ -28,8 +30,9 @@ import type {
   SavedImage,
   SlotEgress,
 } from "../driver.js";
+import { SavedImageFault, SavedImageUnreadable } from "../driver.js";
 import { slotKey } from "../agent.js";
-import { firecrackerApi } from "./api.js";
+import { FirecrackerApiError, firecrackerApi } from "./api.js";
 import { GuestCgroups } from "./cgroup.js";
 import { requireEncryptedArray } from "./array.js";
 import { confine } from "./paths.js";
@@ -68,7 +71,17 @@ import {
   reviveEgress,
   type EgressProgram,
 } from "./egress.js";
-import { run, runUntil } from "./exec.js";
+import { run, runUntil, spawnHelper } from "./exec.js";
+import {
+  HelperFailure,
+  loadWithHelper,
+  RestoreHelperSwitch,
+  restoreHelperStateFile,
+  restoreWithFallback,
+  type HelperEnd,
+  type RestoreHelperReport,
+  type RestoreHelperState,
+} from "./restore-helper.js";
 import {
   applyHostTable,
   hostAddresses,
@@ -122,6 +135,15 @@ export interface FirecrackerDriverConfig {
   readonly guestMode: "runtime" | "bench";
   /** The 8250 serial console; off in production (the guest could fill the host's stdout). */
   readonly serialConsole?: boolean;
+  /** A balloon that takes the guest's free page reports and is never inflated (default on). */
+  readonly freePageReporting?: boolean;
+  /**
+   * host/restore-memory.c, built: used where it is installed and trusted (see #restoreHelper).
+   * Null for Firecracker's file-backed restore.
+   */
+  readonly restoreHelper?: string | null;
+  /** Where the host's userfaultfd device is looked for (tests); `/dev/userfaultfd`. */
+  readonly userfaultfdDevice?: string;
   /** Each slot proxy's refusals go to the journal (diagnostics). */
   readonly egressLog?: boolean;
   /**
@@ -137,6 +159,12 @@ const execName = "firecracker";
 /** The host check reads what became of the `kvm-pit` threads here. */
 const pitStateFile = "/run/opensteer-pool/kvm-pit.json";
 const minimumFreeMarginBytes = 512 * 1024 * 1024;
+/**
+ * In a jail whose guest memory is anonymous (booted, or restored by the restore helper): a save
+ * then writes only the pages that are resident. A guest restored from a mapped file has the
+ * rest in that file, not in its own memory, and is saved whole.
+ */
+const anonymousMemoryMarker = "memory-anonymous";
 
 export class FirecrackerDriver implements HypervisorDriver {
   readonly startsEmpty = true;
@@ -144,6 +172,9 @@ export class FirecrackerDriver implements HypervisorDriver {
   #cgroups!: GuestCgroups;
   #numbers!: SlotNumbers;
   #fingerprint = "";
+  /** The restore helper, checked at open; off for the host after repeated failures. */
+  #helper = new RestoreHelperSwitch({ file: null, state: "absent" }, () => {});
+  #helperWrites: Promise<void> = Promise.resolve();
   #arrayId: string | undefined;
   #hostAddresses: readonly string[] = [];
   readonly #space = new SpaceLedger();
@@ -166,6 +197,9 @@ export class FirecrackerDriver implements HypervisorDriver {
 
   /** Delegates the cgroup subtree, applies the host filter, and fingerprints this host. */
   async open(): Promise<void> {
+    this.#helper = new RestoreHelperSwitch(await this.#trustedHelper(), (report) =>
+      this.#publishHelper(report),
+    );
     const sliceBytes = (this.#config.egressSliceMib ?? 1536) * 1024 * 1024;
     this.#cgroups = await GuestCgroups.delegate(this.#config.cgroupBase, sliceBytes);
     // Round E, E4: the agent lets no more guests into memory than this budget holds.
@@ -554,7 +588,17 @@ export class FirecrackerDriver implements HypervisorDriver {
     });
     await api("PUT", "/vsock", { guest_cid: 3, uds_path: "/v.sock" });
     await api("PUT", "/entropy", {});
+    if (this.#config.freePageReporting ?? true)
+      await api("PUT", "/balloon", {
+        amount_mib: 0,
+        deflate_on_oom: false,
+        stats_polling_interval_s: 0,
+        free_page_reporting: true,
+      });
     await api("PUT", "/actions", { action_type: "InstanceStart" });
+    // Saved sparsely only where its next wake can bring it back as anonymous memory: a guest
+    // woken by the file-backed restore would map the sparse file and be saved whole after.
+    if (this.#helper.enabled) await writeFile(join(root, anonymousMemoryMarker), "");
     await this.#adoptPit(boot);
     await waitForHelper(join(root, "v.sock"), signal);
   }
@@ -571,6 +615,10 @@ export class FirecrackerDriver implements HypervisorDriver {
     await firecrackerApi(join(this.#root(jailId), "api.sock"), "PATCH", "/vm", {
       state: "Resumed",
     });
+  }
+
+  async close(_slotId: string, jailId: string, signal: AbortSignal): Promise<void> {
+    await helperCall(join(this.#root(jailId), "v.sock"), { kind: "close" }, signal);
   }
 
   async stepClock(_slotId: string, jailId: string, signal: AbortSignal): Promise<void> {
@@ -630,7 +678,13 @@ export class FirecrackerDriver implements HypervisorDriver {
         join(root, "api.sock"),
         "PUT",
         "/snapshot/create",
-        { snapshot_type: "Full", snapshot_path: "/snap/vmstate", mem_file_path: "/snap/memory" },
+        {
+          // Only the resident pages (Firecracker finds them with mincore) where the guest's memory
+          // is its own: a page it never used, or freed and reported, is a hole that reads as zero.
+          snapshot_type: await this.#saveType(root),
+          snapshot_path: "/snap/vmstate",
+          mem_file_path: "/snap/memory",
+        },
         600_000,
       );
     } catch (error) {
@@ -666,27 +720,117 @@ export class FirecrackerDriver implements HypervisorDriver {
   }
 
   async restore(boot: GuestBoot, image: SavedImage, signal: AbortSignal): Promise<void> {
-    const index = this.#require(boot.slotId);
+    // A provable mismatch loses the image at once; an error reading it (SavedImageUnreadable)
+    // is the host's and leaves it parked.
     if (!(await this.verify(boot.slotId, image)))
-      throw new Error("The saved image changed or is not loadable here.");
-    const root = await this.#prepareJail(boot, index);
+      throw new SavedImageFault("The saved image changed or is not loadable here.", true);
+    const index = this.#require(boot.slotId);
     const source = this.#savedDirectory(boot.slotId, image.savedStateId);
-    const uid = this.#uid(index);
-    for (const name of ["vmstate", "memory"]) {
-      await rename(join(source, name), join(root, "snap", name));
-      await chown(join(root, "snap", name), uid, uid);
-    }
-    await rm(source, { recursive: true, force: true });
+    // The saved image stays as it was until a wake has succeeded (the agent then discards it),
+    // so a wake that fails before the guest runs leaves the person's state for another.
+    await restoreWithFallback(this.#helper, {
+      helper: (file, share) => this.#restoreByHelper(boot, index, source, file, share),
+      reset: async () => {
+        await this.#cgroups.kill(slotKey(boot.slotId), AbortSignal.timeout(15_000), boot.jailId);
+        await this.#removeJail(boot.jailId);
+      },
+      file: () => this.#restoreByFile(boot, index, source, signal),
+      signal,
+      log: (event) => this.#log({ ...event, slotId: boot.slotId }),
+    });
+    await this.#adoptPit(boot);
+  }
+
+  /**
+   * The helper reads the root-owned saved memory itself (opened before it becomes the VMM's
+   * user), binds its socket in the jail's `snap` as that user, puts every saved page back
+   * through the VMM's userfaultfd once the load is done, and ends before the vCPUs run.
+   */
+  async #restoreByHelper(
+    boot: GuestBoot,
+    index: number,
+    source: string,
+    file: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const root = await this.#prepareJail(boot, index);
+    await this.#cloneIntoJail(root, source, "vmstate", index);
     await this.#jail(boot, index, signal);
     const socket = join(root, "api.sock");
     await this.#waitForApi(socket, signal);
+    const uid = this.#uid(index);
+    const helper = await spawnHelper(
+      file,
+      [join(root, "snap"), join(source, "memory"), String(uid)],
+      signal,
+    ).catch((error: unknown) => {
+      throw new HelperFailure(error);
+    });
+    // Seen whatever happens below, so a helper that ends early is never an unhandled rejection.
+    const done = helper.done.then(
+      (value): HelperEnd => ({ value }),
+      (error: unknown): HelperEnd => ({ error }),
+    );
+    await loadWithHelper({
+      load: () =>
+        this.#load(socket, { backend_type: "Uffd", backend_path: "/snap/uffd.sock" }, signal),
+      done,
+      cancel: helper.cancel,
+      endVmm: () =>
+        this.#cgroups.kill(slotKey(boot.slotId), AbortSignal.timeout(15_000), boot.jailId),
+      signal,
+    });
+    helper.go();
+    const ended = await done;
+    if ("error" in ended) throw new HelperFailure(ended.error);
+    this.#log({ event: "memory.restored", slotId: boot.slotId, ...ended.value });
+    await writeFile(join(root, anonymousMemoryMarker), "");
+    await rm(join(root, "snap", "vmstate"), { force: true });
+  }
+
+  async #restoreByFile(
+    boot: GuestBoot,
+    index: number,
+    source: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const root = await this.#prepareJail(boot, index);
+    for (const name of ["vmstate", "memory"]) await this.#cloneIntoJail(root, source, name, index);
+    await this.#jail(boot, index, signal);
+    const socket = join(root, "api.sock");
+    await this.#waitForApi(socket, signal);
+    await this.#load(socket, { backend_type: "File", backend_path: "/snap/memory" }, signal).catch(
+      (error: unknown) => {
+        throw fileLoadFailure(error);
+      },
+    );
+    // Consumed: the names are gone; the mapping keeps the memory until this VMM ends.
+    await rm(join(root, "snap", "vmstate"), { force: true });
+    await rm(join(root, "snap", "memory"), { force: true });
+  }
+
+  /**
+   * A reflink of the saved file, not the file, owned by the VMM's user (the saved-state array is
+   * XFS with reflinks: no bytes are copied).
+   */
+  async #cloneIntoJail(root: string, source: string, name: string, index: number): Promise<void> {
+    const uid = this.#uid(index);
+    await copyFile(join(source, name), join(root, "snap", name), constants.COPYFILE_FICLONE_FORCE);
+    await chown(join(root, "snap", name), uid, uid);
+  }
+
+  async #load(
+    socket: string,
+    memBackend: { readonly backend_type: "Uffd" | "File"; readonly backend_path: string },
+    signal: AbortSignal,
+  ): Promise<void> {
     await firecrackerApi(
       socket,
       "PUT",
       "/snapshot/load",
       {
         snapshot_path: "/snap/vmstate",
-        mem_backend: { backend_type: "File", backend_path: "/snap/memory" },
+        mem_backend: memBackend,
         track_dirty_pages: false,
         resume_vm: false,
         // No clock_realtime: on the second real-host run Firecracker refused a restore under
@@ -697,11 +841,8 @@ export class FirecrackerDriver implements HypervisorDriver {
         huge_pages: "Transparent",
       },
       60_000,
+      signal,
     );
-    await this.#adoptPit(boot);
-    // Consumed: the names are gone; the mapping keeps the memory until this VMM ends.
-    await rm(join(root, "snap", "vmstate"), { force: true });
-    await rm(join(root, "snap", "memory"), { force: true });
   }
 
   async verify(slotId: string, image: SavedImage): Promise<boolean> {
@@ -709,7 +850,16 @@ export class FirecrackerDriver implements HypervisorDriver {
     const directory = this.#savedDirectory(slotId, image.savedStateId);
     for (const expected of image.files) {
       const found = await describe(join(directory, expected.name), expected.sha256 !== null).catch(
-        () => null,
+        (error: unknown) => {
+          // Gone, or not a regular file: provably not what was saved. Anything else is an error
+          // reading it.
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === undefined || code === "ENOENT" || code === "ENOTDIR") return null;
+          throw new SavedImageUnreadable(
+            `The saved image could not be read: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        },
       );
       if (
         !found ||
@@ -954,6 +1104,64 @@ export class FirecrackerDriver implements HypervisorDriver {
     if (signal.aborted) throw new Error("The guest start ran out of time.");
   }
 
+  /**
+   * Diff (resident pages only) where the guest's memory is anonymous and the helper can wake it
+   * as anonymous memory again; otherwise Full.
+   */
+  async #saveType(root: string): Promise<"Diff" | "Full"> {
+    if (!this.#helper.enabled) return "Full";
+    return stat(join(root, anonymousMemoryMarker)).then(
+      () => "Diff",
+      () => "Full",
+    );
+  }
+
+  /**
+   * The configured restore helper if it is a regular file owned by root that no one else may
+   * write (as the jailer trusts its exec file), and the host gives each jail a userfaultfd
+   * (`/dev/userfaultfd`, which the jailer makes in the jail; Linux 6.1 and later). Otherwise
+   * Firecracker's file-backed restore wakes every guest, as before the helper.
+   */
+  async #trustedHelper(): Promise<{
+    file: string | null;
+    state: RestoreHelperState;
+    reason?: string;
+  }> {
+    const file = this.#config.restoreHelper ?? null;
+    if (file === null) return { file, state: "absent", reason: "not configured" };
+    const found = await lstat(file).catch(() => null);
+    if (!found) return { file, state: "absent" };
+    const trusted =
+      found.isFile() && found.uid === 0 && (found.mode & 0o022) === 0 && (found.mode & 0o100) !== 0;
+    if (!trusted)
+      return { file, state: "untrusted", reason: "not root's, writable by others, or not run" };
+    const device = await stat(this.#config.userfaultfdDevice ?? "/dev/userfaultfd").catch(
+      () => null,
+    );
+    if (!device?.isCharacterDevice())
+      return { file, state: "no userfaultfd", reason: "/dev/userfaultfd is missing" };
+    return { file, state: "in use" };
+  }
+
+  /** Said in the journal and kept where `setup-host.sh check` reads it. */
+  #publishHelper(report: RestoreHelperReport): void {
+    this.#log({ event: "restore.helper", ...report });
+    // One write at a time, each whole (a rename): the file always holds the latest report.
+    this.#helperWrites = this.#helperWrites
+      .then(async () => {
+        await mkdir(dirname(restoreHelperStateFile), { recursive: true });
+        const next = `${restoreHelperStateFile}.next`;
+        await writeFile(next, `${JSON.stringify(report)}\n`, { mode: 0o644 });
+        await rename(next, restoreHelperStateFile);
+      })
+      .catch(() => undefined);
+  }
+
+  /** What became of the restore helper on this host since the agent started. */
+  get restoreHelper(): RestoreHelperReport {
+    return this.#helper.report();
+  }
+
   async #waitForApi(socket: string, signal: AbortSignal): Promise<void> {
     for (;;) {
       try {
@@ -1021,6 +1229,50 @@ export class FirecrackerDriver implements HypervisorDriver {
       hash.update(cpu.split("\n").find((line) => line.startsWith(field)) ?? "");
     return hash.digest("hex");
   }
+}
+
+/**
+ * What Firecracker 1.18's answer to a refused file-backed snapshot load says about the image.
+ * Its fault message nests the error chain of `LoadSnapshotError::RestoreFromSnapshot`
+ * (src/vmm/src/persist.rs, snapshot/mod.rs, vstate/memory.rs, builder.rs at v1.18.0). Only these
+ * describe the saved state itself, so only they count against the image:
+ * - the state file's content (SnapshotError): "CRC64 validation failed", "Invalid data version",
+ *   "Magic value does not match arch", "bitcode serialization", "Snapshot size exceeds limit";
+ * - the sanity check (SnapShotStateSanityCheckError): "Invalid snapshot state";
+ * - the memory layout it describes (MemoryError): "exceeds largest possible file offset",
+ *   "Memory region has zero size", "Memory region has zero slots", "is not evenly divisible",
+ *   "Size too large for i64 conversion";
+ * - "TSC, frequency not present in the given snapshot".
+ * Everything else is the host's, and leaves the image parked: an I/O error opening or reading a
+ * file ("Failed to open snapshot file", "IO Error", "Failed to load guest memory", "Seek error",
+ * "Cannot retrieve snapshot file metadata"), an mmap or memfd failing ("Cannot create mmap
+ * region", "Cannot create memfd"), KVM ("Could not access KVM", "Failed to create microVM and
+ * vCPUs", "Failed to restore microVM state", "Failed to restore vCPUs"), and the devices
+ * ("Failed to restore devices": the slot's tap missing or busy).
+ */
+const imageFaultMessages = [
+  "CRC64 validation failed",
+  "Invalid data version",
+  "Magic value does not match arch",
+  "bitcode serialization",
+  "Snapshot size exceeds limit",
+  "Invalid snapshot state",
+  "exceeds largest possible file offset",
+  "Memory region has zero size",
+  "Memory region has zero slots",
+  "is not evenly divisible",
+  "Size too large for i64 conversion",
+  "TSC, frequency not present in the given snapshot",
+] as const;
+
+/** A failed file-backed load, as the agent should take it: the image's fault, or the host's. */
+export function fileLoadFailure(error: unknown): unknown {
+  if (
+    error instanceof FirecrackerApiError &&
+    imageFaultMessages.some((marker) => error.message.includes(marker))
+  )
+    return new SavedImageFault(error.message, false, { cause: error });
+  return error;
 }
 
 async function describe(path: string, hashed: boolean): Promise<SavedFile> {

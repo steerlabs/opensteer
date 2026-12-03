@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/google-gmail-review",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Gmail Send Review",
+    "description": "Review and send email using the official Gmail MCP server."
+  }
+}

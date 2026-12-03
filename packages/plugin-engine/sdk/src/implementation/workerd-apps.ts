@@ -181,6 +181,7 @@ export const workerdApps = (options: {
     readonly runtime: ReturnType<typeof runtimeAdapter>;
     readonly workflows: WorkflowRuntime;
     readonly declarations: DurableDeclarations;
+    readonly purgeCache: (app: string) => Effect.Effect<void, RuntimeProtocolFailed>;
   },
   RuntimeBuildFailed | WorkerdMigrationRequired | WorkflowFailure,
   Scope.Scope
@@ -588,7 +589,28 @@ export const workerdApps = (options: {
           }),
         ).pipe(Effect.mapError(protocolFailure)),
       );
-    return yield* connectedWorkerdApps(options.blobs, { rpc, changes, evaluated, backend });
+    const connected = yield* connectedWorkerdApps(options.blobs, {
+      rpc,
+      changes,
+      evaluated,
+      backend,
+    });
+    const purgeCache = (app: string) =>
+      Effect.flatMap(ensureStarted.pipe(Effect.mapError(startProtocolFailure)), (runtime) =>
+        repeatingAtConnect(
+          Effect.gen(function* () {
+            const url = new URL("/purge-cache", runtime.origin);
+            url.searchParams.set("app", app);
+            const response = yield* http.execute(
+              HttpClientRequest.post(url, {
+                headers: { ...runtime.headers, connection: "close" },
+              }),
+            );
+            if (response.status !== 204) return yield* protocolFailure();
+          }),
+        ).pipe(Effect.mapError(protocolFailure)),
+      );
+    return { ...connected, purgeCache };
   }).pipe(
     Effect.provide(NodeServices.layer),
     Effect.provide(FetchHttpClient.layer),

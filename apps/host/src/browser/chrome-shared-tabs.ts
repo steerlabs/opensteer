@@ -40,7 +40,11 @@ import {
   type BrowserUsePort,
   type BrowserUseTarget,
 } from "../browser-use/browser-repl-service.js";
-import { BrowserCdpConnectionEnded } from "./browser-service.js";
+import {
+  BrowserCdpConnectionEnded,
+  standardCdpCheckDeadlineMs,
+  standardCdpUnansweredRetry,
+} from "./browser-service.js";
 import { ChromeTabBackend, ChromeTabReplyLost } from "./chrome-tab-backend.js";
 import {
   StandardCdpTickets,
@@ -374,14 +378,25 @@ export class ChromeSharedTabs {
     life.addEventListener("abort", close, { once: true });
     if (life.aborted) close();
     const transport = routerStandardTransport(client, "session", life);
-    const reauthorize = async (check = AbortSignal.timeout(1_000)) => {
-      await verify(AbortSignal.any([life, check]), Date.now() + 1_000);
+    const reauthorize = async (check = AbortSignal.timeout(standardCdpCheckDeadlineMs)) => {
+      await verify(AbortSignal.any([life, check]), Date.now() + standardCdpCheckDeadlineMs);
     };
     return {
       ...transport,
       reauthorize,
       send: async (frame: Buffer) => {
-        await reauthorize();
+        // The grant is checked before the frame is written. A check that does not answer is asked
+        // again, the frame unsent, within the bound; a refusal ends at once. A failure of the
+        // write itself is never retried: the command may have run.
+        const unanswered = standardCdpUnansweredRetry(life);
+        for (;;) {
+          try {
+            await reauthorize();
+            break;
+          } catch (error) {
+            await unanswered(error);
+          }
+        }
         life.throwIfAborted();
         await transport.send(frame);
       },

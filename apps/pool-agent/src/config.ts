@@ -46,6 +46,8 @@ export const agentConfigSchema = z
       .min(minimumHomeSilenceMs / 1000)
       .default(defaultHomeSilenceMs / 1000),
     maxConcurrentSaves: z.number().int().min(1).max(64).default(2),
+    /** Disk wakes that read their images at once (they share the array's read bandwidth). */
+    maxConcurrentRestores: z.number().int().min(1).max(64).default(2),
     driver: z.strictObject({
       firecracker: path,
       jailer: path,
@@ -134,6 +136,19 @@ export const agentConfigSchema = z
       /** The mode that works today is the default (review G5); `runtime` is refused at start. */
       guestMode: z.enum(["runtime", "bench"]).default("bench"),
       serialConsole: z.boolean().default(false),
+      /**
+       * A balloon that only takes the guest's reports of its free memory (virtio free page
+       * reporting) and is never inflated: the host lets go of the memory the guest has freed,
+       * so a guest holds, and its save writes, what it is using rather than all it ever used.
+       */
+      freePageReporting: z.boolean().default(true),
+      /**
+       * The program that puts a saved guest's memory back before it runs (host/restore-memory.c,
+       * installed by setup-host.sh from the installer bundle). Where it is installed (root's,
+       * written by no one else), a disk wake leaves the guest on 2 MiB pages and a save writes
+       * only the memory in use; where it is not, or with null, Firecracker's file-backed restore.
+       */
+      restoreHelper: path.nullable().default("/opt/opensteer-pool/bin/restore-memory"),
       /** Diagnostics: each slot proxy's refusals go to the journal. Off by default. */
       egressLog: z.boolean().default(false),
     }),

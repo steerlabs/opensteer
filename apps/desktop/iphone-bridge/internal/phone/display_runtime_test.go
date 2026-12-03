@@ -372,8 +372,12 @@ func TestDisplayLifecycleAndOwnerInput(t *testing.T) {
 	if err != nil || result.(wire.DisplayInputResult).Outcome != "dispatched" || pipeline.hidden[len(pipeline.hidden)-1] != "locked-screen" {
 		t.Fatal("power lock did not protect the stream")
 	}
+	hiddenBeforeStop := len(pipeline.hidden)
 	if _, err := m.displayOperation(ctx, "display.stop", &ref); err != nil || !pipeline.stopped {
 		t.Fatalf("display did not stop: %v", err)
+	}
+	if len(pipeline.hidden) != hiddenBeforeStop {
+		t.Fatalf("display.stop triggered redundant SetPrivacyHidden: %v", pipeline.hidden[hiddenBeforeStop:])
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("media socket survived stop")

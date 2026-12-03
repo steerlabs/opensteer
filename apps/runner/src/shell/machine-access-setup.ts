@@ -1,5 +1,5 @@
 import type { RunnerConfig } from "@opensteer/config";
-import { createId, harnessCatalogEntry, type ThreadAccessMode } from "@opensteer/core";
+import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { spawnSupervised, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
 import type { MachineAccessRunContext, MachineAccessRunMachine } from "@opensteer/protocol";
 import {
@@ -59,12 +59,7 @@ export interface MachineAccessSetup {
  * way instead of guessing at settings that are already right.
  */
 export type MachineAccessUnavailableReason =
-  | "none-reachable"
-  | "platform"
-  | "driver-unsupported"
-  | "driver-access-mode"
-  | "no-ssh"
-  | "probe-failed";
+  "none-reachable" | "platform" | "driver-access-mode" | "no-ssh" | "probe-failed";
 
 export interface MachineAccessUnavailable {
   readonly reason: MachineAccessUnavailableReason;
@@ -93,43 +88,37 @@ export interface MachineAccessValidationHook {
 }
 
 /**
- * Whether this Run's harness can reach the relay socket, measured per driver
- * and access mode rather than assumed per boundary, and declared on the
- * harness catalog entry (`machineAccess` in `harnessCatalog`). Claude's sandbox takes an
- * explicit Unix-socket allowance on every platform. Codex's sandbox allows
- * AF_UNIX exactly when its network is on, which Opensteer's full-access
- * configuration turns on for both boundaries; every other Codex mode denies
- * connect() outright and has no per-path allowance, so nothing is set up and
- * the notice says why. A driver kind the catalog does not name is denied:
- * nothing has measured what its sandbox permits.
+ * Whether this Run can reach the relay socket. Any engine is eligible on
+ * macOS and Linux — the Runner's launch probe verifies the actual relay
+ * socket and `ssh` shim before the engine starts — except a driver whose own
+ * command sandbox deterministically blocks AF_UNIX outside `full-access`
+ * (`requiresFullAccess: true`, e.g. Codex).
  */
 export function machineAccessUnavailableReason(
   platform: NodeJS.Platform,
-  driverKind: string,
   accessMode: ThreadAccessMode,
+  options?: { readonly requiresFullAccess?: boolean },
 ): MachineAccessUnavailableReason | undefined {
-  const machineAccess = harnessCatalogEntry(driverKind)?.machineAccess;
-  if (!machineAccess) return "driver-unsupported";
-  if (!machineAccess.platforms.some((supported) => supported === platform)) return "platform";
-  if (machineAccess.accessModes === "all") return undefined;
-  return machineAccess.accessModes.includes(accessMode) ? undefined : "driver-access-mode";
+  if (platform !== "darwin" && platform !== "linux") return "platform";
+  if (options?.requiresFullAccess && accessMode !== "full-access") return "driver-access-mode";
+  return undefined;
 }
 
 export function isMachineAccessEligible(
   platform: NodeJS.Platform,
-  driverKind: string,
   accessMode: ThreadAccessMode,
+  options?: { readonly requiresFullAccess?: boolean },
 ): boolean {
-  return machineAccessUnavailableReason(platform, driverKind, accessMode) === undefined;
+  return machineAccessUnavailableReason(platform, accessMode, options) === undefined;
 }
 
 export async function planMachineAccess(options: {
   readonly accessMode: ThreadAccessMode;
-  readonly driverKind: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly helperBinary: string;
   readonly machineAccess: MachineAccessRunContext;
   readonly platform?: NodeJS.Platform;
+  readonly requiresFullAccess?: boolean;
 }): Promise<MachineAccessPlan> {
   const platform = options.platform ?? process.platform;
   if (options.machineAccess.machines.length === 0) {
@@ -137,8 +126,10 @@ export async function planMachineAccess(options: {
   }
   const ineligible = machineAccessUnavailableReason(
     platform,
-    options.driverKind,
     options.accessMode,
+    options.requiresFullAccess !== undefined
+      ? { requiresFullAccess: options.requiresFullAccess }
+      : undefined,
   );
   if (ineligible || (platform !== "darwin" && platform !== "linux")) {
     return { reason: ineligible ?? "platform" };
@@ -468,8 +459,6 @@ export function machineAccessUnavailableSentence(reason: MachineAccessUnavailabl
       return "No other computers are reachable from this Run. Nothing in the opensteer:computers skill applies.";
     case "platform":
       return "This Runner's operating system cannot reach other computers.";
-    case "driver-unsupported":
-      return "This AI engine cannot reach other computers.";
     case "driver-access-mode":
       return "This AI engine reaches other computers only in Full access mode, and this Run is not in it; a new Run in Full access can.";
     case "no-ssh":

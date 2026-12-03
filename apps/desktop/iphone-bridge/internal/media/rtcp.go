@@ -59,6 +59,10 @@ func fullIntraRequest(sender, source uint32, sequence byte) []byte {
 	return packet
 }
 
+func byePacket(sender uint32) []byte {
+	return rtcpPacket(203, 1, 8, sender)
+}
+
 type rtcpController struct {
 	source, sender, rate     uint32
 	cname                    string
@@ -157,4 +161,15 @@ func (c *rtcpController) tick(now time.Time) []byte {
 
 func (c *rtcpController) gotKeyframe() {
 	c.needKey, c.requests = false, 0
+}
+
+// bye builds an RFC 3550 compound RTCP RR + SDES(CNAME) + BYE packet to signal
+// immediate receiver departure before closing the UDP transport.
+func (c *rtcpController) bye() []byte {
+	if c.sender == 0 {
+		return nil
+	}
+	out := receiverReport(c.sender, nil)
+	out = append(out, sourceDescription(c.sender, c.cname)...)
+	return append(out, byePacket(c.sender)...)
 }

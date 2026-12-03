@@ -57,3 +57,43 @@ it("keeps a cloud plugin's blocked-shaped data as a regular result", () => {
   });
   expect(response.isError).not.toBe(true);
 });
+
+it.each([
+  {
+    reason: "UserDeniedAction",
+    content: [
+      { type: "text", text: "Action canceled. The user declined the confirmation request." },
+    ],
+    _meta: {},
+  },
+  {
+    reason: "AdminPolicyBlock",
+    content: [{ type: "text", text: "Localized refusal with private details" }],
+    _meta: {
+      "google.com/error": {
+        details: [
+          { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "AdminPolicyBlock" },
+        ],
+      },
+    },
+  },
+])("marks $reason as a stop in the agent response", ({ reason, content, _meta }) => {
+  const result = projectDirectPluginTools({
+    execution: {
+      ok: true,
+      value: {
+        path: 'tools["local-calendar"].change',
+        ok: true,
+        value: { kind: "mcp", result: { isError: true, content, _meta } },
+      },
+    },
+  });
+  expect(presentPluginToolResult({ result })).toMatchObject({
+    isError: true,
+    _meta: { "opensteer/workspace-stop": { reason, retryable: false } },
+    content: [
+      { type: "text", text: expect.stringContaining("REST endpoint, or browser automation") },
+    ],
+  });
+  expect(JSON.stringify(result)).not.toContain("private details");
+});

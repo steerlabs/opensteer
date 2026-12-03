@@ -596,6 +596,7 @@ describe("Codex app-server harness", () => {
     const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-model-command-"));
     temporaryDirectories.push(directory);
     const driver = new CodexHarnessDriver({ launch: fakeLaunch() });
+    expect(driver.machineAccessRequiresFullAccess).toBe(true);
     const isolated = testProviderState(directory, "isolated");
     await mkdir(isolated.providerHomeDirectory ?? directory, { recursive: true });
     await mkdir(isolated.store.directory, { recursive: true });

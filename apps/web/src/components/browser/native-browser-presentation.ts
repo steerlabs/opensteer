@@ -11,7 +11,6 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import {
   nativeBrowserPresented,
   nativeBrowserPresentationPending,
-  notifyNativeBrowserOutsidePointer,
 } from "../native-browser-overlays.js";
 
 export type BrowserHandoff = "pending" | "admitted" | "terminal";
@@ -138,10 +137,6 @@ export function useNativeBrowserPresentation({
     let blockedGeneration: number | null = null;
     let pendingEvents: DesktopBrowserPresentationEvent[] = [];
     const event = (event: DesktopBrowserPresentationEvent, buffer = true) => {
-      if (event.type === "overlay-outside-pointer") {
-        notifyNativeBrowserOutsidePointer();
-        return;
-      }
       if (event.type === "key" || event.type === "window-focus") return;
       if (busy && buffer && event.type !== "ended") {
         pendingEvents.push(event);
@@ -161,10 +156,7 @@ export function useNativeBrowserPresentation({
       if ("revision" in event) target.current = { ...current, revision: event.revision };
       if (event.type === "placed") {
         setPlacement(event);
-        nativeBrowserPresented(
-          { presentationId: event.presentationId, revision: event.revision },
-          { bounds: event.bounds, surfaceId: event.surfaceId },
-        );
+        nativeBrowserPresented({ presentationId: event.presentationId, revision: event.revision });
         finishPending();
       } else if (event.type === "find") setFindResult(event);
       else if (event.type === "fullscreen") setFullscreen(event.active);

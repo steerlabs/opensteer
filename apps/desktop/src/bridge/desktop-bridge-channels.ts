@@ -43,7 +43,6 @@ export const desktopBridgeChannels = {
   browserPresentationUpdate: "opensteer.desktop.browser.browserPresentationUpdate",
   browserPresentationRelease: "opensteer.desktop.browser.browserPresentationRelease",
   browserWindowFocused: "opensteer.desktop.browser.browserWindowFocused",
-  browserCaptureOverlayBacking: "opensteer.desktop.browser.browserCaptureOverlayBacking",
   browserAcquireOverlay: "opensteer.desktop.browser.browserAcquireOverlay",
   browserReleaseOverlay: "opensteer.desktop.browser.browserReleaseOverlay",
   browserFind: "opensteer.desktop.browser.browserFind",

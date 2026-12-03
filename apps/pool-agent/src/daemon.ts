@@ -43,6 +43,7 @@ export async function runDaemon(extra: Pick<PoolAgentOptions, "checkpoint"> = {}
     saveAfterMs: config.saveAfterSeconds === null ? null : config.saveAfterSeconds * 1000,
     homeSilenceMs: config.homeSilenceSeconds * 1000,
     maxConcurrentSaves: config.maxConcurrentSaves,
+    maxConcurrentRestores: config.maxConcurrentRestores,
     ...(egressFetch ? { egressFetch } : {}),
     log,
     // Rule S2: a failed journal write ends the process; systemd starts it again

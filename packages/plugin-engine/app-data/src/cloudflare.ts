@@ -14,7 +14,7 @@ import { HostApiCheck } from "./contracts/host-api.ts";
 import { CacheCommand, CacheError, CacheReply } from "@opensteer/plugin-engine-app-cache/contracts";
 import { holdLeases } from "@opensteer/plugin-engine-app-cache";
 import { discardsEvaluated } from "@opensteer/plugin-engine-app-cache/changes";
-import { sqliteCache } from "@opensteer/plugin-engine-app-cache/sqlite";
+import { purgeSqliteCache, sqliteCache } from "@opensteer/plugin-engine-app-cache/sqlite";
 import { evaluatedStore } from "./implementation/evaluated.ts";
 import type {
   EvaluatedChanged,
@@ -347,6 +347,12 @@ export const makeFacetSupervisor = (
       });
     const evaluated = evaluatedStore(state.storage);
     const cached = sqliteCache(state.storage);
+    let cacheEpoch = 0;
+    const purgeCache = Effect.gen(function* () {
+      cacheEpoch++;
+      yield* purgeSqliteCache(state.storage);
+      yield* Clock.currentTimeMillis.pipe(Effect.flatMap(evaluated.changed));
+    });
     // Every cache command, from the host or from an invocation, passes here, so a change is
     // recorded for evaluated results before any caller can read them again: an invalidation, an
     // explicit refresh, or any command that replaced a value with different data, such as a
@@ -548,6 +554,7 @@ export const makeFacetSupervisor = (
     ) =>
       Effect.scoped(
         Effect.gen(function* () {
+          const invocationCacheEpoch = cacheEpoch;
           yield* admit(invocation.identity, invocation.concurrent).pipe(
             Effect.withSpan("runtime.app.data.admit"),
           );
@@ -564,7 +571,13 @@ export const makeFacetSupervisor = (
             const leases =
               namespace === undefined
                 ? undefined
-                : yield* holdLeases((command) => store(namespace, command));
+                : yield* holdLeases((command) =>
+                    Effect.suspend(() =>
+                      invocationCacheEpoch === cacheEpoch
+                        ? store(namespace, command)
+                        : Effect.fail(new CacheError({ reason: "storage" })),
+                    ),
+                  );
             const closeLeases = () =>
               leases === undefined ? Promise.resolve() : Effect.runPromise(leases.close);
             const call = yield* Effect.acquireRelease(
@@ -657,6 +670,7 @@ export const makeFacetSupervisor = (
       );
     return {
       enter,
+      purgeCache,
       cache: (namespace: string, command: unknown) => enter(cache(namespace, command)),
       /**
        * A cache command's reply, with how this supervisor was running when it answered: whether

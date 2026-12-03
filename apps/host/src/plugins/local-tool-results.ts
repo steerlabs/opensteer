@@ -1,7 +1,12 @@
 import { BlockedSchema, type Blocked } from "@opensteer/core";
 import { agentToolFailureResult, agentToolRecordResult } from "@opensteer/agent-tools";
-import { ContentBlockSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ContentBlockSchema,
+  type CallToolResult,
+  type ContentBlock,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { workspaceMcpStopReason, workspaceMcpStopResult } from "apps/mcp";
 import { HostToolResultSchema, LocalMcpResultSchema } from "./engine-protocol.js";
 
 const outcome = z
@@ -43,14 +48,21 @@ export function projectDirectPluginTools(
     if (!local.success) return call;
     const { value: _value, ...rest } = call;
     switch (local.data.kind) {
-      case "value":
-        return { ...rest, value: local.data.value };
+      case "value": {
+        const reason = workspaceMcpStopReason(local.data.value);
+        return reason
+          ? { ...rest, ok: false, value: workspaceMcpStopResult(reason) }
+          : { ...rest, value: local.data.value };
+      }
       case "blocked":
         kind ??= "blocked";
         return { ...rest, ok: false, error: local.data.blocked };
-      case "mcp":
+      case "mcp": {
         kind = "mcp";
-        return { ...rest, ok: local.data.result.isError !== true, mcp: local.data.result };
+        const reason = workspaceMcpStopReason(local.data.result);
+        const mcp = reason ? workspaceMcpStopResult(reason) : local.data.result;
+        return { ...rest, ok: mcp.isError !== true, mcp };
+      }
     }
   };
   const body = parsed.data.execution;
@@ -62,7 +74,7 @@ export function projectDirectPluginTools(
   };
 }
 
-export function presentPluginToolResult(record: Record<string, unknown>) {
+export function presentPluginToolResult(record: Record<string, unknown>): CallToolResult {
   const parsed = presentation.safeParse(record.result);
   if (!parsed.success) return agentToolRecordResult(record);
   const { value } = parsed.data.execution;
@@ -74,11 +86,13 @@ export function presentPluginToolResult(record: Record<string, unknown>) {
   const blocks = (call: Outcome) => {
     const result = LocalMcpResultSchema.safeParse(call.mcp);
     if (!result.success || !isLocalPath(call.path)) return null;
+    const reason = workspaceMcpStopReason(result.data);
+    if (reason) return workspaceMcpStopResult(reason);
     return { ...result.data, content: z.array(ContentBlockSchema).parse(result.data.content) };
   };
   if (!direct && !Array.isArray(value)) return blocks(value) ?? agentToolRecordResult(record);
   const calls = Array.isArray(value) ? value : [value];
-  const attachments = calls.flatMap((call) => blocks(call)?.content ?? []);
+  const attachments = calls.flatMap<ContentBlock>((call) => blocks(call)?.content ?? []);
   if (!attachments.length) return agentToolRecordResult(record);
   const summary = calls.map(({ mcp, ...call }) => {
     const output = LocalMcpResultSchema.safeParse(mcp);

@@ -166,7 +166,7 @@ func (s *screenSession) startDisplay(ctx context.Context, p *wire.DisplayStartPa
 	started := false
 	defer func() {
 		if !started {
-			_ = d.stop()
+			_ = d.stop(context.Background())
 		}
 	}()
 	if state, reason := displayPrivacy(state, foreground, foregroundKnown); state != "" {
@@ -222,14 +222,16 @@ func (s *screenSession) startDisplay(ctx context.Context, p *wire.DisplayStartPa
 	return wire.DisplayStartResult{SocketPath: sock}, nil
 }
 
-func (d *displaySession) stop() error {
+func (d *displaySession) stop(parent context.Context) error {
 	d.stopOnce.Do(func() {
 		if d.stopRoute != nil {
 			d.stopRoute()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if parent == nil || parent.Err() != nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 		defer cancel()
-		d.pipeline.SetPrivacyHidden("protected", "session-ended")
 		d.stopErr = d.pipeline.Stop(ctx)
 		d.cancel()
 		_ = os.Remove(d.config.SocketPath)
@@ -237,14 +239,13 @@ func (d *displaySession) stop() error {
 	return d.stopErr
 }
 
-func (s *screenSession) stopDisplay(ref *wire.DisplayRef) error {
+func (s *screenSession) stopDisplay(ctx context.Context, ref *wire.DisplayRef) error {
 	s.displayMu.Lock()
 	d := s.display
 	if d == nil || (ref != nil && d.ref != *ref) {
 		s.displayMu.Unlock()
 		return nil
 	}
-	d.pipeline.SetPrivacyHidden("protected", "session-ended")
 	s.display = nil
 	s.displayMu.Unlock()
 	if d.monitorDone != nil {
@@ -253,7 +254,7 @@ func (s *screenSession) stopDisplay(ref *wire.DisplayRef) error {
 		<-d.monitorDone
 	}
 	_ = s.resetOwnerInput()
-	return d.stop()
+	return d.stop(ctx)
 }
 
 func (s *screenSession) monitorDisplay(life context.Context, d *displaySession, guard func() error) {

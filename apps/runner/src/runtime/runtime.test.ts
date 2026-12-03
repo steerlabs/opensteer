@@ -7307,6 +7307,106 @@ describe("RunnerRuntime", () => {
       }
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "provisions SSH machine access for any engine without a per-engine matrix, and gates only full-access-only drivers",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "opensteer-runtime-machine-access-"));
+      try {
+        const workspacePath = join(root, "workspace");
+        await mkdir(workspacePath, { recursive: true });
+        const privateStateDirectory = join(root, "private");
+        await mkdir(privateStateDirectory, { recursive: true });
+        const registry = new HarnessRegistry();
+        const antigravity = new FakeHarnessDriver("antigravity");
+        const restricted = new FakeHarnessDriver("restricted-sandbox", undefined, [], true);
+        registry.registerDriver(antigravity);
+        registry.registerDriver(restricted);
+
+        const environmentId = createId("environment");
+        const runtime = configuredRuntime({
+          environmentId,
+          machineAccess: {
+            helperBinary: testNativeFsHelperBinary,
+            hostUrl: new URL("http://127.0.0.1:4310"),
+          },
+          privateStateDirectory,
+          registry,
+          workspacePrepare: async () => ({ instructions: undefined, path: workspacePath }),
+        });
+
+        const machineAccess = {
+          callerMachineName: "Tim's MacBook Pro",
+          machines: [
+            {
+              alias: "office-mac",
+              commands: true,
+              forwarding: true,
+              fullDiskAccess: true,
+              hostPublicKey:
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+              lastSeenAt: new Date().toISOString(),
+              name: "Tim's MacBook Pro (2)",
+              platform: "darwin" as const,
+              runnerId: createId("runner"),
+              shares: [],
+              status: "online" as const,
+            },
+          ],
+          omittedMachines: 0,
+        };
+
+        try {
+          const messages: RunnerOperationalReport[] = [];
+          const sink: RunnerMessageSink = {
+            send: async (message) => void messages.push(message),
+          };
+          const runOnce = async (
+            driverKind: string,
+            accessMode: "auto" | "full-access",
+          ): Promise<void> => {
+            const before = messages.length;
+            const base = executeCommand(environmentId, driverKind);
+            const command = RunnerCommandSchema.parse({
+              ...base,
+              context: { ...base.context, accessMode, machineAccess },
+            }) as Extract<RunnerCommand, { type: "run.execute" }>;
+            await reconcile(registry, command);
+            await expect(runtime.handleCommand(command, sink)).resolves.toEqual({
+              status: "accepted",
+            });
+            await waitUntil(() => runtime.activeRunIds().length === 0);
+            expect(hasEvent(messages.slice(before), "run.completed")).toBe(true);
+          };
+
+          // Any engine without machineAccessRequiresFullAccess works in auto mode.
+          await runOnce("antigravity", "auto");
+          expect(antigravity.context?.commandEnvironment?.PATH).toBeTruthy();
+          expect(antigravity.context?.machineAccessNotice).toContain(
+            "- office-mac (macOS, online):",
+          );
+
+          // A driver whose sandbox blocks AF_UNIX outside full-access skips setup in auto mode,
+          // and receives full SSH routes once switched to full-access.
+          await runOnce("restricted-sandbox", "auto");
+          expect(restricted.contexts[0]?.commandEnvironment?.PATH).toBeUndefined();
+          expect(restricted.contexts[0]?.machineAccessNotice).toContain(
+            "This AI engine reaches other computers only in Full access mode",
+          );
+
+          await runOnce("restricted-sandbox", "full-access");
+          expect(restricted.contexts[1]?.commandEnvironment?.PATH).toBeTruthy();
+          expect(restricted.contexts[1]?.machineAccessNotice).toContain(
+            "- office-mac (macOS, online):",
+          );
+        } finally {
+          await runtime.close();
+        }
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
 });
 
 describe("harness process environment", () => {
@@ -7878,6 +7978,7 @@ class FakeHarnessDriver implements HarnessDriver {
   readonly sources = fakeHarnessSources;
   readonly configSchema = z.strictObject({});
   readonly environmentVariables: readonly string[];
+  readonly machineAccessRequiresFullAccess: boolean;
   /** Mirrors Codex: one native session store for every profile of this driver. */
   readonly providerStoreScope: HarnessProviderStoreScope = {
     kind: "driver-shared",
@@ -7893,10 +7994,12 @@ class FakeHarnessDriver implements HarnessDriver {
     sessionFactory: (context: HarnessSessionContext) => HarnessSession = () =>
       new FakeHarnessSession(),
     environmentVariables: readonly string[] = [],
+    machineAccessRequiresFullAccess = false,
   ) {
     this.kind = HarnessIdSchema.parse(kind);
     this.#sessionFactory = sessionFactory;
     this.environmentVariables = environmentVariables;
+    this.machineAccessRequiresFullAccess = machineAccessRequiresFullAccess;
   }
 
   async create(input: { readonly instanceId: HarnessInstanceId }): Promise<HarnessAdapter> {
@@ -8927,6 +9030,7 @@ function configuredRuntime(input: {
   readonly deploymentShape?: ConstructorParameters<typeof RunnerRuntime>[0]["deploymentShape"];
   readonly environmentId: ReturnType<typeof createId<"environment">>;
   readonly logger?: ConstructorParameters<typeof RunnerRuntime>[0]["logger"];
+  readonly machineAccess?: ConstructorParameters<typeof RunnerRuntime>[0]["machineAccess"];
   readonly maxRunEvents?: number;
   readonly maxConcurrentRuns?: number;
   readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
@@ -8954,6 +9058,7 @@ function configuredRuntime(input: {
       harnesses: input.registry,
       ...(input.containment ? { containment: input.containment } : {}),
       ...(input.logger ? { logger: input.logger } : {}),
+      ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       maxConcurrentRuns: input.maxConcurrentRuns ?? 1,
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),

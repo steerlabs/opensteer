@@ -15,6 +15,7 @@ import {
   ManagedRuntime,
   Option,
   Redacted,
+  Result,
   Scope,
   Schema,
 } from "effect";
@@ -270,12 +271,15 @@ test.for(fixtureFlows)(
     const brokerAttempts = new Map<string, BrokeredOAuthAttempt>();
     const acknowledged: string[] = [];
     const revoked: string[] = [];
+    const grantsToPurge: string[] = [];
     let refreshed = 0;
     let heldRefresh:
       { readonly resultId: string; readonly result: BrokeredOAuthResult } | undefined;
     let accountLinkGeneration = "g".repeat(43);
     let alteredResult: ((value: BrokeredOAuthResult) => BrokeredOAuthResult) | undefined;
     let excessScope = false;
+    let refuseRefresh = false;
+    let omitRefreshScope = false;
     const broker: OAuthBrokerPort = {
       start: ({ binding }) =>
         Effect.sync(() => {
@@ -319,6 +323,7 @@ test.for(fixtureFlows)(
       refresh: (attempt) =>
         Effect.gen(function* () {
           expect(Redacted.value(attempt.refreshToken)).toBe("broker-refresh");
+          if (refuseRefresh) return yield* new OAuthBrokerFailed({ reason: "grant_rejected" });
           if (heldRefresh === undefined) {
             refreshed++;
             heldRefresh = {
@@ -329,7 +334,7 @@ test.for(fixtureFlows)(
                   accessToken: "broker-access-renewed",
                   refreshToken: "broker-refresh-rotated",
                   tokenType: "Bearer",
-                  grantedScopes: ["read"],
+                  grantedScopes: omitRefreshScope ? [] : ["read"],
                   expiresAt: Date.now() + 3_600_000,
                 },
               },
@@ -344,7 +349,7 @@ test.for(fixtureFlows)(
         }),
       revoke: ({ attemptId, tokens }) =>
         Effect.sync(() => {
-          expect(Redacted.value(tokens).refreshToken).toBe("broker-refresh-rotated");
+          expect(Redacted.value(tokens).refreshToken).toMatch(/^broker-refresh(?:-rotated)?$/u);
           revoked.push(attemptId);
         }),
       validate: (binding) =>
@@ -426,6 +431,47 @@ test.for(fixtureFlows)(
           ...(brokerClient === undefined
             ? {}
             : {
+                hooks: {
+                  userLinks: () => Effect.succeed([]),
+                  appLinks: () => Effect.succeed([]),
+                  sourceActorLost: () => Effect.void,
+                  appResolving: (_app, accounts, uses) =>
+                    Effect.succeed(
+                      new Set(
+                        [...accounts, ...uses.map(({ account }) => account)].map(({ id }) => id),
+                      ),
+                    ),
+                  appsResolving: (_owner, apps) =>
+                    Effect.succeed(
+                      apps.map(({ accounts, appUses }) =>
+                        Result.succeed(
+                          new Set(
+                            [...accounts, ...appUses.map(({ account }) => account)].map(
+                              ({ id }) => id,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  removalResolving: (_app, accounts, uses) =>
+                    Effect.succeed(
+                      new Set(
+                        [...accounts, ...uses.map(({ account }) => account)].map(({ id }) => id),
+                      ),
+                    ),
+                  accountsResolving: (accounts) =>
+                    Effect.succeed(new Set(accounts.map(({ id }) => id))),
+                  connectionCompleting: () => Effect.void,
+                  appCreated: () => Effect.void,
+                  appRemoving: () => Effect.void,
+                  appAccountConnected: () => Effect.void,
+                  accountCreated: () => Effect.void,
+                  accountRemoving: () => Effect.void,
+                  accountAuthorizationLost: ({ id }) =>
+                    Effect.sync(() => {
+                      grantsToPurge.push(id);
+                    }),
+                },
                 oauth: {
                   httpClient: yield* HttpClient.HttpClient,
                   clientName: "Fixture",
@@ -927,14 +973,25 @@ test.for(fixtureFlows)(
         engine.apps.deploy({ owner, name: "Brokered", files: files(brokeredSource()) }),
       );
       const target = { app: brokered.app.id, requirement: "service" };
+      const redirectUri = HttpUrl.make("https://host.fixture.invalid/callback");
       const connect = async () => {
         const connection = await run(engine.accountConnections.create({ owner, target }));
+        const setup = await run(
+          engine.accountConnections.oauthSetup({
+            owner,
+            provider: connection.provider.id,
+            connection: connection.id,
+            method: AuthMethodName.make("oauth"),
+            redirectUri,
+          }),
+        );
+        expect(setup).toMatchObject({ firstParty: { label: "Fixture sign-in" }, scopes: ["read"] });
         const started = await run(
           engine.accountConnections.startOAuth({
             owner,
             connection: connection.id,
             method: AuthMethodName.make("oauth"),
-            redirectUri: HttpUrl.make("https://host.fixture.invalid/callback"),
+            redirectUri,
           }),
         );
         expect(started).toMatchObject({
@@ -998,6 +1055,17 @@ test.for(fixtureFlows)(
         run(engine.managedAccounts.completeBrokeredOAuth(rejectedBroker)),
       ).rejects.toMatchObject({ _tag: "OAuthCompletionFailed", reason: "scope_exceeded" });
       excessScope = false;
+      const partialGrant = await connect();
+      alteredResult = (value) => ({ ...value, tokens: { ...value.tokens, grantedScopes: [] } });
+      await expect(
+        run(engine.managedAccounts.completeBrokeredOAuth(partialGrant)),
+      ).rejects.toMatchObject({
+        _tag: "OAuthCompletionFailed",
+        reason: "scope_missing",
+        cause: { stage: "exchange", field: "scope" },
+      });
+      alteredResult = undefined;
+      expect(revoked).toContain(partialGrant.attemptId);
       expect(acknowledged).toHaveLength(2);
       for (const change of [
         { provider: "other" },
@@ -1052,6 +1120,26 @@ test.for(fixtureFlows)(
           }),
         ),
       ).rejects.toMatchObject({ _tag: "AccountConnectionTargetChanged" });
+      const extraHost = await run(engine.accountConnections.create({ owner, target }));
+      const extraHostInput = {
+        owner,
+        connection: extraHost.id,
+        method: AuthMethodName.make("oauth"),
+        redirectUri,
+      };
+      expect(
+        await run(
+          engine.accountConnections.oauthSetup({
+            ...extraHostInput,
+            provider: extraHost.provider.id,
+          }),
+        ),
+      ).not.toHaveProperty("firstParty");
+      await expect(run(engine.accountConnections.startOAuth(extraHostInput))).rejects.toMatchObject(
+        {
+          _tag: "OAuthClientUnavailable",
+        },
+      );
       for (const kind of ["first-party", "custom"] as const) {
         const source =
           kind === "first-party"
@@ -1100,6 +1188,51 @@ test.for(fixtureFlows)(
         await run(engine.accounts.remove({ owner, account: saved.id }));
       }
       expect(oauthRequests).toEqual(["/token", "/revoke", "/token"]);
+      await run(
+        engine.apps.deploy({ owner, app: brokered.app.id, files: files(brokeredSource()) }),
+      );
+      const revokedGrant = await run(engine.managedAccounts.completeBrokeredOAuth(await connect()));
+      refuseRefresh = true;
+      await expect(
+        run(
+          engine.tools.call({
+            app: brokered.app.id,
+            tool: ToolName.make("probe"),
+            input: {},
+            accounts: { app: {}, user: { service: [revokedGrant.id] } },
+          }),
+        ),
+      ).rejects.toMatchObject({ _tag: "OAuthReconnectRequired" });
+      expect(await run(engine.accounts.signIn({ owner, account: revokedGrant.id }))).toMatchObject({
+        state: "reconnect",
+      });
+      expect(grantsToPurge).toEqual([revokedGrant.id]);
+      expect(observed).toEqual(["Bearer broker-access-renewed"]);
+
+      refuseRefresh = false;
+      omitRefreshScope = true;
+      heldRefresh = undefined;
+      const pendingPartialRenewal = await connect();
+      const partialRenewal = await run(
+        engine.managedAccounts.completeBrokeredOAuth(pendingPartialRenewal),
+      );
+      const callPartial = () =>
+        run(
+          engine.tools.call({
+            app: brokered.app.id,
+            tool: ToolName.make("probe"),
+            input: {},
+            accounts: { app: {}, user: { service: [partialRenewal.id] } },
+          }),
+        );
+      await expect(callPartial()).rejects.toMatchObject({ _tag: "OAuthRenewalFailed" });
+      await expect(callPartial()).rejects.toMatchObject({
+        _tag: "OAuthReconnectRequired",
+        reason: "scope_missing",
+      });
+      expect(grantsToPurge).toEqual([revokedGrant.id, partialRenewal.id]);
+      expect(revoked).toContain(pendingPartialRenewal.attemptId);
+      expect(observed).toEqual(["Bearer broker-access-renewed"]);
     }
     const tables = await run(
       Effect.gen(function* () {

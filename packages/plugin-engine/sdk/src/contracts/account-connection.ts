@@ -287,6 +287,8 @@ export const AccountConnectionsGroup = HttpApiGroup.make("accountConnections")
       success: OAuthClientSetup,
       error: [
         StorageError,
+        AccountConnectionNotFound,
+        AccountConnectionTargetChanged,
         ProviderNotFound,
         AuthMethodInvalid,
         CredentialsError,

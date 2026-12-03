@@ -49,6 +49,7 @@ export const mcpCatalog = (options: McpCatalogOptions, kinds: OperationKinds) =>
     const invalid = () => new McpError({ phase: "connect", reason: "invalid_input" });
     const parsed = yield* Schema.decodeUnknownEffect(McpToolsOptions)({
       url: options.url,
+      protocolVersion: options.protocolVersion,
       accountId: options.account?.id,
       headers: options.headers,
       signal: options.signal,
@@ -56,7 +57,10 @@ export const mcpCatalog = (options: McpCatalogOptions, kinds: OperationKinds) =>
     }).pipe(Effect.mapError(invalid));
     // The account's scope separates credentials, so the server alone identifies its catalog.
     const cache = yield* catalogScope(options, options.headers, invalid);
-    const id = yield* cacheKey({ url: parsed.url });
+    const id = yield* cacheKey({
+      url: parsed.url,
+      ...(parsed.protocolVersion === undefined ? {} : { protocolVersion: parsed.protocolVersion }),
+    });
     const key: JsonValue = ["mcp-catalog-v3", id, "current"];
     const changed =
       cache === undefined ? undefined : fromPromise(method(cache, "invalidate"), "cache")(key);

@@ -240,6 +240,14 @@ export class HarnessRegistry {
     return this.#drivers.get(kind)?.environmentVariables ?? [];
   }
 
+  /**
+   * True only when this driver's own command sandbox deterministically blocks
+   * Unix domain sockets outside `full-access`.
+   */
+  machineAccessRequiresFullAccess(kind: HarnessId): boolean {
+    return this.#drivers.get(kind)?.driver.machineAccessRequiresFullAccess === true;
+  }
+
   subscribePreparations(listener: (instanceId: HarnessInstanceId) => void): () => void {
     this.#assertOpen();
     this.#preparationListeners.add(listener);

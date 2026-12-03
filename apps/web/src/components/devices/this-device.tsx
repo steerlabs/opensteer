@@ -26,7 +26,12 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { setUpThisDevice, type DeviceSetupStage, type FinishSetupCause } from "./device-setup.js";
+import {
+  setUpThisDevice,
+  type DeviceSetupStage,
+  type DeviceStatusCause,
+  type FinishSetupCause,
+} from "./device-setup.js";
 import {
   deferredSetup,
   rememberDeferredSetup,
@@ -60,12 +65,13 @@ export interface ThisDevice {
   /** The full-window setup step on screen, or null while the workspace shows. */
   readonly step: DeviceSetupStep | null;
   readonly stage: DeviceSetupStage | null;
-  readonly cause: FinishSetupCause | null;
+  readonly cause: DeviceStatusCause | null;
   readonly choice: DeviceSetupChoice | null;
   readonly openSetup: () => void;
   readonly goTo: (step: DeviceSetupStep | null) => void;
   readonly setUp: (choice: DeviceSetupChoice) => Promise<void>;
   readonly retryBind: () => Promise<void>;
+  readonly retryConnection: () => Promise<void>;
   /** Sign out and remove this Mac: the one leave, which desktop main delivers. */
   readonly leave: () => Promise<void>;
 }
@@ -291,6 +297,12 @@ export function useThisDeviceLifecycle(input: {
     }
   }, [bindThisDevice, deploymentId, record?.enrolled, goTo]);
 
+  const retryConnection = useCallback(async () => {
+    if (!bridge || !deploymentId) return;
+    await bridge.retryDeviceConnection({ deploymentId });
+    onLocalStatus(await bridge.getLocalExecutionStatus({ deploymentId }));
+  }, [bridge, deploymentId, onLocalStatus]);
+
   const leave = useCallback(async () => {
     if (!bridge || !deploymentId) return;
     rememberSetupStep(deploymentId, null);
@@ -324,12 +336,19 @@ export function useThisDeviceLifecycle(input: {
       !cause &&
       membership.state === "finish-setup"
         ? { kind: "failed", detail: membership.reason }
-        : cause,
+        : !hosting &&
+            enrolledRunnerId !== null &&
+            localStatus?.runner.state === "failed" &&
+            !cause &&
+            membership.state === "ready"
+          ? { kind: "runner-offline", detail: localStatus.runner.detail }
+          : cause,
     choice,
     openSetup,
     goTo,
     setUp,
     retryBind,
+    retryConnection,
     leave,
   };
 }

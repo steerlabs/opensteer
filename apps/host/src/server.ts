@@ -6,6 +6,7 @@ import { standardCdpConnectPrefix } from "./browser/standard-cdp-tickets.js";
 import { standardCdpMessageMaxBytes } from "@opensteer/protocol/standard-cdp";
 import { registerPluginWebhookRoutes } from "./plugins/plugin-webhook-routes.js";
 import { registerPluginOAuthRoutes } from "./plugins/plugin-oauth-routes.js";
+import { recordPluginApprovalDevice } from "./plugins/plugin-approval-device.js";
 import { withClientSendKeys } from "./threads/client-send-keys.js";
 import type { MessageId } from "@opensteer/core";
 import { createPersonalReads } from "./server/personal-reads.js";
@@ -2258,6 +2259,11 @@ export async function createHostServer(
                     code: "conflict",
                     message: "Plugin Requests are unavailable.",
                   });
+                await recordPluginApprovalDevice(
+                  dependencies.store.database,
+                  session,
+                  context.headers,
+                );
                 await dependencies.pluginRequests.respond(input);
                 dependencies.personalTelemetry?.emitFeature("plugin");
                 return;

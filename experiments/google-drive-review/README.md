@@ -1,0 +1,14 @@
+# Google Drive OAuth review build
+
+This prototype requests only the non-sensitive `https://www.googleapis.com/auth/drive.file` scope. Google limits access to files created by the app or explicitly opened with it, including through Google Picker. The six exposed MCP tools support finding, reading, creating, and updating those files. This scope avoids restricted-scope security assessment (CASA). [Drive scope guidance](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+
+## Demo checklist
+
+1. Install this folder as a plugin in a separate test deployment using a review Host with MCP `2026-07-28` support. In the review Google Cloud project, enable Drive API, Drive MCP API, and Google Picker API. Register a Web application OAuth client for an AI-powered agent with the exact redirect shown by the Host. Connect a dedicated test account and record the English consent screen. [Drive MCP setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)
+2. Create two private sample files in Drive. Using an external review Picker page, give it a `drive.file` token for the same Google account and Cloud project and set `PickerBuilder.setAppId` to that project's number. Select only the first file and record its file ID. The prototype provides the MCP tools, and the review page hosts Picker. [Google Picker setup](https://developers.google.com/workspace/drive/picker/guides/web-picker)
+3. Run **Check connection**. It calls `list_recent_files` with `pageSize: 1` and `excludeContentSnippets: true`, then discards the result. Verify that search or recent files finds the selected sample. Use its exact ID to inspect metadata and read content. Attempt to read the second file by ID and verify that Google withholds it.
+4. Create **Opensteer Drive review** with synthetic text and approve the Opensteer prompt and any Google form. Find the new file in Drive. Ask to rename it with `update_file` and decline the Opensteer prompt. Verify its title in Drive. Repeat with approval and, if Google presents a form, decline there to verify the title again. Approve a fresh attempt and verify the new title.
+5. Enable Google MCP inspection and blocking in the review project's Model Armor floor settings. In the test account, verify that benign sample text passes and a synthetic fixture that matches an enabled filter is blocked. Keep payload logging off for real data. [Model Armor setup](https://developers.google.com/workspace/guides/configure-mcp-security)
+6. Remove the account in **Plugins → Connected accounts**. Confirm that Opensteer removes the connection and Google revokes the grant. Verify that the old connection cannot run another tool and reconnecting requires consent. Delete the sample files in Drive.
+
+The plugin discovers tool metadata as needed and omits the Workerd SQLite cache.

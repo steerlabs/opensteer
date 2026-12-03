@@ -83,6 +83,13 @@ vi.mock("react-native", () => ({
     </button>
   ),
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
+  Text: ({
+    children,
+    style,
+  }: {
+    children?: ReactNode;
+    style?: { fontWeight?: "700"; fontStyle?: "italic"; fontFamily?: string };
+  }) => <span style={style}>{children}</span>,
   TextInput: ({
     onChangeText,
     ...props
@@ -1528,6 +1535,76 @@ function requestBase() {
     status: "pending",
   } as const;
 }
+
+it.each([
+  ["Keep blocked", { action: "accept", content: { approval_choice: "DENY_ONCE" } }],
+  ["Cancel", { action: "cancel" }],
+] as const)("sends the exact MCP response from Mobile for %s", async (label, value) => {
+  const request = RequestSchema.parse({
+    ...requestBase(),
+    kind: "plugin.input",
+    payload: { kind: "plugin.input", executionId: "exe_calendar", interactionId: "int_calendar" },
+    presentation: {
+      kind: "external",
+      title: "Google Calendar: delete_event",
+      detail: [
+        "**Opensteer review demo (🔒 Private)**",
+        "Thu, Dec 10",
+        "",
+        "- *Primary calendar*",
+        "- `delete_event`",
+        "",
+        '<img src="https://example.test/raw" onerror="alert(1)">',
+        "",
+        "![tracking](https://example.test/pixel) [unsafe](javascript:alert%281%29) [data](data:text/html,evil)",
+      ].join("\n"),
+      subject: { kind: "plugin.input", id: "exe_calendar" },
+      plugin: {
+        plugin: { id: "calendar", name: "Google Calendar", author: "catalog" },
+        decision: {
+          kind: "input",
+          tool: "delete_event",
+          executionId: "exe_calendar",
+          arguments: { summary: "Review event" },
+          schema: {
+            type: "object",
+            required: ["approval_choice"],
+            properties: {
+              approval_choice: {
+                type: "string",
+                enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                enumNames: ["Yes this time", "Always for this tool", "Keep blocked"],
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn(async () => undefined);
+  await render(surface(request), dispatch);
+  expect(document.querySelector('span[style*="font-weight: 700"]')?.textContent).toBe(
+    "Opensteer review demo (🔒 Private)",
+  );
+  expect(document.body.textContent).toContain("Opensteer review demo (🔒 Private)\nThu, Dec 10");
+  expect(document.body.textContent).toContain("• Primary calendar\n• delete_event");
+  expect(document.querySelector('span[style*="font-style: italic"]')?.textContent).toBe(
+    "Primary calendar",
+  );
+  expect(document.body.textContent).not.toContain("**Opensteer");
+  expect(document.body.textContent).not.toContain('onerror="alert(1)"');
+  expect(document.querySelector("img, a, [onerror]")).toBeNull();
+  expect(document.body.textContent).not.toContain("Written by an agent");
+  expect(document.body.textContent).toContain("Review event");
+  expect(document.body.textContent).toContain("Always for this tool");
+  await click(label);
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "request.respond",
+      response: { kind: "external", value },
+    }),
+  );
+});
 
 it.each(["live", "durable"] as const)(
   "answers an unassigned hidden worker’s %s Request projected onto Chat",

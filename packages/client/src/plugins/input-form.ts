@@ -10,7 +10,7 @@ export interface PluginInputField {
 }
 export interface PluginInputForm {
   readonly fields: readonly PluginInputField[];
-  /** Properties this form cannot render; the person can only decline. */
+  /** Properties this form cannot render; the person can dismiss it. */
   readonly unsupported: readonly string[];
 }
 
@@ -34,9 +34,15 @@ export function pluginInputForm(schema: Record<string, unknown>): PluginInputFor
     const prompt = typeof property.title === "string" && property.title ? property.title : id;
     const description = typeof property.description === "string" ? property.description : null;
     const base = { id, prompt, description, required: required.has(id) };
-    const enumValues = Array.isArray(property.enum)
-      ? property.enum.filter((value): value is string => typeof value === "string")
-      : null;
+    const names = Array.isArray(property.enumNames) ? property.enumNames : [];
+    const enumChoices = Array.isArray(property.enum)
+      ? property.enum.flatMap((value, index) => {
+          const label = names[index];
+          return typeof value === "string"
+            ? [{ value, label: typeof label === "string" ? label : value }]
+            : [];
+        })
+      : [];
     const oneOf = Array.isArray(property.oneOf)
       ? property.oneOf.flatMap((option) =>
           option &&
@@ -54,17 +60,11 @@ export function pluginInputForm(schema: Record<string, unknown>): PluginInputFor
             : [],
         )
       : null;
-    const names = Array.isArray(property.enumNames) ? property.enumNames : [];
-    if (property.type === "string" && (enumValues?.length || oneOf?.length)) {
+    if (property.type === "string" && (enumChoices.length || oneOf?.length)) {
       fields.push({
         ...base,
         kind: "choice",
-        choices: oneOf?.length
-          ? oneOf
-          : enumValues!.map((value, index) => ({
-              value,
-              label: typeof names[index] === "string" ? (names[index] as string) : value,
-            })),
+        choices: oneOf?.length ? oneOf : enumChoices,
       });
     } else if (property.type === "array") {
       const items = property.items as Record<string, unknown> | undefined;
@@ -104,6 +104,19 @@ export function pluginInputForm(schema: Record<string, unknown>): PluginInputFor
   return { fields, unsupported };
 }
 
+/** One decision field can be answered directly using its exact server-supplied choice. */
+export function pluginInputApprovalField(form: PluginInputForm) {
+  const [field] = form.fields;
+  return form.fields.length === 1 &&
+    form.unsupported.length === 0 &&
+    field?.kind === "choice" &&
+    field.id === "approval_choice" &&
+    field.choices.some(({ value }) => value === "DENY_ONCE") &&
+    field.choices.some(({ value }) => value === "ALLOW_ONCE")
+    ? field
+    : undefined;
+}
+
 /**
  * The content to send for a form's answers, or why it cannot be sent yet.
  * Answers are the app's form answers: each field's chosen or typed values.
@@ -115,12 +128,12 @@ export function pluginInputContent(
   | { readonly content: Record<string, string | number | boolean | string[]> }
   | { readonly problem: string } {
   if (form.unsupported.length)
-    return { problem: "This form asks for something Opensteer can't show. Decline it instead." };
+    return { problem: "This form asks for something Opensteer can't show. Cancel to dismiss it." };
   const content: Record<string, string | number | boolean | string[]> = {};
   for (const field of form.fields) {
     const values = answers[field.id] ?? [];
-    const first = values[0]?.trim() ?? "";
-    if (!values.length || (field.kind !== "choices" && first === "")) {
+    const first = (field.kind === "choice" ? values[0] : values[0]?.trim()) ?? "";
+    if (!values.length || (field.kind !== "choice" && field.kind !== "choices" && first === "")) {
       if (field.required) return { problem: `${field.prompt} is required.` };
       continue;
     }

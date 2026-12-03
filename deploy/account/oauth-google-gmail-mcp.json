@@ -1,0 +1,29 @@
+{
+  "provider": "google-gmail-mcp",
+  "revision": 1,
+  "allowedScopes": ["https://www.googleapis.com/auth/gmail.send"],
+  "oauth": {
+    "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "issuer": "https://accounts.google.com",
+    "clientAuth": "body",
+    "usesPkce": true,
+    "scopes": [],
+    "scopeSeparator": " ",
+    "extraAuthorizeParams": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "false"
+    },
+    "revocation": {
+      "url": "https://oauth2.googleapis.com/revoke",
+      "method": "post-form",
+      "clientAuth": "none",
+      "tokenField": "token",
+      "tokenSource": "refresh-token-preferred"
+    }
+  },
+  "placement": {
+    "hosts": ["gmailmcp.googleapis.com"]
+  }
+}

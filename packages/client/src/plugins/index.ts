@@ -563,6 +563,7 @@ export type PluginRequestView =
       readonly plugin: PluginPresentation["plugin"];
       readonly tool: string;
       readonly form: PluginInputForm;
+      readonly argumentsText?: string;
     };
 
 export function isPluginRequest(request: Pick<Request, "kind">) {
@@ -604,6 +605,9 @@ export function pluginRequestView(
       plugin: context.plugin,
       tool: decision.tool,
       form: pluginInputForm(decision.schema),
+      ...(decision.arguments === undefined
+        ? {}
+        : { argumentsText: JSON.stringify(decision.arguments, null, 2) }),
     };
   return null;
 }
@@ -614,6 +618,7 @@ export const pluginRequestResponses = {
   approve: { kind: "choice", optionId: "accept" },
   decline: { kind: "choice", optionId: "decline" },
   inputDeclined: { kind: "external", value: { action: "decline" } },
+  inputCancelled: { kind: "external", value: { action: "cancel" } },
   input: (content: Record<string, unknown>): RequestResponse => ({
     kind: "external",
     value: { action: "accept", content: JSON.parse(JSON.stringify(content)) },

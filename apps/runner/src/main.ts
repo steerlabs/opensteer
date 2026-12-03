@@ -115,13 +115,14 @@ export async function runRunnerDaemon(
   options: {
     /**
      * Hands a supervisor what it may ask of the running daemon: rechecking
-     * engines now rather than at the next heartbeat. Called once, before the
-     * first connection.
+     * engines now, reporting power state, or waking the Host connection after
+     * sleep/network return. Called once, before the first connection.
      */
     readonly control?: (control: {
       readonly notifySleeping: () => void;
       readonly notifyAwake: () => void;
       readonly recheckEngines: () => void;
+      readonly wake: () => void;
     }) => void;
     /**
      * The Runs this Runner is doing work for, each time that changes and once
@@ -281,6 +282,7 @@ export async function runRunnerDaemon(
       },
       notifyAwake: () => running.notifyAwake(),
       recheckEngines: () => running.recheckEngines(),
+      wake: () => running.wake(),
     });
     const onActivity = options.onActivity;
     if (runtime && onActivity) {

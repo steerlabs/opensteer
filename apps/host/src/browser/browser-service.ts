@@ -322,6 +322,103 @@ export class BrowserCdpConnectionEnded extends Error {
   override readonly name = "BrowserCdpConnectionEnded";
 }
 
+/**
+ * How long a CDP connection's authority may go unconfirmed (its checks unanswered, as on a Home
+ * under load or a store that stopped responding) before the connection ends. While unconfirmed no
+ * frame passes in either direction; a refusal ends the connection at once.
+ */
+export const standardCdpUnconfirmedMs = 15_000;
+/**
+ * How long one authority check may take to answer before it counts as unanswered. A loaded Home's
+ * store answers in seconds, not milliseconds; a check that answers late still answers, as of when
+ * it began. Within the Runner's admission lane a check keeps a one-second deadline, so no other
+ * work waits on a slow store.
+ */
+export const standardCdpCheckDeadlineMs = 5_000;
+/** How soon an unanswered check is asked again while a frame waits for it. */
+export const standardCdpUnconfirmedRetryMs = 250;
+
+/** A connection's authority went unconfirmed past `standardCdpUnconfirmedMs`: no check answered. */
+export class BrowserCdpAuthorityUnconfirmed extends Error {
+  override readonly name = "BrowserCdpAuthorityUnconfirmed";
+  constructor() {
+    super("This connection's browser authority could not be confirmed.");
+  }
+}
+
+/**
+ * An answer that a connection's authority is gone (refused, ended, changed), as opposed to a check
+ * that did not answer: a timeout, a cancelled query, a store error.
+ */
+export function standardCdpAuthorityRefused(error: unknown): boolean {
+  if (error instanceof BrowserCdpConnectionEnded) return true;
+  return (
+    error instanceof OpensteerError &&
+    error.code !== "timeout" &&
+    error.code !== "internal" &&
+    error.code !== "resource_exhausted"
+  );
+}
+
+/**
+ * How long a positive authority check lets a connection's frames pass the relay, from when the
+ * check began. The periodic recheck (every second) keeps a live connection fresh, so a frame asks
+ * the store only once the last positive check is older than this. A refusal takes effect within
+ * this long, as it already did through the periodic recheck. The browser service still checks each
+ * command as it writes it: that check also readies the session the command reaches.
+ */
+export const standardCdpFreshMs = 2_000;
+
+/** Whether a connection's authority was confirmed recently enough for a frame to pass unasked. */
+export class StandardCdpFreshness {
+  #confirmedAt: number | undefined;
+  #refused = false;
+
+  /** When the last positive check began, if one has. */
+  get confirmedAt(): number | undefined {
+    return this.#confirmedAt;
+  }
+
+  /** A positive check began less than `standardCdpFreshMs` ago, and none was refused since. */
+  get fresh(): boolean {
+    return (
+      !this.#refused &&
+      this.#confirmedAt !== undefined &&
+      Date.now() - this.#confirmedAt < standardCdpFreshMs
+    );
+  }
+
+  /** Runs a check: an answer makes the authority fresh from when it began; a refusal, never again. */
+  async confirm<T>(check: () => Promise<T>): Promise<T> {
+    const began = Date.now();
+    try {
+      const value = await check();
+      if (!this.#refused) this.#confirmedAt = Math.max(this.#confirmedAt ?? 0, began);
+      return value;
+    } catch (error) {
+      if (standardCdpAuthorityRefused(error)) this.#refused = true;
+      throw error;
+    }
+  }
+}
+
+/**
+ * What a command does with an authority check that failed before the command was written: a
+ * refusal is thrown at once; a check that did not answer waits a moment so the caller asks again,
+ * until `standardCdpUnconfirmedMs` from this command's first check
+ * (`BrowserCdpAuthorityUnconfirmed`). One per command, made as its first check begins.
+ */
+export function standardCdpUnansweredRetry(life: AbortSignal): (error: unknown) => Promise<void> {
+  // From the command's first check, whatever each check's deadline.
+  const unconfirmedSince = Date.now();
+  return async (error) => {
+    if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
+    if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
+      throw new BrowserCdpAuthorityUnconfirmed();
+    await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
+  };
+}
+
 function browserCommandOutcomeUnknown(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
@@ -6836,12 +6933,27 @@ export class BrowserService {
         ...transport,
         signal: life,
         close: () => entry.close("CDP client disconnected."),
-        reauthorize: async (signal = AbortSignal.timeout(1_000)) => {
-          await verify(signal, Date.now() + 1_000);
+        reauthorize: async (signal = AbortSignal.timeout(standardCdpCheckDeadlineMs)) => {
+          await verify(signal, Date.now() + standardCdpCheckDeadlineMs);
         },
         send: async (frame: Buffer) => {
+          // A check that does not answer is asked again (the frame waits, unsent) until one does,
+          // within the bound from this frame's first unanswered check; only a refusal, or the
+          // bound passing, ends the connection.
+          const unanswered = standardCdpUnansweredRetry(life);
           for (;;) {
-            await verify(AbortSignal.timeout(1_000), Date.now() + 1_000);
+            // The command is checked as it is written; a pooled browser's check includes its seed.
+            const began = Date.now();
+            try {
+              await verify(
+                AbortSignal.timeout(standardCdpCheckDeadlineMs),
+                Date.now() + standardCdpCheckDeadlineMs,
+                Boolean(pool),
+              );
+            } catch (error) {
+              await unanswered(error);
+              continue;
+            }
             const next = await this.withRunnerAdmission(record.runnerId, async () => {
               life.throwIfAborted();
               const fences = [...(this.#pendingPageCloses.get(record.id)?.values() ?? [])].flatMap(
@@ -6849,7 +6961,16 @@ export class BrowserService {
               );
               if (fences.length) return { fences };
               if (pool) {
-                await verify(AbortSignal.timeout(1_000), Date.now() + 1_000, true);
+                try {
+                  // Asked again in the lane only when that check began longer ago than an
+                  // authority stays fresh; the lane's own checks below always run.
+                  if (Date.now() - began >= standardCdpFreshMs)
+                    await verify(AbortSignal.timeout(1_000), Date.now() + 1_000, true);
+                } catch (error) {
+                  // Asked again outside the Runner's admission, so no other work waits on it.
+                  if (standardCdpAuthorityRefused(error)) throw error;
+                  return { unanswered: error as unknown };
+                }
                 // The live document is compared at every frame, as at attach.
                 if (
                   claims.facts.seed &&
@@ -6865,6 +6986,10 @@ export class BrowserService {
               return { work: transport.send(frame) };
             });
             if (next.work) return next.work;
+            if ("unanswered" in next) {
+              await unanswered(next.unanswered);
+              continue;
+            }
             await withTimeout(Promise.all(next.fences), agentRequestTimeoutMs, {
               signal: life,
               timeoutError: () => new BrowserCdpConnectionEnded("A browser tab is still closing."),

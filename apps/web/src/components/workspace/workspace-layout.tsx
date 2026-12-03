@@ -1,4 +1,4 @@
-import { useNativeBrowserLayer } from "../native-browser-overlays.js";
+import { onNextNativeBrowserPlacement, useNativeBrowserLayer } from "../native-browser-overlays.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   createContext,
@@ -89,14 +89,6 @@ export function WorkspaceLayout({
   const [entering, setEntering] = useState(false);
   const nativeLayer = useNativeBrowserLayer();
   const shownOpen = useRef(dock.open);
-  const waitingForPlacement = useRef<{ count: number; glide: () => void } | null>(null);
-  useLayoutEffect(() => {
-    const waiting = waitingForPlacement.current;
-    if (waiting && (!nativeLayer.live || nativeLayer.placement > waiting.count)) {
-      waitingForPlacement.current = null;
-      waiting.glide();
-    }
-  }, [nativeLayer.live, nativeLayer.placement]);
 
   useLayoutEffect(() => {
     const conversation = conversationRef.current;
@@ -111,6 +103,7 @@ export function WorkspaceLayout({
     let current = true;
     let animation: Animation | null = null;
     let frame = 0;
+    let stopWaiting: (() => void) | null = null;
     layout.set("settling");
     const glide = () => {
       if (!current) return;
@@ -150,8 +143,7 @@ export function WorkspaceLayout({
       setEntering(true);
       setSlotOpen(true);
       // The page takes its final width before the conversation enters its slot.
-      if (nativeLayer.live && !slotOpen)
-        waitingForPlacement.current = { count: nativeLayer.placement, glide };
+      if (nativeLayer.live && !slotOpen) stopWaiting = onNextNativeBrowserPlacement(glide);
       else frame = requestAnimationFrame(glide);
     } else if (slotOpen) frame = requestAnimationFrame(glide);
     else layout.set("settled");
@@ -159,7 +151,7 @@ export function WorkspaceLayout({
       current = false;
       cancelAnimationFrame(frame);
       animation?.cancel();
-      waitingForPlacement.current = null;
+      stopWaiting?.();
     };
   }, [dock.open, docked, layout, nativeLayer.live]);
   useLayoutEffect(() => () => layout.set("settled"), [layout]);

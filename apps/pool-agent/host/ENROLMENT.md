@@ -25,6 +25,20 @@ never falls back to an unverified script in `/opt/opensteer-pool`). Both `--boot
 `0600`. The bootstrap token and the host's private keys are never written to stdout, stderr, or
 argv.
 
+The bundle may also carry `restore-memory`, the restore helper built from
+`host/restore-memory.c` (`cc -static -O2 -Wall -Wextra -Werror -o restore-memory host/restore-memory.c`
+on x86-64 Linux; it needs only libc and the kernel's userfaultfd headers). `setup-host.sh install`
+puts it at `/opt/opensteer-pool/bin/restore-memory` (root's, `0755`), where the agent uses it to
+wake guests from disk on 2 MiB pages and to save only the memory a guest uses. A bundle without
+it gives hosts that wake with Firecracker's file-backed restore, as before. The helper also needs
+`/dev/userfaultfd`, which Ubuntu 24.04's kernel has with nothing set (no
+`vm.unprivileged_userfaultfd`). Any wake the helper fails before the guest runs is restored the
+file-backed way in the same call (the helper's way has 20 s of the wake's 30 s restore deadline); after three failures of the helper's own in a row the agent
+turns it off, tries it again on one wake after 15 minutes, and turns it on at once when it restarts
+(`systemctl restart opensteer-pool-agent`). The agent says which way it wakes at start and on every change
+(`restore.helper`: `in use`, `off`, `absent`, `untrusted` or `no userfaultfd`), and keeps it in
+`/run/opensteer-pool/restore-helper.json`, which `setup-host.sh check` reads.
+
 ## Steps
 
 1. **Validate the boot specification** (`hostId`, `generation`, bare `https://` `accountOrigin`,

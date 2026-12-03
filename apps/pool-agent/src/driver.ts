@@ -57,6 +57,25 @@ export class NoSaveRoom extends Error {
   override readonly name = "NoSaveRoom";
 }
 
+/** The saved image could not be read to verify it (an I/O error): the host's trouble. */
+export class SavedImageUnreadable extends Error {
+  override readonly name = "SavedImageUnreadable";
+}
+
+/**
+ * A restore failed because of the saved image itself: it changed since it was saved, or is not
+ * loadable on this host (`now`: it never will be), or Firecracker refused to load it (counted:
+ * the third such wake loses it). Any other restore failure leaves the image parked as it was.
+ */
+export class SavedImageFault extends Error {
+  override readonly name = "SavedImageFault";
+  readonly now: boolean;
+  constructor(message: string, now: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.now = now;
+  }
+}
+
 export type GuestProcessState = "running" | "paused" | "absent" | "unknown";
 
 export interface HypervisorDriver {
@@ -180,16 +199,30 @@ export interface HypervisorDriver {
     savedStateId: string,
     signal: AbortSignal,
   ): Promise<SavedImage>;
-  /** A new jailed process loaded from the image with vCPUs paused. The image is consumed. */
+  /**
+   * A new jailed process loaded from the image with vCPUs paused. The image is left where it
+   * was: the agent discards it once the wake has succeeded.
+   */
   restore(boot: GuestBoot, image: SavedImage, signal: AbortSignal): Promise<void>;
   /** Steps the guest's wall clock from the host's; vCPUs must be running. */
   stepClock(slotId: string, jailId: string, signal: AbortSignal): Promise<void>;
+  /**
+   * Closes the guest before it is ended: its browser and every other process end and its
+   * profile disk is unmounted, so the disk is clean, not merely synced. Terminal: the guest
+   * must be ended next, never resumed. vCPUs must be running.
+   */
+  close(slotId: string, jailId: string, signal: AbortSignal): Promise<void>;
   /**
    * Gives the guest its bridge token over the helper channel, never the command line
    * (pool-runtime-in-guest.md, decision 3); vCPUs must be running.
    */
   deliverToken(slotId: string, jailId: string, token: string, signal: AbortSignal): Promise<void>;
-  /** Whether the image is exactly as written and loadable here. Reads metadata only. */
+  /**
+   * Whether the image is exactly as written and loadable here: false only when it provably is
+   * not (another host fingerprint, a file gone, or one whose facts or hash differ). An error that
+   * stops it being read (EIO, EMFILE, EACCES) throws SavedImageUnreadable: host trouble, not the
+   * image's.
+   */
   verify(slotId: string, image: SavedImage): Promise<boolean>;
   /** Deletes the image's files. Idempotent. */
   discard(slotId: string, savedStateId: string): Promise<void>;

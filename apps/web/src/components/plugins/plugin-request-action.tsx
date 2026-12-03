@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { memo, useState } from "react";
+import ReactMarkdown from "react-markdown";
 import type { Request, RequestResponse } from "@opensteer/core";
 import {
   pluginAuthorText,
   pluginConsentLines,
+  pluginInputApprovalField,
   pluginInputContent,
   pluginRequestResponses,
   pluginRequestView,
@@ -31,9 +33,20 @@ export function ThreadPluginAction({
   readonly request: Request;
 }) {
   const view = pluginRequestView(request);
-  if (!view) return <ActionNote>This Request needs a newer Opensteer to answer.</ActionNote>;
+  const message =
+    request.kind === "plugin.input" && request.presentation.detail ? (
+      <ElicitationMessage text={request.presentation.detail} />
+    ) : null;
+  if (!view)
+    return (
+      <>
+        {message}
+        <ActionNote>This Request needs a newer Opensteer to answer.</ActionNote>
+      </>
+    );
   return (
     <>
+      {message}
       <p className="plugin-request__who">
         <Icon name="puzzle" />
         {view.plugin.name} · {pluginAuthorText(view.plugin.author)}
@@ -48,6 +61,20 @@ export function ThreadPluginAction({
     </>
   );
 }
+
+const ElicitationMessage = memo(function ElicitationMessage({ text }: { readonly text: string }) {
+  return (
+    <div className="plugin-elicitation-message">
+      <ReactMarkdown
+        allowedElements={["p", "strong", "em", "code", "ul", "ol", "li", "br"]}
+        skipHtml
+        unwrapDisallowed
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 function useRespond(request: Request) {
   const { hostClient } = useShell();
@@ -199,37 +226,66 @@ function InputAction({
   const { pending, respond, line } = useRespond(request);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const content = pluginInputContent(view.form, answers);
+  const decision = pluginInputApprovalField(view.form);
   return (
     <>
       <ActionNote>
-        Only this plugin receives your answer. Opensteer doesn’t pass it to the agent.
+        {decision
+          ? "Your choice is sent to the MCP server."
+          : "Only this plugin receives your answer. Opensteer doesn’t pass it to the agent."}
       </ActionNote>
-      <PluginFormFields
-        answers={answers}
-        disabled={disabled || pending !== null}
-        form={view.form}
-        onChange={setAnswers}
-      />
+      {view.argumentsText === undefined ? null : (
+        <pre className="plugin-arguments" tabIndex={0}>
+          {view.argumentsText}
+        </pre>
+      )}
+      {decision ? (
+        <>
+          <p className="plugin-request__tool">{decision.prompt}</p>
+          {decision.description ? <ElicitationMessage text={decision.description} /> : null}
+        </>
+      ) : (
+        <PluginFormFields
+          answers={answers}
+          disabled={disabled || pending !== null}
+          form={view.form}
+          onChange={setAnswers}
+        />
+      )}
       <div className="action-buttons">
         <button
           className="btn btn--ghost"
           disabled={disabled || pending !== null}
-          onClick={() => respond("decline", pluginRequestResponses.inputDeclined)}
+          onClick={() => respond("cancel", pluginRequestResponses.inputCancelled)}
           type="button"
         >
-          {pending === "decline" ? "Declining…" : "Decline"}
+          {pending === "cancel" ? "Cancelling…" : "Cancel"}
         </button>
-        <button
-          className="btn btn--primary"
-          disabled={disabled || pending !== null || "problem" in content}
-          onClick={() =>
-            "content" in content && respond("send", pluginRequestResponses.input(content.content))
-          }
-          title={"problem" in content ? content.problem : undefined}
-          type="button"
-        >
-          {pending === "send" ? "Sending…" : "Send"}
-        </button>
+        {decision ? (
+          decision.choices.map(({ value, label }) => (
+            <button
+              className={value === "ALLOW_ONCE" ? "btn btn--primary" : "btn btn--ghost"}
+              disabled={disabled || pending !== null}
+              key={value}
+              onClick={() => respond(value, pluginRequestResponses.input({ [decision.id]: value }))}
+              type="button"
+            >
+              {pending === value ? `${label}…` : label}
+            </button>
+          ))
+        ) : (
+          <button
+            className="btn btn--primary"
+            disabled={disabled || pending !== null || "problem" in content}
+            onClick={() =>
+              "content" in content && respond("send", pluginRequestResponses.input(content.content))
+            }
+            title={"problem" in content ? content.problem : undefined}
+            type="button"
+          >
+            {pending === "send" ? "Sending…" : "Send"}
+          </button>
+        )}
       </div>
       {line}
     </>

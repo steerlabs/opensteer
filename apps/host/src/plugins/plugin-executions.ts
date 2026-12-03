@@ -7,6 +7,7 @@ import {
   agentGrantAccess,
   agentOperationHoldMs,
   OpensteerError,
+  requestTextMaxLength,
   type ThreadId,
   threadAccessModeAtMost,
   type RequestId,
@@ -45,6 +46,7 @@ import {
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
+import { localToolPath } from "./provider-names.js";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
@@ -55,6 +57,19 @@ const object = z.record(z.string(), z.json());
 export function pluginInputNext(executionId: string, taskId: ThreadId) {
   return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId, taskId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
 }
+
+const formResponse = z
+  .object({
+    action: z.enum(["accept", "decline", "cancel"]),
+    content: object.optional(),
+  })
+  .transform((response) => (response.action === "accept" ? response : { action: response.action }));
+const upstreamContext = z.object({
+  server: z.string().min(1).max(120),
+  hostname: z.string().min(1).max(253),
+  tool: z.string().min(1).max(120),
+  arguments: object.optional(),
+});
 
 export class PluginExecutions {
   readonly #changes = new EventEmitter();
@@ -435,6 +450,12 @@ export class PluginExecutions {
       if (!(await this.#authorizeExecution(row, "answer", pluginId)))
         return this.result((await this.options.records.execution(row.id))!);
       const kind = interaction.status === "approval-required" ? "plugin.approval" : "plugin.input";
+      const meta = kind === "plugin.input" ? object.safeParse(interaction.elicitation._meta) : null;
+      const upstream = upstreamContext.safeParse(meta?.data?.["opensteer/mcp"]).data;
+      const message =
+        kind === "plugin.input"
+          ? String(interaction.elicitation.message ?? "This plugin needs your input.")
+          : "Review the exact arguments below. Earlier code in this tool or program may already have run.";
       const decision =
         kind === "plugin.approval"
           ? {
@@ -446,10 +467,11 @@ export class PluginExecutions {
           : {
               kind: "input" as const,
               executionId: execution.id,
-              tool,
+              tool: upstream?.tool ?? tool,
               schema: object.parse(interaction.elicitation.requestedSchema),
+              ...(upstream?.arguments === undefined ? {} : { arguments: upstream.arguments }),
             };
-      if (JSON.stringify(decision).length > 60_000) {
+      if (message.length > requestTextMaxLength || JSON.stringify(decision).length > 60_000) {
         await this.options.service.cancel({ execution: execution.id }, this.#context(row));
         throw new OpensteerError({
           code: "bad_request",
@@ -459,14 +481,13 @@ export class PluginExecutions {
       }
       const presentation: RequestPresentation = {
         kind: kind === "plugin.approval" ? "choice" : "external",
-        title: (row.agentSessionId ? `${name} needs your input` : `${name}: ${tool}`).slice(0, 240),
-        detail:
-          kind === "plugin.approval"
-            ? "Review the exact arguments below. Earlier code in this tool or program may already have run."
-            : String(interaction.elicitation.message ?? "This plugin needs your input.").slice(
-                0,
-                20000,
-              ),
+        title: (upstream
+          ? `${upstream.server}: ${upstream.tool}`
+          : row.agentSessionId
+            ? `${name} needs your input`
+            : `${name}: ${tool}`
+        ).slice(0, 240),
+        detail: message,
         plugin: { plugin, decision },
         ...(kind === "plugin.approval"
           ? {
@@ -517,7 +538,7 @@ export class PluginExecutions {
     }
     return this.result(row, true);
   }
-  #context(row: PluginExecutionRecord): PluginCaller {
+  #context(row: Pick<PluginExecutionRecord, "caller" | "mode">): PluginCaller {
     return { caller: row.caller, mode: row.mode };
   }
   async #authorizeExecution(row: PluginExecutionRecord, operation: string, plugin?: string) {
@@ -804,12 +825,9 @@ export class PluginExecutions {
                   ? ("accept" as const)
                   : ("decline" as const),
             }
-          : z
-              .object({
-                action: z.enum(["accept", "decline", "cancel"]),
-                content: object.optional(),
-              })
-              .parse(input.response.kind === "external" ? input.response.value : undefined);
+          : formResponse.parse(
+              input.response.kind === "external" ? input.response.value : undefined,
+            );
       const execution = await this.options.service.answer(
         { execution: id, response },
         this.#context(row),
@@ -822,7 +840,9 @@ export class PluginExecutions {
         });
       const settled = await this.#settle(
         input,
-        response.action === "accept" ? "fulfilled" : "declined",
+        response.action === "accept" && response.content?.approval_choice !== "DENY_ONCE"
+          ? "fulfilled"
+          : "declined",
       );
       this.#changes.emit(id);
       return settled;
@@ -1043,6 +1063,22 @@ export class PluginExecutions {
     const submission = this.#submissions.get(row.id);
     submission?.abort();
     return this.options.service.stopExecution(row.id, this.#context(row), Boolean(submission));
+  }
+  async purgeAccountData(owner: UserId, plugins: readonly { id: string; namespace: string }[]) {
+    await this.#reports;
+    const active = plugins.flatMap(({ id }) => this.options.authority.executionsFor(id));
+    const ended = await this.options.records.purgeAccountData(
+      owner,
+      plugins.map((plugin) => ({ ...plugin, path: localToolPath(plugin.namespace) })),
+      active,
+    );
+    for (const row of ended) {
+      void this.options.service
+        .cancel({ execution: row.id }, this.#context(row))
+        .catch(() => undefined);
+      this.#changes.emit(row.id);
+    }
+    this.#changes.emit("run");
   }
   async #cancel(row: PluginExecutionRecord) {
     await this.#end(

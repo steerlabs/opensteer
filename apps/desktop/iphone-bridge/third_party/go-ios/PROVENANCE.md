@@ -46,13 +46,16 @@ Opensteer patches:
   formats structured NSError descriptions without leaking device-private fields).
   `StartAudioStreamWithOffer` and `StartVideoStreamWithOffer` accept the bridge's
   clean-room offer bytes on a shared `clientSessionID` with Apple's default media
-  sender ports (`50000` audio, `50001` video) and return the complete CoreDevice
-  output. The bridge starts the audio stream before video so iOS 27's display
-  negotiator initializes screen video rules, and stops streams by client session
-  UUID with `stopAll=false`. The legacy stop wrapper retains its original wire flag.
-  EOF, closed-channel and connection-reset responses after sending stop count
-  as success. Explicit rejection, malformed replies, send failure and
-  cancellation remain errors.
+  sender ports (`50000` audio, `50001` video) and DeviceKit's 20-second RTCP
+  inactivity timeout, and return the complete CoreDevice output. The bridge starts
+  the audio stream before video so iOS 27's display negotiator initializes screen
+  video rules, and stops only its own audio and video streams via `StopMediaStreams`
+  using `stopAll=false` and CoreDevice's `identifiers` (`[UInt32]` `RemoteSSRC`
+  list) per `CoreDevice.DeviceMediaStream.StopRequest`. The legacy `StopMediaStream`
+  wrapper retains `stopAll=true` (accepting post-send EOF/reset as success). Scoped
+  `StopMediaStreams` surfaces transport drops, explicit rejections, malformed
+  replies, send failure and cancellation as errors so callers can retry stale XPC
+  channels safely.
 - Removed upstream `ios/display/offer.go`, which originated in the GPL-3.0
   pymobiledevice3 implementation ported in go-ios #845. The bridge's independent
   `internal/media` implementation uses standard protobuf wire encoding and

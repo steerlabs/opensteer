@@ -3029,7 +3029,9 @@ export class BrowserController {
         binding.page.nativeEditing,
       );
       const unsubscribeCapture =
-        binding.page.capture?.subscribe(() => observer.refresh()) ?? (() => {});
+        binding.page.capture?.subscribe(() => {
+          if (binding.page.capture?.read()) observer.refresh();
+        }) ?? (() => {});
       const ready = observer.start().catch((error) => {
         unsubscribeCapture();
         if (this.observers.get(surfaceId)?.observer === observer) this.observers.delete(surfaceId);

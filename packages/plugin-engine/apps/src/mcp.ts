@@ -6,6 +6,7 @@ import type { AccountCheckContext, AuthMethods } from "./contracts/provider.ts";
 import { mcpCatalog, type McpCatalogOptions } from "./implementation/mcp-catalog.ts";
 import { mcpHealthEffect } from "./implementation/mcp.ts";
 export type { McpCatalogOptions } from "./implementation/mcp-catalog.ts";
+export { workspaceMcpStopReason, workspaceMcpStopResult } from "./contracts/workspace-mcp.ts";
 export {
   McpCredentialsUnverified,
   McpError,
@@ -40,6 +41,8 @@ export const mcpRouter = (options: McpCatalogOptions, kinds: OperationKinds = {}
  * in `headers`; the attempt without them uses the same `url`. The check context's `signal` cancels
  * both attempts, and they share one budget that ends early enough before its `deadline` to report a
  * server that did not answer in time. `timeoutMs` can only shorten that budget.
+ * Set `probe` to run a minimal authenticated read in place of discovery when the server publishes
+ * its catalog anonymously. The read must succeed without user input and its result is discarded.
  */
 export const mcpHealth = <Auth extends AuthMethods>(
   check: AccountCheckContext<Auth>,

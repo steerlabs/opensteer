@@ -538,11 +538,6 @@ export interface ElectronPagePresentation {
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
     parked?: boolean,
-    options?: {
-      readonly localOrigin?: boolean;
-      readonly followsPerson?: boolean;
-      readonly appWindow?: BaseWindow;
-    },
   ): void;
   invalidateSurface(): Promise<void>;
   setStage(stage: WindowRect, personFollows?: boolean): void;
@@ -1493,6 +1488,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #metricsOverride: string | null = null;
   #boundsRevision = 0;
   #metricsBoundsRevision = 0;
+  #fenceRequired = false;
   #desiredPlacement: NativePlacement;
   #surfaceRevision = 0;
   #appliedSurfaceRevision = -1;
@@ -1504,10 +1500,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #beforeResize: (() => Promise<void>) | null = null;
   #mount: {
     window: BaseWindow;
-    appWindow: BaseWindow;
     stage: WindowRect;
     followsPerson: boolean;
-    localOrigin: boolean;
     attached: boolean;
     onPlaced: (placement: NativePlacement) => void;
     dispose(): void;
@@ -1892,6 +1886,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   invalidateSurface(): Promise<void> {
+    this.#fenceRequired = true;
     this.#invalidateAppliedSurface();
     return this.#reconcile();
   }
@@ -1972,6 +1967,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     const canceled =
       signal && lifecycle ? AbortSignal.any([signal, lifecycle]) : (signal ?? lifecycle);
     for (;;) {
+      // Live native resizing skips synchronous renderer layout fences while no
+      // caller is waiting on deterministic pixels; fence on demand once a paint
+      // or capture consumer actually asks for a painted frame.
+      if (
+        this.#boundsRevision !== this.#metricsBoundsRevision &&
+        !this.#fenceRequired &&
+        this.#appliedSurfaceRevision === this.#surfaceRevision &&
+        this.#serializeGeometry
+      ) {
+        this.#fenceRequired = true;
+        this.#invalidateAppliedSurface();
+      }
       const epoch = this.#surfaceAbort.signal;
       const pending = canceled ? AbortSignal.any([canceled, epoch]) : epoch;
       try {
@@ -2171,7 +2178,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   /** The app window showing this page now, if any. */
   presentedWindow(): BaseWindow | null {
-    const window = this.#mount?.appWindow ?? this.#mount?.window;
+    const window = this.#mount?.window;
     return window && !window.isDestroyed() ? window : null;
   }
 
@@ -2186,16 +2193,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
     parked = false,
-    options?: {
-      readonly localOrigin?: boolean;
-      readonly followsPerson?: boolean;
-      readonly appWindow?: BaseWindow;
-    },
   ): void {
     if (this.isClosed() || window.isDestroyed())
       throw new Error("The browser presentation is closed.");
-    const appWindow = options?.appWindow ?? window;
-    if (appWindow.isDestroyed()) throw new Error("The browser presentation is closed.");
     this.#invalidateCursor();
     const displayChanged = () => this.displayChanged();
     // The page in front of the person: the focused window's page.
@@ -2205,39 +2205,26 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     window.on("resize", displayChanged);
     window.on("move", displayChanged);
     window.on("focus", presented);
-    if (appWindow !== window) {
-      appWindow.on("resize", displayChanged);
-      appWindow.on("move", displayChanged);
-      appWindow.on("focus", presented);
-    }
-    const initiallyFocused =
-      options?.followsPerson ?? (window.isFocused() || appWindow.isFocused());
+    const initiallyFocused = window.isFocused();
     // The view stays in its resting host until placement moves it here: it
     // keeps resting bounds until then, and placement can wait on agent work.
     this.#parked = parked;
     this.#mount = {
       window,
-      appWindow,
       stage: { ...stage },
       followsPerson: initiallyFocused,
-      localOrigin: options?.localOrigin === true,
       attached: false,
       onPlaced,
       dispose: () => {
         window.off("resize", displayChanged);
         window.off("move", displayChanged);
         window.off("focus", presented);
-        if (appWindow !== window) {
-          appWindow.off("resize", displayChanged);
-          appWindow.off("move", displayChanged);
-          appWindow.off("focus", presented);
-        }
       },
     };
     if (
       !parked &&
       this.#capture &&
-      this.#capture.rasterScale !== screen.getDisplayMatching(appWindow.getBounds()).scaleFactor
+      this.#capture.rasterScale !== screen.getDisplayMatching(window.getBounds()).scaleFactor
     )
       this.#invalidateAppliedSurface();
     // When placement already holds the size lock only to wait on renderer layout
@@ -2245,18 +2232,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     // dimensions does not alter viewport geometry and must not block switching.
     if (this.#awaitingRendererMetrics && !parked) {
       const placement = this.#placement();
-      const viewBounds = this.#mount.localOrigin
-        ? { x: 0, y: 0, width: placement.bounds.width, height: placement.bounds.height }
-        : placement.bounds;
+      const bounds = placement.bounds;
       const actual = this.view.getBounds();
       const desiredEmulation = placement.emulation ? JSON.stringify(placement.emulation) : null;
       if (
-        actual.width === viewBounds.width &&
-        actual.height === viewBounds.height &&
+        actual.width === bounds.width &&
+        actual.height === bounds.height &&
         desiredEmulation === this.#metricsOverride
       ) {
         this.#desiredPlacement = placement;
-        if (actual.x !== viewBounds.x || actual.y !== viewBounds.y) this.view.setBounds(viewBounds);
+        if (actual.x !== bounds.x || actual.y !== bounds.y) this.view.setBounds(bounds);
         this.view.setBorderRadius(15);
         window.contentView.addChildView(this.view);
         this.#mount.attached = true;
@@ -2307,10 +2292,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#syncRenderingDemand();
     } else if (
       !parked &&
-      !mount.appWindow.isDestroyed() &&
+      !mount.window.isDestroyed() &&
       this.#capture &&
-      this.#capture.rasterScale !==
-        screen.getDisplayMatching(mount.appWindow.getBounds()).scaleFactor
+      this.#capture.rasterScale !== screen.getDisplayMatching(mount.window.getBounds()).scaleFactor
     ) {
       this.#invalidateAppliedSurface();
     }
@@ -2573,10 +2557,6 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           placement = this.#placement();
         }
         const bounds = placement.bounds;
-        const viewBounds =
-          this.#mount?.localOrigin && !this.#parked
-            ? { x: 0, y: 0, width: bounds.width, height: bounds.height }
-            : bounds;
         if (JSON.stringify(placement) !== JSON.stringify(this.#desiredPlacement)) {
           const resized = previous.width !== bounds.width || previous.height !== bounds.height;
           const metricsChanged =
@@ -2590,12 +2570,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         // Reparenting moves the view without this pass: what it has is read, not assumed.
         const actual = this.view.getBounds();
         if (
-          actual.x !== viewBounds.x ||
-          actual.y !== viewBounds.y ||
-          actual.width !== viewBounds.width ||
-          actual.height !== viewBounds.height
+          actual.x !== bounds.x ||
+          actual.y !== bounds.y ||
+          actual.width !== bounds.width ||
+          actual.height !== bounds.height
         )
-          this.view.setBounds(viewBounds);
+          this.view.setBounds(bounds);
         if (this.#mount && !this.#mount.attached && !this.#parked) {
           this.view.setBorderRadius(15);
           this.#mount.window.contentView.addChildView(this.view);
@@ -2608,6 +2588,13 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         const signal = this.#surfaceAbort.signal;
         const metrics = placement.emulation;
         if (!metrics && this.#metricsOverride === null) this.#metricsSurfaceRevision = revision;
+        const needsLayoutFence =
+          this.#fenceRequired ||
+          !this.#mount?.attached ||
+          this.#parked ||
+          this.#paintWaiters.size > 0 ||
+          this.#activeVideoSessions > 0 ||
+          this.#hub.isScreencasting();
         this.#awaitingRendererMetrics = true;
         try {
           if (metrics !== null || this.#metricsOverride !== null) {
@@ -2636,13 +2623,26 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
             if (signal.aborted) continue;
             this.#metricsSurfaceRevision = revision;
             await wait(() => cdp.send("Page.getLayoutMetrics"), signal);
-          } else {
+            this.#assertPlacementLive(owner);
+            if (signal.aborted) continue;
+            this.#fenceRequired = false;
+            this.#metricsBoundsRevision = this.#boundsRevision;
+          } else if (needsLayoutFence) {
             this.#metricsSurfaceRevision = revision;
             await wait(() => this.#layoutFence(), signal);
+            this.#assertPlacementLive(owner);
+            if (signal.aborted) continue;
+            this.#fenceRequired = false;
+            this.#metricsBoundsRevision = this.#boundsRevision;
+          } else {
+            // Live native resizing without active emulation, paint waiters, or
+            // streaming lets Chromium resize the WebContentsView asynchronously
+            // at display refresh rate without forcing synchronous main-thread
+            // layout reflows on every drag tick. `#metricsBoundsRevision` stays
+            // behind `#boundsRevision` so any subsequent paint/capture/emulation
+            // consumer fences on demand.
+            this.#metricsSurfaceRevision = revision;
           }
-          this.#assertPlacementLive(owner);
-          if (signal.aborted) continue;
-          this.#metricsBoundsRevision = this.#boundsRevision;
           this.#appliedSurfaceRevision = revision;
           const rasterScale = this.#displayScale();
           const key = JSON.stringify([bounds.width, bounds.height, rasterScale, this.#geometry]);
@@ -2677,9 +2677,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   #displayScale(): number {
-    const owner = this.#mount?.attached
-      ? (this.#mount.appWindow ?? this.#mount.window)
-      : this.#restingHost;
+    const owner = this.#mount?.attached ? this.#mount.window : this.#restingHost;
     return screen.getDisplayMatching(owner.getBounds()).scaleFactor;
   }
 

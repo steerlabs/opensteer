@@ -57,6 +57,8 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 const ownerContext = { caller: "personal", mode: "automatic" as const };
 const issuer = "https://accounts.fixture.invalid";
 const origin = "https://host.fixture.invalid";
+const driveFileScope = "https://www.googleapis.com/auth/drive.file";
+const pickedFileIds = ["picker_fixture-first", "picker_fixture-second"];
 const accountId = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
 const deadline = <T>(promise: Promise<T>, message: string) =>
   withTimeout(promise, 12000, { timeoutError: () => new Error(message) });
@@ -81,6 +83,7 @@ let oldCa: string | undefined;
 let revokeFails = false;
 let loseRefresh = false;
 let providerRefreshes = 0;
+let drivePickerRefreshes = 0;
 let providerRevocations = 0;
 let expiresIn = 3600;
 let relayAvailable = true;
@@ -97,20 +100,60 @@ const errors: unknown[] = [];
 const createdRequests: CreatePluginOAuthAttemptRequest[] = [];
 const providerEvents = new EventEmitter();
 
-type Kind = "managed" | "custom" | "mcp" | "metadata" | "confidential" | "unpinned" | "discovered";
+type Kind =
+  | "managed"
+  | "managed-explicit"
+  | "managed-absent"
+  | "drive-picker"
+  | "custom"
+  | "mcp"
+  | "metadata"
+  | "confidential"
+  | "unpinned"
+  | "discovered";
 /**
  * `confidential` declares `pkce: false` with a client secret; `unpinned` declares it without;
  * `discovered` declares it beside `discover`.
  */
 const declared = (kind: Kind) =>
-  kind === "discovered"
-    ? `{discover: "${providerOrigin}/resource", scopes: ["read"], pkce: false, tokenEndpointAuthMethod: "client_secret_post"}`
-    : kind === "mcp" || kind === "metadata"
-      ? `{discover: "${providerOrigin}/${kind === "metadata" ? "metadata-resource" : "resource"}", scopes: ["read"]}`
-      : `{authorizationUrl: "${providerOrigin}/${kind}/authorize", tokenUrl: "${providerOrigin}/${kind}/token", scopes: ["read"]${kind === "confidential" ? `, pkce: false, tokenEndpointAuthMethod: "client_secret_post"` : kind === "unpinned" ? ", pkce: false" : ""}}`;
-const source = (kind: Kind, extraSite = false) => `
+  kind === "managed-explicit" || kind === "managed-absent"
+    ? `{authorizationUrl: "${providerOrigin}/managed/authorize", tokenUrl: "${providerOrigin}/managed/token", scopes: ["read"], managedProvider: "${kind === "managed-explicit" ? "fixture" : "absent"}"}`
+    : kind === "discovered"
+      ? `{discover: "${providerOrigin}/resource", scopes: ["read"], pkce: false, tokenEndpointAuthMethod: "client_secret_post"}`
+      : kind === "mcp" || kind === "metadata"
+        ? `{discover: "${providerOrigin}/${kind === "metadata" ? "metadata-resource" : "resource"}", scopes: ["read"]}`
+        : `{authorizationUrl: "${providerOrigin}/${kind}/authorize", tokenUrl: "${providerOrigin}/${kind}/token", scopes: ["read"]${kind === "confidential" ? `, pkce: false, tokenEndpointAuthMethod: "client_secret_post"` : kind === "unpinned" ? ", pkce: false" : ""}}`;
+const drivePickerSource = `
+import { array, defineApp, defineProvider, oauth2, object, plain, query, router, string } from "apps";
+const service = defineProvider({
+  name: "Drive Picker fixture",
+  hosts: ["drivemcp.googleapis.com"],
+  auth: {oauth: oauth2({
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    scopes: [${JSON.stringify(driveFileScope)}],
+    managedProvider: "google-drive-mcp",
+    authorizationParams: {trigger_onepick: "true", allow_multiple: "true"},
+    response: object({access_token: string(), picked_file_ids: plain(array(string()))}),
+  })},
+});
+export default defineApp({user: {accounts: {service}}}, {tools: router({
+  probe: query({input: object({})}, async ctx => ({
+    accessTokenSealed: ctx.user.accounts.service.fields.access_token.startsWith("oscred2_"),
+    selectionMatches: JSON.stringify(ctx.user.accounts.service.fields.picked_file_ids) ===
+      JSON.stringify(${JSON.stringify(pickedFileIds)}),
+  })),
+})});`;
+const source = (kind: Kind, extraSite = false) =>
+  kind === "drive-picker"
+    ? drivePickerSource
+    : `
 import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
-const service = defineProvider({name: "OAuth fixture", hosts: ["api.fixture.invalid", "${new URL(providerOrigin).host}"${extraSite ? ', "other.fixture.invalid"' : ""}], auth: {oauth: oauth2(${declared(kind)})}});
+const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
+        "api.fixture.invalid",
+        ...(kind.startsWith("managed") ? [] : [new URL(providerOrigin).host]),
+        ...(extraSite ? ["other.fixture.invalid"] : []),
+      ])}, auth: {oauth: oauth2(${declared(kind)})}});
 export default defineApp({user: {accounts: {service}}}, {tools: router({
  probe: query({input: object({})}, async ctx => {
    const token = ctx.user.accounts.service.fields.access_token;
@@ -192,11 +235,15 @@ async function launch(started: Awaited<ReturnType<typeof start>>, browserAccount
   const authorization = new URL(await broker.launchAuthorization(browserAccount, id, ticket));
   return { id, ticket, authorization };
 }
-async function consent(launched: Awaited<ReturnType<typeof launch>>) {
+async function consent(
+  launched: Awaited<ReturnType<typeof launch>>,
+  selection?: readonly string[],
+) {
   const parameters = new URLSearchParams({
     state: launched.authorization.searchParams.get("state")!,
     code: "provider-test-code",
   });
+  if (selection) parameters.set("picked_file_ids", selection.join(","));
   if (launched.authorization.pathname.startsWith("/mcp")) parameters.set("iss", providerOrigin);
   if (launched.authorization.pathname.startsWith("/metadata"))
     parameters.set("iss", providerOrigin + "/metadata");
@@ -370,11 +417,18 @@ beforeAll(async () => {
     hostInstanceId: personal.hostInstanceId,
   };
   const fixture = brokerProviderFixture("google");
+  const drive = JSON.parse(
+    await readFile(
+      new URL("../deploy/account/oauth-google-drive-mcp.json", import.meta.url),
+      "utf8",
+    ),
+  );
   broker = new HostedOAuthBrokerService({
     store: brokerStore,
     issuer: new URL(issuer),
     attemptContextEncryptionKey: Buffer.alloc(32, 7).toString("base64url"),
     applications: [
+      { ...drive, clientId: "picker-client", clientSecret: "picker-secret" },
       {
         provider: "fixture",
         revision: 1,
@@ -400,6 +454,17 @@ beforeAll(async () => {
     fetch: async (input, init) => {
       const url = new URL(String(input));
       const body = new URLSearchParams(String(init?.body));
+      if (url.href === "https://oauth2.googleapis.com/token") {
+        const refresh = body.get("grant_type") === "refresh_token";
+        if (refresh) drivePickerRefreshes++;
+        return Response.json({
+          access_token: "picker-access-token",
+          refresh_token: "picker-refresh-token",
+          token_type: "Bearer",
+          scope: driveFileScope,
+          expires_in: refresh ? 3600 : 0,
+        });
+      }
       if (url.pathname === "/managed/token") {
         if (body.get("grant_type") === "refresh_token") providerRefreshes++;
         return Response.json({
@@ -440,7 +505,7 @@ beforeAll(async () => {
         createdRequests.push(body);
         result = await broker.createAuthorizationAttempt(brokerAuthority, body);
       } else if (path.endsWith("/refreshes")) {
-        refreshIds.push(body.transactionId);
+        if (body.provider === "fixture") refreshIds.push(body.transactionId);
         result = await broker.refresh(brokerAuthority, body);
         if (loseRefresh) {
           throw new Error("lost response");
@@ -720,6 +785,23 @@ test("repeating a sign-in begin returns its one attempt and launch to that comma
     /already has a sign-in/u,
   );
   expect(await attempts()).toBe(attemptsBefore + 1);
+});
+
+test("explicit managed selection reaches the pinned broker and refuses an absent provider", async () => {
+  const target = await install("managed-explicit");
+  const started = await start(target);
+  const launched = await launch(started);
+  expect(launched.authorization.searchParams.get("client_id")).toEqual("managed-client");
+  expect(createdRequests.at(-1)?.provider).toEqual("fixture");
+  const proof = await consent(launched);
+  await expect(oauth.returned(started.attemptId, proof!, personal.userId)).resolves.toMatchObject({
+    status: "completed",
+  });
+
+  const count = createdRequests.length;
+  const absent = await install("managed-absent");
+  await expect(oauth.prepare(absent, personal.userId)).rejects.toThrow();
+  expect(createdRequests).toHaveLength(count);
 });
 
 test("one-click completion commits a reviewed managed link, fulfils its Request and continues the task; a lost rotating refresh resumes its durable transaction", async () => {
@@ -1219,4 +1301,35 @@ test("pkce: false signs in only with a client whose secret the Host holds, and s
     "S256",
   );
   await link();
+});
+
+test("Drive Picker keeps the account's projected selection after acknowledgement and renewal", async () => {
+  const target = await install("drive-picker");
+  const started = await start(target);
+  const launched = await launch(started);
+  expect(Object.fromEntries(launched.authorization.searchParams)).toMatchObject({
+    client_id: "picker-client",
+    scope: driveFileScope,
+    trigger_onepick: "true",
+    allow_multiple: "true",
+  });
+  const proof = await consent(launched, pickedFileIds);
+  const completion = await oauth.returned(started.attemptId, proof!, personal.userId);
+  expect(completion).toMatchObject({ status: "completed" });
+  expect(JSON.stringify(completion)).not.toContain(pickedFileIds[0]);
+  const row = await control
+    .selectFrom("hostedOAuthBrokerAttempts")
+    .select(["status", "sealedCiphertext"])
+    .where("attemptId", "=", launched.id)
+    .executeTakeFirstOrThrow();
+  expect(row).toEqual({ status: "acknowledged", sealedCiphertext: null });
+
+  const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
+  const result = await service.call({ calls: { path: `${slug}.probe`, input: {} } }, ownerContext);
+  expect(result.result?.execution?.value).toMatchObject({
+    ok: true,
+    value: { accessTokenSealed: true, selectionMatches: true },
+  });
+  expect(drivePickerRefreshes).toBe(1);
+  expect(JSON.stringify(result)).not.toContain(pickedFileIds[0]);
 });

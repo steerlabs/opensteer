@@ -1201,6 +1201,77 @@ it("stops a late native display start after the Runner disconnects", async () =>
   );
 });
 
+it("logs a scrubbed diagnostic and still cleans up local state when display.stop fails", async () => {
+  const logged: Array<{
+    event: string;
+    fields: Record<string, string | number | boolean> | undefined;
+  }> = [];
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  await f.service.stop();
+  const native = new FakeIphoneNative();
+  native.probeReady = false;
+  native.roster.candidates[0]!.capabilities = {
+    observe: null,
+    act: null,
+    launch: null,
+    installedApps: null,
+    text: null,
+    clear: null,
+    indexedTargets: null,
+    liveVideo: null,
+    wake: null,
+  };
+  const service = new IphoneService({
+    store: f.store,
+    startNative: async () => ({ client: native, images: [{ build: "24A1" }] }),
+    log: (event, fields) => logged.push({ event, fields: fields ? { ...fields } : undefined }),
+  });
+  cleanups.unshift(() => service.stop());
+  await service.start();
+  const connection = service.forSlot(ownerA).connect(() => undefined);
+  await connection.request(
+    "iphone.targets",
+    {
+      assignments: [
+        { deviceId: f.deviceId, generation: 1, role: "screen", definitionId: "iphone-screen" },
+      ],
+    },
+    f.options(),
+  );
+  const request = native.request.bind(native);
+  vi.spyOn(native, "request").mockImplementation(async (method, params, schema, options) => {
+    if (method === "display.start")
+      return schema.parse({ socketPath: "/tmp/synthetic-iphone-media.sock" });
+    if (method === "display.stop") throw new IphoneServiceError("native-service-failed");
+    return request(method, params, schema, options);
+  });
+  const ref = {
+    deviceId: f.deviceId,
+    driverGeneration: 1,
+    streamId: DisplayStreamIdSchema.parse("dsp_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+  };
+  await connection.request(
+    "iphone.display.start",
+    { ...ref, maxLongSide: 1280, maxFps: 30 },
+    f.options(),
+  );
+  await connection.request("iphone.display.stop", ref, f.options());
+  expect(logged).toContainEqual({
+    event: "desktop.iphone.display-stop-failed",
+    fields: { reason: "native-service-failed" },
+  });
+  // Local stream tracking was cleaned up despite the native failure, so a fresh start succeeds.
+  await expect(
+    connection.request(
+      "iphone.display.start",
+      { ...ref, maxLongSide: 1280, maxFps: 30 },
+      f.options(),
+    ),
+  ).resolves.toMatchObject({ attachmentToken: expect.any(String) });
+});
+
 it.each(["slot close", "device detach", "bridge crash"] as const)(
   "revokes an unclaimed display attachment on %s",
   async (reason) => {

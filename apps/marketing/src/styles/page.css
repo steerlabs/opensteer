@@ -80,6 +80,35 @@
   color: var(--muted) !important;
 }
 
+.prose__table {
+  width: 100%;
+  margin-top: 16px;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+  font-size: 15.5px;
+  line-height: 1.7;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.prose__table th,
+.prose__table td {
+  padding: 10px clamp(8px, 2vw, 18px);
+  vertical-align: top;
+}
+.prose__table th {
+  color: var(--text);
+  font-weight: 600;
+}
+.prose__table thead th {
+  border-bottom: 1px solid var(--line);
+}
+.prose code {
+  overflow-wrap: anywhere;
+}
+
 /* A long document gets a contents list beside it on wide screens; phones read it top to bottom. */
 .doc {
   display: grid;

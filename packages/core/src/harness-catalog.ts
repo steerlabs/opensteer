@@ -1,14 +1,12 @@
-import type { ThreadAccessMode } from "./models.js";
-
 /*
  * Every AI engine the product ships a driver for, as one typed list.
  *
  * An engine used to be named in a dozen places — the Runner's registry and its
- * executable environment variables, the machine-access matrix, the Personal
- * runtime manifest and its packager, the lent-computer install script, the
- * settings rail and the model picker's sort order. Each of those lists could
- * be updated without the others, so adding an engine meant finding them all.
- * This is the one list; everything else folds over it.
+ * executable environment variables, the Personal runtime manifest and its
+ * packager, the lent-computer install script, the settings rail and the model
+ * picker's sort order. Each of those lists could be updated without the
+ * others, so adding an engine meant finding them all. This is the one list;
+ * everything else folds over it.
  *
  * It is deliberately data only. `packages/core` is bundled into the web and
  * mobile apps, so it must never import a driver package: the factories that
@@ -81,19 +79,6 @@ export interface HarnessInstalledRuntimeDescriptor {
   readonly minimumVersion: string;
 }
 
-/**
- * What a Run's harness can reach another enrolled computer from, asserted
- * cell by cell in `apps/runner/src/shell/machine-access-setup.test.ts`.
- * `accessModes: "all"` means the engine's own
- * command sandbox takes an explicit allowance for the relay socket in every
- * mode; a list means only those modes reach it. A kind that is not in this
- * catalog is denied, because nothing here has measured it.
- */
-export interface HarnessMachineAccessDescriptor {
-  readonly platforms: readonly ("darwin" | "linux" | "win32")[];
-  readonly accessModes: readonly ThreadAccessMode[] | "all";
-}
-
 export interface HarnessCatalogEntry {
   /** The driver kind, as it is stored on a harness instance row. */
   readonly kind: string;
@@ -115,7 +100,6 @@ export interface HarnessCatalogEntry {
    * a secret.
    */
   readonly userEnvironmentVariables: readonly string[];
-  readonly machineAccess: HarnessMachineAccessDescriptor;
 }
 
 /** Array order is display order, everywhere an engine list is shown. */
@@ -137,7 +121,6 @@ export const harnessCatalog = [
       minimumVersion: "0.156.0",
     },
     userEnvironmentVariables: ["CODEX_HOME"],
-    machineAccess: { platforms: ["darwin", "linux"], accessModes: ["full-access"] },
   },
   {
     kind: "claude",
@@ -157,7 +140,6 @@ export const harnessCatalog = [
       "CLAUDE_CODE_USE_POWERSHELL_TOOL",
       "OPENSTEER_CLAUDE_EXECUTABLE",
     ],
-    machineAccess: { platforms: ["darwin", "linux"], accessModes: "all" },
   },
   {
     kind: "grok",
@@ -170,7 +152,6 @@ export const harnessCatalog = [
       shape: "installed",
     },
     userEnvironmentVariables: ["GROK_HOME"],
-    machineAccess: { platforms: [], accessModes: [] },
   },
   {
     kind: "antigravity",
@@ -178,9 +159,6 @@ export const harnessCatalog = [
     brandProviderId: "google",
     runtime: { shape: "downloaded" },
     userEnvironmentVariables: [],
-    // Machine access stays denied until the agent's command sandbox has been
-    // measured on each platform and access mode.
-    machineAccess: { platforms: [], accessModes: [] },
   },
   {
     kind: "muse",
@@ -193,7 +171,6 @@ export const harnessCatalog = [
       minimumVersion: "1.4.14",
     },
     userEnvironmentVariables: ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "MUSE_PROJECTS_HOME"],
-    machineAccess: { platforms: [], accessModes: [] },
   },
   {
     kind: "opencode",
@@ -206,7 +183,6 @@ export const harnessCatalog = [
       npmPackage: "opencode-ai",
     },
     userEnvironmentVariables: [],
-    machineAccess: { platforms: ["darwin", "linux"], accessModes: "all" },
   },
   {
     kind: "pi",
@@ -220,7 +196,6 @@ export const harnessCatalog = [
       npmPackage: "@earendil-works/pi-coding-agent",
     },
     userEnvironmentVariables: ["PI_CODING_AGENT_DIR"],
-    machineAccess: { platforms: ["darwin", "linux"], accessModes: "all" },
   },
   {
     kind: "cursor",
@@ -233,7 +208,6 @@ export const harnessCatalog = [
       shape: "installed",
     },
     userEnvironmentVariables: ["CURSOR_CONFIG_DIR"],
-    machineAccess: { platforms: ["darwin", "linux"], accessModes: "all" },
   },
 ] as const satisfies readonly HarnessCatalogEntry[];
 

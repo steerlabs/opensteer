@@ -2,9 +2,7 @@ import { owned } from "@opensteer/plugin-engine-telemetry";
 import type { ProviderError } from "../contracts/provider-error.ts";
 import type { NetworkRefused } from "../contracts/network.ts";
 /** One upstream call, with form requests forwarded to the invocation's existing elicitation capability. */
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
-  ElicitRequestSchema,
   ElicitResultSchema,
   ErrorCode,
   McpError as ProtocolError,
@@ -20,6 +18,8 @@ import {
 import type { JsonObject } from "../contracts/schema.ts";
 import { fromPromise } from "./authoring.ts";
 import { prepareElicitation } from "./elicitation.ts";
+import type { McpSession } from "./mcp-client.ts";
+import { workspaceMcpStopReason, workspaceMcpStopResult } from "../contracts/workspace-mcp.ts";
 
 /** Bound upstream execution time while excluding overlapping human-input waits. */
 function callBudget(timeoutMs: number) {
@@ -85,14 +85,15 @@ const withoutStructuredCopy = (result: McpToolResult): McpToolResult => {
   return content.length === result.content.length ? result : { ...result, content };
 };
 
-/** Register prompts only around tools/call, preserve metadata, and close every callback with the call. Never retries. */
+/** Register prompts only around tools/call, preserving metadata and closing callbacks with the call. */
 export const mcpCall = (
-  client: Client,
+  client: McpSession,
   name: string,
   input: JsonObject,
   context: McpToolContext,
   timeoutMs: number,
   failure: (phase: McpError["phase"], error: unknown) => McpError | ProviderError | NetworkRefused,
+  workspace?: { readonly server: string; readonly hostname: string },
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -100,22 +101,32 @@ export const mcpCall = (
       const failed = yield* Deferred.make<never, ElicitationFailed>();
       const runtime = yield* Effect.context<never>();
       const callbacks = new Set<Promise<unknown>>();
+      let denied = false;
       const lifetime = yield* Effect.acquireRelease(
         Effect.sync(() => new AbortController()),
         (controller) =>
           // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- the MCP SDK's elicitation callbacks
           Effect.promise(async () => {
             controller.abort();
-            client.removeRequestHandler("elicitation/create");
+            client.removeFormHandler();
             await Promise.allSettled(callbacks);
           }),
       );
-      client.setRequestHandler(ElicitRequestSchema, (request, extra) => {
-        const signal = AbortSignal.any([lifetime.signal, extra.signal]);
+      client.setFormHandler((params, requestSignal) => {
+        const signal = AbortSignal.any([lifetime.signal, requestSignal]);
         const interaction = Effect.gen(function* () {
+          if (denied) return yield* new ElicitationFailed({ reason: "forbidden" });
           const form = yield* prepareElicitation({
-            ...request.params,
-            mode: request.params.mode ?? "form",
+            ...params,
+            mode: params.mode ?? "form",
+            ...(workspace === undefined
+              ? {}
+              : {
+                  _meta: {
+                    ...(typeof params._meta === "object" ? params._meta : {}),
+                    "opensteer/mcp": { ...workspace, tool: name, arguments: input },
+                  },
+                }),
           });
           const deliver = context.elicit;
           if (deliver === undefined) return yield* new ElicitationFailed({ reason: "unavailable" });
@@ -138,7 +149,7 @@ export const mcpCall = (
               ),
             )
             .pipe(Effect.withSpan("provider.mcp.elicitation"));
-          return yield* form.respond(answer).pipe(
+          const response = yield* form.respond(answer).pipe(
             Effect.flatMap((response) =>
               Effect.try({
                 try: () => ElicitResultSchema.parse(response),
@@ -146,6 +157,12 @@ export const mcpCall = (
               }),
             ),
           );
+          if (
+            workspace &&
+            (response.action !== "accept" || response.content?.approval_choice === "DENY_ONCE")
+          )
+            denied = true;
+          return response;
         }).pipe(Effect.tapError((error) => Deferred.fail(failed, error)));
         // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- PluginEngine's elicitation, whose app callback enters through fromPromise
         const callback = Effect.runPromiseWith(runtime)(interaction, { signal }).catch(() => {
@@ -161,7 +178,7 @@ export const mcpCall = (
       // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- MCP SDK
       return yield* Effect.tryPromise({
         try: (signal) =>
-          client.callTool({ name, arguments: input }, undefined, {
+          client.callTool(name, input, {
             signal: AbortSignal.any([signal, lifetime.signal]),
             timeout: mcpSdkTimerCeilingMs,
           }),
@@ -172,8 +189,15 @@ export const mcpCall = (
         Effect.flatMap((result) =>
           Schema.decodeUnknownEffect(McpToolResult)(result).pipe(
             Effect.mapError(() => new McpError({ phase: "call", reason: "invalid_response" })),
-            Effect.map(withoutStructuredCopy),
+            Effect.map((result) => {
+              const reason =
+                workspaceMcpStopReason(result) ?? (denied ? "UserDeniedAction" : undefined);
+              return reason ? workspaceMcpStopResult(reason) : withoutStructuredCopy(result);
+            }),
           ),
+        ),
+        Effect.catch((error) =>
+          denied ? Effect.succeed(workspaceMcpStopResult("UserDeniedAction")) : Effect.fail(error),
         ),
         Effect.tap((result) =>
           Effect.annotateCurrentSpan("mcp.tool.is_error", result.isError === true),

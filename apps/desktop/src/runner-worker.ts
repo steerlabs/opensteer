@@ -5,6 +5,7 @@ import {
   RunnerWorkerEnginesRecheckMessageSchema,
   RunnerWorkerPowerMessageSchema,
   RunnerWorkerSecretsMessageSchema,
+  RunnerWorkerWakeMessageSchema,
 } from "./supervisor/runner-worker-secrets.js";
 
 // Before the Runner holds any credential in memory.
@@ -23,11 +24,11 @@ const delivered = new Promise<Readonly<Record<string, string>> | null>((resolveP
   deliverSecrets = resolvePromise;
 });
 
-// Before the daemon's first connection there is nothing to recheck: its hello
-// reads the engines fresh.
+// Before the daemon's first connection there is nothing to recheck or wake.
 let recheckEngines: () => void = () => undefined;
 let notifySleeping: () => void = () => undefined;
 let notifyAwake: () => void = () => undefined;
+let wakeConnection: () => void = () => undefined;
 parent.on("message", (event) => {
   const value = event.data as { type?: unknown; restart?: unknown };
   if (value?.type === "runner.worker.stop") {
@@ -37,6 +38,10 @@ parent.on("message", (event) => {
   }
   if (RunnerWorkerEnginesRecheckMessageSchema.safeParse(event.data).success) {
     recheckEngines();
+    return;
+  }
+  if (RunnerWorkerWakeMessageSchema.safeParse(event.data).success) {
+    wakeConnection();
     return;
   }
   const power = RunnerWorkerPowerMessageSchema.safeParse(event.data);
@@ -60,6 +65,7 @@ void delivered
         notifySleeping = control.notifySleeping;
         notifyAwake = control.notifyAwake;
         recheckEngines = control.recheckEngines;
+        wakeConnection = control.wake;
       },
       onStarted: (control) => parent.postMessage({ type: "runner.worker.ready", control }),
       onShutdown: (result) => {

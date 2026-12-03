@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/danielpaulus/go-ios/ios/coredevice"
 	"github.com/danielpaulus/go-ios/ios/display"
 	"github.com/google/uuid"
 )
@@ -27,14 +29,15 @@ func (t loopbackTransport) ListenUDP(port uint16) (net.PacketConn, error) {
 }
 
 type negotiatedSession struct {
-	id      uuid.UUID
+	id      uint32
 	request display.VideoStreamRequest
 }
 
 type stubDisplayService struct {
 	port      uint16
+	nextID    atomic.Uint32
 	started   chan negotiatedSession
-	stopped   chan uuid.UUID
+	stopped   chan []uint32
 	startHook atomic.Pointer[func(context.Context, display.VideoStreamRequest) error]
 	stopErr   atomic.Pointer[error]
 	closed    atomic.Bool
@@ -49,35 +52,43 @@ func (s *stubDisplayService) StartVideoStreamWithOffer(ctx context.Context, req 
 			return uuid.Nil, nil, err
 		}
 	}
-	id := uuid.New()
+	streamID := 1000 + s.nextID.Add(1)
 	select {
-	case s.started <- negotiatedSession{id, req}:
+	case s.started <- negotiatedSession{streamID, req}:
 	default:
 		select {
-		case s.started <- negotiatedSession{id, req}:
+		case s.started <- negotiatedSession{streamID, req}:
 		case <-ctx.Done():
 			return uuid.Nil, nil, ctx.Err()
 		}
 	}
-	return id, map[string]interface{}{
-		"senderPort": uint64(s.port), "localSSRC": uint64(42), "remoteSSRC": uint64(43),
-		"payloadType": uint64(123), "codec": "avc", "clockRate": uint64(90000),
+	return req.ClientSessionID, map[string]interface{}{
+		"connection": map[string]interface{}{
+			"sender": map[string]interface{}{"port": uint64(s.port)},
+			"streamConfig": map[string]interface{}{
+				"LocalSSRC":     uint64(42),
+				"RemoteSSRC":    uint64(streamID),
+				"TxPayloadType": uint64(123),
+			},
+		},
+		"codec": "avc", "clockRate": uint64(90000),
 	}, nil
 }
 
-func (s *stubDisplayService) StopMediaStreamScoped(ctx context.Context, id uuid.UUID, stopAll bool) error {
-	if stopAll {
-		return fmt.Errorf("an unscoped stop was attempted")
+func (s *stubDisplayService) StopMediaStreams(ctx context.Context, identifiers []uint32) error {
+	if len(identifiers) == 0 {
+		return fmt.Errorf("empty identifiers in stop")
 	}
+	copied := append([]uint32(nil), identifiers...)
 	if errPtr := s.stopErr.Load(); errPtr != nil && *errPtr != nil {
 		select {
-		case s.stopped <- id:
+		case s.stopped <- copied:
 		default:
 		}
 		return *errPtr
 	}
 	select {
-	case s.stopped <- id:
+	case s.stopped <- copied:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -186,7 +197,7 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 4),
-		stopped: make(chan uuid.UUID, 4),
+		stopped: make(chan []uint32, 4),
 	}
 	events := make(chan DisplayEvent, 12)
 	dec, enc := &stubDecoder{}, &stubEncoder{}
@@ -276,8 +287,8 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 	if e := receiveTestValue(t, events); e.State != "protected" || e.Generation != 2 || e.Reason != "locked-screen" {
 		t.Fatalf("wrong privacy event: %+v", e)
 	}
-	if id := receiveTestValue(t, svc.stopped); id != first.id {
-		t.Fatal("privacy stopped a different client session")
+	if ids := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(ids, []uint32{first.id}) {
+		t.Fatalf("privacy stopped wrong stream ids: %v, want [%d]", ids, first.id)
 	}
 	p.ResumeVisible(2, 90)
 	second := receiveTestValue(t, svc.started)
@@ -299,8 +310,8 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 	if err := p.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if id := receiveTestValue(t, svc.stopped); id != second.id || !svc.closed.Load() {
-		t.Fatal("stop did not release the current session and service")
+	if ids := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(ids, []uint32{second.id}) || !svc.closed.Load() {
+		t.Fatalf("stop did not release the current session and service: %v", ids)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("socket path remains: %v", err)
@@ -341,7 +352,7 @@ func TestRequestKeyframeGeneratesLocalIDRWithoutInboundPLI(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 2),
-		stopped: make(chan uuid.UUID, 2),
+		stopped: make(chan []uint32, 2),
 	}
 	dec, enc := &stubDecoder{}, &stubEncoder{}
 	p, err := newPipeline(PipelineConfig{
@@ -420,7 +431,7 @@ func TestRequestKeyframePreservedWhenArrivingMidEncode(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 2),
-		stopped: make(chan uuid.UUID, 2),
+		stopped: make(chan []uint32, 2),
 	}
 	dec := &stubDecoder{}
 	var p *Pipeline
@@ -496,7 +507,7 @@ func TestPipelineDemandPauseAndResumeStaticScreen(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 4),
-		stopped: make(chan uuid.UUID, 4),
+		stopped: make(chan []uint32, 4),
 	}
 	events := make(chan DisplayEvent, 16)
 	dec, enc := &stubDecoder{onDecode: make(chan byte, 8)}, &stubEncoder{}
@@ -634,7 +645,7 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 4),
-		stopped: make(chan uuid.UUID, 4),
+		stopped: make(chan []uint32, 4),
 	}
 	events := make(chan DisplayEvent, 16)
 	dec, enc := &stubDecoder{onDecode: make(chan byte, 8)}, &stubEncoder{}
@@ -675,8 +686,8 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	if e := receiveTestValue(t, events); e.State != "protected" || e.Reason != "locked-screen" || e.Generation != 2 {
 		t.Fatalf("unexpected protected event: %+v", e)
 	}
-	if id := receiveTestValue(t, svc.stopped); id != first.id {
-		t.Fatalf("stopped wrong stream id: %v", id)
+	if ids := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(ids, []uint32{first.id}) {
+		t.Fatalf("stopped wrong stream ids: %v, want [%d]", ids, first.id)
 	}
 
 	// Pipeline must remain alive, retry stopping the orphaned remote ID, and recover cleanly on ResumeVisible.
@@ -685,8 +696,8 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	if e := receiveTestValue(t, events); e.State != "starting" || e.Generation != 3 {
 		t.Fatalf("pipeline died or failed to resume after scoped stop error: %+v", e)
 	}
-	if retried := receiveTestValue(t, svc.stopped); retried != first.id {
-		t.Fatalf("expected orphaned stream %v to be retried on resume, got %v", first.id, retried)
+	if retried := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(retried, []uint32{first.id}) {
+		t.Fatalf("expected orphaned stream [%d] to be retried on resume, got %v", first.id, retried)
 	}
 	second := receiveTestValue(t, svc.started)
 	dest2 := &net.UDPAddr{IP: transport.LocalIP(), Port: second.request.ReceiverPort}
@@ -720,6 +731,11 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	p.SetPrivacyHidden("protected", "locked-screen")
 	if e := receiveTestValue(t, events); e.State != "protected" || e.Reason != "locked-screen" {
 		t.Fatalf("expected protected after cancelling in-flight open, got %+v", e)
+	}
+	// Canceling an uncertain in-flight StartVideoStreamWithOffer must still attempt
+	// a scoped cleanup stop of its offered stream identifier.
+	if cleaned := receiveTestValue(t, svc.stopped); len(cleaned) != 1 || cleaned[0] == 0 {
+		t.Fatalf("expected cleanup stop for canceled in-flight open, got %v", cleaned)
 	}
 	svc.startHook.Store(nil)
 	p.ResumeVisible(1, 0)
@@ -761,6 +777,9 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	p.SetDemandActive(true)
 	_ = receiveTestValue(t, events) // starting
 	close(releaseCanceledOpen)
+	if cleaned := receiveTestValue(t, svc.stopped); len(cleaned) != 1 || cleaned[0] == 0 {
+		t.Fatalf("expected cleanup stop for pause-canceled in-flight open, got %v", cleaned)
+	}
 	fourth := receiveTestValue(t, svc.started)
 	dest4 := &net.UDPAddr{IP: transport.LocalIP(), Port: fourth.request.ReceiverPort}
 	if _, err := phone.WriteTo(testRTP(1, 1500, 42, 123, true, keyPayload), dest4); err != nil {
@@ -794,8 +813,8 @@ func TestPipelineSurvivesScopedStopFailureOnPrivacyHide(t *testing.T) {
 	svc.startHook.Store(nil)
 	close(releaseSuccessOpen)
 	raced := receiveTestValue(t, svc.started)
-	if stopped := receiveTestValue(t, svc.stopped); stopped != raced.id {
-		t.Fatalf("expected superseded open stream %v to be stopped, got %v", raced.id, stopped)
+	if stopped := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(stopped, []uint32{raced.id}) {
+		t.Fatalf("expected superseded open stream [%d] to be stopped, got %v", raced.id, stopped)
 	}
 	p.SetDemandActive(true)
 	_ = receiveTestValue(t, events) // starting
@@ -826,7 +845,7 @@ func TestPipelineHideAndStopDoNotBlockOnStalledSocketWrite(t *testing.T) {
 	svc := &stubDisplayService{
 		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
 		started: make(chan negotiatedSession, 2),
-		stopped: make(chan uuid.UUID, 2),
+		stopped: make(chan []uint32, 2),
 	}
 	// Large frame payload to fill Unix socket send buffer when peer stops reading.
 	bigEnc := &bigFrameEncoder{payloadSize: 200 * 1024}
@@ -898,3 +917,187 @@ func (e *bigFrameEncoder) encode(_ decodedPicture, _, _, _ int, _ uint64, key bo
 }
 
 func (*bigFrameEncoder) close() {}
+
+type dualStubDisplayService struct {
+	stubDisplayService
+	audioPort     uint16
+	audioRemoteID uint32
+}
+
+func (s *dualStubDisplayService) StartAudioStreamWithOffer(_ context.Context, req display.AudioStreamRequest, offer []byte) (uuid.UUID, map[string]interface{}, error) {
+	if !bytes.HasPrefix(offer, []byte("bplist00")) {
+		return uuid.Nil, nil, fmt.Errorf("invalid audio offer")
+	}
+	return req.ClientSessionID, map[string]interface{}{
+		"connection": map[string]interface{}{
+			"sender": map[string]interface{}{"port": uint64(s.audioPort)},
+			"streamConfig": map[string]interface{}{
+				"LocalSSRC":  uint64(9001),
+				"RemoteSSRC": uint64(s.audioRemoteID),
+			},
+		},
+	}, nil
+}
+
+func hasRTCPType(packet []byte, pt byte) bool {
+	for len(packet) >= 4 && packet[0]>>6 == 2 {
+		size := 4 * (1 + int(binary.BigEndian.Uint16(packet[2:])))
+		if size > len(packet) {
+			return false
+		}
+		if packet[1] == pt {
+			return true
+		}
+		packet = packet[size:]
+	}
+	return false
+}
+
+func TestPipelineDualAudioVideoStopKeepaliveAndPartialFailure(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "iphone-media-dual-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	transport := loopbackTransport{}
+	audioPhone, err := transport.ListenUDP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audioPhone.Close()
+	videoPhone, err := transport.ListenUDP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer videoPhone.Close()
+
+	svc := &dualStubDisplayService{
+		stubDisplayService: stubDisplayService{
+			port:    uint16(videoPhone.LocalAddr().(*net.UDPAddr).Port),
+			started: make(chan negotiatedSession, 4),
+			stopped: make(chan []uint32, 4),
+		},
+		audioPort:     uint16(audioPhone.LocalAddr().(*net.UDPAddr).Port),
+		audioRemoteID: 7777,
+	}
+	path := filepath.Join(dir, "media.sock")
+	p, err := newPipeline(PipelineConfig{
+		StreamID: testStreamID, DisplayID: 1, MaxFPS: 30, SocketPath: path,
+	}, transport, svc, codecFactory{
+		decoder: func() videoDecoder { return &stubDecoder{} },
+		encoder: func() videoEncoder { return &stubEncoder{} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started := receiveTestValue(t, svc.started)
+
+	// Audio socket must immediately receive an RTCP RR+SDES keepalive.
+	buf := make([]byte, 512)
+	_ = audioPhone.SetReadDeadline(time.Now().Add(time.Second))
+	n, _, err := audioPhone.ReadFrom(buf)
+	if err != nil || !hasRTCPType(buf[:n], 201) || !hasRTCPType(buf[:n], 202) {
+		t.Fatalf("expected initial audio RTCP RR+SDES keepalive, got n=%d err=%v", n, err)
+	}
+
+	// Stop must emit RTCP BYE on both sockets and issue a single batched stop for audio+video IDs.
+	stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := p.Stop(stopCtx); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(got, []uint32{7777, started.id}) {
+		t.Fatalf("expected batched stop of [7777 %d], got %v", started.id, got)
+	}
+	_ = audioPhone.SetReadDeadline(time.Now().Add(time.Second))
+	n, _, err = audioPhone.ReadFrom(buf)
+	if err != nil || !hasRTCPType(buf[:n], 201) || !hasRTCPType(buf[:n], 202) || !hasRTCPType(buf[:n], 203) {
+		t.Fatalf("expected audio compound RTCP RR+SDES+BYE on stop, got n=%d err=%v", n, err)
+	}
+	// Drain any earlier video RTCP RR before BYE.
+	sawVideoBye := false
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_ = videoPhone.SetReadDeadline(deadline)
+		n, _, err = videoPhone.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		if hasRTCPType(buf[:n], 201) && hasRTCPType(buf[:n], 202) && hasRTCPType(buf[:n], 203) {
+			sawVideoBye = true
+			break
+		}
+	}
+	if !sawVideoBye {
+		t.Fatal("expected video compound RTCP RR+SDES+BYE on stop")
+	}
+
+	// Partial failure: audio starts, video is rejected by CoreDevice -> must stop audio ID only.
+	failVideo := func(context.Context, display.VideoStreamRequest) error {
+		return &coredevice.Error{Domain: "com.apple.dt.CoreDeviceError", Code: 9021}
+	}
+	svc.startHook.Store(&failVideo)
+	p2, err := newPipeline(PipelineConfig{
+		StreamID: testStreamID, DisplayID: 1, MaxFPS: 30, SocketPath: filepath.Join(dir, "media2.sock"),
+	}, transport, svc, codecFactory{
+		decoder: func() videoDecoder { return &stubDecoder{} },
+		encoder: func() videoEncoder { return &stubEncoder{} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p2.Start(context.Background()); err == nil {
+		t.Fatal("expected partial start to fail")
+	}
+	if got := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(got, []uint32{7777}) {
+		t.Fatalf("partial video rejection did not clean up audio stream [7777], got %v", got)
+	}
+
+	// Partial failure after video StartResponse: ParseVideoAnswer rejects missing codec,
+	// but cleanup must still stop the returned RemoteSSRC (8888) alongside audio (7777).
+	invalidVideoSvc := &invalidVideoAnswerDisplayService{
+		dualStubDisplayService: dualStubDisplayService{
+			stubDisplayService: stubDisplayService{
+				port:    uint16(videoPhone.LocalAddr().(*net.UDPAddr).Port),
+				started: make(chan negotiatedSession, 4),
+				stopped: make(chan []uint32, 4),
+			},
+			audioPort:     uint16(audioPhone.LocalAddr().(*net.UDPAddr).Port),
+			audioRemoteID: 7777,
+		},
+		videoRemoteID: 8888,
+	}
+	p3, err := newPipeline(PipelineConfig{
+		StreamID: testStreamID, DisplayID: 1, MaxFPS: 30, SocketPath: filepath.Join(dir, "media3.sock"),
+	}, transport, invalidVideoSvc, codecFactory{
+		decoder: func() videoDecoder { return &stubDecoder{} },
+		encoder: func() videoEncoder { return &stubEncoder{} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p3.Start(context.Background()); err == nil {
+		t.Fatal("expected invalid video answer start to fail")
+	}
+	if got := receiveTestValue(t, invalidVideoSvc.stopped); !reflect.DeepEqual(got, []uint32{7777, 8888}) {
+		t.Fatalf("failed video answer parse did not stop returned RemoteSSRC [7777 8888], got %v", got)
+	}
+}
+
+type invalidVideoAnswerDisplayService struct {
+	dualStubDisplayService
+	videoRemoteID uint32
+}
+
+func (s *invalidVideoAnswerDisplayService) StartVideoStreamWithOffer(_ context.Context, req display.VideoStreamRequest, _ []byte) (uuid.UUID, map[string]interface{}, error) {
+	return req.ClientSessionID, map[string]interface{}{
+		"connection": map[string]interface{}{
+			"streamConfig": map[string]interface{}{
+				"RemoteSSRC": uint64(s.videoRemoteID),
+			},
+		},
+	}, nil
+}

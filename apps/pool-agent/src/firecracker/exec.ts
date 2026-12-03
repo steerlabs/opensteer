@@ -170,3 +170,91 @@ export function runUntil(
 }
 
 const hostPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/** A helper that ended other than well: its exit code, or the signal that ended it. */
+export class HelperExited extends Error {
+  override readonly name = "HelperExited";
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  constructor(file: string, code: number | null, signal: NodeJS.Signals | null, errors: string) {
+    super(
+      signal === "SIGSYS"
+        ? `${file} was killed by its seccomp filter (SIGSYS: a system call it does not allow): ${errors}`
+        : `${file} exited with ${code ?? signal}: ${errors}`,
+    );
+    this.code = code;
+    this.signal = signal;
+  }
+}
+
+/** A running host helper that answered it is ready: tell it to go on, its last JSON line once it
+ * ends, or kill it. */
+export interface Helper {
+  readonly done: Promise<Record<string, unknown>>;
+  go(): void;
+  cancel(): void;
+}
+
+/**
+ * Starts a helper that prints `{"listening":true}` once it is ready and one JSON line of results
+ * when it ends. Resolves when it is ready; `done` resolves with its results on a clean exit and
+ * rejects on any other (with the start of its error output), on the signal, or after `limitMs`.
+ */
+export function spawnHelper(
+  file: string,
+  args: readonly string[],
+  signal: AbortSignal,
+  limitMs = 120_000,
+): Promise<Helper> {
+  const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], env: { PATH: hostPath } });
+  child.stdin.on("error", () => undefined);
+  const go = () => child.stdin.end("go\n");
+  let out = "";
+  let errors = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (errors.length < 4096) errors += chunk.toString("utf8");
+  });
+  const cancel = () => child.kill("SIGKILL");
+  const limit = setTimeout(cancel, limitMs);
+  signal.addEventListener("abort", cancel, { once: true });
+  // A helper that failed fails the restore at once; one that ended well is read on close, not
+  // on exit: by then its output has been read to the end.
+  const done = new Promise<Record<string, unknown>>((resolve, reject) => {
+    const settle = () => {
+      clearTimeout(limit);
+      signal.removeEventListener("abort", cancel);
+    };
+    child.once("error", (error) => {
+      settle();
+      reject(error);
+    });
+    child.once("exit", (code, killed) => {
+      if (code === 0) return;
+      settle();
+      reject(new HelperExited(file, code, killed, errors.trim().slice(0, 1000)));
+    });
+    child.once("close", (code) => {
+      if (code !== 0) return;
+      settle();
+      try {
+        const result: unknown = JSON.parse(out.trim().split("\n").at(-1) ?? "");
+        if (typeof result !== "object" || result === null || "listening" in result)
+          throw new Error("no result line");
+        resolve(result as Record<string, unknown>);
+      } catch (error) {
+        reject(new Error(`${file} ended without its result: ${String(error)}`));
+      }
+    });
+  });
+  done.catch(() => undefined);
+  return new Promise((resolve, reject) => {
+    child.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      if (out.includes('{"listening":true}')) resolve({ done, go, cancel });
+    });
+    done.then(
+      () => reject(new Error(`${file} ended before it was ready.`)),
+      (error: unknown) => reject(error instanceof Error ? error : new Error(String(error))),
+    );
+  });
+}

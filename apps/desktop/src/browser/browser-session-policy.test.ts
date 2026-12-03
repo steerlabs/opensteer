@@ -763,4 +763,89 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
       "opensteer.admission@http://localhost/",
     ]);
   });
+
+  it("takes the zero-IPC fast path on HTTPS subresources with Sec-CH-UA when no Accept-CH or auth token applies", async () => {
+    const { applyBrowserSessionPolicy } = await import("./browser-session-policy.js");
+    const { vi } = await import("vitest");
+    const session = {
+      setPermissionCheckHandler: vi.fn(),
+      setPermissionRequestHandler: vi.fn(),
+      getPreloadScripts: () => [],
+      registerPreloadScript: vi.fn(),
+      webRequest: {
+        onHeadersReceived: vi.fn(),
+        onBeforeRequest: vi.fn(),
+        onBeforeRedirect: vi.fn(),
+        onBeforeSendHeaders: vi.fn(),
+      },
+      setUserAgent: vi.fn(),
+      getUserAgent: () =>
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/0.1.0 Chrome/156.0.7000.0 Electron/45.5.0 Safari/537.36",
+    };
+    applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+      browserProductToken: "Opensteer/0.1.0",
+    });
+    const beforeSend = session.webRequest.onBeforeSendHeaders.mock.calls[0]![0];
+    const headersReceived = session.webRequest.onHeadersReceived.mock.calls[0]![1];
+
+    // Normal HTTPS subresource (e.g. X.com image/API) with Sec-CH-UA already present:
+    // must NOT call details.webContents.getURL()!
+    const getURL = vi.fn(() => "https://x.com/home");
+    const subCallback = vi.fn();
+    beforeSend(
+      {
+        url: "https://pbs.twimg.com/media/sample.jpg",
+        resourceType: "image",
+        requestHeaders: { "Sec-CH-UA": '"Chromium";v="156"' },
+        webContents: { getURL, isDestroyed: () => false },
+      },
+      subCallback,
+    );
+    expect(getURL).not.toHaveBeenCalled();
+    expect(subCallback).toHaveBeenCalledWith({});
+
+    // Once an origin opts into Accept-CH, same-origin subresources DO check top URL and attach hints.
+    headersReceived(
+      {
+        url: "https://hints.example.com/",
+        resourceType: "mainFrame",
+        responseHeaders: { "Accept-CH": ["Sec-CH-UA-Full-Version-List"] },
+      },
+      vi.fn(),
+    );
+    const hintsGetUrl = vi.fn(() => "https://hints.example.com/app");
+    const hintsCallback = vi.fn();
+    beforeSend(
+      {
+        url: "https://hints.example.com/api/data",
+        resourceType: "xhr",
+        requestHeaders: { "Sec-CH-UA": '"Chromium";v="156"' },
+        webContents: { getURL: hintsGetUrl, isDestroyed: () => false },
+      },
+      hintsCallback,
+    );
+    expect(hintsGetUrl).toHaveBeenCalledOnce();
+    expect(hintsCallback.mock.calls[0]?.[0]?.requestHeaders).toHaveProperty(
+      "Sec-CH-UA-Full-Version-List",
+    );
+
+    // Auth origin still appends browserProductToken even when Sec-CH-UA is already present.
+    const authCallback = vi.fn();
+    beforeSend(
+      {
+        url: "https://accounts.google.com/v3/signin",
+        resourceType: "xhr",
+        requestHeaders: {
+          "Sec-CH-UA": '"Chromium";v="156"',
+          "User-Agent": "Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36",
+        },
+      },
+      authCallback,
+    );
+    expect(authCallback.mock.calls[0]?.[0]?.requestHeaders?.["User-Agent"]).toContain(
+      "Opensteer/0.1.0",
+    );
+  });
 });

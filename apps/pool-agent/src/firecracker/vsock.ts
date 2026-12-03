@@ -14,7 +14,9 @@ export type HelperCommand =
   /** The host time is read when the channel is open, just before it is written. */
   | { readonly kind: "time" }
   /** The instance's bridge token: 32 bytes, never on the command line. */
-  | { readonly kind: "token"; readonly token: string };
+  | { readonly kind: "token"; readonly token: string }
+  /** The browser and the rest end and the profile disk is unmounted; the guest is ended next. */
+  | { readonly kind: "close" };
 
 export function helperCall(
   udsPath: string,
@@ -70,6 +72,7 @@ export function helperCall(
 function encode(command: HelperCommand): Buffer {
   if (command.kind === "ping") return Buffer.from("P");
   if (command.kind === "sync") return Buffer.from("S");
+  if (command.kind === "close") return Buffer.from("Q");
   if (command.kind === "token") {
     const token = Buffer.from(command.token, "hex");
     if (token.length !== 32 || token.toString("hex") !== command.token.toLowerCase())

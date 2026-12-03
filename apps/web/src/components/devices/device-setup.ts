@@ -11,7 +11,11 @@ export type FinishSetupCause =
   | { readonly kind: "bind"; readonly detail: string }
   | { readonly kind: "failed"; readonly detail: string };
 
-export function finishSetupLine(cause: FinishSetupCause): {
+/** Setup causes plus runtime recovery when an enrolled Mac's background Runner stopped. */
+export type DeviceStatusCause =
+  FinishSetupCause | { readonly kind: "runner-offline"; readonly detail: string };
+
+export function finishSetupLine(cause: DeviceStatusCause): {
   readonly text: string;
   readonly action: string;
 } {
@@ -25,6 +29,8 @@ export function finishSetupLine(cause: FinishSetupCause): {
       return { text: "This Mac couldn’t confirm your sign-in", action: "Try again" };
     case "failed":
       return { text: "This Mac isn’t connected yet", action: "Connect" };
+    case "runner-offline":
+      return { text: "This Mac’s background connection stopped", action: "Reconnect" };
   }
 }
 

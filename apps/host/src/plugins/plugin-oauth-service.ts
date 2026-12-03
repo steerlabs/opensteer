@@ -23,6 +23,8 @@ import {
   OAuthBrokerTokenBundleSchema,
   oauthBrokerManagedTokenContextVersion,
   OAuthBrokerAuthorizationResponseSchema,
+  OAuthBrokerAuthorizationResultSchema,
+  type CreatePluginOAuthAttemptRequest,
 } from "@opensteer/control-plane-protocol";
 import {
   generateOAuthBrokerEphemeralKeyPair,
@@ -56,6 +58,34 @@ import {
 
 const importConfiguration = (value: unknown) =>
   OAuthConfigurationSchema.parse(JSON.parse(JSON.stringify(value)));
+type BrokerMetadata = Awaited<ReturnType<HostedOAuthBrokerClient["metadata"]>>;
+
+function hostedClient(
+  provider: string,
+  config: BrokerMetadata["pluginProviders"][string],
+  issuer: string,
+) {
+  if (!config.placement) return undefined;
+  return {
+    id: "broker-" + createHash("sha256").update(provider).digest("hex").slice(0, 56),
+    server: {
+      authorizationUrl: config.authorizationUrl,
+      tokenUrl: config.tokenUrl,
+      ...(config.revocationUrl ? { revocationUrl: config.revocationUrl } : {}),
+      scopeSeparator: config.scopeSeparator,
+    },
+    broker: {
+      provider,
+      revision: config.revision,
+      redirectUri: new URL(`/v1/oauth-broker/callback/${provider}`, issuer).href,
+    },
+    defaultScopes: [],
+    allowedScopes: config.allowedScopes,
+    placement: config.placement,
+    ...(config.requiresExplicitSelection ? { requiresExplicitSelection: true } : {}),
+  };
+}
+
 const ownerCaller = { caller: "personal", mode: "automatic" as const };
 const sessionSchema = z.strictObject({
   connection: z.string(),
@@ -182,7 +212,7 @@ export class PluginOAuthService {
         metadataRedirectUri: this.#callback(),
       };
     const key = `configuration:${oauthReviewDigest(account)}`;
-    let metadata: Awaited<ReturnType<HostedOAuthBrokerClient["metadata"]>>;
+    let metadata: BrokerMetadata;
     try {
       metadata = await this.#metadata();
     } catch (error) {
@@ -194,30 +224,10 @@ export class PluginOAuthService {
     }
     const issuer = this.options.broker!.client.issuer;
     const configuration = importConfiguration({
-      clients: Object.entries(metadata.pluginProviders ?? {}).flatMap(([provider, config]) =>
-        config.placement
-          ? [
-              {
-                id: "broker-" + createHash("sha256").update(provider).digest("hex").slice(0, 56),
-                label: "Opensteer",
-                server: {
-                  authorizationUrl: config.authorizationUrl,
-                  tokenUrl: config.tokenUrl,
-                  ...(config.revocationUrl ? { revocationUrl: config.revocationUrl } : {}),
-                  scopeSeparator: config.scopeSeparator,
-                },
-                broker: {
-                  provider,
-                  revision: config.revision,
-                  redirectUri: new URL(`/v1/oauth-broker/callback/${provider}`, issuer).href,
-                },
-                defaultScopes: [],
-                allowedScopes: config.allowedScopes,
-                placement: config.placement,
-              },
-            ]
-          : [],
-      ),
+      clients: Object.entries(metadata.pluginProviders).flatMap(([provider, config]) => {
+        const client = hostedClient(provider, config, issuer);
+        return client ? [{ ...client, label: "Opensteer" }] : [];
+      }),
       metadataUrl: new URL("/v1/oauth-broker/mcp/client-metadata.json", issuer).href,
       metadataRedirectUri: new URL("/v1/oauth-broker/callback/mcp", issuer).href,
     });
@@ -528,6 +538,7 @@ export class PluginOAuthService {
       scopes: string[];
     },
     brokerBinding?: z.infer<typeof BrokerBindingSchema>,
+    drivePicker?: CreatePluginOAuthAttemptRequest["drivePicker"],
   ) {
     const input = session.input;
     const localId = session.localId;
@@ -542,6 +553,18 @@ export class PluginOAuthService {
     )
       throw new PluginBrokerError("binding_changed");
     const metadata = session.account ? await this.#metadata() : null;
+    if (brokerBinding) {
+      const config = metadata?.pluginProviders[brokerBinding.provider];
+      const client =
+        config && hostedClient(brokerBinding.provider, config, this.options.broker!.client.issuer);
+      if (!client || oauthReviewDigest(client) !== brokerBinding.clientDigest)
+        throw new PluginBrokerError("client_rejected");
+    }
+    if (
+      drivePicker &&
+      (brokerBinding?.provider !== "google-drive-mcp" || metadata?.drivePicker !== 1)
+    )
+      throw new PluginBrokerError("client_rejected");
     const finish = input.surface !== "web" && session.account ? input.finish : undefined;
     return this.options.attempts.begin({
       id: localId,
@@ -587,7 +610,11 @@ export class PluginOAuthService {
                 authorizationUrl: prepared.authorizationUrl,
                 relay: prepared.relay,
               })
-            : await broker.client.createPluginAttempt({ ...base, kind: "plugin" });
+            : await broker.client.createPluginAttempt({
+                ...base,
+                kind: "plugin",
+                ...(drivePicker ? { drivePicker } : {}),
+              });
           const pins = {
             provider: base.provider,
             registryRevision: base.registryRevision,
@@ -605,6 +632,7 @@ export class PluginOAuthService {
             : OAuthBrokerPluginAuthorizationContextSchema.parse({
                 ...pins,
                 schemaVersion: oauthBrokerManagedTokenContextVersion,
+                ...(drivePicker ? { drivePicker } : {}),
               });
           session.broker = {
             id: created.attemptId,
@@ -870,7 +898,13 @@ export class PluginOAuthService {
       if (!session.account || input.owner !== pluginOwnerId)
         throw new PluginBrokerError("binding_changed");
       const binding = { ...input.binding, accountLinkGeneration: session.account.linkGeneration };
-      const started = await this.#startAttempt(session, owner, undefined, binding);
+      const started = await this.#startAttempt(
+        session,
+        owner,
+        undefined,
+        binding,
+        input.drivePicker,
+      );
       const url = new URL(
         `/v1/integration-authorizations/${started.attemptId}/launch`,
         this.options.origin,
@@ -901,16 +935,23 @@ export class PluginOAuthService {
         throw new PluginBrokerError("binding_changed");
       const result = await broker.client.pull(authorization.id);
       if (!result.sealedResult) throw new PluginBrokerError("unavailable");
+      const { pickedFileIds, ...tokens } = OAuthBrokerAuthorizationResultSchema.parse(
+        openOAuthBrokerPayload(
+          result.sealedResult,
+          authorization.privateKey,
+          authorization.context,
+        ),
+      );
+      if (
+        pickedFileIds &&
+        !("drivePicker" in authorization.context && authorization.context.drivePicker)
+      )
+        throw new PluginBrokerError("invalid_response");
       return {
         attemptId: input.attemptId,
         binding: input.binding,
-        tokens: this.#tokens(
-          openOAuthBrokerPayload(
-            result.sealedResult,
-            authorization.privateKey,
-            authorization.context,
-          ),
-        ),
+        tokens: this.#tokens(tokens),
+        ...(pickedFileIds === undefined ? {} : { pickedFileIds }),
       };
     }
     if (operation === "oauthAcknowledge") {

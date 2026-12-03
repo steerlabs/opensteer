@@ -621,6 +621,7 @@ async function runDesktop(
     store: new IphoneStore(privateFiles, iphoneFiles),
     supported: process.platform === "darwin",
     mac: iphoneMacSupport,
+    log: (event, fields) => reportEvent(event, fields),
     startNative: async () => {
       const binary = await verifyIphoneBridge({
         binary: bundledIphoneBridgePath({
@@ -2258,12 +2259,33 @@ async function runDesktop(
     return handled;
   });
 
+  const connectedDeployments = new Set<DeploymentId>(
+    access
+      .snapshot()
+      .deployments.filter((deployment) => deployment.status === "connected")
+      .map((deployment) => deployment.id),
+  );
+  const detachLocalRunnerWake = access.subscribe((snapshot) => {
+    if (shutdown.requested) return;
+    const nextConnected = new Set<DeploymentId>();
+    for (const deployment of snapshot.deployments) {
+      if (deployment.status !== "connected") continue;
+      nextConnected.add(deployment.id);
+      if (!connectedDeployments.has(deployment.id)) {
+        void localRunner
+          .wakeDeployment(deployment.id, { probeIfRunning: true })
+          .catch((error: unknown) => reportNonFatal("desktop.local-runner.wake-failed", error));
+      }
+    }
+    connectedDeployments.clear();
+    for (const id of nextConnected) connectedDeployments.add(id);
+  });
+
   // Returning to the app, or waking the machine, is when a Deployment created
   // on the portal should already be there. Both are throttled by the service.
   // Returning is also when a grant switched on in System Settings should show.
   const refreshOnSystemResume = () => {
     if (shutdown.requested) return;
-    localRunner.notifyAwake();
     access.wake();
     const iphoneResumeRevision = ++iphonePowerRevision;
     void iphoneSuspension
@@ -2273,7 +2295,7 @@ async function runDesktop(
       })
       .catch(() => reportEvent("desktop.iphone.resume-failed"));
     void localRunner
-      .reconcile()
+      .resume()
       .catch((error: unknown) => reportNonFatal("desktop.local-runner.resume-failed", error));
   };
   const notifyRunnersSleeping = () => {
@@ -2360,6 +2382,7 @@ async function runDesktop(
       desktopNotifications.dispose();
       notificationPresenter.closeAll();
       for (const detach of detachMenuBarSources) detach();
+      detachLocalRunnerWake();
       detachOpenAtLoginHome();
       menuBar.dispose();
       detachOAuthDeepLinks();

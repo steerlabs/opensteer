@@ -13,14 +13,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/danielpaulus/go-ios/ios/coredevice"
 	"github.com/danielpaulus/go-ios/ios/display"
 	"github.com/google/uuid"
 )
 
 const (
 	negotiationDeadline = 12 * time.Second
-	scopedStopDeadline  = 2 * time.Second
+	scopedStopDeadline  = 3 * time.Second
 	ingressPollInterval = 50 * time.Millisecond
+	audioPollInterval   = 200 * time.Millisecond
 	auQueueCapacity     = 8
 )
 
@@ -42,7 +44,7 @@ type UDPTransport interface {
 
 type DisplayService interface {
 	StartVideoStreamWithOffer(ctx context.Context, req display.VideoStreamRequest, offer []byte) (uuid.UUID, map[string]interface{}, error)
-	StopMediaStreamScoped(ctx context.Context, clientSessionID uuid.UUID, stopAll bool) error
+	StopMediaStreams(ctx context.Context, identifiers []uint32) error
 	Close() error
 }
 
@@ -61,13 +63,46 @@ type PipelineConfig struct {
 }
 
 type phoneStream struct {
-	audioConn net.PacketConn
-	conn      net.PacketConn
-	id        uuid.UUID
-	answer    StreamAnswer
-	remote    *net.UDPAddr
-	receiver  rtpReceiver
-	feedback  rtcpController
+	audioConn     net.PacketConn
+	audioRemote   *net.UDPAddr
+	audioFeedback rtcpController
+	audioStop     chan struct{}
+	audioDone     chan struct{}
+	audioStopOnce sync.Once
+	conn          net.PacketConn
+	streamIDs     []uint32
+	answer        StreamAnswer
+	remote        *net.UDPAddr
+	receiver      rtpReceiver
+	feedback      rtcpController
+}
+
+func (s *phoneStream) addStreamID(id uint32) {
+	if id == 0 {
+		return
+	}
+	for _, existing := range s.streamIDs {
+		if existing == id {
+			return
+		}
+	}
+	s.streamIDs = append(s.streamIDs, id)
+}
+
+func (s *phoneStream) wakeReads() {
+	if s == nil {
+		return
+	}
+	now := time.Now()
+	if s.audioStop != nil {
+		s.audioStopOnce.Do(func() { close(s.audioStop) })
+	}
+	if s.audioConn != nil {
+		_ = s.audioConn.SetReadDeadline(now)
+	}
+	if s.conn != nil {
+		_ = s.conn.SetReadDeadline(now)
+	}
 }
 
 type queuedAccessUnit struct {
@@ -97,6 +132,7 @@ type Pipeline struct {
 	needInboundKey       atomic.Bool
 	stopping, hidden     bool
 	demandPaused         bool
+	stopDeadline         time.Time
 	stopErr              error
 	listener             *net.UnixListener
 	socket               *mediaSocket
@@ -215,13 +251,14 @@ func (p *Pipeline) Start(ctx context.Context) (string, error) {
 	p.mu.Unlock()
 
 	var stream *phoneStream
+	var unstopped []uint32
 	if shouldOpen {
 		initial, stop := context.WithCancel(lifetime)
 		unlink := context.AfterFunc(ctx, stop)
 		if ctx.Err() != nil {
 			stop()
 		}
-		stream, err = p.openStream(initial, cfg)
+		stream, unstopped, err = p.openStream(initial, cfg)
 		unlink()
 		stop()
 	}
@@ -229,17 +266,14 @@ func (p *Pipeline) Start(ctx context.Context) (string, error) {
 		err = ctx.Err()
 	}
 	if err != nil {
-		p.finish(stream, nil, err, "capture-failed")
+		p.finish(stream, unstopped, err, "capture-failed")
 		return "", err
 	}
 	p.mu.Lock()
 	if p.epoch == epoch && !p.stopping {
 		p.stream = stream
 	} else if stream != nil {
-		_ = stream.conn.Close()
-		if stream.audioConn != nil {
-			_ = stream.audioConn.Close()
-		}
+		stream.wakeReads()
 	}
 	stopping := p.stopping
 	if !stopping {
@@ -258,49 +292,90 @@ func (p *Pipeline) Start(ctx context.Context) (string, error) {
 	return cfg.SocketPath, nil
 }
 
-func drainAudioConn(conn net.PacketConn) {
+// runAudioKeepalive drains inbound audio packets while sending periodic RTCP
+// Receiver Reports so iOS's AVCAudioStream RTCP inactivity timer stays green
+// while live and terminates cleanly on stop (or 20s timeout on crash).
+func runAudioKeepalive(stream *phoneStream, remoteIP net.IP) {
+	defer close(stream.audioDone)
 	buf := make([]byte, 4096)
 	defer clear(buf)
+	sendTick := func(now time.Time) {
+		if stream.audioRemote.Port == 0 {
+			return
+		}
+		if packet := stream.audioFeedback.tick(now); len(packet) != 0 {
+			_ = stream.audioConn.SetWriteDeadline(time.Now().Add(ingressPollInterval))
+			_, _ = stream.audioConn.WriteTo(packet, stream.audioRemote)
+		}
+	}
+	sendTick(time.Now())
 	for {
-		n, _, err := conn.ReadFrom(buf)
+		select {
+		case <-stream.audioStop:
+			return
+		default:
+		}
+		_ = stream.audioConn.SetReadDeadline(time.Now().Add(audioPollInterval))
+		n, source, err := stream.audioConn.ReadFrom(buf)
+		now := time.Now()
 		if n > 0 {
+			if addr, ok := source.(*net.UDPAddr); ok && addr.Port > 0 && addr.Port <= 65535 && addr.IP.Equal(remoteIP) {
+				if stream.audioRemote.Port == 0 {
+					stream.audioRemote.Port = addr.Port
+				}
+				if isRTCP(buf[:n]) {
+					stream.audioFeedback.receive(buf[:n], now)
+				}
+			}
 			clear(buf[:n])
 		}
+		select {
+		case <-stream.audioStop:
+			return
+		default:
+		}
+		sendTick(now)
 		if err != nil {
+			var temporary net.Error
+			if errors.As(err, &temporary) && temporary.Timeout() {
+				continue
+			}
 			return
 		}
 	}
 }
 
-func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *phoneStream, err error) {
+func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *phoneStream, unstopped []uint32, err error) {
 	local, remote := p.udp.LocalIP(), p.udp.RemoteIP()
 	if local == nil || remote == nil {
-		return nil, errors.New("display tunnel addresses unavailable")
+		return nil, nil, errors.New("display tunnel addresses unavailable")
 	}
 	if err := parent.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conn, err := p.udp.ListenUDP(0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stream := &phoneStream{conn: conn}
 	defer func() {
 		if err != nil {
-			_ = p.closeStream(stream)
+			if closeErr := p.closeStream(context.Background(), stream); closeErr != nil {
+				unstopped = uniqueStreamIDs(stream.streamIDs)
+			}
 		}
 	}()
 	address, ok := conn.LocalAddr().(*net.UDPAddr)
 	if !ok || address.Port < 1 || address.Port > 65535 {
-		return nil, errors.New("invalid display UDP listener")
+		return nil, nil, errors.New("invalid display UDP listener")
 	}
 	callID, err := uuid.NewRandom()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var random [4]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sessionID := binary.BigEndian.Uint32(random[:])
 	if sessionID == 0 {
@@ -310,7 +385,7 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 		DisplayID: cfg.DisplayID, MaxFPS: cfg.MaxFPS, PreferAVC: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(parent, negotiationDeadline)
 	defer cancel()
@@ -318,20 +393,20 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 	if audioSvc, ok := p.svc.(audioDisplayService); ok {
 		audioConn, err := p.udp.ListenUDP(0)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		stream.audioConn = audioConn
 		audioAddr, ok := audioConn.LocalAddr().(*net.UDPAddr)
 		if !ok || audioAddr.Port < 1 || audioAddr.Port > 65535 {
-			return nil, errors.New("invalid display audio UDP listener")
+			return nil, nil, errors.New("invalid display audio UDP listener")
 		}
 		audioCallID, err := uuid.NewRandom()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var audioRand [4]byte
 		if _, err := rand.Read(audioRand[:]); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		audioSessionID := binary.BigEndian.Uint32(audioRand[:])
 		if audioSessionID == 0 {
@@ -339,102 +414,179 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 		}
 		audioOffer, err := BuildCleanAudioOffer(audioCallID, audioSessionID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		audioReq := display.AudioStreamRequest{
 			ReceiverIP: local.String(), ReceiverPort: audioAddr.Port,
 			SenderIP: remote.String(), SenderPort: display.DefaultAudioSenderPort,
 			ClientSessionID: clientSessionID,
 		}
-		audioID, _, err := audioSvc.StartAudioStreamWithOffer(ctx, audioReq, audioOffer)
-		stream.id = audioID
+		_, audioOut, err := audioSvc.StartAudioStreamWithOffer(ctx, audioReq, audioOffer)
 		if err != nil {
-			return nil, err
+			var cdErr *coredevice.Error
+			if !errors.As(err, &cdErr) {
+				// Timeout or transport loss after send may have started the stream on iOS.
+				stream.addStreamID(audioSessionID)
+			}
+			return nil, nil, err
 		}
-		go drainAudioConn(audioConn)
+		audioAnswer := ParseAudioAnswer(audioOut, audioSessionID)
+		stream.addStreamID(audioAnswer.RemoteSSRC)
+		stream.audioRemote = &net.UDPAddr{IP: remote, Port: int(audioAnswer.RemotePort)}
+		stream.audioFeedback = rtcpController{
+			sender: audioAnswer.RemoteSSRC, source: audioAnswer.LocalSSRC, cname: audioCallID.String(),
+		}
+		stream.audioStop = make(chan struct{})
+		stream.audioDone = make(chan struct{})
+		go runAudioKeepalive(stream, remote)
 	}
 	req := display.VideoStreamRequest{
 		ReceiverIP: local.String(), ReceiverPort: address.Port,
 		SenderIP: remote.String(), SenderPort: display.DefaultVideoSenderPort,
 		DisplayID: int(cfg.DisplayID), ClientSessionID: clientSessionID,
 	}
-	id, output, err := p.svc.StartVideoStreamWithOffer(ctx, req, offer)
-	stream.id = id
+	_, output, err := p.svc.StartVideoStreamWithOffer(ctx, req, offer)
 	if err != nil {
-		return nil, err
+		var cdErr *coredevice.Error
+		if !errors.As(err, &cdErr) {
+			stream.addStreamID(sessionID)
+		}
+		return nil, nil, err
 	}
+	videoStopID := ParseStreamRemoteSSRC(output, sessionID)
+	stream.addStreamID(videoStopID)
 	stream.answer, err = ParseVideoAnswer(output)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if stream.answer.RemoteSSRC == 0 {
+		stream.answer.RemoteSSRC = videoStopID
 	}
 	stream.remote = &net.UDPAddr{IP: remote, Port: int(stream.answer.RemotePort)}
-	if stream.answer.RemoteSSRC == 0 {
-		stream.answer.RemoteSSRC = sessionID
-	}
 	stream.receiver.hevc = stream.answer.Codec == "hevc"
 	stream.feedback = rtcpController{
 		sender: stream.answer.RemoteSSRC, source: stream.answer.LocalSSRC,
 		rate: stream.answer.ClockRate, cname: callID.String(), needKey: true,
 	}
-	return stream, nil
+	return stream, nil, nil
 }
 
-func (p *Pipeline) stopStreamID(id uuid.UUID) error {
-	if id == uuid.Nil {
+func uniqueStreamIDs(groups ...[]uint32) []uint32 {
+	seen := make(map[uint32]struct{})
+	var ids []uint32
+	for _, group := range groups {
+		for _, id := range group {
+			if id == 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (p *Pipeline) stopStreamIDs(parent context.Context, ids []uint32) error {
+	ids = uniqueStreamIDs(ids)
+	if len(ids) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), scopedStopDeadline)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, scopedStopDeadline)
 	defer cancel()
-	return p.svc.StopMediaStreamScoped(ctx, id, false)
+	return p.svc.StopMediaStreams(ctx, ids)
 }
 
-func (p *Pipeline) closeStream(stream *phoneStream) error {
+func stopStreamAudio(stream *phoneStream) {
+	if stream == nil {
+		return
+	}
+	stream.wakeReads()
+	if stream.audioDone != nil {
+		<-stream.audioDone
+		stream.audioDone = nil
+	}
+}
+
+func closeStreamSockets(stream *phoneStream) {
+	if stream == nil {
+		return
+	}
+	stopStreamAudio(stream)
+	if stream.audioConn != nil {
+		if stream.audioRemote != nil && stream.audioRemote.Port != 0 {
+			if bye := stream.audioFeedback.bye(); len(bye) != 0 {
+				_ = stream.audioConn.SetWriteDeadline(time.Now().Add(ingressPollInterval))
+				_, _ = stream.audioConn.WriteTo(bye, stream.audioRemote)
+			}
+		}
+		_ = stream.audioConn.Close()
+		stream.audioConn = nil
+	}
+	if stream.conn != nil {
+		if stream.remote != nil && stream.remote.Port != 0 {
+			if bye := stream.feedback.bye(); len(bye) != 0 {
+				_ = stream.conn.SetWriteDeadline(time.Now().Add(ingressPollInterval))
+				_, _ = stream.conn.WriteTo(bye, stream.remote)
+			}
+		}
+		_ = stream.conn.Close()
+		stream.conn = nil
+	}
+	stream.receiver.reset()
+}
+
+func (p *Pipeline) closeStream(ctx context.Context, stream *phoneStream) error {
 	if stream == nil {
 		return nil
 	}
-	if stream.audioConn != nil {
-		_ = stream.audioConn.Close()
-	}
-	_ = stream.conn.Close()
-	stream.receiver.reset()
-	return p.stopStreamID(stream.id)
+	ids := uniqueStreamIDs(stream.streamIDs)
+	stopStreamAudio(stream)
+	err := p.stopStreamIDs(ctx, ids)
+	closeStreamSockets(stream)
+	return err
 }
 
 // runIngress exclusively owns RTP/RTCP UDP I/O so codec work never stalls
 // packet reception or causes gVisor UDP queue drops.
 func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch uint64) {
 	var err error
-	var orphaned []uuid.UUID
-	recordOrphan := func(id uuid.UUID) {
-		if id == uuid.Nil {
-			return
-		}
-		for _, existing := range orphaned {
-			if existing == id {
-				return
-			}
-		}
-		if len(orphaned) >= 4 {
-			orphaned = orphaned[1:]
-		}
-		orphaned = append(orphaned, id)
-	}
-	drainOrphans := func() {
-		if len(orphaned) == 0 {
-			return
-		}
-		remaining := orphaned[:0]
-		for _, id := range orphaned {
-			if ctx.Err() != nil {
-				remaining = append(remaining, id)
+	var orphaned []uint32
+	recordOrphans := func(ids []uint32) {
+		for _, id := range ids {
+			if id == 0 {
 				continue
 			}
-			if stopErr := p.stopStreamID(id); stopErr != nil {
-				slog.Debug("bridge.display-stop-retry-failed", "error", stopErr)
-				remaining = append(remaining, id)
+			dup := false
+			for _, existing := range orphaned {
+				if existing == id {
+					dup = true
+					break
+				}
 			}
+			if dup {
+				continue
+			}
+			if len(orphaned) >= 8 {
+				orphaned = orphaned[1:]
+			}
+			orphaned = append(orphaned, id)
 		}
-		orphaned = remaining
+	}
+	drainOrphans := func() {
+		if len(orphaned) == 0 || ctx.Err() != nil {
+			return
+		}
+		if stopErr := p.stopStreamIDs(ctx, orphaned); stopErr != nil {
+			slog.Debug("bridge.display-stop-retry-failed", "error", stopErr)
+			return
+		}
+		orphaned = orphaned[:0]
 	}
 	defer func() { p.finish(stream, orphaned, err, "capture-failed") }()
 	packet := make([]byte, 65536)
@@ -447,9 +599,9 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 			return
 		}
 		if stream != nil && (hidden || epoch != current) {
-			if closeErr := p.closeStream(stream); closeErr != nil {
+			if closeErr := p.closeStream(context.Background(), stream); closeErr != nil {
 				slog.Debug("bridge.display-stop-failed", "error", closeErr)
-				recordOrphan(stream.id)
+				recordOrphans(stream.streamIDs)
 			}
 			stream = nil
 		}
@@ -473,7 +625,9 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 			}
 			p.cancelOpen = cancelOpen
 			p.mu.Unlock()
-			stream, err = p.openStream(openCtx, cfg)
+			var unstopped []uint32
+			stream, unstopped, err = p.openStream(openCtx, cfg)
+			recordOrphans(unstopped)
 			canceled := openCtx.Err() != nil && ctx.Err() == nil
 			p.mu.Lock()
 			p.cancelOpen = nil
@@ -495,9 +649,9 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 				return
 			}
 			if superseded && stream != nil {
-				if closeErr := p.closeStream(stream); closeErr != nil {
+				if closeErr := p.closeStream(context.Background(), stream); closeErr != nil {
 					slog.Debug("bridge.display-stop-failed", "error", closeErr)
-					recordOrphan(stream.id)
+					recordOrphans(stream.streamIDs)
 				}
 				stream = nil
 			}
@@ -1135,12 +1289,9 @@ func (p *Pipeline) resetStreamLocked() decodedPicture {
 		p.cancelOpen = nil
 	}
 	if p.stream != nil {
-		// Only close the sockets here; runIngress owns stream.receiver and resets
-		// it in closeStream once ReadFrom unblocks, avoiding concurrent map access.
-		if p.stream.audioConn != nil {
-			_ = p.stream.audioConn.Close()
-		}
-		_ = p.stream.conn.Close()
+		// Wake blocked UDP reads without closing sockets yet so runIngress can
+		// send RTCP BYE and close them cleanly under its exclusive ownership.
+		p.stream.wakeReads()
 		p.stream = nil
 	}
 	select {
@@ -1163,6 +1314,9 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 	unstarted := p.done == nil
 	if unstarted {
 		p.done = make(chan struct{})
+	}
+	if deadline, ok := ctx.Deadline(); ok && (p.stopDeadline.IsZero() || deadline.Before(p.stopDeadline)) {
+		p.stopDeadline = deadline
 	}
 	var oldPic decodedPicture
 	if !p.stopping {
@@ -1190,7 +1344,7 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 	}
 }
 
-func (p *Pipeline) finish(stream *phoneStream, orphaned []uuid.UUID, err error, reason string) {
+func (p *Pipeline) finish(stream *phoneStream, orphaned []uint32, err error, reason string) {
 	p.mu.Lock()
 	stopped := p.stopping
 	p.stopping = true
@@ -1203,6 +1357,7 @@ func (p *Pipeline) finish(stream *phoneStream, orphaned []uuid.UUID, err error, 
 		p.cancel()
 	}
 	codecDone := p.codecDone
+	stopDeadline := p.stopDeadline
 	p.mu.Unlock()
 	oldPic.release()
 	if codecDone != nil {
@@ -1210,13 +1365,22 @@ func (p *Pipeline) finish(stream *phoneStream, orphaned []uuid.UUID, err error, 
 	} else {
 		p.closeCodecs()
 	}
-	var orphanErrs []error
-	for _, id := range orphaned {
-		if stopErr := p.stopStreamID(id); stopErr != nil {
-			orphanErrs = append(orphanErrs, stopErr)
-		}
+	var streamIDs []uint32
+	if stream != nil {
+		streamIDs = stream.streamIDs
+		stopStreamAudio(stream)
 	}
-	cleanupErr := errors.Join(append([]error{p.closeStream(stream), p.svc.Close()}, orphanErrs...)...)
+	stopCtx := context.Background()
+	var cancelStop context.CancelFunc
+	if !stopDeadline.IsZero() {
+		stopCtx, cancelStop = context.WithDeadline(stopCtx, stopDeadline)
+	}
+	stopErr := p.stopStreamIDs(stopCtx, uniqueStreamIDs(orphaned, streamIDs))
+	if cancelStop != nil {
+		cancelStop()
+	}
+	closeStreamSockets(stream)
+	cleanupErr := errors.Join(stopErr, p.svc.Close())
 	p.mu.Lock()
 	p.stopErr = cleanupErr
 	if err != nil && !stopped {

@@ -280,6 +280,14 @@ install_binaries() {
     # Root-owned and not writable by anyone else: the jailer trusts its exec file.
     install -o root -g root -m 0755 "$release/firecracker-$FC_VERSION-x86_64" "$OPT/bin/firecracker"
     install -o root -g root -m 0755 "$release/jailer-$FC_VERSION-x86_64" "$OPT/bin/jailer"
+    # The restore helper (host/restore-memory.c, built static for x86-64), when the installer
+    # bundle carries it beside this script: the agent wakes guests from disk with it on 2 MiB
+    # pages. Without it the agent uses Firecracker's file-backed restore.
+    local bundled
+    bundled="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/restore-memory"
+    if [[ -f $bundled && ! -L $bundled ]]; then
+        install -o root -g root -m 0755 "$bundled" "$OPT/bin/restore-memory"
+    fi
     rm -rf --one-file-system "$unpack"
     fetch "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" \
         "$OPT/download/node.tar.xz" "$NODE_SHA256"
@@ -509,6 +517,12 @@ kernel_settings() {
     # restore path. KSM off: no page is ever merged between two guests.
     echo madvise > /sys/kernel/mm/transparent_hugepage/enabled
     echo madvise > /sys/kernel/mm/transparent_hugepage/defrag
+    # A guest woken by the restore helper has its memory back as 4 KiB pages; khugepaged makes
+    # them 2 MiB again. At its default pace (4096 pages every 10 s) that takes the better part
+    # of an hour for a guest's few GiB; at this one, seconds (measured on c4-standard-16-lssd:
+    # 2.5 GiB back on 2 MiB pages within ~8 s of a wake).
+    echo 65536 > /sys/kernel/mm/transparent_hugepage/khugepaged/pages_to_scan
+    echo 100 > /sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs
     if [[ -w /sys/kernel/mm/ksm/run ]]; then echo 2 > /sys/kernel/mm/ksm/run; echo 0 > /sys/kernel/mm/ksm/run; fi
     # Guest memory is never written anywhere but the encrypted array: no swap, no core dumps.
     swapoff -a
@@ -724,6 +738,26 @@ check() {
         expect "kvm-pit refused" "$(sed -E 's/.*"refused":([0-9]+).*/\1/' "$kvm_pit")" "0"
     else
         printf '  ---- %-28s %s\n' "kvm-pit" "no guest started since boot"
+    fi
+    # The restore helper, where it is installed: each jail's userfaultfd comes from
+    # /dev/userfaultfd (Linux 6.1 and later; the jailer makes it in the jail), and khugepaged is
+    # paced to give its guests 2 MiB pages back. What the agent made of it is in
+    # restore-helper.json: "off" after repeated failures of its own, when every wake is by
+    # Firecracker's file-backed restore until its retryAt (or `systemctl restart
+    # opensteer-pool-agent`). Without the helper, the file-backed restore needs none of this.
+    expect "khugepaged pages" "$(cat /sys/kernel/mm/transparent_hugepage/khugepaged/pages_to_scan)" "65536"
+    expect "khugepaged sleep ms" "$(cat /sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs)" "100"
+    local helper_state="/run/opensteer-pool/restore-helper.json"
+    [[ -n ${OSP_RUN_DIR:-} ]] && helper_state="$OSP_RUN_DIR/restore-helper.json"
+    if [[ ! -x $OPT/bin/restore-memory ]]; then
+        printf '  ---- %-28s %s\n' "restore helper" "not installed (file-backed restore)"
+    else
+        expect "userfaultfd device" "$([[ -c /dev/userfaultfd ]] && echo yes || echo no)" "yes"
+        if [[ -f $helper_state ]]; then
+            expect "restore helper" "$(sed -E 's/.*"state":"([^"]*)".*/\1/' "$helper_state")" "in use"
+        else
+            printf '  ---- %-28s %s\n' "restore helper" "agent not started since boot"
+        fi
     fi
     local smt
     smt=$(cat /sys/devices/system/cpu/smt/active 2>/dev/null ||

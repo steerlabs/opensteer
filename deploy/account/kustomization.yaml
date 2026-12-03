@@ -7,3 +7,10 @@ configMapGenerator:
     namespace: opensteer-system
     envs:
       - account.env
+  - name: account-oauth-provider-template
+    namespace: opensteer-system
+    files:
+      - oauth-google-calendar-mcp.json
+      - oauth-google-drive-mcp.json
+      - oauth-google-gmail-mcp.json
+      - oauth-google-rollout.json

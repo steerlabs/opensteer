@@ -3,9 +3,15 @@ import { OpensteerError, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
+import { preparePendingCancellation } from "./request-cancellation.js";
+import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
+import { jsonValue } from "./store-primitives.js";
 
 export type PluginAgentAccess = "all" | "read-only" | "off";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
+export const pluginAccountDisconnected =
+  "Plugin account disconnected. Reconnect it before starting new work.";
+
 export class PluginAgentStore {
   readonly database: Kysely<DatabaseSchema>;
   constructor(database: Kysely<DatabaseSchema>) {
@@ -80,6 +86,144 @@ export class PluginAgentStore {
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
+  }
+  async purgeAccountData(
+    owner: UserId,
+    plugins: readonly { id: string; namespace: string; path: string }[],
+    active: readonly string[],
+  ) {
+    if (!plugins.length) return [];
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await requirePersonalOwner(tx, owner);
+      const related = tx
+        .selectFrom("requests")
+        .where("requestedBy", "=", owner)
+        .where("kind", "in", ["plugin.account", "plugin.approval", "plugin.input"]);
+      const pluginIds = plugins.map(({ id }) => id);
+      const requestsForPlugins = related.where(
+        sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`,
+      );
+      const paths = plugins.map(({ namespace }) => namespace);
+      const expressions = plugins.map(({ path }) => path);
+      // Older executions have no app ID. The engine's trusted call log names their tool namespace.
+      const executions = await tx
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .where("ownerUserId", "=", owner)
+        .where((eb) =>
+          eb.or([
+            ...(active.length ? [eb("id", "in", [...active])] : []),
+            eb(
+              "id",
+              "in",
+              requestsForPlugins.select(sql<string>`payload ->> 'executionId'`.as("execution")),
+            ),
+            sql<boolean>`exists (
+              select 1 from jsonb_array_elements(coalesce(result -> 'targets', '[]'::jsonb)) as target
+              where target ->> 'plugin' = any(${pluginIds}::text[])
+            )`,
+            sql<boolean>`exists (
+              select 1 from jsonb_array_elements(
+                coalesce(result #> '{data,execution,toolCalls}', result #> '{execution,toolCalls}', '[]'::jsonb)
+              ) as call
+              where split_part(call ->> 'name', '.', 1) = any(${paths}::text[])
+                or exists (
+                  select 1 from unnest(${expressions}::text[]) as prefix
+                  where starts_with(call ->> 'name', prefix || '.')
+                    or starts_with(call ->> 'name', prefix || '[')
+                )
+            )`,
+          ]),
+        )
+        .execute();
+      const ids = executions.map(({ id }) => id);
+      const requests = await related
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`,
+            sql<boolean>`payload ->> 'executionId' = any(${ids}::text[])`,
+          ]),
+        )
+        .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
+        .orderBy("id")
+        .execute();
+      const now = mutation.state.now;
+      const cancellation = requests.length
+        ? await preparePendingCancellation(tx, {
+            requestIds: requests.map(({ id }) => id),
+            reason: "plugin-interrupted",
+            resolvedAt: now,
+          })
+        : undefined;
+      await lockRequestThreads(
+        tx,
+        requests.map(({ originatingThreadId }) => originatingThreadId),
+      );
+      // Keep a valid historical receipt. Drop its message, schema, arguments, consent and answer.
+      for (const request of requests) {
+        const payload =
+          request.payload.kind === "plugin.account"
+            ? {
+                kind: request.payload.kind,
+                plugin: "disconnected",
+                requirement: "disconnected",
+                scope: request.payload.scope,
+                consent: { digest: "0".repeat(64), sites: [], credential: "sealed" as const },
+              }
+            : request.payload;
+        await tx
+          .updateTable("requests")
+          .set({
+            payload: jsonValue(payload),
+            presentation: jsonValue({
+              kind: "external",
+              title: "Plugin account disconnected",
+              subject: { kind: request.kind, id: request.id },
+            }),
+            response:
+              request.status === "fulfilled" || request.status === "declined"
+                ? jsonValue({ kind: "external", value: { decision: request.status } })
+                : null,
+          })
+          .where("id", "=", request.id)
+          .execute();
+      }
+      // Request rows precede executions, which precede any response commands locked by cancellation.
+      const lockedExecutions = ids.length
+        ? await tx
+            .selectFrom("pluginExecutions")
+            .select(["id", "state", "caller", "mode"])
+            .where("id", "in", ids)
+            .orderBy("id")
+            .forNoKeyUpdate()
+            .execute()
+        : [];
+      if (lockedExecutions.length)
+        await tx
+          .updateTable("pluginExecutions")
+          .set({
+            result: null,
+            reason: pluginAccountDisconnected,
+            state: "interrupted",
+            updatedAt: now,
+          })
+          .where(
+            "id",
+            "in",
+            lockedExecutions.map(({ id }) => id),
+          )
+          .execute();
+      const cancelled = new Set(await cancellation?.apply());
+      for (const request of requests) {
+        if (!cancelled.has(request.id)) await refreshRequestState(tx, request.id);
+        mutation.purge(`thread:${request.originatingThreadId}`);
+        if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
+      }
+      if (requests.length) mutation.fence("shell");
+      return lockedExecutions.filter(({ state }) =>
+        ["running", "waiting", "answered"].includes(state),
+      );
+    });
   }
   takeForRun(row: PluginExecutionRecord, runId: import("@opensteer/core").RunId) {
     return this.database

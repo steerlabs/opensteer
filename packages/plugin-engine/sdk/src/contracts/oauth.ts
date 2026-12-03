@@ -6,7 +6,6 @@ import { ApiError } from "@opensteer/plugin-engine-utils/api-error";
 /** Host-owned OAuth configuration and encrypted protocol records. */
 import type { UrlPolicy } from "@opensteer/plugin-engine-utils/url-policy";
 import { AuthMethodName } from "./provider.ts";
-import { AccountConnectionId } from "./shared.ts";
 import { Match, Schema, type Effect, type Redacted } from "effect";
 import {
   CredentialHost,
@@ -20,7 +19,14 @@ import {
 import { Account } from "./account.ts";
 export { OAuthClientAuth } from "apps/contracts";
 import type { HttpClient } from "effect/http";
-import { AccountId, HttpUrl, JsonObject, OwnerId, ProviderId } from "./shared.ts";
+import {
+  AccountConnectionId,
+  AccountId,
+  HttpUrl,
+  JsonObject,
+  OwnerId,
+  ProviderId,
+} from "./shared.ts";
 
 /**
  * A sign-in URL, its expiry and the callback it sent as `redirect_uri`, which a saved client may
@@ -127,6 +133,8 @@ export const CheckOAuthSetup = Schema.Struct({
   provider: ProviderId,
   method: AuthMethodName,
   redirectUri: Schema.optional(HttpUrl),
+  /** The app connection that supplies the declared hosts for hosted sign-in. */
+  connection: Schema.optionalKey(AccountConnectionId),
 });
 
 /** No client was named and none can be created automatically for this provider method. */
@@ -432,7 +440,8 @@ export type FirstPartyOAuthClientId = typeof FirstPartyOAuthClientId.Type;
 /**
  * An OAuth client the instance's operator provides, such as one-click Google sign-in. It is offered
  * for a provider method only when the method's authorization and token endpoints are exactly the
- * client's and the scopes it asks for are among `allowedScopes`; scopes the method only discovered
+ * client's, the provider's declared hosts fit a brokered client's placement, and the scopes it
+ * asks for are among `allowedScopes`; scopes the method only discovered
  * in the resource's advertised list are narrowed to `allowedScopes` instead. Signing in, renewal and
  * revocation then use only the operator's server configuration, and the access token it issues
  * is managed: it reaches app code sealed, goes only as `placement` says, and a token response
@@ -454,6 +463,8 @@ const firstPartyClientFields = {
    * grants keep renewing, so an operator can stop offering a client without stranding them.
    */
   unlisted: Schema.optionalKey(Schema.Boolean),
+  /** Omit this client from endpoint- and scope-based automatic selection. */
+  requiresExplicitSelection: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /** Broker identity is operator configuration, never supplied by provider or plugin code. */
@@ -534,6 +545,8 @@ export type BrokeredOAuthTokens = typeof BrokeredOAuthTokens.Type;
 export const BrokeredOAuthResult = Schema.Struct({
   ...BrokeredOAuthAttempt.fields,
   tokens: BrokeredOAuthTokens,
+  /** Private callback data for an opted-in Drive Picker authorization. */
+  pickedFileIds: Schema.optional(Schema.Array(Schema.NonEmptyString)),
 });
 export type BrokeredOAuthResult = typeof BrokeredOAuthResult.Type;
 export const OAuthBrokerFailed = ApiError.define({
@@ -559,6 +572,7 @@ export interface OAuthBrokerPort {
     readonly connection: AccountConnectionId;
     readonly owner: OwnerId;
     readonly binding: Omit<BrokeredOAuthBinding, "accountLinkGeneration">;
+    readonly drivePicker?: { readonly trigger_onepick: "true"; readonly allow_multiple?: "true" };
   }) => Effect.Effect<
     {
       readonly attemptId: string;
@@ -890,6 +904,7 @@ export const OAuthCompletionReason = Schema.Literals([
   "oauth_unavailable",
   // The operator's client was granted scopes it does not allow.
   "scope_exceeded",
+  "scope_missing",
 ]);
 export type OAuthCompletionReason = typeof OAuthCompletionReason.Type;
 
@@ -1217,6 +1232,12 @@ export const OAuthCompletionFailed = UserFacingError.define({
             },
             agentFixable: false,
           },
+          scope_missing: restart({
+            title: "The service granted too little access",
+            description: "The service did not grant all the permissions this connection needs.",
+            instructions:
+              "Start a new sign-in and grant the requested permissions. If the service still omits required scopes, check its consent settings.",
+          }),
         } satisfies Record<OAuthCompletionReason, ErrorPresentation>
       )[reason],
       cause,
@@ -1259,6 +1280,7 @@ export const oauthCompletionRecovery = {
   unsupported: "configuration",
   oauth_unavailable: "configuration",
   scope_exceeded: "configuration",
+  scope_missing: "restart",
 } as const satisfies Record<OAuthCompletionReason, OAuthCompletionRecovery>;
 /** Parsed OAuthCompletionFailed failure. */
 export type OAuthCompletionFailed = typeof OAuthCompletionFailed.Type;
@@ -1277,9 +1299,12 @@ export const OAuthReconnectRequired = UserFacingError.define({
      * and the service refused the saved refresh token when it was retried, most likely because
      * the lost renewal had already replaced it. `scope_exceeded`: renewing a grant to the
      * operator's client reported scopes the client does not allow, so PluginEngine stopped using it
-     * and attempted to revoke the renewal's tokens.
+     * and attempted to revoke the renewal's tokens. `scope_missing` is the equivalent refusal
+     * when the renewal lacks required permissions.
      */
-    reason: Schema.optional(Schema.Literals(["renewal_interrupted", "scope_exceeded"])),
+    reason: Schema.optional(
+      Schema.Literals(["renewal_interrupted", "scope_exceeded", "scope_missing"]),
+    ),
     cause: Schema.optional(OAuthFailureCause),
     /**
      * The app requirement the account is linked to as an app link, when the app uses it as its own
@@ -1307,7 +1332,9 @@ export const OAuthReconnectRequired = UserFacingError.define({
             ? "PluginEngine stopped while renewing this account’s access, before it could save the result. The service no longer accepts the saved sign-in, most likely because that renewal had already replaced it."
             : reason === "scope_exceeded"
               ? "Renewing this account’s access returned more access than this PluginEngine instance allows for its own OAuth client, so PluginEngine stopped using this sign-in. When the instance’s client supports revocation, PluginEngine also asks the service to revoke that access."
-              : "The saved sign-in can no longer be used for this account.") +
+              : reason === "scope_missing"
+                ? "Renewing this account’s access did not return all the permissions the connection needs."
+                : "The saved sign-in can no longer be used for this account.") +
           (appRequirement === undefined
             ? ""
             : " The app uses this account for everyone, so someone who can edit the app must reconnect it."),

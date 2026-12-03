@@ -48,6 +48,7 @@ import {
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
+import { jsonValue } from "../packages/database/src/store-primitives.js";
 import {
   createPersonalRunFixturePort,
   startPersonalQueuedRunFixture,
@@ -239,6 +240,7 @@ function createPluginService() {
       return result;
     },
     onExecution: (e) => executions?.report(e),
+    purgeAccountData: (plugins) => executions.purgeAccountData(personal.userId, plugins),
     onDiagnostic: (phase) => enginePhases.push(phase),
     onState: (s) => events.emit(s.status),
   });
@@ -343,6 +345,7 @@ beforeAll(async () => {
   executions = createPluginExecutions(service);
   installPersonalMutationHooks(database, {
     wake: () => {},
+    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure: (error) => errors.push(error),
     react: (reaction) => {
       if (
@@ -383,7 +386,16 @@ beforeAll(async () => {
             )
             .replace(
               "  wait: query",
-              `  input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ({ label, response: await ctx.elicit({ mode: "form", message: "Name it", requestedSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } }) })),\n  wait: query`,
+              `  input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ({ label, response: await ctx.elicit({ mode: "form", message: "Name it", requestedSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } }) })),
+  workspace_input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ctx.elicit({
+    mode: "form",
+    message: "**Review** " + label + "\\n\\nCalendar: primary",
+    _meta: { "opensteer/mcp": { server: "Google Calendar", hostname: "calendarmcp.googleapis.com", tool: "create_event", arguments: { label } } },
+    requestedSchema: { type: "object", properties: { approval_choice: { type: "string",
+      enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+      enumNames: ["Allow once", "Always allow this tool", "Don't allow"] } }, required: ["approval_choice"] }
+  })),
+  wait: query`,
             ),
         }
       : file,
@@ -1968,6 +1980,61 @@ test("input always goes to the person, and its answer reaches only that executio
   );
 });
 
+test.each([
+  { reply: { action: "accept", content: { approval_choice: "DENY_ONCE" } }, status: "declined" },
+  { reply: { action: "cancel" }, status: "declined" },
+  { reply: { action: "decline" }, status: "declined" },
+  {
+    reply: { action: "accept", content: { approval_choice: "ALLOW_TOOL_ALWAYS" } },
+    status: "fulfilled",
+  },
+] as const)(
+  "settles a Workspace form as $status and delivers $reply",
+  async ({ reply, status }) => {
+    const caller = await run("auto");
+    const pending = await call(caller, "plugin_call", {
+      calls: {
+        path: "tools.fixture.workspace_input",
+        input: { label: "Synthetic calendar event" },
+      },
+    });
+    const requestId = RequestIdSchema.parse(pending.requestId);
+    expect(await store.requests.get(requestId)).toMatchObject({
+      presentation: {
+        title: "Google Calendar: create_event",
+        detail: "**Review** Synthetic calendar event\n\nCalendar: primary",
+        plugin: {
+          decision: {
+            tool: "create_event",
+            arguments: { label: "Synthetic calendar event" },
+            schema: {
+              properties: {
+                approval_choice: {
+                  enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                  enumNames: ["Allow once", "Always allow this tool", "Don't allow"],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    await executions.respond({
+      requestId,
+      expectedRevision: (await store.requests.revision(requestId))!,
+      resolvedBy: personal.userId,
+      response: { kind: "external", value: reply },
+    });
+    expect(await store.requests.get(requestId)).toMatchObject({ status });
+    expect(await call(caller, "plugin_resume", { executionId: pending.executionId })).toMatchObject(
+      {
+        status: "completed",
+        result: { execution: { value: { ok: true, value: reply } } },
+      },
+    );
+  },
+);
+
 test.each(["approval-required", "auto-accept-edits"] as const)(
   "downgrading an automatic program to %s interrupts it at answer delivery and resume",
   async (mode) => {
@@ -2187,11 +2254,23 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
   "plugin %s cancels its execution and removes the pending Request",
   async (change) => {
     const caller = await run();
+    const files = pluginFixtureFiles(1, ["api.fixture.invalid"]);
+    if (change === "delete account") {
+      const source = files.find(({ path }) => path === "index.ts")!;
+      source.content = source.content.replace(
+        "tools: router({",
+        `tools: router({
+  cache_probe: query({ input: object({ value: string() }) }, async (ctx, { value }) => {
+    if (value) await ctx.cache.write([{ key: "fixture-entry", value }], "1 hour");
+    return (await ctx.cache.read("fixture-entry", string())) ?? "empty";
+  }),`,
+      );
+    }
     const installed = await service.install(
       {
         kind: "files",
         name: `Cancellation fixture ${change}`,
-        files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+        files,
       },
       ownerContext,
     );
@@ -2220,13 +2299,44 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
       scope: target.scope,
       reason: "Review this link",
     });
-    const pending = await call(caller, "plugin_call", {
-      calls: {
-        path: `tools[${JSON.stringify(installed.plugin.slug)}].reviewed`,
-        input: { amount: 1 },
-      },
-    });
-    const requestId = z.custom<RequestId>().parse(pending.requestId);
+    let earlier: Record<string, unknown> | undefined;
+    let unrelated: Record<string, unknown> | undefined;
+    const cachedExecutions: string[] = [];
+    const probePath = `tools[${JSON.stringify(installed.plugin.slug)}].cache_probe`;
+    if (change === "delete account") {
+      for (const value of ["Synthetic retained value", ""]) {
+        const cached = await call(caller, "plugin_call", {
+          calls: { path: probePath, input: { value } },
+        });
+        expect(cached).toMatchObject({
+          result: { execution: { value: { value: "Synthetic retained value" } } },
+        });
+        cachedExecutions.push(String(cached.executionId));
+      }
+      // This completed read has no Request to discover it by.
+      const row = (await records.execution(cachedExecutions[0]!))!;
+      const { targets: _targets, ...legacy } = row.result!;
+      await database
+        .updateTable("pluginExecutions")
+        .set({ result: jsonValue(legacy) })
+        .where("id", "=", row.id)
+        .execute();
+      earlier = await call(caller, "plugin_call", {
+        calls: {
+          path: `tools[${JSON.stringify(installed.plugin.slug)}].reviewed`,
+          input: { amount: 12345678 },
+        },
+      });
+      await answer(RequestIdSchema.parse(earlier.requestId));
+      expect(
+        await call(caller, "plugin_resume", { executionId: earlier.executionId }),
+      ).toMatchObject({
+        status: "completed",
+      });
+      unrelated = await call(caller, "plugin_call", {
+        calls: { path: "tools.fixture.read", input: { amount: 321 } },
+      });
+    }
     const api = new PluginOwnerApi({
       service,
       settings: records,
@@ -2254,6 +2364,14 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
                 scope: target.scope,
                 accountId: account.id,
               };
+    const pending = await call(caller, "plugin_call", {
+      calls: {
+        path: `tools[${JSON.stringify(installed.plugin.slug)}].reviewed`,
+        input: { amount: 1 },
+      },
+    });
+    expect(pending).toMatchObject({ status: "pending" });
+    const requestId = RequestIdSchema.parse(pending.requestId);
     await api.command(changeCommand, {
       session: {
         id: createId("authSession"),
@@ -2292,6 +2410,44 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
         .where("requestId", "=", accountRequestId)
         .executeTakeFirst(),
     ).resolves.toEqual({ status: "waiting" });
+    if (earlier && unrelated) {
+      for (const id of cachedExecutions) {
+        expect(await records.execution(id)).toMatchObject({ state: "interrupted", result: null });
+      }
+      expect(await records.execution(String(earlier.executionId))).toMatchObject({
+        state: "interrupted",
+        result: null,
+      });
+      expect(await records.execution(String(unrelated.executionId))).toMatchObject({
+        state: "completed",
+        result: expect.any(Object),
+      });
+      for (const id of [requestId, RequestIdSchema.parse(earlier.requestId)]) {
+        const request = await store.requests.get(id);
+        expect(request?.presentation).toMatchObject({ title: "Plugin account disconnected" });
+        expect(request?.presentation).not.toHaveProperty("plugin");
+        expect(request?.presentation).not.toHaveProperty("detail");
+      }
+      const replacement = await service.createApiKeyAccount(
+        {
+          provider: installed.plugin.requirements.accounts.service!.provider,
+          method: "key",
+          fields: { token: "replacement-fixture-key" },
+        },
+        ownerContext,
+      );
+      await service.linkAccount(
+        {
+          ...target,
+          account: replacement.id,
+          consent: await service.reviewAccountLink(target, ownerContext),
+        },
+        ownerContext,
+      );
+      expect(
+        await call(caller, "plugin_call", { calls: { path: probePath, input: { value: "" } } }),
+      ).toMatchObject({ result: { execution: { value: { value: "empty" } } } });
+    }
     await expect(answer(requestId)).rejects.toThrow();
     expect(await call(caller, "plugin_resume", { executionId: pending.executionId })).toMatchObject(
       {
@@ -2391,6 +2547,7 @@ test("Stop discards an execution and cancels its Request", async () => {
   const pending = await call(caller, "plugin_call", {
     calls: { path: "tools.fixture.reviewed", input: { amount: 9 } },
   });
+  expect(pending).toMatchObject({ status: "pending" });
   await store.enqueueRunnerControl({
     type: "run.interrupt",
     runId: caller.claims.runId,

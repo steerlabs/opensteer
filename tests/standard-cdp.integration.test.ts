@@ -438,6 +438,123 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "keeps a working Playwright connection while the Home's store answers its authority checks too slowly, and the agent sees only delay",
+  async ({ signal }) => {
+    const { first, browser, store, clients, homeUrl, origin } = await startRelayFixture(
+      false,
+      signal,
+    );
+    const authority = { agentBindingId: `run:${first.runId}`, ownerId: first.userId };
+    const profile = await browser.createProfile({
+      homeRunnerId: first.runnerId,
+      ownerId: first.userId,
+      name: "Standard CDP slow store",
+      idempotencyKey: "standard-cdp-slow-store",
+    });
+    const { session } = await browser.openAgentSession({ ...authority, profileId: profile.id });
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: session.id,
+      mode: "whole-context",
+    });
+    const client = await chromium.connectOverCDP(homeUrl + ticket.path);
+    clients.push(client);
+    const page = client.contexts()[0]!.pages()[0]!;
+    await page.goto(origin);
+    expect(await page.evaluate(() => document.title)).toBe("Home CDP fixture");
+    // Until the test lets it answer, every read the authority check makes outlasts the check's own
+    // deadline, as on a Home under load: no check answers, none refuses.
+    const read = store.listActiveBrowserSessionsForAgentBinding.bind(store);
+    const answering = Promise.withResolvers<void>();
+    let slow = true;
+    const slowReads = vi
+      .spyOn(store, "listActiveBrowserSessionsForAgentBinding")
+      .mockImplementation(async (...args) => {
+        if (slow) await answering.promise;
+        return read(...args);
+      });
+    try {
+      // Held until a check answers, then answered once; the connection never ends.
+      const answered = page.evaluate((value) => value * 2, 21);
+      // Three checks went unanswered (each past its one-second deadline) while it waited.
+      await vi.waitFor(() => expect(slowReads.mock.calls.length).toBeGreaterThanOrEqual(3), {
+        timeout: 20_000,
+        interval: 100,
+      });
+      expect(client.isConnected()).toBe(true);
+      slow = false;
+      answering.resolve();
+      expect(await answered).toBe(42);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      slow = false;
+      answering.resolve();
+      slowReads.mockRestore();
+    }
+    for (let index = 0; index < 3; index++)
+      expect(await page.evaluate((value) => value + 1, index)).toBe(index + 1);
+    expect(client.isConnected()).toBe(true);
+  },
+);
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "asks the store once per command, the browser service's own check, and no more for the relay",
+  async ({ signal }) => {
+    const { first, browser, store, clients, homeUrl, origin } = await startRelayFixture(
+      false,
+      signal,
+    );
+    const authority = { agentBindingId: `run:${first.runId}`, ownerId: first.userId };
+    const profile = await browser.createProfile({
+      homeRunnerId: first.runnerId,
+      ownerId: first.userId,
+      name: "Standard CDP check rate",
+      idempotencyKey: "standard-cdp-check-rate",
+    });
+    const { session } = await browser.openAgentSession({ ...authority, profileId: profile.id });
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: session.id,
+      mode: "whole-context",
+    });
+    const client = await chromium.connectOverCDP(homeUrl + ticket.path);
+    clients.push(client);
+    const page = client.contexts()[0]!.pages()[0]!;
+    await page.goto(origin);
+    // One read of the binding's sessions per authority check.
+    const checks = vi.spyOn(store, "listActiveBrowserSessionsForAgentBinding");
+    const window = 5_000;
+    const count = async (work: (until: number) => Promise<number>) => {
+      checks.mockClear();
+      const until = Date.now() + window;
+      const commands = await work(until);
+      await vi.waitUntil(() => Date.now() >= until, { timeout: window + 1_000, interval: 50 });
+      return { checks: checks.mock.calls.length, commands };
+    };
+    try {
+      const idle = await count(async () => 0);
+      const busy = await count(async (until) => {
+        let commands = 0;
+        while (Date.now() < until) {
+          await page.evaluate((value) => value + 1, commands);
+          commands++;
+        }
+        return commands;
+      });
+      console.log(
+        `standard CDP checks in ${window} ms: idle ${idle.checks}; busy ${busy.checks} for ${busy.commands} commands`,
+      );
+      expect(busy.commands).toBeGreaterThan(20);
+      // The periodic recheck keeps the relay's authority fresh: a command adds only the browser
+      // service's own check as it writes it, which also readies the session it reaches.
+      expect(busy.checks).toBeLessThanOrEqual(idle.checks + busy.commands + 3);
+    } finally {
+      checks.mockRestore();
+    }
+  },
+);
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
   "relays a command and a full-page screenshot larger than 1 MiB through Home and a Device",
   async ({ signal }) => {
     const { first, browser, clients, homeUrl, origin } = await startRelayFixture(false, signal);

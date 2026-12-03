@@ -61,6 +61,16 @@ function probe(host, port) {
   });
 }
 
+function kvmPages(pid) {
+  const root = "/sys/kernel/debug/kvm";
+  const vm = existsSync(root)
+    ? readdirSync(root).find((name) => name.startsWith(`${pid}-`))
+    : undefined;
+  if (!vm) return null;
+  const read = (name) => Number(readFileSync(join(root, vm, name), "utf8"));
+  return { pages4k: read("pages_4k"), pages2m: read("pages_2m"), faults: read("pf_taken") };
+}
+
 async function run(command) {
   switch (command.cmd) {
     case "drop":
@@ -106,6 +116,50 @@ async function run(command) {
       };
       walk(join(agentCgroup, key));
       return { pids };
+    }
+    case "memory-facts": {
+      // What a slot's VMM maps and the host holds for it: its resident memory by kind, and its
+      // saved files' sizes (apparent and allocated).
+      const key = createHash("sha256").update(command.slotId).digest("hex").slice(0, 24);
+      const facts = { vmm: [], saved: [] };
+      const walk = (directory) => {
+        if (!existsSync(directory)) return;
+        for (const pid of readFileSync(join(directory, "cgroup.procs"), "utf8")
+          .split("\n")
+          .filter(Boolean)) {
+          const rollup = (() => {
+            try {
+              return readFileSync(`/proc/${pid}/smaps_rollup`, "utf8");
+            } catch {
+              return null;
+            }
+          })();
+          if (rollup === null) continue;
+          const field = (name) =>
+            Number(rollup.match(new RegExp(`^${name}:\\s+(\\d+) kB`, "mu"))?.[1] ?? 0) * 1024;
+          facts.vmm.push({
+            pid,
+            rss: field("Rss"),
+            anonymous: field("Anonymous"),
+            anonHuge: field("AnonHugePages"),
+            filePmd: field("FilePmdMapped"),
+            privateClean: field("Private_Clean"),
+            privateDirty: field("Private_Dirty"),
+            // KVM's own mappings of the guest's memory, by size (debugfs, when mounted).
+            ept: kvmPages(pid),
+          });
+        }
+        for (const entry of readdirSync(directory, { withFileTypes: true }))
+          if (entry.isDirectory()) walk(join(directory, entry.name));
+      };
+      walk(join(agentCgroup, key));
+      const saved = join("/srv/opensteer-pool/saved", key);
+      for (const id of existsSync(saved) ? readdirSync(saved) : [])
+        for (const name of readdirSync(join(saved, id))) {
+          const info = statSync(join(saved, id, name));
+          facts.saved.push({ id, name, size: info.size, allocated: info.blocks * 512 });
+        }
+      return facts;
     }
     case "memory-events": {
       const key = createHash("sha256").update(command.slotId).digest("hex").slice(0, 24);

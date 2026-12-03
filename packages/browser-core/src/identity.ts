@@ -184,6 +184,11 @@ export class AcceptChStore {
     this.#origins.set(origin, tokens);
   }
 
+  /** Zero-allocation membership test without mutating LRU order. */
+  has(origin: string): boolean {
+    return this.#origins.has(origin);
+  }
+
   requested(origin: string): ReadonlySet<string> | undefined {
     const hints = this.#origins.get(origin);
     if (!hints) return undefined;
@@ -274,6 +279,11 @@ export function chromeUserAgent(userAgent: string): string {
  * leaking `Electron/`).
  */
 const chromiumDerivativeAuthOrigins = new Set(["https://accounts.google.com"]);
+
+/** Whether `origin` needs the honest Chromium-derivative product token appended to User-Agent. */
+export function isChromiumDerivativeAuthOrigin(origin: string): boolean {
+  return chromiumDerivativeAuthOrigins.has(origin);
+}
 
 /**
  * Extracts a sanitized `Opensteer/<version>` product token from Electron's

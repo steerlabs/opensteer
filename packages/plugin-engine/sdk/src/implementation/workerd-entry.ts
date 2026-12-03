@@ -74,6 +74,7 @@ declare const WebSocketPair: { new (): { 0: NativeWebSocket; 1: NativeWebSocket 
 type Callback = (input: unknown) => Promise<unknown>;
 interface DataEntrypoint {
   cache(namespace: string, command: unknown): Promise<unknown>;
+  purgeCache(): Promise<void>;
   evaluated(command: unknown): Promise<unknown>;
   invoke(
     input: typeof FacetInvocation.Type,
@@ -216,6 +217,8 @@ const hostRequest = (env: Environment, command: WorkflowHostCommand) =>
  */
 // oxlint-disable-next-line pluginEngine/no-module-level-mutable-state -- one process-wide residency bounds loaded app Workers across requests
 let residency: AppWorkerResidency | undefined;
+// oxlint-disable-next-line pluginEngine/no-module-level-mutable-state -- invalidates cache capabilities already handed to a live app invocation
+const cacheEpochs = new Map<string, number>();
 /** The shared runner over this Worker's loader, data supervisors and outbound network. */
 const runner = (env: Environment, context: Pick<ExecutionContext, "waitUntil" | "exports">) =>
   makeAppRunner({
@@ -234,17 +237,25 @@ const runner = (env: Environment, context: Pick<ExecutionContext, "waitUntil" | 
     credentialKey: credentials(env),
     data: (app) => {
       const target = env.DATA.getByName(app);
+      const epoch = cacheEpochs.get(app);
+      const current = () => cacheEpochs.get(app) === epoch;
       return {
         invoke: (input, load, elicit, controls) =>
           Effect.tryPromise({
-            try: () => target.invoke(input, load, elicit, controls),
+            try: () =>
+              current()
+                ? target.invoke(input, load, elicit, controls)
+                : Promise.reject(new Error("Plugin account changed")),
             catch: (cause) => cause,
           }),
         cancel: (id) =>
           Effect.tryPromise({ try: () => target.cancel(id), catch: (cause) => cause }),
         cache: (namespace, command) =>
           Effect.tryPromise({
-            try: () => target.cache(namespace, command),
+            try: () =>
+              current()
+                ? target.cache(namespace, command)
+                : Promise.reject(new Error("Plugin cache was cleared")),
             catch: (cause) => cause,
           }),
       };
@@ -433,6 +444,9 @@ export class AppDataSupervisor extends DurableObject<Environment> {
   async cache(namespace: string, command: unknown) {
     return Effect.runPromise((await this.#supervisor).cache(namespace, command));
   }
+  async purgeCache() {
+    return Effect.runPromise((await this.#supervisor).purgeCache);
+  }
   async evaluated(command: unknown) {
     return Effect.runPromise((await this.#supervisor).evaluated(command));
   }
@@ -599,6 +613,13 @@ export default {
       return newWorkersRpcResponse(request, new AppApi(env, context), rpcOptions);
     if (url.pathname === "/changes")
       return env.DATA.getByName(url.searchParams.get("app") ?? "").fetch(request);
+    if (url.pathname === "/purge-cache" && request.method === "POST") {
+      const app = url.searchParams.get("app");
+      if (!app) return new Response(null, { status: 400 });
+      cacheEpochs.set(app, (cacheEpochs.get(app) ?? 0) + 1);
+      await env.DATA.getByName(app).purgeCache();
+      return new Response(null, { status: 204 });
+    }
     // Evaluated results the host keeps in the app's supervisor, beside its app cache.
     if (url.pathname === "/evaluated") {
       const command = Schema.decodeUnknownOption(EvaluatedCommandJson)(await request.text());

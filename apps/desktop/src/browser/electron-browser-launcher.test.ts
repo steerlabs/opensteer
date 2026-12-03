@@ -5220,6 +5220,39 @@ describe("Electron geometry lifecycle", () => {
     await browser.close();
   });
 
+  it("resizes a mounted native view without synchronous layout fences and fences on demand for waitForPaint", async () => {
+    const { browser, page, native, view, host, drain } = await launch();
+    view.webContents.beginFrameSubscription.mockImplementation((callback) =>
+      setImmediate(() => {
+        const current = view.getBounds();
+        callback({ getSize: () => ({ width: current.width, height: current.height }) });
+      }),
+    );
+    native.mount(host as unknown as BaseWindow, { x: 10, y: 20, width: 800, height: 600 }, vi.fn());
+    await drain();
+    const fencesBeforeResize = view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length;
+    try {
+      native.setStage({ x: 10, y: 20, width: 860, height: 640 });
+      await drain();
+      await page.applyGeometry!({ person: { width: 860, height: 640 }, agent: null });
+      native.setStage({ x: 10, y: 20, width: 920, height: 680 });
+      await drain();
+      await page.applyGeometry!({ person: { width: 920, height: 680 }, agent: null });
+      expect(view.getBounds()).toEqual({ x: 10, y: 20, width: 920, height: 680 });
+      expect(view.webContents.executeJavaScriptInIsolatedWorld.mock.calls).toHaveLength(
+        fencesBeforeResize,
+      );
+
+      // Once a caller actually asks for a painted frame (e.g. capture), fence on demand.
+      await native.waitForPaint();
+      expect(view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length).toBeGreaterThan(
+        fencesBeforeResize,
+      );
+    } finally {
+      await browser.close();
+    }
+  });
+
   it.each([false, true])(
     "keeps Fit at the latest native size after emulation (mounted=%s)",
     async (mounted) => {

@@ -27,12 +27,18 @@ type StreamAnswer struct {
 	StreamToken string
 	RemotePort  uint16
 	LocalSSRC   uint32 // Device's RTP sender SSRC
-	RemoteSSRC  uint32 // Host's RTCP sender SSRC
+	RemoteSSRC  uint32 // Host's RTCP sender SSRC (CoreDevice stop identifier)
 	PayloadType uint8
 	Codec       string
 	ClockRate   uint32
 	Width       int
 	Height      int
+}
+
+type AudioAnswer struct {
+	RemotePort uint16
+	LocalSSRC  uint32 // Device's audio RTP sender SSRC
+	RemoteSSRC uint32 // Host's audio RTCP sender SSRC (CoreDevice stop identifier)
 }
 
 const (
@@ -210,29 +216,75 @@ func normalizeCodec(value interface{}) string {
 	return ""
 }
 
-// ParseVideoAnswer extracts device-side stream parameters from the CoreDevice
-// output dictionary and its optional AVConference answer. Geometry may be
-// absent until the first in-band parameter sets arrive.
-func ParseVideoAnswer(output map[string]interface{}) (StreamAnswer, error) {
+func responseFieldLookup(output map[string]interface{}) (get func(...string) interface{}, senderPort uint16) {
+	connection, _ := output["connection"].(map[string]interface{})
+	connectionConfig, _ := connection["streamConfig"].(map[string]interface{})
+	connectionOptions, _ := connection["options"].(map[string]interface{})
+	connectionSender, _ := connection["sender"].(map[string]interface{})
 	config, _ := output["streamConfig"].(map[string]interface{})
 	options, _ := output["options"].(map[string]interface{})
 	server, _ := output["serverInfo"].(map[string]interface{})
 	device, _ := server["device"].(map[string]interface{})
 	deviceConfig, _ := device["streamConfig"].(map[string]interface{})
 	configOptions, _ := config["options"].(map[string]interface{})
-	get := func(keys ...string) interface{} {
-		for _, fields := range []map[string]interface{}{output, config, configOptions, options, device, deviceConfig, server} {
+	maps := []map[string]interface{}{
+		connectionConfig, connectionOptions, connection,
+		output, config, configOptions, options, device, deviceConfig, server,
+	}
+	get = func(keys ...string) interface{} {
+		for _, fields := range maps {
 			if v := answerValue(fields, keys...); v != nil {
 				return v
 			}
 		}
 		return nil
 	}
+	if port := answerNumber(answerValue(connectionSender, "port", "Port"), math.MaxUint16); port != 0 {
+		senderPort = uint16(port)
+	}
+	if senderPort == 0 {
+		senderPort = uint16(answerNumber(get("SourcePort", "senderPort", "RemotePort", "remotePort"), math.MaxUint16))
+	}
+	return get, senderPort
+}
+
+// ParseStreamRemoteSSRC extracts the CoreDevice stop identifier (RemoteSSRC)
+// from a StartResponse independently of playback field validation, falling back
+// to the offered sessionID when absent.
+func ParseStreamRemoteSSRC(output map[string]interface{}, fallback uint32) uint32 {
+	get, _ := responseFieldLookup(output)
+	if remoteSSRC := uint32(answerNumber(get("RemoteSSRC", "remoteSSRC"), math.MaxUint32)); remoteSSRC != 0 {
+		return remoteSSRC
+	}
+	return fallback
+}
+
+// ParseAudioAnswer extracts the device-side audio stream identifier (RemoteSSRC)
+// and UDP endpoint from CoreDevice's StartResponse. Falls back to the offered
+// sessionID if RemoteSSRC is absent.
+func ParseAudioAnswer(output map[string]interface{}, fallbackRemoteSSRC uint32) AudioAnswer {
+	get, senderPort := responseFieldLookup(output)
+	answer := AudioAnswer{
+		RemotePort: senderPort,
+		LocalSSRC:  uint32(answerNumber(get("LocalSSRC", "localSSRC"), math.MaxUint32)),
+		RemoteSSRC: uint32(answerNumber(get("RemoteSSRC", "remoteSSRC"), math.MaxUint32)),
+	}
+	if answer.RemoteSSRC == 0 {
+		answer.RemoteSSRC = fallbackRemoteSSRC
+	}
+	return answer
+}
+
+// ParseVideoAnswer extracts device-side stream parameters from the CoreDevice
+// output dictionary and its optional AVConference answer. Geometry may be
+// absent until the first in-band parameter sets arrive.
+func ParseVideoAnswer(output map[string]interface{}) (StreamAnswer, error) {
+	get, senderPort := responseFieldLookup(output)
 	n := func(limit uint64, keys ...string) uint64 {
 		return answerNumber(get(keys...), limit)
 	}
 	answer := StreamAnswer{
-		RemotePort:  uint16(n(math.MaxUint16, "senderPort", "RemotePort", "remotePort", "SourcePort", "RTCPRemotePort")),
+		RemotePort:  senderPort,
 		LocalSSRC:   uint32(n(math.MaxUint32, "LocalSSRC", "localSSRC")),
 		RemoteSSRC:  uint32(n(math.MaxUint32, "RemoteSSRC", "remoteSSRC")),
 		PayloadType: uint8(n(127, "RxPayloadType", "TxPayloadType", "payloadType", "PayloadType")),

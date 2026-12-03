@@ -47,9 +47,17 @@ import {
   type McpHealthOptions,
 } from "../contracts/mcp.ts";
 import { adaptMcpTools } from "./mcp-tools.ts";
+import { workspaceMcpServers } from "../contracts/workspace-mcp.ts";
 import { NetworkRefused } from "../contracts/network.ts";
 import { failOnNetworkRefusal } from "./network.ts";
-import { answeredError, mcpClient, mcpJsonSchemaValidator } from "./mcp-client.ts";
+import {
+  answeredError,
+  legacyMcpSession,
+  mcpClient,
+  mcpJsonSchemaValidator,
+  type McpSession,
+  type WithMcpClient,
+} from "./mcp-client.ts";
 
 /**
  * The client rejects a body that is not JSON with a `SyntaxError`, and a message that does not
@@ -286,7 +294,7 @@ const explained =
 function withClient<A, E>(
   connection: McpConnection,
   mode: "discover" | "call",
-  use: (client: Client) => Effect.Effect<A, E>,
+  use: (client: McpSession) => Effect.Effect<A, E>,
   changed?: Effect.Effect<void, unknown>,
 ) {
   const attempt = (kind: "http" | "sse") =>
@@ -372,7 +380,7 @@ function withClient<A, E>(
           Effect.timeout(connection.timeoutMs),
           owned("upstream", "provider.mcp.connect"),
         );
-        return yield* use(client).pipe(
+        return yield* use(legacyMcpSession(client)).pipe(
           Effect.raceFirst(Deferred.await(rejected)),
           Effect.catch(explained(mode, answered)),
         );
@@ -403,6 +411,58 @@ function withClient<A, E>(
   );
 }
 
+/** The pinned HTTP version supports both discovery- and initialize-style peers. */
+const withModernClient =
+  (connection: McpConnection, protocolVersion: "2026-07-28"): WithMcpClient =>
+  (mode, use) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const telemetry = yield* captureTelemetry;
+        const rejected = yield* Deferred.make<never, ProviderError | NetworkRefused>();
+        const answered = yield* Ref.make<ErrorResponses>(new Map());
+        // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- optional MCP SDK
+        const modern = yield* Effect.tryPromise({
+          try: () => import("./mcp-modern.ts"),
+          catch: (error) => failure("connect", error),
+        });
+        const { session, connect } = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            modern.modernMcpConnection(
+              connection.url,
+              protocolVersion,
+              transportFetch(connection, telemetry, rejected, answered, "http"),
+            ),
+          ),
+          // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- MCP SDK
+          ({ close }) =>
+            Effect.tryPromise(close).pipe(
+              Effect.timeout(defaultMcpClientLimits.cleanupTimeoutMs),
+              Effect.ignore,
+            ),
+        );
+        // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- MCP SDK
+        yield* Effect.tryPromise({
+          try: (signal) => connect(signal, connection.timeoutMs),
+          catch: (error) => failure("connect", modern.modernMcpError(error)),
+        }).pipe(
+          Effect.raceFirst(Deferred.await(rejected)),
+          Effect.catch(explained("connect", answered)),
+          Effect.timeout(connection.timeoutMs),
+          owned("upstream", "provider.mcp.connect"),
+        );
+        return yield* use(session).pipe(
+          Effect.raceFirst(Deferred.await(rejected)),
+          Effect.catch(explained(mode, answered)),
+        );
+      }),
+    ).pipe(
+      (operation) =>
+        mode === "discover" ? operation.pipe(Effect.timeout(connection.timeoutMs)) : operation,
+      Effect.catchTag("TimeoutError", () =>
+        Effect.fail(new McpError({ phase: "transport", reason: "timeout" })),
+      ),
+    );
+
 /** Discover and call with a fresh selected-account transport for each operation. */
 export const mcpClientEffect = (input: McpToolsOptions, changed?: Effect.Effect<void, unknown>) =>
   Effect.gen(function* () {
@@ -412,14 +472,24 @@ export const mcpClientEffect = (input: McpToolsOptions, changed?: Effect.Effect<
     const url = new URL(options.url);
     if (url.username || url.password || url.hash)
       return yield* new McpError({ phase: "connect", reason: "invalid_input" });
+    const server = Object.hasOwn(workspaceMcpServers, url.hostname)
+      ? workspaceMcpServers[url.hostname]
+      : undefined;
+    const headers = { ...options.headers };
+    if (server && !Object.keys(headers).some((name) => name.toLowerCase() === "accept-language"))
+      headers["Accept-Language"] = "en-US";
     const connection: McpConnection = {
       url,
-      headers: Redacted.make({ ...options.headers }),
+      headers: Redacted.make(headers),
       timeoutMs: options.timeoutMs ?? defaultMcpClientLimits.timeoutMs,
     };
+    const connect: WithMcpClient =
+      options.protocolVersion === undefined
+        ? (mode, use) => withClient(connection, mode, use, changed)
+        : withModernClient(connection, options.protocolVersion);
     return mcpClient(
       (mode, use) =>
-        withClient(connection, mode, use, changed).pipe(
+        connect(mode, use).pipe(
           Effect.mapError((error) =>
             options.accountId === undefined
               ? error
@@ -428,6 +498,7 @@ export const mcpClientEffect = (input: McpToolsOptions, changed?: Effect.Effect<
         ),
       connection.timeoutMs,
       failure,
+      server === undefined ? undefined : { server, hostname: url.hostname },
     );
   });
 
@@ -453,7 +524,9 @@ const refusesCredentials = (error: McpError | ProviderError) =>
  */
 export const mcpHealthEffect = (check: McpHealthCheck, options: McpHealthOptions) =>
   Effect.gen(function* () {
-    const { deadline, timeoutMs, ...parsed } = yield* Schema.decodeUnknownEffect(McpHealthInput)({
+    const { deadline, timeoutMs, probe, ...parsed } = yield* Schema.decodeUnknownEffect(
+      McpHealthInput,
+    )({
       ...options,
       accountId: check.account.id,
       signal: check.signal,
@@ -469,11 +542,27 @@ export const mcpHealthEffect = (check: McpHealthCheck, options: McpHealthOptions
         ? Effect.succeed(Math.floor(end - now))
         : Effect.fail(new McpError({ phase: "transport", reason: "timeout" })),
     );
-    yield* (yield* mcpClientEffect({ ...parsed, timeoutMs: yield* remaining })).check;
+    const authenticated = yield* mcpClientEffect({ ...parsed, timeoutMs: yield* remaining });
+    if (probe) {
+      const result = yield* authenticated.call(probe.name, probe.arguments, {}).pipe(
+        Effect.timeoutOrElse({
+          duration: yield* remaining,
+          orElse: () => Effect.fail(new McpError({ phase: "call", reason: "timeout" })),
+        }),
+      );
+      if (result.isError) return yield* new McpError({ phase: "call", reason: "request" });
+      return;
+    }
+    yield* authenticated.check;
     // The same server, limits and budget; nothing derived from the account.
     return yield* remaining.pipe(
       Effect.flatMap((timeoutMs) =>
-        mcpClientEffect({ url: parsed.url, signal: parsed.signal, timeoutMs }),
+        mcpClientEffect({
+          url: parsed.url,
+          protocolVersion: parsed.protocolVersion,
+          signal: parsed.signal,
+          timeoutMs,
+        }),
       ),
       Effect.flatMap((anonymous) => anonymous.check),
       Effect.matchEffect({

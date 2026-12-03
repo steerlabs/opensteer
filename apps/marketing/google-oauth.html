@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Google Workspace Connections · Opensteer</title>
+    <meta
+      name="description"
+      content="What Opensteer requests when you connect Google Calendar, how it handles Google Workspace data, and how to remove access."
+    />
+  </head>
+  <body>
+    <!-- site:nav -->
+    <main class="page">
+      <div class="wrap">
+        <header class="doc__head">
+          <p class="page__eyebrow">Google OAuth</p>
+          <h1>Google Workspace connections</h1>
+          <p class="page__lede">
+            Opensteer lets you direct an AI agent to work with your Google Calendar. You choose
+            whether to connect Calendar and approve each change the agent proposes.
+          </p>
+        </header>
+        <div class="doc">
+          <nav class="doc__toc" aria-label="On this page">
+            <p>On this page</p>
+            <ol>
+              <li><a href="#how-opensteer-connects">How Opensteer connects</a></li>
+              <li><a href="#permissions">Permissions Opensteer requests</a></li>
+              <li><a href="#approvals-and-security">Approvals and security</a></li>
+              <li><a href="#data-use-and-retention">Data use and retention</a></li>
+              <li><a href="#disconnect">Disconnect Google Calendar</a></li>
+            </ol>
+          </nav>
+          <article class="prose">
+            <h2 id="how-opensteer-connects">How Opensteer connects</h2>
+            <p>
+              Opensteer uses Google's official Google Workspace Model Context Protocol (MCP) servers
+              for its Workspace MCP integrations. The first connector is Google Calendar. It uses
+              MCP version <code>2026-07-28</code> at
+              <code>https://calendarmcp.googleapis.com/mcp/v1</code>.
+            </p>
+            <p>
+              You grant Calendar access separately when you connect the Calendar plugin. Sign in
+              with Google uses a separate Google Cloud project and OAuth client for identity only.
+              Signing in to Opensteer grants no access to your calendars or other Workspace data.
+            </p>
+
+            <h2 id="permissions">Permissions Opensteer requests</h2>
+            <table class="prose__table" aria-label="Google Calendar OAuth scope and allowed tools">
+              <thead>
+                <tr>
+                  <th scope="col">Service</th>
+                  <th scope="col">OAuth scope</th>
+                  <th scope="col">Allowed MCP tools</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Google Calendar</th>
+                  <td>
+                    <code>https://www.googleapis.com/auth/calendar.events</code><br />Sensitive
+                  </td>
+                  <td>
+                    <code>list_events</code><br />
+                    <code>create_event</code><br />
+                    <code>update_event</code><br />
+                    <code>delete_event</code>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p>
+              The scope covers events on calendars available to your Google account, subject to your
+              permissions on each calendar. An agent can list events for a task you request and
+              create, update or delete an event with your approval. Event data can include titles,
+              times, descriptions, locations and attendees.
+            </p>
+            <p>
+              Google's Calendar MCP write tools accept <code>calendar.events</code> or the broader
+              <code>calendar</code> scope. They do not accept <code>calendar.events.owned</code>,
+              and a read-only scope cannot create, update or delete events. Opensteer requests
+              <code>calendar.events</code> and does not request scopes for calendar management,
+              calendar sharing, calendar settings, Drive or Gmail as part of this connection. See
+              <a href="https://developers.google.com/workspace/calendar/api/v3/reference/mcp"
+                >Google's Calendar MCP tool reference</a
+              >.
+            </p>
+            <p>
+              Future Workspace MCP connectors would have separate opt-in permissions. For example, a
+              Drive connector could request <code>drive.file</code> with Google Picker for files you
+              select, and a Gmail connector could request <code>gmail.send</code> to send mail.
+              Opensteer would request those scopes only when you choose to connect the respective
+              feature.
+            </p>
+
+            <h2 id="approvals-and-security">Approvals and security</h2>
+            <p>
+              Before every Calendar write, Opensteer shows the proposed action and waits for your
+              explicit confirmation. Google can also require its own approval through a
+              server-driven MCP form. Opensteer presents that form so you can choose
+              <strong>Allow once</strong> or <strong>Don't allow</strong>, or select
+              <strong>Cancel</strong> to close the request without granting approval.
+            </p>
+            <p>
+              The Calendar OAuth project uses Google Cloud Model Armor in
+              <code>INSPECT_AND_BLOCK</code> mode for <code>GOOGLE_MCP_SERVER</code>. It inspects
+              MCP requests and responses and blocks content that triggers its filters.
+              Prompt-injection, jailbreak and malicious URL screening are enabled. Full-payload
+              Cloud Logging for Model Armor is disabled.
+            </p>
+
+            <h2 id="data-use-and-retention">Data use and retention</h2>
+            <p>
+              Opensteer uses Google Workspace data and Google Technical Information only for active
+              tasks you authorize. If you authorize use of an AI provider for a task, Opensteer
+              shares only the data needed for that task and uses provider settings that enforce the
+              same use, retention and deletion limits.
+            </p>
+            <p>
+              Opensteer prohibits using Google Workspace data or Google Technical Information for
+              model training, fine-tuning, evaluation dataset creation, model distillation,
+              advertising or data sales.
+            </p>
+            <p>
+              Opensteer's use and transfer of information received from Google APIs adheres to the
+              <a href="https://developers.google.com/terms/api-services-user-data-policy"
+                >Google API Services User Data Policy</a
+              >, including its Limited Use requirements. Opensteer also applies the requirements of
+              Google's
+              <a href="https://workspace.google.com/terms/ai-tools/">Workspace AI Tools Addendum</a>
+              to its Workspace MCP integrations.
+            </p>
+            <p>
+              Opensteer retains Google Technical Information, such as indexes or findings derived
+              from MCP calls, for up to 30 days while the connection is active. On disconnect or
+              revocation, the integration deletes retained Workspace data and Google Technical
+              Information for that connection. Opensteer offers official Workspace MCP integrations
+              only on deployments whose runtime, AI provider and storage settings enforce these
+              limits, including for any logs or backups.
+            </p>
+
+            <h2 id="disconnect">Disconnect Google Calendar</h2>
+            <p>
+              Open <strong>Settings → Plugins → Connected accounts</strong>, find your Google
+              Calendar account, and choose <strong>Remove</strong>. Confirm the removal.
+            </p>
+            <p>
+              Removing the account immediately stops Opensteer from using the connection and cancels
+              active plugin executions for it. Opensteer deletes the stored credentials, scrubs
+              plugin execution results and request details, clears the plugin caches tied to the
+              connection and requests token revocation at
+              <code>https://oauth2.googleapis.com/revoke</code>.
+            </p>
+            <p>
+              You can also revoke Opensteer's Calendar access from your
+              <a href="https://myaccount.google.com/connections">Google Account connections</a>.
+              Opensteer applies the same cleanup when it detects that Google has revoked access.
+            </p>
+
+            <p class="prose__note">
+              Opensteer is operated by TrendUp AI, Inc. Read the
+              <a href="/privacy#google-workspace-data"
+                >Google Workspace section of our Privacy Policy</a
+              >
+              and the <a href="/terms#third-party-services">Terms of Service</a>, or contact
+              <a href="mailto:tim@opensteer.com">tim@opensteer.com</a> with a question.
+            </p>
+          </article>
+        </div>
+      </div>
+    </main>
+    <!-- site:footer -->
+    <script type="module" src="/src/page.ts"></script>
+  </body>
+</html>

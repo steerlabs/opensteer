@@ -9,6 +9,8 @@ import type {
 } from "@modelcontextprotocol/sdk/validation/types.js";
 import {
   ErrorCode,
+  ElicitRequestSchema,
+  type ElicitResult,
   ListToolsResultSchema,
   McpError as ProtocolError,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -69,11 +71,51 @@ export const mcpJsonSchemaValidator: jsonSchemaValidator = {
   },
 };
 
+type RequestOptions = { readonly signal: AbortSignal; readonly timeout: number };
+
+/** The operations shared by stateful and per-request MCP sessions. */
+export interface McpSession {
+  readonly listTools: (
+    cursor: string | undefined,
+    options: RequestOptions,
+  ) => Promise<{ readonly tools: readonly unknown[]; readonly nextCursor?: string | undefined }>;
+  readonly getServerVersion: Client["getServerVersion"];
+  readonly getInstructions: Client["getInstructions"];
+  readonly setFormHandler: (
+    handler: (
+      params: Readonly<Record<string, unknown>>,
+      signal: AbortSignal,
+    ) => Promise<ElicitResult>,
+  ) => void;
+  readonly removeFormHandler: () => void;
+  readonly callTool: (name: string, input: JsonObject, options: RequestOptions) => Promise<unknown>;
+}
+
+export function legacyMcpSession(client: Client): McpSession {
+  return {
+    listTools: (cursor, options) =>
+      client.request(
+        { method: "tools/list", params: cursor === undefined ? {} : { cursor } },
+        ListToolsResultSchema,
+        options,
+      ),
+    getServerVersion: () => client.getServerVersion(),
+    getInstructions: () => client.getInstructions(),
+    setFormHandler: (handler) =>
+      client.setRequestHandler(ElicitRequestSchema, (request, extra) =>
+        handler(request.params, extra.signal),
+      ),
+    removeFormHandler: () => client.removeRequestHandler("elicitation/create"),
+    callTool: (name, input, options) =>
+      client.callTool({ name, arguments: input }, undefined, options),
+  };
+}
+
 /** An operation owns its connection; it must close even when interrupted. */
 export interface WithMcpClient {
   <A, E>(
     mode: "discover" | "call",
-    use: (client: Client) => Effect.Effect<A, E>,
+    use: (client: McpSession) => Effect.Effect<A, E>,
   ): Effect.Effect<A, E | McpError | ProviderError | NetworkRefused>;
 }
 /** Shared client operations never cache catalogs or account credentials. */
@@ -81,6 +123,7 @@ export function mcpClient(
   withClient: WithMcpClient,
   timeoutMs: number,
   failure: (phase: McpError["phase"], error: unknown) => McpError | ProviderError | NetworkRefused,
+  workspace?: { readonly server: string; readonly hostname: string },
 ) {
   /**
    * Follow the complete live catalog, rejecting duplicate tools and cursor loops. The server's
@@ -96,12 +139,7 @@ export function mcpClient(
         const page = yield* Effect.tryPromise({
           // This session only reads metadata. listTools() also eagerly compiles
           // every output validator; mcpRouter validates the selected tool on call.
-          try: (signal) =>
-            client.request(
-              { method: "tools/list", params: cursor === undefined ? {} : { cursor } },
-              ListToolsResultSchema,
-              { signal, timeout: timeoutMs },
-            ),
+          try: (signal) => client.listTools(cursor, { signal, timeout: timeoutMs }),
           catch: (error) => failure("discover", error),
         }).pipe(
           owned("upstream", "provider.mcp.request", {
@@ -157,11 +195,7 @@ export function mcpClient(
   const check = withClient("discover", (client) =>
     // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- MCP SDK
     Effect.tryPromise({
-      try: (signal) =>
-        client.request({ method: "tools/list", params: {} }, ListToolsResultSchema, {
-          signal,
-          timeout: timeoutMs,
-        }),
+      try: (signal) => client.listTools(undefined, { signal, timeout: timeoutMs }),
       catch: (error) => failure("discover", error),
     }).pipe(
       Effect.asVoid,
@@ -174,9 +208,9 @@ export function mcpClient(
 
   /** Call once with one account, retaining content and MCP tool-error results. */
   const call = (name: string, input: JsonObject, context: McpToolContext) =>
-    withClient("call", (client) => mcpCall(client, name, input, context, timeoutMs, failure)).pipe(
-      owned("upstream", "provider.mcp.call", { attributes: { "mcp.tool.name": name } }),
-    );
+    withClient("call", (client) =>
+      mcpCall(client, name, input, context, timeoutMs, failure, workspace),
+    ).pipe(owned("upstream", "provider.mcp.call", { attributes: { "mcp.tool.name": name } }));
 
   return { list, check, call };
 }

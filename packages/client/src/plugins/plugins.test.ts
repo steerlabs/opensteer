@@ -19,7 +19,9 @@ import {
   pluginCatalogReader,
   pluginCatalogUnavailable,
   pluginInputContent,
+  pluginInputApprovalField,
   pluginInputForm,
+  pluginRequestResponses,
   pluginRequestView,
   completePluginWebhookSetup,
   pluginAccountRemoval,
@@ -41,6 +43,27 @@ import type { PluginWorkflowRunView } from "@opensteer/protocol";
 
 describe("plugin input forms", () => {
   const form = pluginInputForm(mockPluginRequests.input.schema);
+
+  it("keeps exact server choice values and labels, and sends cancel without content", () => {
+    const schema = {
+      properties: {
+        approval_choice: {
+          type: "string",
+          enum: ["ALLOW_ONCE", "ALLOW_RESOURCE_ALWAYS", "DENY_ONCE"],
+          enumNames: ["Yes", "Always for this calendar", "Keep blocked"],
+        },
+      },
+    };
+    expect(pluginInputApprovalField(pluginInputForm(schema))?.choices).toEqual([
+      { value: "ALLOW_ONCE", label: "Yes" },
+      { value: "ALLOW_RESOURCE_ALWAYS", label: "Always for this calendar" },
+      { value: "DENY_ONCE", label: "Keep blocked" },
+    ]);
+    expect(pluginRequestResponses.inputCancelled).toEqual({
+      kind: "external",
+      value: { action: "cancel" },
+    });
+  });
 
   it("draws every property the flat form schema can carry", () => {
     expect(form.unsupported).toEqual([]);

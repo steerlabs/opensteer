@@ -141,6 +141,51 @@ spec:
               ];
               mkdirSync("/var/run/opensteer-runtime/secrets", { recursive: true, mode: 0o700 });
               chmodSync("/var/run/opensteer-runtime/secrets", 0o700);
+              let registry;
+              try {
+                registry = JSON.parse(document.OPENSTEER_HOSTED_OAUTH_PROVIDERS ?? "[]");
+              } catch {
+                throw new Error("Invalid hosted OAuth provider registry JSON");
+              }
+              if (!Array.isArray(registry)) throw new Error("Invalid hosted OAuth provider registry");
+              const credentials = (prefix) => {
+                const clientId = document[`${prefix}_CLIENT_ID`];
+                const clientSecret = document[`${prefix}_CLIENT_SECRET`];
+                if (clientId === undefined && clientSecret === undefined) return undefined;
+                if (typeof clientId !== "string" || !clientId.trim() ||
+                    typeof clientSecret !== "string" || !clientSecret.trim()) {
+                  throw new Error(`Set both ${prefix}_CLIENT_ID and ${prefix}_CLIENT_SECRET`);
+                }
+                return { clientId, clientSecret };
+              };
+              const requireDedicatedConfig = (provider, prefix) => {
+                if (registry.some((entry) => entry?.provider === provider)) {
+                  throw new Error(`Configure ${provider} through ${prefix}_CLIENT_ID and ${prefix}_CLIENT_SECRET`);
+                }
+              };
+              const readTemplate = (name) =>
+                JSON.parse(readFileSync(`/var/run/opensteer-oauth/oauth-${name}.json`, "utf8"));
+              const rollout = readTemplate("google-rollout");
+              const appsMcp = credentials("OPENSTEER_GOOGLE_APPS_MCP");
+              for (const product of ["calendar", "drive", "gmail"]) {
+                const provider = `google-${product}-mcp`;
+                const prefix = `OPENSTEER_GOOGLE_${product.toUpperCase()}_MCP`;
+                requireDedicatedConfig(provider, prefix);
+                // An existing dedicated registration keeps the client that issued its grants.
+                const client = credentials(prefix) ?? (product === "calendar" ? undefined : appsMcp);
+                if (!client) continue;
+                const application = readTemplate(provider);
+                if (application.provider !== provider) throw new Error(`Wrong OAuth template for ${provider}`);
+                registry.push({ ...application, ...client });
+              }
+              for (const [prefix, applications] of Object.entries(rollout.groups)) {
+                const client = prefix === "OPENSTEER_GOOGLE_APPS_MCP" ? appsMcp : credentials(prefix);
+                for (const application of applications) {
+                  requireDedicatedConfig(application.provider, prefix);
+                  if (client) registry.push({ ...application, oauth: rollout.oauth, ...client });
+                }
+              }
+              document.OPENSTEER_HOSTED_OAUTH_PROVIDERS = JSON.stringify(registry);
               for (const key of keys) {
                 // No registry yet means no provider apps: sign-in offers a person's own OAuth app.
                 const value = document[key] ?? (key === "OPENSTEER_HOSTED_OAUTH_PROVIDERS" ? "[]" : undefined);
@@ -173,6 +218,7 @@ spec:
           volumeMounts:
             - { name: raw-secrets, mountPath: /var/run/opensteer-raw, readOnly: true }
             - { name: runtime-secrets, mountPath: /var/run/opensteer-runtime }
+            - { name: oauth-provider-template, mountPath: /var/run/opensteer-oauth, readOnly: true }
       containers:
         - name: account
           image: "@ACCOUNT_IMAGE@"
@@ -268,7 +314,9 @@ spec:
             driver: secrets-store-gke.csi.k8s.io
             readOnly: true
             volumeAttributes: { secretProviderClass: "@ACCOUNT_SECRET_PROVIDER_CLASS@" }
-        - { name: runtime-secrets, emptyDir: {} }
+        - { name: runtime-secrets, emptyDir: { medium: Memory } }
+        - name: oauth-provider-template
+          configMap: { name: account-oauth-provider-template }
         - { name: tmp, emptyDir: {} }
 ---
 apiVersion: policy/v1

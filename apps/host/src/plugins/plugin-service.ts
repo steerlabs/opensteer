@@ -100,6 +100,9 @@ export interface PluginServiceOptions {
     categories: import("@opensteer/protocol").PluginResourceCategory[],
   ) => void;
   readonly onExecution?: (execution: PluginExecution) => void;
+  readonly purgeAccountData?: (
+    plugins: readonly { id: string; namespace: string }[],
+  ) => Promise<void>;
   readonly onDiagnostic?: (phase: string) => void;
   readonly onState?: (state: PluginServiceState) => void;
 }
@@ -770,7 +773,12 @@ export class PluginService {
             };
       } else if (message.operation === "webhookOrigin")
         result = (await this.webhookOrigin()) ?? null;
-      else if (message.operation === "providers")
+      else if (message.operation === "purgeAccountData") {
+        await this.#options.purgeAccountData?.(
+          callbackOperations.purgeAccountData.input.parse(message.input).plugins,
+        );
+        result = null;
+      } else if (message.operation === "providers")
         result =
           (await this.#options.providers?.(
             callbackOperations.providers.input.parse(message.input),

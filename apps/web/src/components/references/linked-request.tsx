@@ -6,6 +6,7 @@ import { classifyClientFailure, isMissingClientResource } from "@opensteer/clien
 import { AnsweredQuestionView } from "../answered-question.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { pluginReceiptOutcome } from "../plugins/plugin-request-receipt.js";
 import { Unavailable } from "./unavailable.js";
 
 type Shown = Request | { readonly state: "unavailable" | "unloaded"; readonly id: string };
@@ -123,7 +124,7 @@ function LinkedRequest({
         <div className="ref-request">
           <p className="ref-request__status">
             <Icon name={request.status === "fulfilled" ? "check-circle" : "stop"} />
-            {receipt.outcome}
+            {pluginReceiptOutcome(receipt)}
           </p>
           <p className="ref-request__title">{receipt.title}</p>
         </div>
