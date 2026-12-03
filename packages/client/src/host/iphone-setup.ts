@@ -33,9 +33,10 @@ export function createIphoneSetupPort(
         result = IphoneScreenAttachResultSchema.parse(await dispatch(status.attachCommand));
       } catch (error) {
         const classified = classifyClientFailure(error);
-        const message = error instanceof Error ? error.message : "";
+        const differentPhone =
+          error instanceof Error && error.message.match(/different iPhone/iu) !== null;
         const reason = DesktopIphoneSetupReasonSchema.safeParse(
-          /different iPhone/iu.test(message)
+          differentPhone
             ? "different-phone"
             : classified.reason === "unsupported-version"
               ? "host-version-unsupported"
