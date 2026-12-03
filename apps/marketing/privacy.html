@@ -67,7 +67,8 @@
               agent reads can go to the AI service used for that task. That service's terms and
               privacy practices govern its processing, including retention and any use of data to
               improve models. Wherever your Home runs, the AI service used for a task receives that
-              task's data.
+              task's data. The <a href="#google-workspace-data">Google Workspace data</a> section
+              explains the additional limits on AI provider processing for that integration.
             </p>
             <h2 id="information-our-services-process">Information our services process</h2>
             <p>
@@ -300,14 +301,58 @@
             </p>
             <h2 id="google-workspace-data">Google Workspace data</h2>
             <p>
-              If you authorize an agent to use Google Workspace, it may access the data and perform
-              the actions you approved. Work and connected-service credentials belong to your
-              Opensteer computer; authorization handoff may use our broker as described above.
+              If you connect Google Calendar, Opensteer uses Google's official Calendar MCP server
+              at <code>https://calendarmcp.googleapis.com/mcp/v1</code> with MCP
+              <code>2026-07-28</code> and the sensitive
+              <code>https://www.googleapis.com/auth/calendar.events</code> scope. This lets an agent
+              list events and create, update or delete them for tasks you authorize. Event data can
+              include titles, times, descriptions, locations and attendees. Your Home stores
+              connected-service credentials in encrypted storage. Authorization may pass through the
+              OAuth broker described above. Sign in with Google uses a separate identity-only
+              project.
             </p>
             <p>
-              We do not sell Google user data or use it for advertising. Opensteer's use and
-              transfer of information received from Google Workspace APIs will adhere to the Google
-              API Services User Data Policy, including the Limited Use requirements.
+              Opensteer requires your explicit confirmation before every Calendar write and shows
+              Google's approval form when the MCP server requests it. Google Cloud Model Armor
+              inspects and blocks matching MCP traffic at the Calendar project's
+              <code>GOOGLE_MCP_SERVER</code> floor in <code>INSPECT_AND_BLOCK</code> mode, with
+              prompt-injection, jailbreak and malicious URL screening enabled. Full-payload Cloud
+              Logging for Model Armor is disabled.
+            </p>
+            <p>
+              Opensteer uses Google Workspace data and Google Technical Information only to carry
+              out active tasks you authorize. If you authorize an AI provider for a task, Opensteer
+              shares only the data the task needs under the same use, retention and deletion limits.
+              Opensteer prohibits using either type of information for model training, fine-tuning,
+              evaluation dataset creation, model distillation, advertising or data sales.
+            </p>
+            <p>
+              Opensteer's use and transfer of information received from Google APIs adheres to the
+              <a href="https://developers.google.com/terms/api-services-user-data-policy"
+                >Google API Services User Data Policy</a
+              >, including its Limited Use requirements. Opensteer applies the requirements of
+              Google's
+              <a href="https://workspace.google.com/terms/ai-tools/">Workspace AI Tools Addendum</a>
+              to its Workspace MCP integrations.
+            </p>
+            <p>
+              Opensteer retains Google Technical Information for at most 30 days while the
+              connection is active. Opensteer offers official Workspace MCP integrations only where
+              deployment settings for the runtime, AI provider and storage enforce these retention
+              and deletion limits, including for any logs or backups.
+            </p>
+            <p>
+              To disconnect, open <strong>Settings → Plugins → Connected accounts</strong>, select
+              your Google Calendar account and choose <strong>Remove</strong>. Opensteer immediately
+              stops using that connection, cancels active plugin executions, deletes the stored
+              credentials, scrubs stored plugin execution results and request details, and clears
+              the related plugin caches. Opensteer deletes retained Workspace data and Google
+              Technical Information for that connection and requests token revocation at
+              <code>https://oauth2.googleapis.com/revoke</code>. You can also revoke access in
+              <a href="https://myaccount.google.com/connections">your Google Account connections</a
+              >. Opensteer applies the same cleanup when it detects that Google has revoked access.
+              See <a href="/google-oauth">Google Workspace connections</a> for the exact scopes and
+              tools.
             </p>
             <h2 id="retention-and-deletion">Retention and deletion</h2>
             <p>
@@ -320,7 +365,9 @@
               remain. Account and device records remain while needed for their active functions or
               until removed. Operational and support records may remain while needed to resolve
               failures or requests and protect the service. Deletion from the active Account
-              database is separate from any infrastructure backups.
+              database is separate from any infrastructure backups. The
+              <a href="#google-workspace-data">Google Workspace data</a> section sets out the
+              retention and deletion rules for data from the Workspace MCP integrations.
             </p>
             <p>
               You can sign out, remove connections and revoke optional phone permissions. Signing
