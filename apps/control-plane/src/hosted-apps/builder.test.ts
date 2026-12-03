@@ -205,7 +205,7 @@ done`,
       registryPrefix: "registry.fly.io",
       proxyImage: "registry.fly.io/opensteer-app-proxy:v1",
       flyApiToken: "FlyV1 test_org_token",
-      buildkitHost: "tls://opensteer-buildkit.fly.dev:443",
+      buildkitHost: "tcp://opensteer-buildkit.fly.dev:443",
       buildkitTls: {
         caPem: "test-ca-pem",
         certPem: "test-cert-pem",
@@ -226,7 +226,7 @@ done`,
     });
 
     const trace = await readFile(traceFile, "utf8");
-    expect(trace).toContain("--addr tls://opensteer-buildkit.fly.dev:443");
+    expect(trace).toContain("--addr tcp://opensteer-buildkit.fly.dev:443");
     expect(trace).toContain("--tlscacert");
     expect(trace).toContain("--tlscert");
     expect(trace).toContain("--tlskey");

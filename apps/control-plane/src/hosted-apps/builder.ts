@@ -47,7 +47,7 @@ export interface RailpackHostedAppBuilderConfig {
   readonly railpackBin?: string;
   /** BuildKit CLI binary path (defaults to `buildctl` on PATH). */
   readonly buildctlBin?: string;
-  /** BuildKit daemon address (e.g. `tcp://127.0.0.1:1234`, `tls://host:443`, or `unix:///run/buildkit/buildkitd.sock`). */
+  /** BuildKit daemon address (e.g. `tcp://opensteer-buildkit.fly.dev:443` with `buildkitTls`, or `unix:///run/buildkit/buildkitd.sock`). */
   readonly buildkitHost?: string;
   /** Optional mutual TLS credentials for remote `tls://` BuildKit daemons. */
   readonly buildkitTls?: {

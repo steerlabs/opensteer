@@ -364,6 +364,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     if (!this.#graphqlUrl) return;
     const inspect = await this.#graphqlRequest<{
       readonly app?: {
+        readonly sharedIpAddress?: string | null;
         readonly ipAddresses?: {
           readonly nodes?: readonly { readonly type?: string; readonly address?: string }[];
         };
@@ -371,6 +372,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     }>(
       `query($appName: String!) {
         app(name: $appName) {
+          sharedIpAddress
           ipAddresses {
             nodes { type address }
           }
@@ -378,6 +380,9 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       }`,
       { appName },
     );
+    if (inspect.app?.sharedIpAddress) {
+      return;
+    }
     const nodes = inspect.app?.ipAddresses?.nodes ?? [];
     if (nodes.some((node) => node.type === "shared_v4" || node.type === "v4")) {
       return;

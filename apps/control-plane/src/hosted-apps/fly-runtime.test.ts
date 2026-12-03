@@ -31,11 +31,8 @@ describe("FlyMachinesHostedAppRuntime", () => {
             JSON.stringify({
               data: {
                 app: {
-                  ipAddresses: {
-                    nodes: sharedIpAllocated
-                      ? [{ type: "shared_v4", address: "66.241.124.1" }]
-                      : [],
-                  },
+                  sharedIpAddress: sharedIpAllocated ? "66.241.124.1" : null,
+                  ipAddresses: { nodes: [] },
                 },
               },
             }),
