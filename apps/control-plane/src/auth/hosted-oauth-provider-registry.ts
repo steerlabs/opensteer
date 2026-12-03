@@ -15,6 +15,35 @@ const ScopeSchema = z
   .max(256)
   .regex(/^[\x21\x23-\x5B\x5D-\x7E]+$/u);
 
+export const googleCalendarMcpProvider = "google-calendar-mcp";
+const calendarMcpScope = "https://www.googleapis.com/auth/calendar.events";
+const googleWorkspaceMcpProviders = new Map([
+  [
+    googleCalendarMcpProvider,
+    {
+      host: "calendarmcp.googleapis.com",
+      scope: calendarMcpScope,
+    },
+  ],
+  [
+    "google-drive-mcp",
+    { host: "drivemcp.googleapis.com", scope: "https://www.googleapis.com/auth/drive.file" },
+  ],
+  [
+    "google-gmail-mcp",
+    { host: "gmailmcp.googleapis.com", scope: "https://www.googleapis.com/auth/gmail.send" },
+  ],
+]);
+const googleAuthorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth";
+const googleTokenUrl = "https://oauth2.googleapis.com/token";
+
+function usesGoogleOAuthEndpoints(oauth: OAuthMethodConfig): boolean {
+  return (
+    URL.parse(oauth.authorizationUrl)?.href === googleAuthorizationUrl &&
+    URL.parse(oauth.tokenUrl)?.href === googleTokenUrl
+  );
+}
+
 const ProviderFieldsSchema = z.strictObject({
   provider: OAuthBrokerProviderSchema,
   revision: z.number().int().positive(),
@@ -96,6 +125,47 @@ function validateProvider(
       message: "Microsoft requires explicit delegated scopes and has no token revocation endpoint",
     });
   }
+  const workspaceMcp = googleWorkspaceMcpProviders.get(application.provider);
+  if (workspaceMcp) {
+    const hosts = application.placement?.hosts;
+    if (
+      application.allowedScopes.length !== 1 ||
+      application.allowedScopes[0] !== workspaceMcp.scope ||
+      hosts?.length !== 1 ||
+      hosts[0] !== workspaceMcp.host
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: `${application.provider} requires scope ${workspaceMcp.scope} and host ${workspaceMcp.host}`,
+      });
+    }
+    if (
+      config.authorizationUrl !== googleAuthorizationUrl ||
+      config.tokenUrl !== googleTokenUrl ||
+      config.clientAuth !== "body" ||
+      !config.usesPkce ||
+      config.scopeSeparator !== " " ||
+      config.extraAuthorizeParams?.include_granted_scopes !== "false" ||
+      config.revocation?.url !== "https://oauth2.googleapis.com/revoke" ||
+      config.revocation.method !== "post-form" ||
+      config.revocation.clientAuth !== "none" ||
+      config.revocation.tokenField !== "token" ||
+      config.revocation.tokenSource !== "refresh-token-preferred"
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: `${application.provider} requires Google's dedicated code exchange and revocation settings`,
+      });
+    }
+  } else if (
+    usesGoogleOAuthEndpoints(config) &&
+    application.allowedScopes.includes(calendarMcpScope)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "The Google Calendar events scope is reserved for Calendar MCP",
+    });
+  }
 }
 
 export const HostedOAuthProviderApplicationSchema = ProviderFieldsSchema.extend({
@@ -114,13 +184,49 @@ export const HostedOAuthProviderRegistrySchema = z
         message: "Hosted OAuth provider applications must be unique by provider",
       });
     }
+    for (const workspaceMcp of entries) {
+      const dedicated = googleWorkspaceMcpProviders.get(workspaceMcp.provider);
+      if (!dedicated) continue;
+      if (
+        entries.some(
+          (entry) =>
+            entry !== workspaceMcp &&
+            (entry.clientId === workspaceMcp.clientId ||
+              entry.clientSecret === workspaceMcp.clientSecret),
+        )
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: `${workspaceMcp.provider} requires its own OAuth client credentials`,
+        });
+      }
+      // Existing Hosts can match a managed client by endpoints and scopes alone.
+      if (
+        workspaceMcp.provider !== googleCalendarMcpProvider &&
+        entries.some(
+          (entry) =>
+            entry !== workspaceMcp &&
+            usesGoogleOAuthEndpoints(entry.oauth) &&
+            entry.allowedScopes.includes(dedicated.scope),
+        )
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: `${dedicated.scope} is reserved while ${workspaceMcp.provider} is configured`,
+        });
+      }
+    }
   });
 
 export function registryOAuthConfig(
   application: HostedOAuthProviderApplication,
   scopes: readonly string[],
 ): OAuthMethodConfig {
-  if (scopes.some((scope) => !application.allowedScopes.includes(scope))) {
+  const workspaceMcp = googleWorkspaceMcpProviders.get(application.provider);
+  if (
+    scopes.some((scope) => !application.allowedScopes.includes(scope)) ||
+    (workspaceMcp && !scopes.includes(workspaceMcp.scope))
+  ) {
     throw new TypeError("Requested OAuth scopes exceed the provider registry");
   }
   return { ...application.oauth, scopes: [...scopes] };

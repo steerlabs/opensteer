@@ -26,10 +26,15 @@ type AttemptRow = Awaited<ReturnType<HostedOAuthBrokerStore["createAttempt"]>>;
 type RefreshRow = Awaited<ReturnType<HostedOAuthBrokerStore["claimRefresh"]>>["row"];
 
 export function providerScenario(
-  provider: string,
+  providerOrApplication: string | HostedOAuthProviderApplication,
   fetch: typeof globalThis.fetch,
   scopes?: string[],
+  otherApplications: readonly HostedOAuthProviderApplication[] = [],
 ) {
+  const provider =
+    typeof providerOrApplication === "string"
+      ? providerOrApplication
+      : providerOrApplication.provider;
   const now = new Date("2026-09-18T12:00:00.000Z");
   const accountId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
   const authority = {
@@ -46,17 +51,20 @@ export function providerScenario(
     reachability: "canonical" as const,
   };
   const recipient = generateOAuthBrokerEphemeralKeyPair();
-  const application: HostedOAuthProviderApplication = {
-    ...brokerProviderFixture(provider),
-    provider,
-    revision: 1,
-    clientId: `${provider}-client`,
-    clientSecret: `${provider}-secret`,
-    ...(provider === "github"
-      ? { installationUrl: "https://github.com/apps/opensteer/installations/new" }
-      : {}),
-  };
-  if (provider === "microsoft")
+  const application: HostedOAuthProviderApplication =
+    typeof providerOrApplication !== "string"
+      ? providerOrApplication
+      : {
+          ...brokerProviderFixture(provider),
+          provider,
+          revision: 1,
+          clientId: `${provider}-client`,
+          clientSecret: `${provider}-secret`,
+          ...(provider === "github"
+            ? { installationUrl: "https://github.com/apps/opensteer/installations/new" }
+            : {}),
+        };
+  if (typeof providerOrApplication === "string" && provider === "microsoft")
     application.oauth = {
       ...application.oauth,
       scopeAliases: Object.fromEntries(
@@ -142,7 +150,7 @@ export function providerScenario(
     }),
   };
   const broker = new HostedOAuthBrokerService({
-    applications: [application],
+    applications: [application, ...otherApplications],
     fetch,
     issuer: new URL("https://accounts.example.test"),
     now: () => now,
@@ -153,7 +161,7 @@ export function providerScenario(
     kind: "plugin",
     attemptId: `hoa_${crypto.randomUUID()}`,
     provider,
-    registryRevision: 1,
+    registryRevision: application.revision,
     requestedScopes: scopes ?? application.oauth.scopes,
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
     returnPath: "/plugins",
