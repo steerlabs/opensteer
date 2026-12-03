@@ -341,6 +341,40 @@ describe("saved state", () => {
   });
 });
 
+describe("stop", () => {
+  it("closes a guest in memory (its browser, its profile disk) before it ends it", async () => {
+    for (const paused of [false, true]) {
+      const f = await fixture();
+      await f.call("start");
+      if (paused) await f.call("pause");
+      expect(await f.call("stop")).toMatchObject({ applied: true, status: { phase: "stopped" } });
+      const ops = f.driver.operations;
+      const close = ops.indexOf(`close:${slotId}`);
+      expect(close).toBeGreaterThan(-1);
+      expect(close).toBeLessThan(ops.lastIndexOf(`kill:${slotId}`));
+      if (paused) expect(ops.lastIndexOf(`resume:${slotId}`)).toBeLessThan(close);
+      expect(f.driver.closed).toHaveLength(1);
+      expect(f.driver.violations).toEqual([]);
+    }
+  });
+
+  it("ends a guest whose close failed, and does not close one that is only on disk", async () => {
+    const f = await fixture();
+    await f.call("start");
+    f.driver.fail("close", new Error("the guest did not answer"));
+    expect(await f.call("stop")).toMatchObject({ applied: true, status: { phase: "stopped" } });
+    expect(f.driver.writers(slotId)).toBe(0);
+
+    const g = await fixture();
+    await g.call("start");
+    await g.call("pause");
+    expect(await g.agent.agent.saveToDisk(slotId, (await g.status()).savedState!.id)).toBe("saved");
+    expect(await g.call("stop")).toMatchObject({ applied: true, status: { phase: "stopped" } });
+    expect(g.driver.operations.some((op) => op.startsWith("close:"))).toBe(false);
+    expect(g.driver.violations).toEqual([]);
+  });
+});
+
 describe("failures and deadlines", () => {
   it("ends a guest whose step failed and refuses the call, so the next start is cold", async () => {
     for (const operation of ["boot", "pause", "resume", "stepClock"] as const) {

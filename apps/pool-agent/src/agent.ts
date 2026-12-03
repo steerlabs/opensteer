@@ -67,6 +67,8 @@ export interface PoolAgentDeadlines {
   readonly snapshot: number;
   readonly restore: number;
   readonly clock: number;
+  /** The guest's close before a stop ends it (its browser, its profile disk). */
+  readonly close: number;
   readonly kill: number;
   readonly network: number;
   readonly discard: number;
@@ -90,6 +92,7 @@ export const defaultDeadlines: PoolAgentDeadlines = {
   snapshot: 120_000,
   restore: 30_000,
   clock: 3_000,
+  close: 10_000,
   kill: 15_000,
   network: 5_000,
   discard: 30_000,
@@ -1492,6 +1495,7 @@ export class PoolAgent {
 
   async #completeStop(slot: Slot, call: BrowserPoolAgentCall): Promise<BrowserPoolAgentResult> {
     this.#unschedule(slot);
+    await this.#closeGuest(slot);
     await within(this.#deadlines.network, "Closing the guest network", () =>
       this.#driver.closeNetwork(slot.record.slotId),
     );
@@ -1753,8 +1757,34 @@ export class PoolAgent {
     await this.#completeAutonomousStop(slot, "home-silent");
   }
 
+  /**
+   * Before a stop ends a guest that is still in memory: its browser closes and its profile disk
+   * is unmounted (a guest paused in memory runs for that). Bounded; a guest that does not close
+   * in time is ended as before, and that is said.
+   */
+  async #closeGuest(slot: Slot): Promise<void> {
+    const { slotId, phase, jailId, saved } = slot.record;
+    if (!jailId || !(phase === "running" || (phase === "paused" && saved?.tier === "memory")))
+      return;
+    const began = performance.now();
+    try {
+      if (phase === "paused")
+        await within(this.#deadlines.resume, "The guest resume", (signal) =>
+          this.#driver.resume(slotId, jailId, signal),
+        );
+      await within(this.#deadlines.close, "The guest close", (signal) =>
+        this.#driver.close(slotId, jailId, signal),
+      );
+      this.#log({ event: "guest.closed", slotId, ms: Math.round(performance.now() - began) });
+    } catch (error) {
+      if (error instanceof AgentCrashed) throw error;
+      this.#log({ event: "guest.close-failed", slotId, message: messageOf(error) });
+    }
+  }
+
   async #completeAutonomousStop(slot: Slot, reason: "home-silent"): Promise<void> {
     this.#unschedule(slot);
+    await this.#closeGuest(slot);
     await within(this.#deadlines.network, "Closing the guest network", () =>
       this.#driver.closeNetwork(slot.record.slotId),
     );

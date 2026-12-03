@@ -40,6 +40,7 @@ type Operation =
   | "snapshot"
   | "restore"
   | "stepClock"
+  | "close"
   | "kill"
   | "openNetwork"
   | "closeNetwork"
@@ -501,6 +502,15 @@ export class FakeHypervisorDriver implements HypervisorDriver {
   async stepClock(slotId: string, jailId: string): Promise<void> {
     await this.#enter("stepClock", slotId);
     this.#process(jailId, "running");
+  }
+
+  /** Guests closed before they were ended: their profile disks were left clean. */
+  readonly closed: string[] = [];
+
+  async close(slotId: string, jailId: string): Promise<void> {
+    await this.#enter("close", slotId);
+    this.#process(jailId, "running");
+    this.closed.push(jailId);
   }
 
   async verify(slotId: string, image: SavedImage): Promise<boolean> {

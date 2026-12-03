@@ -199,10 +199,19 @@ export interface HypervisorDriver {
     savedStateId: string,
     signal: AbortSignal,
   ): Promise<SavedImage>;
-  /** A new jailed process loaded from the image with vCPUs paused. The image is consumed. */
+  /**
+   * A new jailed process loaded from the image with vCPUs paused. The image is left where it
+   * was: the agent discards it once the wake has succeeded.
+   */
   restore(boot: GuestBoot, image: SavedImage, signal: AbortSignal): Promise<void>;
   /** Steps the guest's wall clock from the host's; vCPUs must be running. */
   stepClock(slotId: string, jailId: string, signal: AbortSignal): Promise<void>;
+  /**
+   * Closes the guest before it is ended: its browser and every other process end and its
+   * profile disk is unmounted, so the disk is clean, not merely synced. Terminal: the guest
+   * must be ended next, never resumed. vCPUs must be running.
+   */
+  close(slotId: string, jailId: string, signal: AbortSignal): Promise<void>;
   /**
    * Gives the guest its bridge token over the helper channel, never the command line
    * (pool-runtime-in-guest.md, decision 3); vCPUs must be running.

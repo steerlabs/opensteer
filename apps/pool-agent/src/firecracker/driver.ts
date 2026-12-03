@@ -617,6 +617,10 @@ export class FirecrackerDriver implements HypervisorDriver {
     });
   }
 
+  async close(_slotId: string, jailId: string, signal: AbortSignal): Promise<void> {
+    await helperCall(join(this.#root(jailId), "v.sock"), { kind: "close" }, signal);
+  }
+
   async stepClock(_slotId: string, jailId: string, signal: AbortSignal): Promise<void> {
     await helperCall(join(this.#root(jailId), "v.sock"), { kind: "time" }, signal);
   }
