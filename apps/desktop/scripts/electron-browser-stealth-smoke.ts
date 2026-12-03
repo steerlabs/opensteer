@@ -3,7 +3,7 @@
  *
  * Verifies all root architectural stealth guarantees on the real Electron 45
  * runtime with Opensteer's full ElectronBrowserLauncher + SurfaceLedger +
- * PageEditingObserver + PageStage stack:
+ * PageEditingObserver single-window stack:
  *   1. Human tabs stay 100% debugger-free (`debugger.isAttached() === false`)
  *      and `Runtime.enable`-free (`consoleSerializedStack === false`) across
  *      navigation, title reading, favicon reading, password/autofill editing
@@ -19,9 +19,9 @@
  *      single identity source and match `navigator.userAgentData` + all workers
  *      (DedicatedWorker, SharedWorker, ServiceWorker), with Chrome >= 156 and
  *      no `Electron/` or `Opensteer/` UA tokens.
- *   5. `PageStage` eliminates the split-pane `outerWidth` gap so
- *      `window.outerWidth === window.innerWidth` and
- *      `window.outerHeight === window.innerHeight`.
+ *   5. Embedded single-window `WebContentsView` maintains non-zero outer window
+ *      dimensions, resizes cleanly without attaching the debugger, and stays
+ *      `document.visibilityState === "visible"`.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -36,7 +36,6 @@ import {
   ElectronBrowserLauncher,
   electronPagePresentation,
 } from "../src/browser/electron-browser-launcher.js";
-import { PageStage } from "../src/browser/page-stage.js";
 
 const tempUserData = mkdtempSync(path.join(tmpdir(), "opensteer-stealth-smoke-"));
 app.setPath("userData", tempUserData);
@@ -228,25 +227,17 @@ async function run(): Promise<void> {
     onFrameDestroyed: () => undefined,
   });
 
-  // Mount inside a PageStage child of a larger 1400x900 parent window (simulating split pane!).
+  // Mount directly inside the main 1400x900 BaseWindow (single-window split pane).
   const parentWindow = new BaseWindow({ x: 100, y: 100, width: 1400, height: 900, show: false });
   parentWindow.showInactive();
-  const stage = new PageStage(parentWindow, {
-    isGroupFocused: () => true,
-    onFocusChange: () => undefined,
-    onOrdered: () => undefined,
-  });
   let placed = false;
   presentation.mount(
-    stage.window,
+    parentWindow,
     { x: 260, y: 60, width: 900, height: 650 },
-    (placement) => {
-      stage.orderViews([presentation.view]);
-      stage.update(placement.bounds, "front");
+    () => {
       placed = true;
     },
     false,
-    { localOrigin: true, followsPerson: true, appWindow: parentWindow },
   );
 
   try {
@@ -455,65 +446,32 @@ async function run(): Promise<void> {
       "Notification permission inconsistent",
     );
 
-    // 6. Split-pane outerWidth === innerWidth parity via PageStage, non-user-resizable
-    //    yet programmatically resizable when Opensteer's pane layout changes!
-    assert.equal(stage.window.isResizable(), false, "PageStage must not be user-resizable");
-    if (process.platform === "darwin" || process.platform === "win32") {
-      assert.equal(stage.window.isMovable(), false, "PageStage must not be user-movable");
-    }
+    // 6. Embedded single-window dimensions: non-zero outer window dimensions,
+    //    exact pane inner dimensions, and debugger-free programmatic resize.
     assert.equal(
       report.window.zeroOuter,
       false,
       `outerWidth/outerHeight is zero: ${JSON.stringify(report.window)}`,
     );
     assert.deepEqual(
-      report.window.outer,
-      [900, 650],
-      `Expected outer [900,650], got ${JSON.stringify(report.window.outer)}`,
-    );
-    assert.deepEqual(
       report.window.inner,
       [900, 650],
       `Expected inner [900,650], got ${JSON.stringify(report.window.inner)}`,
     );
-    assert.deepEqual(
-      report.window.outerMinusInner,
-      [0, 0],
-      `Expected outerMinusInner [0,0], got ${JSON.stringify(report.window.outerMinusInner)}`,
-    );
 
-    // Programmatic pane resize updates both PageStage and the page's outer/inner dimensions.
+    // Programmatic pane resize updates the view and page inner dimensions without attaching CDP.
     presentation.setStage({ x: 260, y: 60, width: 720, height: 650 }, true);
     await waitFor(
-      () => stage.window.getBounds().width === 720 && presentation.view.getBounds().width === 720,
-      "PageStage programmatic resize",
+      () => presentation.view.getBounds().width === 720,
+      "single-window programmatic pane resize",
     );
     await waitFor(async () => {
       const dims = (await wc.executeJavaScript(
-        "[window.innerWidth, window.innerHeight, window.outerWidth, window.outerHeight]",
-      )) as number[];
-      return dims[0] === 720 && dims[1] === 650 && dims[2] === 720 && dims[3] === 650;
-    }, "page inner/outer parity after PageStage resize");
-    assert.equal(stage.window.isResizable(), false, "PageStage became resizable after setBounds");
-    assert.equal(wc.debugger.isAttached(), false, "Debugger attached during PageStage resize");
-
-    // 6b. Covering overlay mode keeps outerWidth === innerWidth and visibilityState === "visible".
-    stage.update({ x: 260, y: 60, width: 720, height: 650 }, "covered");
-    const coveredState = (await wc.executeJavaScript(
-      "({ dims: [window.innerWidth, window.innerHeight, window.outerWidth, window.outerHeight], vis: document.visibilityState })",
-    )) as { dims: number[]; vis: string };
-    assert.deepEqual(
-      coveredState.dims,
-      [720, 650, 720, 650],
-      "outer/inner parity broke while covered",
-    );
-    assert.equal(coveredState.vis, "visible", "visibilityState became hidden while covered");
-    stage.update({ x: 260, y: 60, width: 720, height: 650 }, "front");
-    assert.equal(
-      wc.debugger.isAttached(),
-      false,
-      "Debugger attached during covered overlay toggle",
-    );
+        "[window.innerWidth, window.innerHeight, document.visibilityState]",
+      )) as [number, number, string];
+      return dims[0] === 720 && dims[1] === 650 && dims[2] === "visible";
+    }, "page inner dimensions and visibility after pane resize");
+    assert.equal(wc.debugger.isAttached(), false, "Debugger attached during pane resize");
 
     // 7. Agent attach WITHOUT Runtime.enable + auto-detach on close!
     const agent = await binding.page.agentCdp();
@@ -583,7 +541,6 @@ async function run(): Promise<void> {
     );
   } finally {
     presentation.unmount();
-    stage.close();
     parentWindow.destroy();
     await binding.page.nativeEditing.close();
     await ledger.close();

@@ -1,6 +1,4 @@
-import type { DesktopBrowserOverlayMode } from "@opensteer/protocol/desktop";
 import {
-  intersectsNativeBrowser,
   isOverNativeBrowserStage,
   useNativeBrowserLayer,
   useNativeBrowserOverlay,
@@ -10,7 +8,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -78,10 +75,9 @@ interface PopoverProps {
  * checked item and returns to the anchor on close, unless the chosen item
  * sent it elsewhere; arrow keys rove through the items.
  */
-const overlayShadowMarginPx = 12;
-
 export function Popover(props: PopoverProps) {
-  return <PopoverContent {...props} />;
+  const ready = useNativeBrowserOverlay(true);
+  return ready ? <PopoverContent {...props} /> : null;
 }
 
 function PopoverContent({
@@ -99,8 +95,7 @@ function PopoverContent({
   below = false,
   align = "start",
 }: PopoverProps) {
-  const nativeLayer = useNativeBrowserLayer();
-  const native = nativeLayer.live;
+  const native = useNativeBrowserLayer().live;
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -108,21 +103,11 @@ function PopoverContent({
   onEscapeRef.current = onEscape;
   const returnFocusRef = useRef(returnFocusTo);
   returnFocusRef.current = returnFocusTo;
-  const [overlayMode, setOverlayMode] = useState<DesktopBrowserOverlayMode | null>(null);
-  const ready = useNativeBrowserOverlay(true, {
-    mode: overlayMode,
-    onOutsidePointer: () => onCloseRef.current(),
-  });
-  const readyRef = useRef(ready);
-  readyRef.current = ready;
-  const positionedRef = useRef(false);
-  const focusedRef = useRef(false);
 
   const atX = at?.x;
   const atY = at?.y;
-  // Positions imperatively (not via state) so the panel is measured, classified
-  // against the native browser pane, and visible within the first commit —
-  // before the focus effect runs.
+  // Positions imperatively (not via state) so the panel is visible within the
+  // first commit — before the focus effect runs.
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
@@ -181,20 +166,7 @@ function PopoverContent({
       }
       panel.style.left = `${left}px`;
       panel.style.top = `${top}px`;
-      positionedRef.current = true;
-      const nextMode: DesktopBrowserOverlayMode = intersectsNativeBrowser(
-        {
-          left,
-          top,
-          right: left + panelRect.width,
-          bottom: top + panelRect.height,
-        },
-        overlayShadowMarginPx,
-      )
-        ? "cover"
-        : "ambient";
-      setOverlayMode((current) => (current === nextMode ? current : nextMode));
-      panel.style.visibility = readyRef.current ? "visible" : "hidden";
+      panel.style.visibility = "visible";
     };
     position();
     const stopResize = observeResize([panel, anchor], position);
@@ -205,13 +177,7 @@ function PopoverContent({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [align, anchor, atX, atY, below, nativeLayer.live, nativeLayer.placement, parent]);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (!panel || !positionedRef.current) return;
-    panel.style.visibility = ready ? "visible" : "hidden";
-  }, [ready]);
+  }, [align, anchor, atX, atY, below, parent]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -223,15 +189,13 @@ function PopoverContent({
   }, [parent]);
 
   useEffect(() => {
-    if (!ready || focusedRef.current) return;
-    focusedRef.current = true;
     const panel = panelRef.current;
     const initial =
       panel?.querySelector<HTMLElement>("[data-autofocus]") ??
       panel?.querySelector<HTMLElement>('[aria-checked="true"]') ??
       panel?.querySelector<HTMLElement>(focusableSelector);
     (initial ?? panel)?.focus();
-  }, [ready]);
+  }, []);
 
   useEffect(() => {
     const panel = panelRef.current;

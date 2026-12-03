@@ -500,12 +500,16 @@ export class PageEditingObserver {
     })();
   }
 
-  refresh(): void {
+  refresh(force = false): void {
+    // Geometry/capture updates only need to re-project coordinates when a field
+    // or autofill binding is active; avoid broadcasting IPCs to every frame on
+    // every resize tick while browsing/reading.
+    if (!force && !this.#focused && !this.#activeChild && this.#personBindings.size === 0) return;
     if (this.#native) {
       this.#native.refresh();
       return;
     }
-    for (const child of this.#children.values()) child.refresh();
+    for (const child of this.#children.values()) child.refresh(force);
     for (const contextId of this.#contexts.keys())
       void this.#cdp
         .send("Runtime.evaluate", {
@@ -1207,7 +1211,7 @@ export class PageEditingObserver {
     const contextId = this.#admission.mismatch();
     this.#context = { ...this.#context, contextId };
     this.#publish(this.#context);
-    this.refresh();
+    this.refresh(true);
     return false;
   }
 

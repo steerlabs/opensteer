@@ -5,6 +5,7 @@ import {
   applyBrowserRequestIdentityHeaders,
   browserIdentity,
   clientHintHeaderMap,
+  isChromiumDerivativeAuthOrigin,
   isExtensionUrl,
   type BrowserSystemIdentity,
 } from "@opensteer/browser-core";
@@ -241,21 +242,32 @@ export function applyBrowserSessionPolicy(
         callback({});
         return;
       }
+      const needsAuthToken =
+        Boolean(options.browserProductToken) && isChromiumDerivativeAuthOrigin(origin);
+      const hasPersistedHints = Boolean(hintMap) && acceptCh.has(origin);
+      // Hot-path exit for normal subresource requests (images, media chunks,
+      // scripts, XHRs) where Chromium already attached Sec-CH-UA, no persisted
+      // Accept-CH high-entropy hints apply, and the origin needs no auth token:
+      // skip webContents.getURL(), top-frame URL parsing, and header cloning.
+      if (
+        !needsAuthToken &&
+        !hasPersistedHints &&
+        (!hintMap || hasHeaderCaseInsensitive(details.requestHeaders, "sec-ch-ua"))
+      ) {
+        callback({});
+        return;
+      }
       // RFC 8942: send persisted high-entropy hints only on top-level
       // navigations and same-origin requests, never leaking cross-origin.
       let includeHighEntropy = details.resourceType === "mainFrame";
-      if (!includeHighEntropy && hintMap) {
+      if (!includeHighEntropy && hasPersistedHints) {
         const contents = details.webContents;
         const topUrl =
           (contents && !contents.isDestroyed?.() ? contents.getURL?.() : "") || details.referrer;
         if (!topUrl) {
           includeHighEntropy = true;
         } else {
-          try {
-            includeHighEntropy = new URL(topUrl).origin === origin;
-          } catch {
-            includeHighEntropy = false;
-          }
+          includeHighEntropy = urlOrigin(topUrl) === origin;
         }
       }
       const updated = applyBrowserRequestIdentityHeaders({
@@ -416,7 +428,60 @@ function isValidPermissionsPolicyMember(member: string): boolean {
   return /^"(?:[^"\\]|\\.)*"$/u.test(value);
 }
 
+const canonicalHostAuthorityRe = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$/u;
+
+function hasHeaderCaseInsensitive(
+  headers: Readonly<Record<string, string>>,
+  lowercaseName: string,
+): boolean {
+  for (const key in headers) {
+    if (key.toLowerCase() === lowercaseName) return true;
+  }
+  return false;
+}
+
+function fastCanonicalAuthority(value: string, start: number): string | null {
+  let end = value.length;
+  for (let i = start; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 47 || code === 63 || code === 35) {
+      end = i;
+      break;
+    }
+  }
+  if (end <= start) return null;
+  const authority = value.slice(start, end);
+  if (!canonicalHostAuthorityRe.test(authority)) return null;
+  const colon = authority.indexOf(":");
+  if (colon !== -1) {
+    const port = Number(authority.slice(colon + 1));
+    if (port > 65_535) return null;
+  }
+  return authority;
+}
+
+function urlOrigin(value: string): string | null {
+  if (value.startsWith("https://")) {
+    const authority = fastCanonicalAuthority(value, 8);
+    if (authority && !authority.endsWith(":443")) return `https://${authority}`;
+  } else if (value.startsWith("http://")) {
+    const authority = fastCanonicalAuthority(value, 7);
+    if (authority && !authority.endsWith(":80")) return `http://${authority}`;
+  }
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
 function secureHintOrigin(value: string): string | null {
+  if (value.startsWith("https://")) {
+    const authority = fastCanonicalAuthority(value, 8);
+    if (authority && !authority.endsWith(":443")) return `https://${authority}`;
+  } else if (!value.startsWith("http://")) {
+    return null;
+  }
   try {
     const url = new URL(value);
     if (url.protocol === "https:") return url.origin;
@@ -469,6 +534,10 @@ function mayRequestExtensionResource(
  */
 function classifyBrowserRequest(value: string): "denied" | "extension" | "web" {
   if (value.startsWith("chrome-extension:")) return "extension";
+  if (value.startsWith("https://") && fastCanonicalAuthority(value, 8)) return "web";
+  if (value.startsWith("http://") && fastCanonicalAuthority(value, 7)) return "web";
+  if (value.startsWith("wss://") && fastCanonicalAuthority(value, 6)) return "web";
+  if (value.startsWith("ws://") && fastCanonicalAuthority(value, 5)) return "web";
   try {
     const parsed = new URL(value);
     if (parsed.protocol === "chrome-extension:") return "extension";

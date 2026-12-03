@@ -1777,40 +1777,13 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     sceneRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     type: z.literal("autofill-dismiss"),
   }),
-  /** A pointer press landed on the live native page while an ambient overlay was open. */
-  z.strictObject({ type: z.literal("overlay-outside-pointer") }),
 ]);
 export type DesktopBrowserPresentationEvent = z.infer<typeof DesktopBrowserPresentationEventSchema>;
 
-/**
- * `"cover"` overlays visually intersect or capture pointer input over the native browser pane;
- * `"ambient"` overlays live outside the browser pane so the native page stays live and visible
- * while clicks on it dismiss the overlay cleanly.
- */
-export const DesktopBrowserOverlayModeSchema = z.enum(["cover", "ambient"]);
-export type DesktopBrowserOverlayMode = z.infer<typeof DesktopBrowserOverlayModeSchema>;
-
 export const DesktopBrowserOverlayInputSchema = z.strictObject({
-  mode: DesktopBrowserOverlayModeSchema.optional(),
   overlayId: z.uuid(),
 });
 export type DesktopBrowserOverlayInput = z.infer<typeof DesktopBrowserOverlayInputSchema>;
-
-/** Crisp compositor snapshot of the active native page drawn behind covering app overlays. */
-export const DesktopBrowserOverlayBackingSchema = z
-  .strictObject({
-    bytes: z
-      .instanceof(Uint8Array)
-      .refine((value) => value.byteLength > 0 && value.byteLength <= 16 * 1_024 * 1_024),
-    height: z.number().int().positive(),
-    mimeType: z.literal("image/jpeg"),
-    presentationId: DesktopBrowserPresentationIdSchema,
-    revision: DesktopBrowserPresentationRevisionSchema,
-    surfaceId: BrowserSurfaceIdSchema,
-    width: z.number().int().positive(),
-  })
-  .nullable();
-export type DesktopBrowserOverlayBacking = z.infer<typeof DesktopBrowserOverlayBackingSchema>;
 
 export const DesktopBrowserFindInputSchema = z.strictObject({
   findNext: z.boolean(),
@@ -2006,9 +1979,7 @@ export interface DesktopBrowserPresentationBridge {
   onEvent(listener: (event: DesktopBrowserPresentationEvent) => void): () => void;
   /** Whether this window has focus now; later changes arrive as `window-focus` events. */
   windowFocused(): Promise<boolean>;
-  /** Captures a backing frame of the live native stage before a covering overlay conceals it. */
-  captureOverlayBacking?(): Promise<DesktopBrowserOverlayBacking>;
-  /** Resolves once the app layer is in front of the page (or observing ambient outside clicks); hold it until the overlay has left. */
+  /** Resolves once the app layer is in front of the page; hold it until the overlay has left. */
   acquireOverlay(input: DesktopBrowserOverlayInput): Promise<void>;
   releaseOverlay(input: DesktopBrowserOverlayInput): Promise<void>;
   find(input: DesktopBrowserFindInput): Promise<void>;
