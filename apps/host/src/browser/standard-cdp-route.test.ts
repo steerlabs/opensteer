@@ -17,6 +17,7 @@ import { BrowserCdpConnectionEnded } from "./browser-service.js";
 import {
   registerStandardCdpRoute,
   standardCdpRecheckMs,
+  standardCdpUnconfirmedMs,
   type StandardCdpLiveWork,
 } from "./standard-cdp-route.js";
 import {
@@ -420,7 +421,7 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
     else if (reason === "runtime") f.runtime.abort();
     else if (reason === "expiry") await vi.advanceTimersByTimeAsync(20_000);
     else {
-      f.reauthorize.mockRejectedValue(new Error("ended"));
+      f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
       if (reason === "idle recheck") await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
       else f.emit(Buffer.from('{ "method": "Runtime.bindingCalled" }'));
     }
@@ -430,19 +431,139 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
   },
 );
 
-it("ends within one authority window even if the store stops responding", async () => {
+it("ends a connection whose store stops answering once its authority has gone unconfirmed, and passes nothing meanwhile", async () => {
   const f = await fixture();
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
   await f.received.promise;
   f.reauthorize.mockReturnValue(new Promise<void>(() => {}));
+  const sent = f.send.mock.calls.length;
   const closed = once(socket, "close");
-  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs - 1);
+  socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "1" } }));
+  await vi.advanceTimersByTimeAsync(standardCdpUnconfirmedMs - standardCdpRecheckMs);
   expect(f.runtime.signal.aborted).toBe(false);
-  await vi.advanceTimersByTimeAsync(1);
-  expect((await closed)[0]).toBe(1008);
+  // Unconfirmed: the command waits; nothing reaches the browser.
+  expect(f.send.mock.calls.length).toBe(sent);
+  await vi.advanceTimersByTimeAsync(2 * standardCdpRecheckMs);
+  const [code, reason] = await closed;
+  expect(code).toBe(1008);
+  expect(String(reason)).toMatch(/could not be confirmed|authority ended/u);
+  expect(f.send.mock.calls.length).toBe(sent);
   expect(f.runtime.signal.aborted).toBe(true);
+});
+
+it("keeps a working connection whose authority checks go unanswered for a while (a Home under load), sending each frame only once one answers", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  // Every check times out for five seconds: unanswered, never refused.
+  let answering = false;
+  f.reauthorize.mockImplementation(() =>
+    answering ? Promise.resolve() : new Promise<void>(() => {}),
+  );
+  const sent = f.send.mock.calls.length;
+  socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(f.runtime.signal.aborted).toBe(false);
+  expect(f.send.mock.calls.length).toBe(sent);
+  answering = true;
+  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+  await vi.waitFor(() => expect(f.send.mock.calls.length).toBe(sent + 1));
+  expect(JSON.parse(String(f.send.mock.calls.at(-1)![0]))).toMatchObject({ id: 2 });
+  // And it stays: well past the bound, while the checks answer again.
+  await vi.advanceTimersByTimeAsync(2 * standardCdpUnconfirmedMs);
+  expect(f.runtime.signal.aborted).toBe(false);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+});
+
+it("passes nothing in either direction between an unanswered check and the next positive one, then delivers each held frame once, in order", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  const toAgent: string[] = [];
+  socket.on("message", (data) => toAgent.push(String(data)));
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  const toBrowser = () =>
+    f.send.mock.calls.slice(1).map(([frame]) => JSON.parse(String(frame)) as { id: number });
+  // A check is in flight when frames arrive in both directions; it never answers.
+  let answering = false;
+  f.reauthorize.mockImplementation(() =>
+    answering ? Promise.resolve() : new Promise<void>(() => {}),
+  );
+  socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
+  f.emit(Buffer.from('{ "method": "Page.one" }'));
+  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+  socket.send(JSON.stringify({ id: 3, method: "Runtime.evaluate", params: { expression: "3" } }));
+  f.emit(Buffer.from('{ "method": "Page.two" }'));
+  await vi.advanceTimersByTimeAsync(3 * standardCdpRecheckMs);
+  expect(toBrowser()).toEqual([]);
+  expect(toAgent.filter((text) => text.includes("Page."))).toEqual([]);
+  // Then the store fails at once without an answer (a dropped connection to it), so the frames
+  // wait out a retry with no check in flight.
+  f.reauthorize.mockImplementation(() =>
+    answering
+      ? Promise.resolve()
+      : Promise.reject(new DOMException("The store did not answer.", "TimeoutError")),
+  );
+  await vi.advanceTimersByTimeAsync(2 * standardCdpRecheckMs);
+  expect(toBrowser()).toEqual([]);
+  expect(toAgent.filter((text) => text.includes("Page."))).toEqual([]);
+  // It answers again while the earlier frames wait out that retry: a frame arriving now starts its
+  // own check, which answers at once, and still waits for the frames before it.
+  answering = true;
+  f.emit(Buffer.from('{ "method": "Page.three" }'));
+  socket.send(JSON.stringify({ id: 4, method: "Runtime.evaluate", params: { expression: "4" } }));
+  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs);
+  await vi.waitFor(() => {
+    expect(toBrowser().map(({ id }) => id)).toEqual([2, 3, 4]);
+    expect(toAgent.filter((text) => text.includes("Page."))).toHaveLength(3);
+  });
+  expect(toAgent.map((text) => (JSON.parse(text) as { method?: string }).method)).toEqual([
+    "Page.one",
+    "Page.two",
+    "Page.three",
+  ]);
+  await vi.advanceTimersByTimeAsync(2 * standardCdpRecheckMs);
+  expect(toBrowser().map(({ id }) => id)).toEqual([2, 3, 4]);
+  expect(toAgent).toHaveLength(3);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+});
+
+it("ends at the first refusal after checks that went unanswered, with nothing passed", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+  });
+  const socket = await f.connect();
+  const toAgent: string[] = [];
+  socket.on("message", (data) => toAgent.push(String(data)));
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  const sent = f.send.mock.calls.length;
+  f.reauthorize.mockImplementation(() => new Promise<void>(() => {}));
+  socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "2" } }));
+  f.emit(Buffer.from('{ "method": "Page.one" }'));
+  await vi.advanceTimersByTimeAsync(3 * standardCdpRecheckMs);
+  expect(f.runtime.signal.aborted).toBe(false);
+  const closed = once(socket, "close");
+  // The grant is revoked: the next check that answers, refuses.
+  f.reauthorize.mockRejectedValue(new BrowserCdpConnectionEnded("ended"));
+  await vi.advanceTimersByTimeAsync(standardCdpRecheckMs / 2);
+  const [code] = await closed;
+  expect(code).toBe(1008);
+  expect(f.runtime.signal.aborted).toBe(true);
+  expect(f.send.mock.calls.length).toBe(sent);
+  expect(toAgent).toEqual([]);
 });
 
 it("aborts stalled admission while another websocket can attach", async () => {
