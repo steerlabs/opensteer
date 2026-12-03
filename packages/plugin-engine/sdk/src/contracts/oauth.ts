@@ -463,6 +463,8 @@ const firstPartyClientFields = {
    * grants keep renewing, so an operator can stop offering a client without stranding them.
    */
   unlisted: Schema.optionalKey(Schema.Boolean),
+  /** Omit this client from endpoint- and scope-based automatic selection. */
+  requiresExplicitSelection: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /** Broker identity is operator configuration, never supplied by provider or plugin code. */
@@ -543,6 +545,8 @@ export type BrokeredOAuthTokens = typeof BrokeredOAuthTokens.Type;
 export const BrokeredOAuthResult = Schema.Struct({
   ...BrokeredOAuthAttempt.fields,
   tokens: BrokeredOAuthTokens,
+  /** Private callback data for an opted-in Drive Picker authorization. */
+  pickedFileIds: Schema.optional(Schema.Array(Schema.NonEmptyString)),
 });
 export type BrokeredOAuthResult = typeof BrokeredOAuthResult.Type;
 export const OAuthBrokerFailed = ApiError.define({
@@ -568,6 +572,7 @@ export interface OAuthBrokerPort {
     readonly connection: AccountConnectionId;
     readonly owner: OwnerId;
     readonly binding: Omit<BrokeredOAuthBinding, "accountLinkGeneration">;
+    readonly drivePicker?: { readonly trigger_onepick: "true"; readonly allow_multiple?: "true" };
   }) => Effect.Effect<
     {
       readonly attemptId: string;

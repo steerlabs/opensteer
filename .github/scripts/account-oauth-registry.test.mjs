@@ -129,7 +129,8 @@ function expandRuntimeSecrets(dir, added) {
   writeFileSync(path.join(raw, "account-app-review"), "fake-review");
   const source = init.args[0]
     .replaceAll("/var/run/opensteer-raw", raw)
-    .replaceAll("/var/run/opensteer-runtime", out);
+    .replaceAll("/var/run/opensteer-runtime", out)
+    .replaceAll("/var/run/opensteer-oauth", path.join(root, "deploy/account"));
   const result = spawnSync(init.command[0], [...init.command.slice(1), source], {
     encoding: "utf8",
   });
@@ -189,6 +190,59 @@ test("a dry run names the included and skipped providers and adds nothing", () =
   } finally {
     f.cleanup();
   }
+});
+
+test("the Account init expands only complete Google credential groups", () => {
+  const pairs = Object.fromEntries(
+    ["CALENDAR_MCP", "DRIVE_MCP", "APPS_MCP", "APPS_REST", "WORKSPACE_RESTRICTED"].flatMap(
+      (group) => [
+        [`OPENSTEER_GOOGLE_${group}_CLIENT_ID`, `fixture-${group}-id`],
+        [`OPENSTEER_GOOGLE_${group}_CLIENT_SECRET`, `fixture-${group}-secret`],
+      ],
+    ),
+  );
+  const document = { ...runtime, [registryKey]: JSON.stringify(registry) };
+  const expand = (fields) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "account-oauth-expansion-"));
+    try {
+      return JSON.parse(expandRuntimeSecrets(dir, JSON.stringify(fields))(registryKey));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const credentialFor = (entries, provider) =>
+    entries.find((entry) => entry.provider === provider)?.clientId;
+  const calendar = Object.fromEntries(
+    Object.entries(pairs).filter(([key]) => key.includes("CALENDAR")),
+  );
+  const pinned = expand({ ...document, ...calendar });
+  assert.deepEqual(
+    pinned.map(({ provider }) => provider),
+    [...registry.map(({ provider }) => provider), "google-calendar-mcp"],
+  );
+
+  const sharedMcp = Object.fromEntries(
+    Object.entries(pairs).filter(([key]) => key.includes("APPS_MCP")),
+  );
+  const mcpOnly = expand({ ...document, ...sharedMcp });
+  assert.equal(credentialFor(mcpOnly, "google-drive-mcp"), "fixture-APPS_MCP-id");
+  assert.equal(credentialFor(mcpOnly, "google-gmail-mcp"), "fixture-APPS_MCP-id");
+  assert.equal(credentialFor(mcpOnly, "google-ads-rest"), undefined);
+  assert.equal(credentialFor(mcpOnly, "google-drive-restricted-read-mcp"), undefined);
+
+  const enabled = expand({ ...document, ...pairs });
+  assert.equal(enabled.length, registry.length + 20);
+  assert.equal(credentialFor(enabled, "google-calendar-mcp"), "fixture-CALENDAR_MCP-id");
+  assert.equal(credentialFor(enabled, "google-drive-mcp"), "fixture-DRIVE_MCP-id");
+  assert.equal(credentialFor(enabled, "google-photos-picker"), "fixture-APPS_REST-id");
+  assert.equal(
+    credentialFor(enabled, "google-drive-restricted-read-mcp"),
+    "fixture-WORKSPACE_RESTRICTED-id",
+  );
+  assert.throws(
+    () => expand({ ...document, OPENSTEER_GOOGLE_APPS_REST_CLIENT_ID: "fixture-id" }),
+    /Set both OPENSTEER_GOOGLE_APPS_REST_CLIENT_ID and OPENSTEER_GOOGLE_APPS_REST_CLIENT_SECRET/,
+  );
 });
 
 test("refuses a registry the service would reject, without adding or printing a value", () => {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sameStringSet } from "@opensteer/core";
 import { OAuthMethodConfigSchema, type OAuthMethodConfig } from "./provider-oauth-config.js";
 import {
   OAuthBrokerProviderSchema,
@@ -16,24 +17,160 @@ const ScopeSchema = z
   .regex(/^[\x21\x23-\x5B\x5D-\x7E]+$/u);
 
 export const googleCalendarMcpProvider = "google-calendar-mcp";
-const calendarMcpScope = "https://www.googleapis.com/auth/calendar.events";
-const googleWorkspaceMcpProviders = new Map([
+const googleScopePrefix = "https://www.googleapis.com/auth/";
+const calendarMcpScope = `${googleScopePrefix}calendar.events`;
+const preexistingGoogleMcpProviders = new Set([
+  googleCalendarMcpProvider,
+  "google-drive-mcp",
+  "google-gmail-mcp",
+]);
+
+const googleProviderPolicies = new Map<
+  string,
+  { tier: string; hosts: readonly string[]; scopes: readonly string[] }
+>([
   [
     googleCalendarMcpProvider,
-    {
-      host: "calendarmcp.googleapis.com",
-      scope: calendarMcpScope,
-    },
-  ],
-  [
-    "google-drive-mcp",
-    { host: "drivemcp.googleapis.com", scope: "https://www.googleapis.com/auth/drive.file" },
+    { tier: "calendar", hosts: ["calendarmcp.googleapis.com"], scopes: ["calendar.events"] },
   ],
   [
     "google-gmail-mcp",
-    { host: "gmailmcp.googleapis.com", scope: "https://www.googleapis.com/auth/gmail.send" },
+    { tier: "apps-mcp", hosts: ["gmailmcp.googleapis.com"], scopes: ["gmail.send"] },
+  ],
+  [
+    "google-drive-mcp",
+    { tier: "apps-mcp", hosts: ["drivemcp.googleapis.com"], scopes: ["drive.file"] },
+  ],
+  [
+    "google-docs-mcp",
+    {
+      tier: "apps-mcp",
+      hosts: ["docsmcp.googleapis.com"],
+      scopes: ["documents.readonly", "documents"],
+    },
+  ],
+  [
+    "google-sheets-mcp",
+    {
+      tier: "apps-mcp",
+      hosts: ["sheetsmcp.googleapis.com"],
+      scopes: ["spreadsheets.readonly", "spreadsheets"],
+    },
+  ],
+  [
+    "google-slides-mcp",
+    {
+      tier: "apps-mcp",
+      hosts: ["slidesmcp.googleapis.com"],
+      scopes: ["presentations.readonly", "presentations"],
+    },
+  ],
+  [
+    "google-tasks-mcp",
+    { tier: "apps-mcp", hosts: ["tasksmcp.googleapis.com"], scopes: ["tasks.readonly", "tasks"] },
+  ],
+  [
+    "google-people-mcp",
+    {
+      tier: "apps-mcp",
+      hosts: ["people.googleapis.com"],
+      scopes: ["contacts.readonly", "directory.readonly", "userinfo.profile"],
+    },
+  ],
+  [
+    "google-chat-mcp",
+    {
+      tier: "apps-mcp",
+      hosts: ["chatmcp.googleapis.com"],
+      scopes: ["chat.spaces.readonly", "chat.messages.create", "chat.memberships.readonly"],
+    },
+  ],
+  [
+    "google-photos-picker",
+    {
+      tier: "apps-rest",
+      hosts: ["photospicker.googleapis.com"],
+      scopes: ["photospicker.mediaitems.readonly"],
+    },
+  ],
+  [
+    "google-search-console-rest",
+    {
+      tier: "apps-rest",
+      hosts: ["www.googleapis.com", "searchconsole.googleapis.com"],
+      scopes: ["webmasters.readonly", "webmasters"],
+    },
+  ],
+  [
+    "google-analytics-rest",
+    {
+      tier: "apps-rest",
+      hosts: ["analyticsadmin.googleapis.com", "analyticsdata.googleapis.com"],
+      scopes: ["analytics.readonly"],
+    },
+  ],
+  [
+    "google-bigquery-rest",
+    { tier: "apps-rest", hosts: ["bigquery.googleapis.com"], scopes: ["bigquery.readonly"] },
+  ],
+  [
+    "google-ads-rest",
+    { tier: "apps-rest", hosts: ["googleads.googleapis.com"], scopes: ["adwords"] },
+  ],
+  [
+    "google-youtube-rest",
+    {
+      tier: "apps-rest",
+      hosts: ["youtube.googleapis.com"],
+      scopes: ["youtube.readonly", "youtube"],
+    },
+  ],
+  [
+    "google-photos-library",
+    {
+      tier: "apps-rest",
+      hosts: ["photoslibrary.googleapis.com"],
+      scopes: [
+        "photoslibrary.appendonly",
+        "photoslibrary.readonly.appcreateddata",
+        "photoslibrary.edit.appcreateddata",
+      ],
+    },
+  ],
+  [
+    "google-gmail-restricted-mcp",
+    {
+      tier: "workspace-restricted",
+      hosts: ["gmailmcp.googleapis.com"],
+      scopes: ["gmail.readonly", "gmail.modify", "gmail.settings.basic"],
+    },
+  ],
+  [
+    "google-drive-restricted-read-mcp",
+    {
+      tier: "workspace-restricted",
+      hosts: ["drivemcp.googleapis.com"],
+      scopes: ["drive.readonly"],
+    },
+  ],
+  [
+    "google-drive-restricted-write-mcp",
+    { tier: "workspace-restricted", hosts: ["drivemcp.googleapis.com"], scopes: ["drive"] },
+  ],
+  [
+    "google-chat-restricted-mcp",
+    {
+      tier: "workspace-restricted",
+      hosts: ["chatmcp.googleapis.com"],
+      scopes: ["chat.messages.readonly", "chat.spaces.readonly"],
+    },
   ],
 ]);
+
+export function requiresExplicitOAuthProviderSelection(provider: string): boolean {
+  return googleProviderPolicies.has(provider) && !preexistingGoogleMcpProviders.has(provider);
+}
+
 const googleAuthorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth";
 const googleTokenUrl = "https://oauth2.googleapis.com/token";
 
@@ -125,18 +262,18 @@ function validateProvider(
       message: "Microsoft requires explicit delegated scopes and has no token revocation endpoint",
     });
   }
-  const workspaceMcp = googleWorkspaceMcpProviders.get(application.provider);
-  if (workspaceMcp) {
-    const hosts = application.placement?.hosts;
+  const googlePolicy = googleProviderPolicies.get(application.provider);
+  if (googlePolicy) {
+    const hosts = application.placement?.hosts ?? [];
+    const scopes = googlePolicy.scopes.map((scope) => googleScopePrefix + scope);
     if (
-      application.allowedScopes.length !== 1 ||
-      application.allowedScopes[0] !== workspaceMcp.scope ||
-      hosts?.length !== 1 ||
-      hosts[0] !== workspaceMcp.host
+      !sameStringSet(application.allowedScopes, scopes) ||
+      hosts.length !== googlePolicy.hosts.length ||
+      !sameStringSet(hosts, googlePolicy.hosts)
     ) {
       context.addIssue({
         code: "custom",
-        message: `${application.provider} requires scope ${workspaceMcp.scope} and host ${workspaceMcp.host}`,
+        message: `${application.provider} requires its registered Google scopes and hosts`,
       });
     }
     if (
@@ -146,6 +283,15 @@ function validateProvider(
       !config.usesPkce ||
       config.scopeSeparator !== " " ||
       config.extraAuthorizeParams?.include_granted_scopes !== "false" ||
+      (application.provider !== googleCalendarMcpProvider &&
+        (config.issuer !== "https://accounts.google.com" ||
+          config.extraAuthorizeParams.access_type !== "offline" ||
+          config.extraAuthorizeParams.prompt !== "consent" ||
+          Object.keys(config.extraAuthorizeParams).length !== 3 ||
+          (config.tokenResponseProfile ?? "standard") !== "standard" ||
+          config.scopeAliases !== undefined ||
+          application.placement?.header !== undefined ||
+          application.placement?.scheme !== undefined)) ||
       config.revocation?.url !== "https://oauth2.googleapis.com/revoke" ||
       config.revocation.method !== "post-form" ||
       config.revocation.clientAuth !== "none" ||
@@ -176,7 +322,7 @@ export type HostedOAuthProviderApplication = z.infer<typeof HostedOAuthProviderA
 
 export const HostedOAuthProviderRegistrySchema = z
   .array(HostedOAuthProviderApplicationSchema)
-  .max(32)
+  .max(64)
   .superRefine((entries, context) => {
     if (new Set(entries.map((entry) => entry.provider)).size !== entries.length) {
       context.addIssue({
@@ -184,35 +330,37 @@ export const HostedOAuthProviderRegistrySchema = z
         message: "Hosted OAuth provider applications must be unique by provider",
       });
     }
-    for (const workspaceMcp of entries) {
-      const dedicated = googleWorkspaceMcpProviders.get(workspaceMcp.provider);
-      if (!dedicated) continue;
+    for (const provider of entries) {
+      const policy = googleProviderPolicies.get(provider.provider);
+      if (!policy) continue;
       if (
         entries.some(
           (entry) =>
-            entry !== workspaceMcp &&
-            (entry.clientId === workspaceMcp.clientId ||
-              entry.clientSecret === workspaceMcp.clientSecret),
+            entry !== provider &&
+            googleProviderPolicies.get(entry.provider)?.tier !== policy.tier &&
+            (entry.clientId === provider.clientId || entry.clientSecret === provider.clientSecret),
         )
       ) {
         context.addIssue({
           code: "custom",
-          message: `${workspaceMcp.provider} requires its own OAuth client credentials`,
+          message: `${provider.provider} requires its own OAuth client credentials outside its tier`,
         });
       }
-      // Existing Hosts can match a managed client by endpoints and scopes alone.
+      // Older Hosts can match the existing Drive and Gmail entries by endpoints and scopes alone.
       if (
-        workspaceMcp.provider !== googleCalendarMcpProvider &&
+        preexistingGoogleMcpProviders.has(provider.provider) &&
+        provider.provider !== googleCalendarMcpProvider &&
         entries.some(
           (entry) =>
-            entry !== workspaceMcp &&
+            entry !== provider &&
+            !requiresExplicitOAuthProviderSelection(entry.provider) &&
             usesGoogleOAuthEndpoints(entry.oauth) &&
-            entry.allowedScopes.includes(dedicated.scope),
+            entry.allowedScopes.includes(provider.allowedScopes[0]!),
         )
       ) {
         context.addIssue({
           code: "custom",
-          message: `${dedicated.scope} is reserved while ${workspaceMcp.provider} is configured`,
+          message: `${provider.allowedScopes[0]} is reserved while ${provider.provider} is configured`,
         });
       }
     }
@@ -222,10 +370,9 @@ export function registryOAuthConfig(
   application: HostedOAuthProviderApplication,
   scopes: readonly string[],
 ): OAuthMethodConfig {
-  const workspaceMcp = googleWorkspaceMcpProviders.get(application.provider);
   if (
     scopes.some((scope) => !application.allowedScopes.includes(scope)) ||
-    (workspaceMcp && !scopes.includes(workspaceMcp.scope))
+    (googleProviderPolicies.has(application.provider) && scopes.length === 0)
   ) {
     throw new TypeError("Requested OAuth scopes exceed the provider registry");
   }

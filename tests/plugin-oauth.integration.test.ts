@@ -97,22 +97,33 @@ const errors: unknown[] = [];
 const createdRequests: CreatePluginOAuthAttemptRequest[] = [];
 const providerEvents = new EventEmitter();
 
-type Kind = "managed" | "custom" | "mcp" | "metadata" | "confidential" | "unpinned" | "discovered";
+type Kind =
+  | "managed"
+  | "managed-explicit"
+  | "managed-absent"
+  | "custom"
+  | "mcp"
+  | "metadata"
+  | "confidential"
+  | "unpinned"
+  | "discovered";
 /**
  * `confidential` declares `pkce: false` with a client secret; `unpinned` declares it without;
  * `discovered` declares it beside `discover`.
  */
 const declared = (kind: Kind) =>
-  kind === "discovered"
-    ? `{discover: "${providerOrigin}/resource", scopes: ["read"], pkce: false, tokenEndpointAuthMethod: "client_secret_post"}`
-    : kind === "mcp" || kind === "metadata"
-      ? `{discover: "${providerOrigin}/${kind === "metadata" ? "metadata-resource" : "resource"}", scopes: ["read"]}`
-      : `{authorizationUrl: "${providerOrigin}/${kind}/authorize", tokenUrl: "${providerOrigin}/${kind}/token", scopes: ["read"]${kind === "confidential" ? `, pkce: false, tokenEndpointAuthMethod: "client_secret_post"` : kind === "unpinned" ? ", pkce: false" : ""}}`;
+  kind === "managed-explicit" || kind === "managed-absent"
+    ? `{authorizationUrl: "${providerOrigin}/managed/authorize", tokenUrl: "${providerOrigin}/managed/token", scopes: ["read"], managedProvider: "${kind === "managed-explicit" ? "fixture" : "absent"}"}`
+    : kind === "discovered"
+      ? `{discover: "${providerOrigin}/resource", scopes: ["read"], pkce: false, tokenEndpointAuthMethod: "client_secret_post"}`
+      : kind === "mcp" || kind === "metadata"
+        ? `{discover: "${providerOrigin}/${kind === "metadata" ? "metadata-resource" : "resource"}", scopes: ["read"]}`
+        : `{authorizationUrl: "${providerOrigin}/${kind}/authorize", tokenUrl: "${providerOrigin}/${kind}/token", scopes: ["read"]${kind === "confidential" ? `, pkce: false, tokenEndpointAuthMethod: "client_secret_post"` : kind === "unpinned" ? ", pkce: false" : ""}}`;
 const source = (kind: Kind, extraSite = false) => `
 import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
 const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
   "api.fixture.invalid",
-  ...(kind === "managed" ? [] : [new URL(providerOrigin).host]),
+  ...(kind.startsWith("managed") ? [] : [new URL(providerOrigin).host]),
   ...(extraSite ? ["other.fixture.invalid"] : []),
 ])}, auth: {oauth: oauth2(${declared(kind)})}});
 export default defineApp({user: {accounts: {service}}}, {tools: router({
@@ -724,6 +735,23 @@ test("repeating a sign-in begin returns its one attempt and launch to that comma
     /already has a sign-in/u,
   );
   expect(await attempts()).toBe(attemptsBefore + 1);
+});
+
+test("explicit managed selection reaches the pinned broker and refuses an absent provider", async () => {
+  const target = await install("managed-explicit");
+  const started = await start(target);
+  const launched = await launch(started);
+  expect(launched.authorization.searchParams.get("client_id")).toEqual("managed-client");
+  expect(createdRequests.at(-1)?.provider).toEqual("fixture");
+  const proof = await consent(launched);
+  await expect(oauth.returned(started.attemptId, proof!, personal.userId)).resolves.toMatchObject({
+    status: "completed",
+  });
+
+  const count = createdRequests.length;
+  const absent = await install("managed-absent");
+  await expect(oauth.prepare(absent, personal.userId)).rejects.toThrow();
+  expect(createdRequests).toHaveLength(count);
 });
 
 test("one-click completion commits a reviewed managed link, fulfils its Request and continues the task; a lost rotating refresh resumes its durable transaction", async () => {

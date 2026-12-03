@@ -1,0 +1,204 @@
+{
+  "oauth": {
+    "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "issuer": "https://accounts.google.com",
+    "clientAuth": "body",
+    "usesPkce": true,
+    "scopes": [],
+    "scopeSeparator": " ",
+    "extraAuthorizeParams": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "false"
+    },
+    "revocation": {
+      "url": "https://oauth2.googleapis.com/revoke",
+      "method": "post-form",
+      "clientAuth": "none",
+      "tokenField": "token",
+      "tokenSource": "refresh-token-preferred"
+    }
+  },
+  "groups": {
+    "OPENSTEER_GOOGLE_APPS_MCP": [
+      {
+        "provider": "google-docs-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/documents.readonly",
+          "https://www.googleapis.com/auth/documents"
+        ],
+        "placement": {
+          "hosts": ["docsmcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-sheets-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/spreadsheets.readonly",
+          "https://www.googleapis.com/auth/spreadsheets"
+        ],
+        "placement": {
+          "hosts": ["sheetsmcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-slides-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/presentations.readonly",
+          "https://www.googleapis.com/auth/presentations"
+        ],
+        "placement": {
+          "hosts": ["slidesmcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-tasks-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/tasks.readonly",
+          "https://www.googleapis.com/auth/tasks"
+        ],
+        "placement": {
+          "hosts": ["tasksmcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-people-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/contacts.readonly",
+          "https://www.googleapis.com/auth/directory.readonly",
+          "https://www.googleapis.com/auth/userinfo.profile"
+        ],
+        "placement": {
+          "hosts": ["people.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-chat-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/chat.spaces.readonly",
+          "https://www.googleapis.com/auth/chat.messages.create",
+          "https://www.googleapis.com/auth/chat.memberships.readonly"
+        ],
+        "placement": {
+          "hosts": ["chatmcp.googleapis.com"]
+        }
+      }
+    ],
+    "OPENSTEER_GOOGLE_APPS_REST": [
+      {
+        "provider": "google-photos-picker",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/photospicker.mediaitems.readonly"],
+        "placement": {
+          "hosts": ["photospicker.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-search-console-rest",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/webmasters.readonly",
+          "https://www.googleapis.com/auth/webmasters"
+        ],
+        "placement": {
+          "hosts": ["www.googleapis.com", "searchconsole.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-analytics-rest",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/analytics.readonly"],
+        "placement": {
+          "hosts": ["analyticsadmin.googleapis.com", "analyticsdata.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-bigquery-rest",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/bigquery.readonly"],
+        "placement": {
+          "hosts": ["bigquery.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-ads-rest",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/adwords"],
+        "placement": {
+          "hosts": ["googleads.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-youtube-rest",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/youtube.readonly",
+          "https://www.googleapis.com/auth/youtube"
+        ],
+        "placement": {
+          "hosts": ["youtube.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-photos-library",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/photoslibrary.appendonly",
+          "https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata",
+          "https://www.googleapis.com/auth/photoslibrary.edit.appcreateddata"
+        ],
+        "placement": {
+          "hosts": ["photoslibrary.googleapis.com"]
+        }
+      }
+    ],
+    "OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED": [
+      {
+        "provider": "google-gmail-restricted-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/gmail.modify",
+          "https://www.googleapis.com/auth/gmail.settings.basic"
+        ],
+        "placement": {
+          "hosts": ["gmailmcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-drive-restricted-read-mcp",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/drive.readonly"],
+        "placement": {
+          "hosts": ["drivemcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-drive-restricted-write-mcp",
+        "revision": 1,
+        "allowedScopes": ["https://www.googleapis.com/auth/drive"],
+        "placement": {
+          "hosts": ["drivemcp.googleapis.com"]
+        }
+      },
+      {
+        "provider": "google-chat-restricted-mcp",
+        "revision": 1,
+        "allowedScopes": [
+          "https://www.googleapis.com/auth/chat.messages.readonly",
+          "https://www.googleapis.com/auth/chat.spaces.readonly"
+        ],
+        "placement": {
+          "hosts": ["chatmcp.googleapis.com"]
+        }
+      }
+    ]
+  }
+}

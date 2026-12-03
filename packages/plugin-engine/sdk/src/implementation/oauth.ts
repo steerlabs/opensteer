@@ -1024,6 +1024,7 @@ export const makeOAuth = (
         method,
         redirect,
         discovered,
+        managedProvider: method.grant === "client_credentials" ? undefined : method.managedProvider,
         registration,
         previous,
         issuer,
@@ -1032,7 +1033,7 @@ export const makeOAuth = (
     });
   type Resolved = Effect.Success<ReturnType<typeof resolveSetup>>;
   const firstPartyClient = (
-    { discovered, hosts }: Resolved,
+    { discovered, hosts, managedProvider }: Resolved,
     reconnecting?: FirstPartyOAuthClientId,
   ) =>
     selectFirstPartyOAuthClient(
@@ -1041,6 +1042,7 @@ export const makeOAuth = (
       hosts,
       options?.broker !== undefined,
       reconnecting,
+      managedProvider,
     );
 
   /**
@@ -1329,11 +1331,14 @@ export const makeOAuth = (
   const oauthSetup = (input: typeof CheckOAuthSetup.Type) =>
     Effect.gen(function* () {
       const resolved = yield* resolveSetup(input);
-      const { discovered, method, registration } = resolved;
+      const { discovered, managedProvider, method, registration } = resolved;
       // A registered client the caller is refused still counts, as a start finds it too.
-      const existing = yield* existingAutomatic(input.owner, resolved);
+      const existing =
+        managedProvider === undefined ? yield* existingAutomatic(input.owner, resolved) : undefined;
       // The operator's own client, after the owner's registered clients and before CIMD and DCR.
       const firstParty = existing === undefined ? firstPartyClient(resolved) : undefined;
+      if (managedProvider !== undefined && firstParty === undefined)
+        return yield* new OAuthSetupFailed({ reason: "service_unavailable" });
       const mode =
         existing === undefined && firstParty === undefined && registration === "manual"
           ? ("client-required" as const)
@@ -1682,6 +1687,15 @@ export const makeOAuth = (
     Effect.gen(function* () {
       const { discovered, redirect } = resolved;
       const choice = input.client;
+      if (resolved.managedProvider !== undefined) {
+        const firstParty = firstPartyClient(resolved);
+        if (
+          firstParty === undefined ||
+          (choice !== undefined && !Schema.is(OAuthAutomaticClient)(choice))
+        )
+          return yield* new OAuthClientUnavailable(input);
+        return { kind: "firstParty" as const, firstParty };
+      }
       const scope: ClientScope = { ...input, issuer: resolved.issuer };
       const automatic = choice === undefined || Schema.is(OAuthAutomaticClient)(choice);
       const row =
@@ -1819,6 +1833,7 @@ export const makeOAuth = (
           chosen.firstParty,
           resolved.redirect,
           method.response,
+          discovered.grant === "authorization_code" ? discovered.authorizationParams : undefined,
         );
       const stored = chosen.kind === "stored" ? chosen.use : undefined;
       const save = "save" in chosen && chosen.save === true;
@@ -2000,6 +2015,7 @@ export const makeOAuth = (
     firstParty: { readonly client: FirstPartyOAuthClient; readonly scopes: readonly string[] },
     redirect: URL | undefined,
     response: JsonObject,
+    declaredAuthorizationParams?: Readonly<Record<string, string>>,
   ) =>
     Effect.gen(function* () {
       if (protocol === undefined) return yield* new OAuthClientUnavailable(input);
@@ -2014,6 +2030,20 @@ export const makeOAuth = (
           requirementDigest: yield* requirementDigest(db, input, true),
           clientDigest: yield* clientDigest(firstParty.client),
         };
+        const trigger = declaredAuthorizationParams?.trigger_onepick;
+        const multiple = declaredAuthorizationParams?.allow_multiple;
+        let drivePicker: Parameters<typeof port.start>[0]["drivePicker"];
+        if (
+          binding.provider === "google-drive-mcp" &&
+          (trigger !== undefined || multiple !== undefined)
+        ) {
+          if (trigger !== "true" || (multiple !== undefined && multiple !== "true"))
+            return yield* new OAuthSetupFailed({ reason: "invalid_client" });
+          drivePicker = {
+            trigger_onepick: trigger,
+            ...(multiple === undefined ? {} : { allow_multiple: multiple }),
+          };
+        }
         if (binding.requirementDigest !== (yield* requirementDigest(db, input))) {
           const { target } = yield* openConnection(db, input);
           return yield* new AccountConnectionTargetChanged({
@@ -2022,7 +2052,12 @@ export const makeOAuth = (
           });
         }
         const started = yield* port
-          .start({ connection: input.connection, owner: input.owner, binding })
+          .start({
+            connection: input.connection,
+            owner: input.owner,
+            binding,
+            ...(drivePicker === undefined ? {} : { drivePicker }),
+          })
           .pipe(Effect.mapError(() => new OAuthSetupFailed({ reason: "service_unavailable" })));
         const broker = yield* decode(BrokeredOAuthAttempt, {
           attemptId: started.attemptId,

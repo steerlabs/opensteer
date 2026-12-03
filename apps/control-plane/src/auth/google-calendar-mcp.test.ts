@@ -39,6 +39,21 @@ const legacy = application(
   ),
 );
 const applications = [legacy, calendar, drive, gmail];
+const rolloutTemplate = template("oauth-google-rollout.json") as {
+  oauth: HostedOAuthProviderApplication["oauth"];
+  groups: Record<
+    string,
+    Omit<HostedOAuthProviderApplication, "oauth" | "clientId" | "clientSecret">[]
+  >;
+};
+const rollout = Object.entries(rolloutTemplate.groups).flatMap(([tier, providers]) =>
+  providers.map((entry) => ({
+    ...entry,
+    oauth: rolloutTemplate.oauth,
+    clientId: `${tier}-client`,
+    clientSecret: `${tier}-secret`,
+  })),
+);
 
 const newProviders = [
   {
@@ -56,6 +71,76 @@ const newProviders = [
 ];
 
 describe("hosted Google Workspace MCP metadata", () => {
+  it("advertises overlapping profiles only to Hosts that can select them explicitly", async () => {
+    const scenario = providerScenario(
+      legacy,
+      vi.fn(),
+      [legacyScope],
+      [calendar, drive, gmail, ...rollout],
+    );
+    const server = Fastify();
+    registerHostedOAuthBrokerRoutes(server, {
+      authenticator: {} as never,
+      broker: scenario.broker,
+      store: {} as never,
+    });
+    try {
+      const v4 = await server.inject("/v1/oauth-broker/metadata?version=4");
+      const v5 = await server.inject("/v1/oauth-broker/metadata?version=5");
+      expect(v4.statusCode).toBe(200);
+      expect(v5.statusCode).toBe(200);
+      expect(Object.keys(v4.json().pluginProviders)).toEqual(
+        applications.map(({ provider }) => provider),
+      );
+      const providers = OAuthBrokerPublicMetadataSchema.parse(v5.json()).pluginProviders;
+      expect(Object.keys(providers)).toHaveLength(21);
+      for (const entry of rollout) {
+        expect(providers[entry.provider]).toMatchObject({
+          placement: entry.placement,
+          allowedScopes: entry.allowedScopes,
+          requiresExplicitSelection: true,
+        });
+        expect(v5.body).not.toContain(entry.clientSecret);
+      }
+      expect(v4.json()).not.toHaveProperty("drivePicker");
+      expect(v5.json()).toHaveProperty("drivePicker", 1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("isolates each credential tier and accepts a shared Track 2 MCP client", () => {
+    const docs = rollout.find(({ provider }) => provider === "google-docs-mcp")!;
+    const rest = rollout.find(({ provider }) => provider === "google-ads-rest")!;
+    const restricted = rollout.find(
+      ({ provider }) => provider === "google-drive-restricted-read-mcp",
+    )!;
+    const shared = { clientId: docs.clientId, clientSecret: docs.clientSecret };
+    expect(
+      HostedOAuthProviderRegistrySchema.safeParse([
+        calendar,
+        legacy,
+        { ...drive, ...shared },
+        { ...gmail, ...shared },
+        ...rollout,
+      ]).success,
+    ).toBe(true);
+    for (const [left, right] of [
+      [docs, rest],
+      [docs, restricted],
+      [rest, restricted],
+      [docs, legacy],
+      [rest, calendar],
+      [restricted, calendar],
+    ] as const) {
+      for (const field of ["clientId", "clientSecret"] as const)
+        expect(
+          HostedOAuthProviderRegistrySchema.safeParse([left, { ...right, [field]: left[field] }])
+            .success,
+        ).toBe(false);
+    }
+  });
+
   it.each([false, true])(
     "publishes configured providers through v4 (MCP enabled: %s)",
     async (enabled) => {
@@ -105,6 +190,70 @@ describe("hosted Google Workspace MCP metadata", () => {
   );
 });
 
+describe("hosted Drive Picker OAuth", () => {
+  const scope = drive.allowedScopes[0]!;
+  const setup = (allowMultiple = false) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ access_token: "test-picker-token", token_type: "Bearer", scope }),
+    );
+    const scenario = providerScenario(drive, fetch, [scope]);
+    scenario.request.drivePicker = {
+      trigger_onepick: "true",
+      ...(allowMultiple ? { allow_multiple: "true" } : {}),
+    };
+    return { ...scenario, fetch };
+  };
+
+  it("seals the selected IDs alongside tokens for the authorized Host", async () => {
+    const scenario = setup(true);
+    const started = await scenario.begin();
+    expect(Object.fromEntries(started.url.searchParams)).toMatchObject({
+      scope,
+      prompt: "consent",
+      trigger_onepick: "true",
+      allow_multiple: "true",
+    });
+    const callback = await started.complete({ picked_file_ids: "private_id-1,private_id-2" });
+    expect(callback).toMatchObject({ status: "sealed" });
+    expect(JSON.stringify(callback)).not.toContain("private_id");
+    expect(scenario.authorizationBundle()).toMatchObject({
+      pickedFileIds: ["private_id-1", "private_id-2"],
+      grantedScopes: [scope],
+    });
+  });
+
+  it.each(["one,two", "invalid/id", "", "x".repeat(257)])(
+    "refuses malformed or unexpected single-selection callback data",
+    async (picked_file_ids) => {
+      const scenario = setup();
+      const started = await scenario.begin();
+      expect(await started.complete({ picked_file_ids })).toMatchObject({
+        status: "failed",
+        failureCode: "invalid-provider-response",
+      });
+      expect(scenario.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("discards unsolicited file IDs and refuses Picker flags for Calendar", async () => {
+    const scenario = setup();
+    delete scenario.request.drivePicker;
+    const started = await scenario.begin();
+    expect(started.url.searchParams.has("trigger_onepick")).toBe(false);
+    await started.complete({ picked_file_ids: "private_id" });
+    expect(scenario.authorizationBundle()).not.toHaveProperty("pickedFileIds");
+
+    const calendarScenario = providerScenario(calendar, vi.fn(), [calendarScope]);
+    await expect(
+      calendarScenario.broker.createAuthorizationAttempt(calendarScenario.authority, {
+        ...calendarScenario.request,
+        drivePicker: { trigger_onepick: "true" },
+      }),
+    ).rejects.toThrow();
+    expect(calendarScenario.store.createAttempt).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(newProviders)("hosted $provider OAuth", ({ app, provider, scope, host }) => {
   it("binds authorization and token exchange to the dedicated client and callback", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
@@ -138,8 +287,8 @@ describe.each(newProviders)("hosted $provider OAuth", ({ app, provider, scope, h
     });
   });
 
-  it("requires the exact scope, exact MCP host and independent client credentials", async () => {
-    for (const other of applications.filter((candidate) => candidate !== app)) {
+  it("requires the exact scope, exact MCP host and isolation from Calendar and legacy Google", async () => {
+    for (const other of [legacy, calendar]) {
       for (const change of [{ clientId: other.clientId }, { clientSecret: other.clientSecret }]) {
         expect(
           HostedOAuthProviderRegistrySchema.safeParse([{ ...app, ...change }, other]).success,

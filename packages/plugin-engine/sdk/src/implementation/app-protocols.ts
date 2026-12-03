@@ -65,7 +65,7 @@ export interface AppProtocol {
   readonly accounts: (accounts: ResolvedAccounts) => ResolvedAccounts;
 }
 
-/** Protocol 14 is the host's current protocol, so its messages need no conversion. */
+/** Protocol 14 already uses the current invocation, account and reply shapes. */
 const protocol14: AppProtocol = {
   version: 14,
   workerEntry: appBridge,
@@ -78,6 +78,13 @@ const protocol14: AppProtocol = {
   concurrentData: true,
   sealedCredentials: true,
   accounts: (accounts) => accounts,
+};
+
+/** Older Hosts must reject bundles that can declare an explicit managed OAuth provider. */
+const protocol15: AppProtocol = {
+  ...protocol14,
+  version: 15,
+  nodeEntry: nodeAppEntry(15),
 };
 
 /** A credential host with an underscore, which bundles of protocol 13 and earlier reject. */
@@ -324,6 +331,7 @@ const protocols: ReadonlyMap<number, AppProtocol> = new Map(
     protocol12,
     protocol13,
     protocol14,
+    protocol15,
   ].map((protocol) => [protocol.version, protocol]),
 );
 

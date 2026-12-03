@@ -14,6 +14,7 @@ import {
   CreateHostedOAuthRefreshResponseSchema,
   HostedOAuthAttemptStatusResponseSchema,
   OAuthBrokerPublicMetadataSchema,
+  oauthBrokerLegacyMetadataVersion,
   oauthBrokerMetadataVersion,
   PullHostedOAuthRefreshResponseSchema,
   PullHostedOAuthResultResponseSchema,
@@ -47,9 +48,17 @@ export class HostedOAuthBrokerClient {
   }
 
   async metadata() {
-    return OAuthBrokerPublicMetadataSchema.parse(
-      await this.#request(`/v1/oauth-broker/metadata?version=${oauthBrokerMetadataVersion}`),
-    );
+    const path = "/v1/oauth-broker/metadata?version=";
+    try {
+      return OAuthBrokerPublicMetadataSchema.parse(
+        await this.#request(path + oauthBrokerMetadataVersion),
+      );
+    } catch (error) {
+      if (!(error instanceof OpensteerError) || error.code !== "bad_request") throw error;
+      return OAuthBrokerPublicMetadataSchema.parse(
+        await this.#request(path + oauthBrokerLegacyMetadataVersion),
+      );
+    }
   }
 
   async createPluginAttempt(

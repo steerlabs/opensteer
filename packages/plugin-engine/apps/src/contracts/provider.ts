@@ -135,6 +135,10 @@ const oauthOptions = {
    */
   tokenResponse: Schema.optionalKey(OAuthTokenResponse),
   grant: Schema.optionalKey(Schema.Literal("authorization_code")),
+  /** Require this exact hosted OAuth broker provider for this method. */
+  managedProvider: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,127}$/u)),
+  ),
   /**
    * Service-defined authorization request parameters, such as Google's
    * `{ access_type: "offline", prompt: "consent" }`. Host-owned protocol parameters
