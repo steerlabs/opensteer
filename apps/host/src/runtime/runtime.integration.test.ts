@@ -499,13 +499,15 @@ integration("Host vertical slice", () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-retention-bootstrap-"));
     const config = testHostConfig(await freePort(), dataDirectory, new URL("http://127.0.0.1:9"));
     const intervals = vi.spyOn(globalThis, "setInterval");
-    const retentionTick = await createHostRuntime(config)
+    const hourlyTicks = await createHostRuntime(config)
       .then((host) => {
         runtime = host;
-        return intervals.mock.calls.find(([, delay]) => delay === 60 * 60 * 1_000)?.[0];
+        return intervals.mock.calls
+          .filter(([, delay]) => delay === 60 * 60 * 1_000)
+          .map(([tick]) => tick);
       })
       .finally(() => intervals.mockRestore());
-    if (!retentionTick) throw new Error("Workspace retention timer was not scheduled");
+    expect(hourlyTicks.length).toBeGreaterThan(0);
     const host = runtime!;
     const { store } = host;
     await expect(findPersonalSettings(store.database)).resolves.toBeNull();
@@ -554,7 +556,7 @@ integration("Host vertical slice", () => {
       .set({ createdAt: new Date(Date.now() - 40 * 24 * 60 * 60_000) })
       .where("id", "=", request.id)
       .execute();
-    retentionTick();
+    for (const tick of hourlyTicks) tick();
     await vi.waitFor(async () => {
       const receipt = await store.requests.get(request.id);
       expect(receipt).toMatchObject({
