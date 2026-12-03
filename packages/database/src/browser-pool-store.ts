@@ -256,10 +256,16 @@ export async function beginBrowserPoolPark(
                ${target.instanceId}::uuid, ${target.epoch})
           and relay.created_at > now() - make_interval(secs => ${browserPoolRelayDeadlineMs / 1000})
         union all
-        -- Only an executor that has not returned vetoes; a settled unknown is settled.
+        -- Only an executor that has not returned vetoes; a settled unknown is settled. Only a
+        -- call in a profile this computer holds: a profile's session opens only on its home
+        -- computer (browser-session-store's open), and this veto depends on that check. A profile
+        -- with no home, or one already gone, still vetoes: today's rule wherever there is doubt.
         select 1 from agent_operations operation
+        left join browser_profiles profile
+          on profile.id = operation.target->'grant'->>'profileId'
         where operation.state = 'handed-off'
           and operation.target->'grant'->>'kind' = 'browser-profile'
+          and (profile.home_runner_id is null or profile.home_runner_id = ${runnerId})
       ) as blocked
     `.execute(tx);
       if (demanded() || blockers.rows[0]?.blocked !== false) return undefined;
