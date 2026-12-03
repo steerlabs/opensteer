@@ -4,7 +4,7 @@ import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
 
 const origin = "https://opensteer.com";
 // Shipped phone apps and the App Store listing open /privacy, /support and /download; keep those URLs.
-const pages = ["index", "download", "support", "privacy", "terms", "404"];
+const pages = ["index", "download", "support", "privacy", "terms", "google-oauth", "404"];
 // GitHub Latest is the newest Stable desktop release; Beta builds are prereleases and never take it.
 const latest = "https://github.com/steerlabs/opensteer/releases/latest/download";
 // The one Opensteer account origin the site uses: its Cloud Computer page (what it is, the
