@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
+import {
+  personalCredentialKeySecret,
+  personalCredentialKeySource,
+} from "@opensteer/shared/processSecrets";
 import { hostSpec } from "./personal-deployment-supervisor.js";
 
 /*
@@ -37,6 +41,7 @@ function spec(extraCertificateAuthorities?: string | null) {
       hostPublicKeyPath: "/data/host.pub",
     } as never,
     {
+      credentialKey: "c".repeat(43),
       databasePassword: "database",
       hostAuthSecret: "auth-secret",
       messagingEnrollmentToken: "messaging-enrollment",
@@ -52,6 +57,13 @@ function spec(extraCertificateAuthorities?: string | null) {
 }
 
 describe("the Host's environment", () => {
+  it("delivers the Personal credential key only through the startup pipe", () => {
+    const { environment, secretEnvironment, secretInput, arguments: args } = spec();
+    expect(environment.OPENSTEER_CREDENTIAL_KEY_PATH).toBe(personalCredentialKeySource);
+    expect(secretInput).toEqual({ [personalCredentialKeySecret]: "c".repeat(43) });
+    expect(JSON.stringify({ environment, secretEnvironment, args })).not.toContain("c".repeat(43));
+  });
+
   it("carries the authorities added for Node when the app's environment did", () => {
     expect(spec("/etc/company/roots.pem").environment["NODE_EXTRA_CA_CERTS"]).toBe(
       "/etc/company/roots.pem",

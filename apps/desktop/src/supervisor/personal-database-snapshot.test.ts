@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { PersonalRuntimeIdentity } from "../secrets/personal-deployment-store.js";
 import {
+  assertPersonalSnapshotReady,
   markPersonalStateConverted,
   pinnedSnapshotSourceVersion,
   snapshotDatabase,
@@ -35,7 +36,6 @@ it("keeps the pinned pre-conversion copy past normal retention until the first h
   const take = (minute: number, from: string, pinned = false) =>
     snapshotDatabase({
       createdAt: new Date(Date.UTC(2026, 10, 18, 12, minute)),
-      dataDirectory,
       deploymentRoot,
       fromRelease: release(from),
       pinned,
@@ -54,4 +54,45 @@ it("keeps the pinned pre-conversion copy past normal retention until the first h
   await take(5, "0.1.705");
   expect(await listed()).not.toContain(pinned);
   expect(await listed()).toHaveLength(3);
+});
+
+it("isolates both key stores from PostgreSQL snapshots and fences a restored copy before serving older grants", async () => {
+  const deploymentRoot = await mkdtemp(path.join(tmpdir(), "opensteer-snapshot-"));
+  roots.push(deploymentRoot);
+  const postgres = path.join(deploymentRoot, "postgres");
+  const host = path.join(deploymentRoot, "host");
+  const keys = path.join(deploymentRoot, "credential-keys");
+  await Promise.all([postgres, host, keys].map((directory) => mkdir(directory)));
+  await Promise.all([
+    writeFile(path.join(host, "credentials.key"), "legacy key"),
+    writeFile(path.join(keys, "host-credential-key.v1.json"), "key envelope"),
+    writeFile(path.join(postgres, "credentials.key"), "misplaced key"),
+    writeFile(path.join(postgres, "PG_VERSION"), "17\n"),
+    writeFile(
+      path.join(postgres, "oauth-grant-fixture"),
+      "encrypted active grant at snapshot time",
+    ),
+  ]);
+  const name = await snapshotDatabase({
+    createdAt: new Date("2026-12-03T12:00:00Z"),
+    deploymentRoot,
+    fromRelease: release("0.1.700"),
+    toRelease: release("0.1.701"),
+  });
+  const snapshot = path.join(deploymentRoot, "snapshots", name);
+  expect((await readdir(snapshot, { recursive: true })).sort()).toEqual([
+    "postgres",
+    path.join("postgres", "PG_VERSION"),
+    path.join("postgres", "oauth-grant-fixture"),
+    path.join("postgres", "opensteer-oauth-restore-required"),
+    "snapshot.json",
+  ]);
+  await expect(assertPersonalSnapshotReady(postgres)).resolves.toBeUndefined();
+  await rm(path.join(postgres, "oauth-grant-fixture")); // Revoked in the live Home after capture.
+  await rename(postgres, `${postgres}.before-restore`);
+  await cp(path.join(snapshot, "postgres"), postgres, { recursive: true });
+  expect(await readFile(path.join(postgres, "oauth-grant-fixture"), "utf8")).toContain(
+    "active grant",
+  );
+  await expect(assertPersonalSnapshotReady(postgres)).rejects.toThrow(/Complete OAuth recovery/u);
 });

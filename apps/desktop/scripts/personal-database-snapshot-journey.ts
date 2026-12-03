@@ -17,6 +17,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createDatabase } from "../../../packages/database/src/connection.js";
 import { migrateToLatest, migrationProvider } from "../../../packages/database/src/migrations.js";
@@ -25,7 +26,10 @@ import {
   PersonalDeploymentManifestSchema,
   type PersonalRuntimeIdentity,
 } from "../src/secrets/personal-deployment-store.js";
-import { retainedDatabaseSnapshots } from "../src/supervisor/personal-database-snapshot.js";
+import {
+  PersonalSnapshotRestorePendingError,
+  retainedDatabaseSnapshots,
+} from "../src/supervisor/personal-database-snapshot.js";
 
 const postgresSource = process.env.OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE;
 if (!postgresSource) throw new Error("OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE is required.");
@@ -86,6 +90,14 @@ try {
     updatedAt: now,
   });
   const paths = await files.prepare(manifest);
+  await writeFile(paths.credentialKeyPath, "synthetic legacy key", { mode: 0o600 });
+  const keyDirectory = path.join(paths.rootDirectory, "credential-keys");
+  await mkdir(keyDirectory, { mode: 0o700 });
+  await writeFile(
+    path.join(keyDirectory, "host-credential-key.v1.json"),
+    "synthetic protected key",
+    { mode: 0o600 },
+  );
   run(binary("initdb"), [
     "--pgdata",
     paths.postgresDataDirectory,
@@ -100,8 +112,28 @@ try {
 
   // Release A: its schema, and data only A wrote.
   postgres = await startPostgres(paths.postgresDataDirectory, postgresPort);
-  let database = createDatabase({ connectionString: url, maxConnections: 1 });
+  // Migration holds a session advisory lock while using a second connection for schema work.
+  let database = createDatabase({ connectionString: url, maxConnections: 2 });
   await migrateToLatest(database, { getMigrations: async () => migrationsA });
+  const psql = (...args: string[]) =>
+    run(binary("psql"), ["-X", "--no-password", "--set=ON_ERROR_STOP=1", "--dbname", url, ...args]);
+  const oauthRecoveryScript = fileURLToPath(
+    new URL("../../../scripts/security/reset-restored-personal-oauth.sql", import.meta.url),
+  );
+  psql(
+    "--command",
+    `
+    CREATE TABLE plugin_engine_accounts (id text PRIMARY KEY, encrypted_credentials bytea NOT NULL);
+    CREATE TABLE plugin_engine_oauth_grants (id text PRIMARY KEY);
+    CREATE TABLE plugin_engine_oauth_attempts (id text PRIMARY KEY);
+    CREATE TABLE plugin_engine_account_connections (id text PRIMARY KEY);
+    INSERT INTO plugin_engine_accounts VALUES ('oauth-account', '\\x01'), ('unrelated-api-key', '\\x02');
+    INSERT INTO plugin_engine_oauth_grants VALUES ('oauth-account');
+    INSERT INTO plugin_engine_oauth_attempts VALUES ('old-attempt');
+    INSERT INTO plugin_engine_account_connections VALUES ('old-connection');
+  `,
+  );
+  assert.throws(() => psql("--file", oauthRecoveryScript), /requires a restore marker/u);
   const sentinel = database.withTables<{ journey_sentinel: { id: string; note: string } }>();
   await sentinel.schema
     .createTable("journey_sentinel")
@@ -133,12 +165,14 @@ try {
   );
   assert.deepEqual(metadata.fromRelease, releaseA);
   assert.deepEqual(metadata.toRelease, releaseB);
-  assert.ok(snapshotMs < 2_000, `snapshot took ${snapshotMs} ms`);
+  const copiedPaths = await readdir(snapshotDirectory, { recursive: true });
+  assert.ok(copiedPaths.every((entry) => !/credential-keys|credentials\.key/u.test(entry)));
   step("release-b-snapshot", { snapshot: snapshotA, snapshotMs });
 
   postgres = await startPostgres(paths.postgresDataDirectory, postgresPort);
-  database = createDatabase({ connectionString: url, maxConnections: 1 });
+  database = createDatabase({ connectionString: url, maxConnections: 2 });
   await migrateToLatest(database);
+  psql("--command", "DELETE FROM plugin_engine_oauth_grants WHERE id = 'oauth-account'");
   const appliedB = await applied(database);
   assert.equal(appliedB.at(-1), pendingInB);
   // Work done under B, which the restore must set aside.
@@ -163,9 +197,32 @@ try {
   ); // 4.
   const restoredManifest = await files.load();
   assert.deepEqual(restoredManifest?.release, releaseA);
-  PersonalDeploymentManifestSchema.parse(restoredManifest);
-  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort); // 5. Release A starts.
-  database = createDatabase({ connectionString: url, maxConnections: 1 });
+  const validatedRestore = PersonalDeploymentManifestSchema.parse(restoredManifest);
+  // A copied pre-revocation grant is present on disk. Desktop refuses to start this cluster.
+  await assert.rejects(files.prepare(validatedRestore), PersonalSnapshotRestorePendingError);
+  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort); // Offline maintenance only.
+  psql("--file", oauthRecoveryScript);
+  psql(
+    "--command",
+    `
+    DO $$ BEGIN
+      IF EXISTS (SELECT FROM plugin_engine_oauth_grants)
+        OR EXISTS (SELECT FROM plugin_engine_oauth_attempts)
+        OR EXISTS (SELECT FROM plugin_engine_account_connections)
+        OR NOT EXISTS (SELECT FROM plugin_engine_accounts WHERE id = 'oauth-account' AND encrypted_credentials = ''::bytea)
+        OR NOT EXISTS (SELECT FROM plugin_engine_accounts WHERE id = 'unrelated-api-key' AND encrypted_credentials = '\\x02')
+      THEN RAISE EXCEPTION 'Restore OAuth recovery did not preserve the expected state'; END IF;
+    END $$;
+  `,
+  );
+  await stopPostgres(postgres);
+  postgres = undefined;
+  await rm(path.join(paths.postgresDataDirectory, "opensteer-oauth-restore-required"));
+  await files.prepare(validatedRestore);
+  step("restore-oauth-recovery", { grantPresentAfterRecovery: false, unrelatedKeyPreserved: true });
+
+  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort); // Release A can now start.
+  database = createDatabase({ connectionString: url, maxConnections: 2 });
   await migrateToLatest(database, { getMigrations: async () => migrationsA });
   const appliedRestored = await applied(database);
   const rows = await database
@@ -201,6 +258,8 @@ try {
   assert.deepEqual(kept, taken.slice(-retainedDatabaseSnapshots).sort());
   step("pruned", { taken, kept });
 
+  // Report all recovery evidence even when the copy misses the performance budget.
+  assert.ok(snapshotMs < 2_000, `snapshot took ${snapshotMs} ms`);
   evidence.result = "passed";
 } catch (error) {
   evidence.result = "failed";

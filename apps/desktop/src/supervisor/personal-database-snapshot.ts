@@ -10,9 +10,11 @@
  * no update, and later updates do not age it out until that first healthy
  * start writes the converted marker.
  */
+import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { cp, lstat, readdir, readFile, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
@@ -21,37 +23,67 @@ import type { PersonalRuntimeIdentity } from "../secrets/personal-deployment-sto
 export const retainedDatabaseSnapshots = 3;
 const metadataName = "snapshot.json";
 const convertedMarker = "personal-state-converted";
+const restoreFence = "opensteer-oauth-restore-required";
+const execFileAsync = promisify(execFile);
+const keyStorageNames = new Set([
+  "credential-keys",
+  "credentials.key",
+  "credential-v1.key",
+  "host-credential-key.v1.json",
+]);
+
+export class PersonalSnapshotRestorePendingError extends Error {
+  constructor() {
+    super(
+      "This Personal database came from a snapshot. Complete OAuth recovery before starting Opensteer.",
+    );
+    this.name = "PersonalSnapshotRestorePendingError";
+  }
+}
+
+/** The marker travels with PGDATA on restore and is cleared only after offline OAuth recovery. */
+export async function assertPersonalSnapshotReady(postgresDirectory: string): Promise<void> {
+  try {
+    await lstat(path.join(postgresDirectory, restoreFence));
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT") return;
+    throw error;
+  }
+  throw new PersonalSnapshotRestorePendingError();
+}
 
 /**
- * Clones `dataDirectory` into `<deploymentRoot>/snapshots/<UTC>-<fromVersion>/postgres`
+ * Clones only `<deploymentRoot>/postgres` into `<deploymentRoot>/snapshots/<UTC>-<fromVersion>/postgres`
  * and commits it by writing `snapshot.json` last, then keeps the newest three.
  * The cluster must already be stopped; a running one is refused.
  */
 export async function snapshotDatabase(input: {
   readonly deploymentRoot: string;
-  readonly dataDirectory: string;
   readonly fromRelease: PersonalRuntimeIdentity;
   readonly toRelease: PersonalRuntimeIdentity;
   readonly createdAt: Date;
   /** Kept past the newest three until the converted marker exists. */
   readonly pinned?: boolean;
 }): Promise<string> {
+  const dataDirectory = path.join(input.deploymentRoot, "postgres");
+  if (!(await lstat(dataDirectory)).isDirectory()) {
+    throw new Error("Personal PostgreSQL data must be a real directory to take a snapshot.");
+  }
+  await assertPersonalSnapshotReady(dataDirectory);
+  await assertStopped(dataDirectory);
   const snapshots = path.join(input.deploymentRoot, "snapshots");
   await ensurePrivateDirectory(snapshots);
   await removeIncompleteSnapshots(snapshots);
-  await assertStopped(input.dataDirectory);
   const name = `${input.createdAt.toISOString().replace(/[-:]|\.[0-9]+/gu, "")}-${input.fromRelease.hostVersion}`;
   const directory = path.join(snapshots, name);
+  const postgresCopy = path.join(directory, "postgres");
+  await mkdir(directory, { mode: 0o700 });
   try {
-    await cp(input.dataDirectory, path.join(directory, "postgres"), {
-      errorOnExist: true,
-      force: false,
-      // Clones on APFS. Node has no forced clone on macOS (libuv answers ENOSYS);
-      // elsewhere this is a plain copy, and a full disk fails it like any error.
-      mode: constants.COPYFILE_FICLONE,
-      recursive: true,
-      verbatimSymlinks: true,
-    });
+    await copyStoppedPostgres(dataDirectory, postgresCopy);
+    await replacePrivateFileAtomically(
+      path.join(postgresCopy, restoreFence),
+      "Clear restored OAuth grants before starting the Home. See docs/security/casa-key-custody-and-verification.md.\n",
+    );
     await replacePrivateFileAtomically(
       path.join(directory, metadataName),
       `${JSON.stringify(
@@ -83,6 +115,26 @@ export async function snapshotDatabase(input: {
     await rm(path.join(snapshots, stale), { force: true, recursive: true });
   }
   return name;
+}
+
+async function copyStoppedPostgres(source: string, destination: string): Promise<void> {
+  if (process.platform === "darwin") {
+    const entries = await readdir(source, { recursive: true, withFileTypes: true });
+    if (entries.every((entry) => !keyStorageNames.has(entry.name.toLowerCase()))) {
+      // The stopped, app-owned cluster has no key storage. Apple's recursive copy uses APFS
+      // clones and preserves symlinks as links without the per-file Node/libuv round trips.
+      await execFileAsync("/bin/cp", ["-cRP", source, destination]);
+      return;
+    }
+  }
+  await cp(source, destination, {
+    errorOnExist: true,
+    filter: (file) => !keyStorageNames.has(path.basename(file).toLowerCase()),
+    force: false,
+    mode: constants.COPYFILE_FICLONE,
+    recursive: true,
+    verbatimSymlinks: true,
+  });
 }
 
 /** Whether this Deployment has started healthy since Personal state was converted. */
