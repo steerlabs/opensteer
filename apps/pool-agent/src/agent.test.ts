@@ -537,6 +537,32 @@ describe("failures and deadlines", () => {
     expect(f.driver.violations).toEqual([]);
   });
 
+  for (const { point, copy } of [
+    { point: "save:vmm-ended", copy: "its image, the only copy" },
+    { point: "save:image-recorded", copy: "the guest still paused in memory" },
+  ])
+    it(`keeps ${copy} when a save interrupted at ${point} finds the image unreadable`, async () => {
+      let armed = false;
+      const f = await fixture({
+        checkpoint: (reached) => {
+          if (armed && reached === point) throw new AgentCrashed(reached);
+        },
+      });
+      await f.call("start");
+      await f.call("pause");
+      const saved = (await f.status()).savedState!.id;
+      armed = true;
+      await expect(f.agent.agent.saveToDisk(slotId, saved)).rejects.toBeInstanceOf(AgentCrashed);
+      armed = false;
+      // The host cannot read the recorded image as the agent comes back (EIO, EMFILE).
+      f.driver.fail("verify", new SavedImageUnreadable("EIO reading the saved image"));
+      await f.restart();
+      expect(await f.status()).toMatchObject({ phase: "paused", savedState: { id: saved } });
+      expect(f.driver.writers(slotId)).toBeLessThanOrEqual(1);
+      expect(await f.call("resume")).toMatchObject({ applied: true, status: { phase: "running" } });
+      expect(f.driver.violations).toEqual([]);
+    });
+
   it("keeps the saved state however often the host, not the image, fails its wake", async () => {
     const f = await fixture();
     await f.call("start");

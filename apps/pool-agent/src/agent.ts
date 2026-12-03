@@ -53,6 +53,7 @@ import {
   isTombstone,
   type JournalRecord,
   type PendingRecord,
+  type SavedStateRecord,
   type SlotJournal,
   type SlotRecord,
   type TombstoneRecord,
@@ -1994,25 +1995,36 @@ export class PoolAgent {
     // An idle save: keep the image only if it is complete and its VMM never ran again.
     const saved = slot.record.saved;
     const jailId = slot.record.jailId;
-    if (
-      pending.step === "ending-vmm" &&
-      saved?.image &&
-      (await this.#verified(slot.record.slotId, saved.image)) === true
-    ) {
+    const verified =
+      pending.step === "ending-vmm" && saved?.image
+        ? await this.#verified(slot.record.slotId, saved.image)
+        : false;
+    const keepImage = async (kept: SavedStateRecord) => {
       await this.#kill(slot);
       await this.#commit(slot, {
         ...slot.record,
-        saved: { ...saved, tier: "disk" },
+        saved: { ...kept, tier: "disk" },
         jailId: null,
         pending: null,
         effects: bounded([...slot.record.effects, "save"]),
       });
+    };
+    if (verified === true && saved) {
+      await keepImage(saved);
+      return;
+    }
+    const alive = jailId ? await this.#confirm(slot.record.slotId, jailId) : "absent";
+    if (verified === "unreadable" && saved && alive !== "paused") {
+      // The image was recorded whole, the host cannot read it now (EIO, EMFILE), and no paused
+      // VMM still holds the guest: the image is the only copy. It stays parked, and its wake
+      // verifies it again.
+      this.#log({ event: "saved.unreadable", slotId: slot.record.slotId, savedStateId: saved.id });
+      await keepImage(saved);
       return;
     }
     await this.#step("discard", () =>
       this.#driver.discard(slot.record.slotId, pending.savedStateId),
     );
-    const alive = jailId ? await this.#confirm(slot.record.slotId, jailId) : "absent";
     if (alive === "paused" && saved)
       await this.#commit(slot, { ...slot.record, saved: { ...saved, image: null }, pending: null });
     else await this.#lose(slot);
