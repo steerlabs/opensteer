@@ -1,7 +1,7 @@
 import { RunnerIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
-import { setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
+import { finishSetupLine, setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
 import { appliedSetupAccess, deviceSwitchDetail, deviceSwitches } from "./device-access.js";
 import { deviceRemovalCopy } from "./device-page.js";
 
@@ -103,6 +103,13 @@ describe("setting up this Mac", () => {
       }),
     ).resolves.toEqual({ ok: true, runnerId: "rnr_existing" });
     expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`, "bind:rnr_existing"]);
+  });
+
+  it("offers Reconnect when an enrolled Mac's background Runner stopped", () => {
+    expect(finishSetupLine({ kind: "runner-offline", detail: "Restart limit reached." })).toEqual({
+      text: "This Mac’s background connection stopped",
+      action: "Reconnect",
+    });
   });
 });
 

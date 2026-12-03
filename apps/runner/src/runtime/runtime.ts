@@ -3845,10 +3845,12 @@ export class RunnerRuntime {
       const machineAccessPlan = machineAccess
         ? await planMachineAccess({
             accessMode: context.accessMode,
-            driverKind: context.harness.driverKind,
             environment: baseEnvironment,
             helperBinary: machineAccess.helperBinary,
             machineAccess: context.machineAccess,
+            requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
+              context.harness.driverKind,
+            ),
           })
         : undefined;
       const machineAccessRoutes =

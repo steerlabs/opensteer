@@ -16,8 +16,8 @@ describe("harness catalog", () => {
     // there, during a real desktop build, so it is refused here instead.
     const source = readFileSync(new URL("./harness-catalog.ts", import.meta.url), "utf8");
     const imports = source.split("\n").filter((line) => /^\s*import\b/u.test(line));
-    expect(imports.length).toBeGreaterThan(0);
     for (const line of imports) expect(line).toMatch(/^\s*import type\b/u);
+    expect(source).not.toMatch(/\brequire\s*\(/u);
   });
 
   it("separates shipped, downloaded, and person-installed runtimes", () => {

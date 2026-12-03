@@ -591,3 +591,31 @@ it("keeps a bind failure on an enrolled Mac until retried and clears it once bin
   await waitForText("ready", "ready after bind retry succeeds");
   expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
 });
+
+it("shows a Reconnect bar when an enrolled Mac's background Runner stopped and calls retryDeviceConnection", async () => {
+  const setup = await attach({ remote: "connect", runnerId: laptopId });
+  let runnerState: "failed" | "starting" = "failed";
+  const baseStatus = await setup.bridge.getLocalExecutionStatus({
+    deploymentId: DeploymentIdSchema.parse(deploymentId),
+  });
+  setup.bridge.getLocalExecutionStatus = vi.fn(async () => ({
+    ...baseStatus,
+    runner: {
+      ...baseStatus.runner,
+      detail: "Background Runner stopped.",
+      state: runnerState,
+    },
+  }));
+  const retry = vi.fn(async () => {
+    runnerState = "starting";
+  });
+  setup.bridge.retryDeviceConnection = retry;
+
+  await render(setup);
+  await waitForText("This Mac’s background connection stopped", "runner offline recovery bar");
+  await act(async () => button("Reconnect").click());
+  expect(retry).toHaveBeenCalledWith({ deploymentId });
+  await vi.waitFor(() =>
+    expect(container().textContent).not.toContain("This Mac’s background connection stopped"),
+  );
+});

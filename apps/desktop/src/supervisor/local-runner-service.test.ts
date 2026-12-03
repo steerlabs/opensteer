@@ -2979,6 +2979,113 @@ describe("LocalRunnerService", () => {
     await expect(running.service.hasEnrolledRunners()).resolves.toBe(true);
   });
 
+  it("wakes live workers and recovers restart-exhausted slots on resume, host reconnect, and manual retry", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://wake-recovery.opensteer.test");
+    const running = fixture(await configuration(directory), targets, () => 0);
+
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const first = childAt(running.children, 0);
+    connect(first);
+    await start;
+
+    // 1. Live worker receives wake messages from resume(), wakeDeployment(), and manual retry.
+    const wakeCount = (child: typeof first) =>
+      child.messages.filter(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "type" in message &&
+          message.type === "runner.worker.wake",
+      ).length;
+    const awakeCount = (child: typeof first) =>
+      child.messages.filter(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "type" in message &&
+          message.type === "runner.worker.power.awake",
+      ).length;
+    await running.service.resume();
+    expect(awakeCount(first)).toBe(1);
+    expect(wakeCount(first)).toBe(1);
+
+    await running.service.wakeDeployment(target.deploymentId, { probeIfRunning: true });
+    expect(wakeCount(first)).toBe(2);
+
+    await running.service.retryDeviceConnection({ deploymentId: target.deploymentId });
+    expect(wakeCount(first)).toBe(3);
+
+    // 2. Exhaust the 5-attempt restart budget so the slot is left stopped.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const launched = running.children.length;
+      childAt(running.children, launched - 1).emit("exit", 1);
+      await eventually(() => running.children.length === launched + 1);
+    }
+    const exhaustedCount = running.children.length;
+    childAt(running.children, exhaustedCount - 1).emit("exit", 1);
+    await eventually(async () =>
+      (await running.service.status(target.deploymentId)).runner.detail.includes(
+        "until Opensteer is restarted",
+      ),
+    );
+    expect(running.children).toHaveLength(exhaustedCount);
+
+    // 3. System resume resets the exhausted budget and restarts the worker.
+    const resumed = running.service.resume();
+    await eventually(() => running.children.length === exhaustedCount + 1);
+    const afterResume = childAt(running.children, exhaustedCount);
+    connect(afterResume);
+    await resumed;
+    await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
+      runner: { state: "running" },
+    });
+
+    // 4. Exhaust again; Host reconnect (wakeDeployment) also recovers the failed slot.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const launched = running.children.length;
+      childAt(running.children, launched - 1).emit("exit", 1);
+      await eventually(() => running.children.length === launched + 1);
+    }
+    const secondExhausted = running.children.length;
+    childAt(running.children, secondExhausted - 1).emit("exit", 1);
+    await eventually(async () =>
+      (await running.service.status(target.deploymentId)).runner.detail.includes(
+        "until Opensteer is restarted",
+      ),
+    );
+    const woken = running.service.wakeDeployment(target.deploymentId);
+    await eventually(() => running.children.length === secondExhausted + 1);
+    const afterWake = childAt(running.children, secondExhausted);
+    connect(afterWake);
+    await woken;
+    await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
+      runner: { state: "running" },
+    });
+
+    // 5. Exhaust again; manual Reconnect (retryDeviceConnection) recovers the failed slot.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const launched = running.children.length;
+      childAt(running.children, launched - 1).emit("exit", 1);
+      await eventually(() => running.children.length === launched + 1);
+    }
+    const thirdExhausted = running.children.length;
+    childAt(running.children, thirdExhausted - 1).emit("exit", 1);
+    await eventually(async () =>
+      (await running.service.status(target.deploymentId)).runner.detail.includes(
+        "until Opensteer is restarted",
+      ),
+    );
+    await running.service.retryDeviceConnection({ deploymentId: target.deploymentId });
+    await eventually(() => running.children.length === thirdExhausted + 1);
+    connect(childAt(running.children, thirdExhausted));
+    await eventually(
+      async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+    );
+  });
+
   it("reports the worker's last output when it stops unexpectedly", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
