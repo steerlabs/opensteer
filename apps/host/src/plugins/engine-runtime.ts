@@ -276,6 +276,11 @@ export async function startEngine(
           engine: Deferred.await(ready),
           owner,
           blobs,
+          purgeAccountData: (plugins) =>
+            Effect.forEach(plugins, ({ id }) => local.purgeCache(id), { discard: true }).pipe(
+              Effect.andThen(callback("purgeAccountData", { plugins })),
+              Effect.asVoid,
+            ),
           authorizeBackground: (plugin) =>
             Effect.flatMap(CurrentPluginRequest, (request) =>
               callback("authorize", {
@@ -1278,6 +1283,7 @@ export async function startEngine(
                 continue;
               }
               const setup = yield* engine.accountConnections.oauthSetup({
+                connection: connection.id,
                 owner,
                 provider: connection.provider.id,
                 method,

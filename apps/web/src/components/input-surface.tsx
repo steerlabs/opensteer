@@ -823,7 +823,7 @@ function RequestPanel({
         </div>
       )}
       <div className="action-panel__content" data-scroll-edges="" ref={contentRef}>
-        {detail && !ownHead ? (
+        {detail && !ownHead && (request.kind !== "plugin.input" || surface.denied) ? (
           <RequestPanelDetail
             key={request.id}
             markdown={

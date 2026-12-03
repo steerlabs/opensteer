@@ -6,7 +6,15 @@ import {
   type WebhookSourceDispatcher,
 } from "./webhooks.ts";
 /** The shared PluginEngine interface and remote client options; projected from PluginEngineApi. */
-import { Context, type Effect, type Redacted, type Result, type Stream, Schema } from "effect";
+import {
+  Context,
+  type Effect,
+  type Redacted,
+  type Result,
+  type Scope,
+  type Stream,
+  Schema,
+} from "effect";
 import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import type { WebhookSetupApi } from "./webhook-setup.ts";
 import type { PluginEngineApi } from "./http.ts";
@@ -83,7 +91,7 @@ export interface AccountConnectionCompletion {
   /** The app requirement the connection links its account to. */
   readonly target: { readonly app: AppId; readonly requirement: string };
 }
-/** Product metadata participates in the resource transaction; hooks must perform no external I/O. */
+/** Product metadata participates in the resource transaction. Keep provider I/O outside these hooks. */
 export interface ResourceLifecycle {
   /**
    * The user links a subject has to an app whose accounts they may still use, oldest link first,
@@ -235,6 +243,10 @@ export interface ResourceLifecycle {
   readonly accountCreated: (account: Account) => Effect.Effect<void, StorageError>;
   /** Called after active-work checks, before deleting credentials in the same transaction. */
   readonly accountRemoving: (account: Account) => Effect.Effect<void, StorageError>;
+  /** Purge data derived from a permanently refused grant. The scope closes after settlement. */
+  readonly accountAuthorizationLost?: (
+    account: Account,
+  ) => Effect.Effect<void, StorageError, Scope.Scope>;
   /**
    * Called once for a newly stored OAuth client, registered by a person or automatically, before
    * its transaction commits. A product that decides who may use clients records that here.

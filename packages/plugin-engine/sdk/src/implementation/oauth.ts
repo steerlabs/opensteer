@@ -46,6 +46,7 @@ import {
 import { lockApp } from "./apps.ts";
 import { requireTargetProvider } from "./connection-target.ts";
 import { Account } from "../contracts/account.ts";
+import { selectFirstPartyOAuthClient } from "./oauth-client-selection.ts";
 import {
   BrokeredOAuthAttempt,
   BrokeredOAuthResult,
@@ -309,7 +310,8 @@ type ReconnectReason =
   | "renewal_interrupted"
   | "not_renewable"
   | "renewal_refused"
-  | "scope_exceeded";
+  | "scope_exceeded"
+  | "scope_missing";
 
 /** Span attributes for a safe failure cause, matching the protocol spans' attribute names. */
 const causeAttributes = (cause: OAuthFailureCause) => ({
@@ -406,7 +408,11 @@ const reconnectRequired = (
     Effect.as(
       new OAuthReconnectRequired({
         account,
-        ...(reason === "renewal_interrupted" || reason === "scope_exceeded" ? { reason } : {}),
+        ...(reason === "renewal_interrupted" ||
+        reason === "scope_exceeded" ||
+        reason === "scope_missing"
+          ? { reason }
+          : {}),
         ...(cause === undefined ? {} : { cause }),
       }),
     ),
@@ -457,25 +463,26 @@ const outcome = (error: OAuthProtocolFailed) =>
  * One other failure ends the grant: a token endpoint the host policy now refuses cannot renew
  * this saved grant. A new sign-in settles it.
  */
-const renewalOutcome = (error: OAuthProtocolFailed): "reconnect" | OAuthRenewalFailed["reason"] =>
-  Match.value(outcome(error)).pipe(
+const renewalOutcome = (error: OAuthProtocolFailed): "reconnect" | OAuthRenewalFailed["reason"] => {
+  // A broker can confirm invalid_grant without exposing the provider's HTTP status.
+  if (error.reason === "invalid_grant") return "reconnect";
+  return Match.value(outcome(error)).pipe(
     Match.when("blocked", () => "reconnect" as const),
     Match.when("unavailable", () => "service_unavailable" as const),
     Match.when("limited", () => "rate_limited" as const),
     Match.when("rejected", () =>
-      error.reason === "invalid_grant"
-        ? ("reconnect" as const)
-        : error.reason === "invalid_client" ||
-            error.providerError === "unauthorized_client" ||
-            error.status === 401
-          ? ("client_rejected" as const)
-          : isOAuthErrorResponse(error)
-            ? ("renewal_rejected" as const)
-            : ("incompatible_response" as const),
+      error.reason === "invalid_client" ||
+      error.providerError === "unauthorized_client" ||
+      error.status === 401
+        ? ("client_rejected" as const)
+        : isOAuthErrorResponse(error)
+          ? ("renewal_rejected" as const)
+          : ("incompatible_response" as const),
     ),
     Match.whenOr("incompatible", "unanswered", () => "incompatible_response" as const),
     Match.exhaustive,
   );
+};
 
 const registrationFailed = (error: OAuthProtocolFailed, callbackUrl: typeof HttpUrl.Type) => {
   const reason = Match.value(outcome(error)).pipe(
@@ -674,12 +681,23 @@ export const makeOAuth = (
       .flatMap((part) => (separator === undefined ? [part] : part.split(separator)))
       .filter((granted) => granted !== "");
   };
-  /** Whether a token response for the operator's client reports only scopes the client allows. */
-  const grantAllowed = (id: FirstPartyOAuthClientId, scope: string | undefined) => {
+  /** Check the operator's scope ceiling and the brokered sign-in's functional scopes. */
+  const grantRefusal = (
+    id: FirstPartyOAuthClientId,
+    scope: string | undefined,
+    broker?: BrokeredOAuthAttempt,
+  ) => {
     const client = firstPartyClients().get(id);
-    if (client === undefined) return false;
+    if (client === undefined) return "scope_exceeded" as const;
     const allowed = allowedScopes(client);
-    return (grantedScopes(client, scope) ?? []).every((granted) => allowed.includes(granted));
+    const granted = grantedScopes(client, scope) ?? [];
+    if (granted.some((value) => !allowed.includes(value))) return "scope_exceeded" as const;
+    // offline_access requests renewal and can be absent from access-token scopes.
+    if (
+      broker?.binding.scopes.some((value) => value !== "offline_access" && !granted.includes(value))
+    )
+      return "scope_missing" as const;
+    return undefined;
   };
   /**
    * The operator's client and authorization server as configured now, or undefined when the
@@ -894,49 +912,6 @@ export const makeOAuth = (
         : { attributes, request: protocol.refresh({ ...operating, clientKind, refreshToken }) };
     });
 
-  /**
-   * The operator's client to sign in with, and the scopes to ask for, when one is configured for
-   * exactly the method's authorization and token endpoints. The endpoints decide only whether it
-   * is offered: an issuer, which a provider can claim, never does, and signing in uses the
-   * operator's endpoints whatever the provider declares. The method's scopes are asked for, or the
-   * client's `defaultScopes` when it declares none, and every one must be among `allowedScopes`.
-   * Scopes discovered only in the resource's advertised list are what it offers, not what it
-   * requires, so they are narrowed to `allowedScopes`; the client is offered when any remain.
-   * An `unlisted` client is offered only to reconnect an account whose grant it issued, `reconnecting`.
-   */
-  const firstPartyClient = (
-    discovered: {
-      readonly grant: string;
-      readonly server: OAuthTokenServer;
-      readonly scopes: readonly string[];
-      readonly scopesAdvertised?: true | undefined;
-    },
-    reconnecting?: FirstPartyOAuthClientId,
-  ) => {
-    if (discovered.grant !== "authorization_code") return undefined;
-    const { server } = discovered;
-    const same = (declared: string | undefined, configured: string) =>
-      declared !== undefined && new URL(declared).href === new URL(configured).href;
-    for (const client of firstPartyClients().values()) {
-      if (client.broker !== undefined && options?.broker === undefined) continue;
-      if (client.unlisted === true && client.id !== reconnecting) continue;
-      if (
-        !same(server.authorization_endpoint, client.server.authorizationUrl) ||
-        !same(server.token_endpoint, client.server.tokenUrl)
-      )
-        continue;
-      const allowed = allowedScopes(client);
-      if (discovered.scopesAdvertised === true && discovered.scopes.length > 0) {
-        const scopes = discovered.scopes.filter((scope) => allowed.includes(scope));
-        if (scopes.length === 0) continue;
-        return { client, scopes };
-      }
-      const scopes = discovered.scopes.length === 0 ? client.defaultScopes : discovered.scopes;
-      if (!scopes.every((scope) => allowed.includes(scope))) continue;
-      return { client, scopes };
-    }
-    return undefined;
-  };
   const encrypt = (identity: AccountId | OAuthAttemptId | OAuthClientId, value: unknown) =>
     decode(JsonObject, value).pipe(
       Effect.flatMap((value) => credentials.encrypt(identity, Redacted.make(value))),
@@ -975,15 +950,20 @@ export const makeOAuth = (
     });
   };
 
-  const resolveSetup = (input: {
-    readonly provider: ProviderId;
-    readonly method: string;
-    readonly redirectUri?: string | undefined;
-  }) =>
+  const resolveSetup = (input: typeof CheckOAuthSetup.Type) =>
     Effect.gen(function* () {
       if (protocol === undefined || options === undefined)
         return yield* new OAuthSetupFailed({ reason: "unsupported" });
-      return yield* setupOf(yield* storedProvider(input.provider), input);
+      // Shared provider rows omit hosts. Only the app requirement can supply them.
+      if (input.connection === undefined)
+        return yield* setupOf(yield* storedProvider(input.provider), input);
+      const connection = yield* readConnection(db, {
+        connection: input.connection,
+        owner: input.owner,
+      });
+      if (connection.provider !== input.provider)
+        return yield* new ProviderNotFound({ provider: input.provider });
+      return yield* setupOf(yield* requireTargetProvider(db, connection), input);
     });
 
   const storedProvider = (id: ProviderId) =>
@@ -1040,9 +1020,28 @@ export const makeOAuth = (
             });
       // Stored clients belong to the server the sign-in discovered, not to the provider.
       const issuer = oauthClientIssuer(discovered.server);
-      return { method, redirect, discovered, registration, previous, issuer };
+      return {
+        method,
+        redirect,
+        discovered,
+        registration,
+        previous,
+        issuer,
+        hosts: provider.definition.hosts ?? [],
+      };
     });
   type Resolved = Effect.Success<ReturnType<typeof resolveSetup>>;
+  const firstPartyClient = (
+    { discovered, hosts }: Resolved,
+    reconnecting?: FirstPartyOAuthClientId,
+  ) =>
+    selectFirstPartyOAuthClient(
+      options?.firstPartyClients ?? [],
+      discovered,
+      hosts,
+      options?.broker !== undefined,
+      reconnecting,
+    );
 
   /**
    * What a registered client was registered for, as its registration request said it: the
@@ -1334,7 +1333,7 @@ export const makeOAuth = (
       // A registered client the caller is refused still counts, as a start finds it too.
       const existing = yield* existingAutomatic(input.owner, resolved);
       // The operator's own client, after the owner's registered clients and before CIMD and DCR.
-      const firstParty = existing === undefined ? firstPartyClient(discovered) : undefined;
+      const firstParty = existing === undefined ? firstPartyClient(resolved) : undefined;
       const mode =
         existing === undefined && firstParty === undefined && registration === "manual"
           ? ("client-required" as const)
@@ -1612,7 +1611,7 @@ export const makeOAuth = (
           kind: "stored" as const,
           ...(yield* authorizedClientUse(existing.row, existing.secret, input, resolved)),
         };
-      const firstParty = firstPartyClient(discovered, reconnecting);
+      const firstParty = firstPartyClient(resolved, reconnecting);
       if (firstParty !== undefined) return { kind: "firstParty" as const, firstParty };
       if (registration === "client_id_metadata_document") {
         const url =
@@ -1804,12 +1803,13 @@ export const makeOAuth = (
       readonly owner: OwnerId;
       readonly provider: ProviderId;
     },
+    provider: Provider,
     existing?: Account,
   ) =>
     Effect.gen(function* () {
       if (protocol === undefined || options === undefined)
         return yield* new OAuthClientUnavailable(input);
-      const resolved = yield* resolveSetup(input);
+      const resolved = yield* setupOf(provider, input);
       const { method, discovered } = resolved;
       const chosen = yield* chooseClient(input, resolved, existing);
       if (chosen.kind === "firstParty")
@@ -2082,7 +2082,7 @@ export const makeOAuth = (
         return { status: "completed" as const, account: saved.state.account };
       const connection = yield* requireOpen(input, saved);
       // Never discover or register a client for a provider the target app no longer requires.
-      yield* requireTargetProvider(db, connection);
+      const provider = yield* requireTargetProvider(db, connection);
       const existing =
         connection.reconnectAccount === null
           ? undefined
@@ -2105,6 +2105,8 @@ export const makeOAuth = (
           // Attempts are encrypted as JSON, so an unnamed account omits the key.
           ...(label === undefined ? {} : { label }),
         },
+        // Hosted sign-in checks the reviewed declaration against the active one before starting.
+        { id: provider.id, definition: connection.target.reviewedProvider },
         existing,
       ).pipe(
         // Agents reading the request learn what the person connecting was shown.
@@ -2505,8 +2507,10 @@ export const makeOAuth = (
         return { tokens, scope, named, holding };
       });
       const { tokens, scope, named, holding } = exchange;
-      // The operator's client keeps no grant holding a scope it does not allow.
-      if (isFirstPartyAttempt(attempt) && !grantAllowed(attempt.firstParty, tokens.scope)) {
+      const refusal = isFirstPartyAttempt(attempt)
+        ? grantRefusal(attempt.firstParty, tokens.scope, attempt.broker)
+        : undefined;
+      if (isFirstPartyAttempt(attempt) && refusal !== undefined) {
         yield* revokeRefused(
           attempt.firstParty,
           {
@@ -2516,7 +2520,7 @@ export const makeOAuth = (
           attempt.broker,
         );
         return yield* new OAuthCompletionFailed({
-          reason: "scope_exceeded",
+          reason: refusal,
           cause: { stage: "exchange", field: "scope" },
         });
       }
@@ -2848,21 +2852,25 @@ export const makeOAuth = (
                 outcome,
                 cause: causeOf(stage, error),
                 retry: retryAfterOf(outcome, error),
-                exceeded: undefined,
+                refusedGrant: undefined,
               };
             }),
-            // A renewal of a grant to the operator's client must not report a scope the client
-            // does not allow. The grant then needs reconnecting, and the response's tokens are
-            // revoked.
-            Effect.filterOrFail(
-              (tokens) => !isFirstPartyGrant(grant) || grantAllowed(grant.firstParty, tokens.scope),
-              (tokens) => ({
+            Effect.flatMap((tokens) => {
+              const reason = isFirstPartyGrant(grant)
+                ? grantRefusal(grant.firstParty, tokens.scope, grant.broker)
+                : undefined;
+              if (reason === undefined) return Effect.succeed(tokens);
+              return Effect.fail({
                 outcome: "reconnect" as const,
                 cause: { stage, field: "scope" } satisfies OAuthFailureCause,
                 retry: {},
-                exceeded: { refreshToken: tokens.refresh_token, accessToken: tokens.access_token },
-              }),
-            ),
+                refusedGrant: {
+                  reason,
+                  refreshToken: tokens.refresh_token,
+                  accessToken: tokens.access_token,
+                },
+              });
+            }),
             Effect.flatMap((tokens) =>
               project(grant.response, { ...grant.fields, ...tokens }).pipe(
                 // The service issued tokens, but not in the shape the provider declares.
@@ -2870,7 +2878,7 @@ export const makeOAuth = (
                   outcome: "incompatible_response" as const,
                   cause: { stage } satisfies OAuthFailureCause,
                   retry: {},
-                  exceeded: undefined,
+                  refusedGrant: undefined,
                 })),
                 Effect.map((fields) => ({ tokens, fields })),
               ),
@@ -2878,32 +2886,50 @@ export const makeOAuth = (
             Effect.result,
           );
           if (result._tag === "Failure") {
-            const { outcome, cause, retry, exceeded } = result.failure;
+            const { outcome, cause, retry, refusedGrant } = result.failure;
             yield* Effect.annotateCurrentSpan("oauth.renewal.outcome", outcome);
             const released = `ready_${yield* nextId}`;
             // Only the process holding the claim may settle it. Otherwise another process has
             // already settled this revision, and the loop reads its result.
-            const settled = yield* transaction(db, (tx) =>
-              Effect.gen(function* () {
-                const current = yield* query(() =>
-                  tx.findFirst("oauthGrants", { where: (b) => b("id", "=", account.id) }),
-                );
-                if (current?.status !== claim) return false;
-                yield* query(() =>
-                  tx.updateMany("oauthGrants", {
-                    where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
-                    // Anything but a refusal releases the claim with the grant and its refresh
-                    // token unchanged, so a later call can renew it.
-                    set:
-                      outcome === "reconnect"
-                        ? { status: "reconnect" }
-                        : { status: released, updatedAt: row.updatedAt },
-                  }),
-                );
-                return true;
-              }),
+            const settlement = Effect.scoped(
+              transaction(db, (tx) =>
+                Effect.gen(function* () {
+                  if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost) {
+                    // Account removal and reconnect also lock the account before changing the grant.
+                    yield* query(() =>
+                      tx.updateMany("accounts", {
+                        where: (b) => b("id", "=", account.id),
+                        set: { createdAt: account.createdAt },
+                      }),
+                    );
+                  }
+                  const current = yield* query(() =>
+                    tx.findFirst("oauthGrants", { where: (b) => b("id", "=", account.id) }),
+                  );
+                  if (current?.status !== claim) return false;
+                  if (outcome === "reconnect" && lifecycle?.accountAuthorizationLost)
+                    yield* lifecycle.accountAuthorizationLost(account);
+                  yield* query(() =>
+                    tx.updateMany("oauthGrants", {
+                      where: (b) => b.and(b("id", "=", account.id), b("status", "=", claim)),
+                      // Anything but a refusal releases the claim with the grant and its refresh
+                      // token unchanged, so a later call can renew it.
+                      set:
+                        outcome === "reconnect"
+                          ? { status: "reconnect" }
+                          : { status: released, updatedAt: row.updatedAt },
+                    }),
+                  );
+                  return true;
+                }),
+              ),
             );
-            if (exceeded !== undefined && isFirstPartyGrant(grant)) {
+            // The purge can interrupt the invocation that found the revoked grant. Commit its
+            // reconnect state even when that invocation is cancelled while removing its data.
+            const settled = yield* outcome === "reconnect" && lifecycle?.accountAuthorizationLost
+              ? Effect.uninterruptible(settlement)
+              : settlement;
+            if (refusedGrant !== undefined && isFirstPartyGrant(grant)) {
               // The refused response's tokens are revoked whether or not this claim still held
               // the grant. When it did, the grant has ended too, so its refresh token is revoked
               // if the response rotated none. A grant that replaced it meanwhile, such as by a
@@ -2911,14 +2937,17 @@ export const makeOAuth = (
               yield* revokeRefused(
                 grant.firstParty,
                 settled
-                  ? { ...exceeded, refreshToken: exceeded.refreshToken ?? grant.refreshToken }
-                  : exceeded,
+                  ? {
+                      ...refusedGrant,
+                      refreshToken: refusedGrant.refreshToken ?? grant.refreshToken,
+                    }
+                  : refusedGrant,
                 grant.broker,
               );
-              if (settled) return yield* reconnect("scope_exceeded", cause);
+              if (settled) return yield* reconnect(refusedGrant.reason, cause);
             }
             if (!settled) {
-              recorded.lost = exceeded === undefined ? cause : "tokens";
+              recorded.lost = refusedGrant === undefined ? cause : "tokens";
               return undefined;
             }
             if (outcome === "reconnect")

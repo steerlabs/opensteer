@@ -3,20 +3,79 @@ import { AddressText } from "../ui/address-text.js";
 import {
   pluginAuthorText,
   pluginConsentLines,
+  pluginInputApprovalField,
   pluginInputContent,
   pluginRequestResponses,
   pluginRequestView,
   type PluginInputField,
 } from "@opensteer/client/plugins";
 import type { Request } from "@opensteer/core";
+import { markdownSourceTree, type Nodes } from "@opensteer/shared/markdownParser";
 import { useNavigation } from "@react-navigation/native";
-import { useState, type ReactNode } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { Fragment, memo, useState, type ReactNode } from "react";
+import { StyleSheet, Text, TextInput, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, monoFontFamily, SwitchRow } from "../ui/primitives.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import type { RequestResponder } from "./use-request-response.js";
+
+/** Render only text and formatting from an MCP server's message. */
+export const PluginElicitationMessage = memo(function PluginElicitationMessage({
+  text,
+}: {
+  readonly text: string;
+}): ReactNode {
+  return (
+    <AppText role="secondary" selectable tone="soft">
+      {renderElicitationNodes(markdownSourceTree(text).children, "\n\n")}
+    </AppText>
+  );
+});
+
+function renderElicitationNodes(nodes: readonly Nodes[], separator = ""): ReactNode {
+  return nodes
+    .filter((node) => node.type !== "html" && node.type !== "image" && node.type !== "definition")
+    .map((node, index) => (
+      <Fragment key={index}>
+        {index === 0 ? null : separator}
+        {renderElicitationNode(node)}
+      </Fragment>
+    ));
+}
+
+function renderElicitationNode(node: Nodes): ReactNode {
+  switch (node.type) {
+    case "text":
+    case "code":
+      return node.value;
+    case "break":
+      return "\n";
+    case "strong":
+      return <Text style={styles.strong}>{renderElicitationNodes(node.children)}</Text>;
+    case "emphasis":
+      return <Text style={styles.emphasis}>{renderElicitationNodes(node.children)}</Text>;
+    case "inlineCode":
+      return <Text style={styles.monoText}>{node.value}</Text>;
+    case "list":
+      return node.children.map((item, index) => (
+        <Fragment key={index}>
+          {index === 0 ? null : "\n"}
+          {node.ordered ? `${(node.start ?? 1) + index}. ` : "• "}
+          {renderElicitationNodes(item.children, "\n")}
+        </Fragment>
+      ));
+    case "paragraph":
+    case "heading":
+    case "link":
+    case "linkReference":
+      return renderElicitationNodes(node.children);
+    case "blockquote":
+      return renderElicitationNodes(node.children, "\n");
+    default:
+      return null;
+  }
+}
 
 /**
  * `plugin.account`, `plugin.approval` and `plugin.input` in the Request sheet,
@@ -135,21 +194,38 @@ export function PluginRequestBody(props: {
       </View>
     );
   const content = pluginInputContent(view.form, answers);
+  const decision = pluginInputApprovalField(view.form);
   return (
     <View style={styles.section}>
       {who}
       <AppText role="secondary" tone="muted">
-        Only {view.plugin.name} receives your answer. Opensteer doesn’t pass it to the agent.
+        {decision
+          ? "Your choice is sent to the MCP server."
+          : `Only ${view.plugin.name} receives your answer. Opensteer doesn’t pass it to the agent.`}
       </AppText>
-      {view.form.fields.map((field) => (
-        <InputField
-          disabled={session.pendingId !== null}
-          field={field}
-          key={field.id}
-          onChange={(values) => setAnswers({ ...answers, [field.id]: values })}
-          values={answers[field.id] ?? []}
-        />
-      ))}
+      {view.argumentsText === undefined ? null : (
+        <View style={styles.mono}>
+          <AppText role="caption" selectable style={styles.monoText}>
+            {view.argumentsText}
+          </AppText>
+        </View>
+      )}
+      {decision ? (
+        <>
+          <AppText role="secondary">{decision.prompt}</AppText>
+          {decision.description ? <PluginElicitationMessage text={decision.description} /> : null}
+        </>
+      ) : (
+        view.form.fields.map((field) => (
+          <InputField
+            disabled={session.pendingId !== null}
+            field={field}
+            key={field.id}
+            onChange={(values) => setAnswers({ ...answers, [field.id]: values })}
+            values={answers[field.id] ?? []}
+          />
+        ))
+      )}
       {"problem" in content && view.form.unsupported.length ? (
         <AppText role="caption" tone="muted">
           {content.problem}
@@ -158,24 +234,39 @@ export function PluginRequestBody(props: {
       {status}
       <AnswerRow>
         <AnswerPill
-          busy={session.pendingId === "plugin-input-decline"}
+          busy={session.pendingId === "plugin-input-cancel"}
           disabled={locked}
-          label="Decline"
+          label="Cancel"
           onPress={() =>
-            void responder.submit(pluginRequestResponses.inputDeclined, "plugin-input-decline")
+            void responder.submit(pluginRequestResponses.inputCancelled, "plugin-input-cancel")
           }
           tone="secondary"
         />
-        <AnswerPill
-          busy={session.pendingId === "plugin-input"}
-          disabled={locked || "problem" in content}
-          label="Send"
-          onPress={() =>
-            "content" in content &&
-            void responder.submit(pluginRequestResponses.input(content.content), "plugin-input")
-          }
-          tone="primary"
-        />
+        {decision ? (
+          decision.choices.map(({ value, label }) => (
+            <AnswerPill
+              busy={session.pendingId === value}
+              disabled={locked}
+              key={value}
+              label={label}
+              onPress={() =>
+                void responder.submit(pluginRequestResponses.input({ [decision.id]: value }), value)
+              }
+              tone={value === "ALLOW_ONCE" ? "primary" : "secondary"}
+            />
+          ))
+        ) : (
+          <AnswerPill
+            busy={session.pendingId === "plugin-input"}
+            disabled={locked || "problem" in content}
+            label="Send"
+            onPress={() =>
+              "content" in content &&
+              void responder.submit(pluginRequestResponses.input(content.content), "plugin-input")
+            }
+            tone="primary"
+          />
+        )}
       </AnswerRow>
     </View>
   );
@@ -250,6 +341,8 @@ function InputField(props: {
 }
 
 const styles = StyleSheet.create({
+  strong: { fontWeight: "700" },
+  emphasis: { fontStyle: "italic" },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: space[6] },
   field: { gap: space[6] },
   input: {

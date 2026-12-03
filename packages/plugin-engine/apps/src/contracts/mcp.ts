@@ -32,6 +32,7 @@ export const mcpSdkTimerCeilingMs = 2_147_483_647;
 /** Server and headers for this selected account. Headers are a credential snapshot. */
 export const McpToolsOptions = Schema.Struct({
   url: HttpUrl,
+  protocolVersion: Schema.optional(Schema.Literal("2026-07-28")),
   accountId: Schema.optional(AccountId),
   headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   signal: Schema.optional(Schema.instanceOf(AbortSignal)),
@@ -52,6 +53,7 @@ export const McpHealthInput = Schema.Struct({
   ...McpToolsOptions.fields,
   headers: Schema.Record(Schema.String, Schema.String),
   deadline: Schema.optional(Schema.Finite),
+  probe: Schema.optional(Schema.Struct({ name: Schema.String, arguments: JsonObject })),
 });
 
 /**
@@ -60,7 +62,10 @@ export const McpHealthInput = Schema.Struct({
  * share one budget that ends `mcpHealthReserveMs` before the deadline. `timeoutMs` bounds the whole
  * check too; it can shorten the budget, never extend it.
  */
-export type McpHealthOptions = Pick<typeof McpHealthInput.Type, "url" | "headers" | "timeoutMs">;
+export type McpHealthOptions = Pick<
+  typeof McpHealthInput.Type,
+  "url" | "headers" | "timeoutMs" | "protocolVersion" | "probe"
+>;
 
 /** What `mcpHealth` reads from the check context the host passes to a provider's `health`. */
 export type McpHealthCheck = Pick<AccountCheckContext<AuthMethods>, "signal" | "deadline"> & {

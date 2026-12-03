@@ -7,7 +7,9 @@ import { controlledClientSession } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { ConnectionController } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
+import { createId, RequestSchema } from "@opensteer/core";
 import { PluginsArea } from "./plugins-area.js";
+import { ThreadPluginAction } from "./plugin-request-action.js";
 
 /*
  * The Plugins area's background controls a person must be able to reach, over
@@ -86,6 +88,92 @@ function button(label: string): HTMLButtonElement {
 async function press(label: string) {
   await act(async () => button(label).click());
 }
+
+it.each([
+  ["Keep blocked", { action: "accept", content: { approval_choice: "DENY_ONCE" } }],
+  ["Cancel", { action: "cancel" }],
+] as const)("sends the exact MCP response for %s", async (label, value) => {
+  const client = await host();
+  const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({ type: "request.respond" });
+  const request = RequestSchema.parse({
+    id: createId("request"),
+    callId: "workspace-form",
+    kind: "plugin.input",
+    mode: "durable",
+    originatingRunId: createId("run"),
+    originatingOccurrenceId: null,
+    originatingThreadId: createId("thread"),
+    requestedBy: createId("user"),
+    requiredActor: "owner",
+    createdAt: new Date().toISOString(),
+    cancellationReason: null,
+    resolvedAt: null,
+    resolvedBy: null,
+    response: null,
+    status: "pending",
+    payload: { kind: "plugin.input", executionId: "exe_calendar", interactionId: "int_calendar" },
+    presentation: {
+      kind: "external",
+      title: "Google Calendar: delete_event",
+      detail: [
+        "**Opensteer review demo (🔒 Private)**",
+        "Thu, Dec 10",
+        "",
+        "- *Primary calendar*",
+        "- `delete_event`",
+        "",
+        '<img src="https://example.test/raw" onerror="alert(1)">',
+        "",
+        "![tracking](https://example.test/pixel) [unsafe](javascript:alert%281%29) [data](data:text/html,evil)",
+      ].join("\n"),
+      subject: { kind: "plugin.input", id: "exe_calendar" },
+      plugin: {
+        plugin: { id: "calendar", name: "Google Calendar", author: "catalog" },
+        decision: {
+          kind: "input",
+          tool: "delete_event",
+          executionId: "exe_calendar",
+          arguments: { summary: "Review event" },
+          schema: {
+            type: "object",
+            required: ["approval_choice"],
+            properties: {
+              approval_choice: {
+                type: "string",
+                enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                enumNames: ["Yes this time", "Always for this tool", "Keep blocked"],
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  const reviewed = { ...request, reviewedRevision: "1" };
+  await act(async () => root!.render(<ThreadPluginAction disabled={false} request={reviewed} />));
+  expect(node.querySelector("strong")?.textContent).toBe("Opensteer review demo (🔒 Private)");
+  expect(node.querySelector("p")?.textContent).toBe(
+    "Opensteer review demo (🔒 Private)\nThu, Dec 10",
+  );
+  expect(node.querySelector("li em")?.textContent).toBe("Primary calendar");
+  expect(node.querySelector("li code")?.textContent).toBe("delete_event");
+  expect(node.querySelector("img, a, [onerror]")).toBeNull();
+  expect(text()).not.toContain("**Opensteer");
+  expect(text()).not.toContain("Written by an agent");
+  expect(text()).toContain("Google Calendar");
+  expect(text()).toContain("Review event");
+  expect(button("Always for this tool")).toBeDefined();
+  await press(label);
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "request.respond",
+      response: { kind: "external", value },
+    }),
+  );
+});
 async function type(field: HTMLInputElement, value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(
