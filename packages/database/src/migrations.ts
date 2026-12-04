@@ -20,6 +20,11 @@ import {
   threadFoldersAndUiThemesMigrationName,
 } from "./thread-folders-and-ui-themes-migration.js";
 export { threadFoldersAndUiThemesMigrationName } from "./thread-folders-and-ui-themes-migration.js";
+import {
+  APP_HOSTED_OPERATIONS_SQL,
+  appHostedOperationsMigrationName,
+} from "./app-hosted-operations-migration.js";
+export { appHostedOperationsMigrationName } from "./app-hosted-operations-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1258,6 +1263,11 @@ export function migrationProvider(options?: {
               [threadFoldersAndUiThemesMigrationName]: {
                 async up(database) {
                   await sql.raw(THREAD_FOLDERS_AND_UI_THEMES_SQL).execute(database);
+                },
+              },
+              [appHostedOperationsMigrationName]: {
+                async up(database) {
+                  await sql.raw(APP_HOSTED_OPERATIONS_SQL).execute(database);
                 },
               },
             }

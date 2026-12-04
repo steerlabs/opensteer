@@ -2971,7 +2971,6 @@ export async function createHostServer(
       case "app.access.grant":
       case "app.access.revoke":
       case "app.host.deploy":
-      case "app.host.stop":
       case "app.host.remove": {
         const result = await handleAppCommand(dependencies.apps, command, userId);
         if (command.type === "app.start") {

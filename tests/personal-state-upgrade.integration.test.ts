@@ -299,6 +299,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0138_app_hosted_deployments",
       "0139_programmable_apps",
       "0140_thread_folders_and_ui_themes",
+      "0141_app_hosted_operations_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

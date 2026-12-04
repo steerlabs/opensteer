@@ -2597,13 +2597,19 @@ export interface AppAccessTable {
 export interface AppHostedDeploymentTable {
   appId: import("@opensteer/core").AppId;
   deploymentId: import("@opensteer/core").AppHostedDeploymentId;
-  state: import("@opensteer/core").AppHostedState;
   url: string;
-  sourceVersion: number;
   persistentData: boolean;
   envKeys: JsonColumn<readonly string[]>;
-  lastError: string | null;
+  /** What links serve, and since when; null while nothing is live. */
+  liveVersion: number | null;
   deployedAt: NullableTimestamp;
+  operationStage: import("@opensteer/core").AppHostedStage | null;
+  operationVersion: number | null;
+  operationStartedAt: NullableTimestamp;
+  failureStage: import("@opensteer/core").AppHostedStage | null;
+  failureVersion: number | null;
+  failureMessage: string | null;
+  failedAt: NullableTimestamp;
   updatedAt: Timestamp;
 }
 export interface AppHostedCleanupQueueTable {

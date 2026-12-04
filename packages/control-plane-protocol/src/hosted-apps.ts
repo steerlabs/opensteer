@@ -1,8 +1,10 @@
 import {
   AppAccessIdSchema,
   AppHostedEnvKeySchema,
-  AppHostedEnvSchema,
-  AppHostedStateSchema,
+  AppHostedEnvPatchSchema,
+  AppHostedFailureSchema,
+  AppHostedLiveSchema,
+  AppHostedOperationSchema,
   AppIdSchema,
   AppNameSchema,
   hostedAppMaxEnvVars,
@@ -28,15 +30,12 @@ export const hostedAppDeployContentType = "application/vnd.opensteer.hosted-app-
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
 export const hostedAppCapabilitiesPath = "/v1/host/hosted-apps/capabilities";
+/** Accepts a source archive and starts a deploy; it answers before the build does. */
 export const hostedAppDeployPath = "/v1/host/hosted-apps/deploy";
 export const hostedAppsListPath = "/v1/host/hosted-apps";
 
 export function hostedAppByAppIdPath(appId: string): string {
   return `/v1/host/hosted-apps/${encodeURIComponent(appId)}`;
-}
-
-export function hostedAppStopPath(appId: string): string {
-  return `${hostedAppByAppIdPath(appId)}/stop`;
 }
 
 export function hostedAppLogsPath(appId: string): string {
@@ -71,14 +70,15 @@ export const HostedAppSummarySchema = z.object({
   appId: AppIdSchema,
   name: AppNameSchema,
   appKey: HostedAppKeySchema,
-  state: AppHostedStateSchema,
   url: z.url().max(1_024),
-  sourceVersion: z.number().int().positive(),
-  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  /** What links serve. Changes only once a new version answered a request. */
+  live: AppHostedLiveSchema.nullable(),
+  /** A deploy still running; the cloud owns it, so the Host only follows it. */
+  operation: AppHostedOperationSchema.nullable(),
+  /** The last deploy that did not go live, until the next one starts. */
+  failure: AppHostedFailureSchema.nullable(),
   persistentData: z.boolean(),
   envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
-  lastError: z.string().max(2_000).nullable(),
-  deployedAt: IsoDateTimeSchema.nullable(),
   updatedAt: IsoDateTimeSchema,
   access: z.array(HostedAppAccessSummarySchema).max(50),
 });
@@ -94,14 +94,26 @@ export type HostedAppCapabilitiesResponse = z.infer<typeof HostedAppCapabilities
 
 export const DeployHostedAppMetadataSchema = z.strictObject({
   appId: AppIdSchema,
+  /** The registered cloud record this deploy expects to update; prevents resurrecting a deleted row. */
+  expectedHostedAppId: HostedAppIdSchema.optional(),
   name: AppNameSchema,
   sourceVersion: z.number().int().positive(),
   sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   startCommand: z.string().trim().min(1).max(16_384),
   persistentData: z.boolean().optional(),
-  env: AppHostedEnvSchema.optional(),
+  /** Changes to the saved environment: a value sets a key, null removes it, others stay. */
+  env: AppHostedEnvPatchSchema.optional(),
 });
 export type DeployHostedAppMetadata = z.infer<typeof DeployHostedAppMetadataSchema>;
+
+/**
+ * Gives an app its cloud record (its address and share-link secret) without deploying it, so a
+ * link can be made at once while the first deploy is still on its way. `PUT` on the app's path.
+ */
+export const RegisterHostedAppRequestSchema = z.strictObject({
+  name: AppNameSchema,
+});
+export type RegisterHostedAppRequest = z.infer<typeof RegisterHostedAppRequestSchema>;
 
 export const DeployHostedAppResponseSchema = z.object({
   hostedApp: HostedAppSummarySchema,
@@ -118,11 +130,6 @@ export const GetHostedAppResponseSchema = z.object({
 });
 export type GetHostedAppResponse = z.infer<typeof GetHostedAppResponseSchema>;
 
-export const StopHostedAppResponseSchema = z.object({
-  hostedApp: HostedAppSummarySchema,
-});
-export type StopHostedAppResponse = z.infer<typeof StopHostedAppResponseSchema>;
-
 export const DeleteHostedAppResponseSchema = z.object({
   appId: AppIdSchema,
   deleted: z.literal(true),
@@ -132,7 +139,6 @@ export type DeleteHostedAppResponse = z.infer<typeof DeleteHostedAppResponseSche
 export const HostedAppLogsResponseSchema = z.object({
   hostedAppId: HostedAppIdSchema,
   appId: AppIdSchema,
-  state: AppHostedStateSchema,
   logs: z.string().max(128 * 1_024),
   truncated: z.boolean(),
 });

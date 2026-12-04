@@ -94,7 +94,6 @@ const registry = agentCommandRegistry(
     grantAccess: async (_actor, command) => ({ type: command.type }) as never,
     revokeAccess: async (_actor, command) => ({ type: command.type }) as never,
     deployHosted: async () => ({}) as never,
-    stopHosted: async () => ({}) as never,
     removeHosted: async () => ({}) as never,
   },
 );

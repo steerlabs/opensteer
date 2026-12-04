@@ -9,6 +9,7 @@ import {
   hostedAppMaxArchiveBytes,
   hostedAppMaxDeployMetaBytes,
   hostedAppsListPath,
+  RegisterHostedAppRequestSchema,
   RevokeHostedAppAccessRequestSchema,
 } from "@opensteer/control-plane-protocol";
 import type { FastifyInstance } from "fastify";
@@ -98,16 +99,17 @@ export function registerHostedAppRoutes(
     return reply.header("cache-control", "no-store").send({ hostedApp });
   });
 
-  app.post<{ Params: { appId: string } }>(
-    "/v1/host/hosted-apps/:appId/stop",
-    async (request, reply) => {
-      const authority = await requireAuth(request.headers.authorization);
-      const service = requireService();
-      const appId = parseAppIdParam(request.params.appId);
-      const hostedApp = await service.stop(authority, appId);
-      return reply.header("cache-control", "no-store").send({ hostedApp });
-    },
-  );
+  app.put<{ Params: { appId: string } }>("/v1/host/hosted-apps/:appId", async (request, reply) => {
+    const authority = await requireAuth(request.headers.authorization);
+    const service = requireService();
+    const appId = parseAppIdParam(request.params.appId);
+    const parsed = RegisterHostedAppRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw new ControlPlaneError("bad_request", "Invalid hosted app registration payload");
+    }
+    const hostedApp = await service.register(authority, appId, parsed.data.name);
+    return reply.header("cache-control", "no-store").send({ hostedApp });
+  });
 
   app.delete<{ Params: { appId: string } }>(
     "/v1/host/hosted-apps/:appId",

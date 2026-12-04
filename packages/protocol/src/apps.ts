@@ -36,8 +36,7 @@ import {
   AppAccessIdSchema,
   AppApiGrantAccessSchema,
   AppHostedDeploymentIdSchema,
-  AppHostedEnvSchema,
-  AppHostedStateSchema,
+  AppHostedEnvPatchSchema,
   AppHostedViewSchema,
   AppServerSchema,
   AppSchema,
@@ -124,11 +123,10 @@ export const AppCommandSchema = z.discriminatedUnion("type", [
       .boolean()
       .optional()
       .describe("Mount a persistent volume at ./data so files written there survive redeploys."),
-    env: AppHostedEnvSchema.optional().describe(
-      "Optional runtime environment variables for the hosted cloud container. Omitted keeps the existing hosted environment.",
+    env: AppHostedEnvPatchSchema.optional().describe(
+      "Changes to the hosted cloud container's environment variables: a value sets a key, null removes it, and keys left out keep their saved values.",
     ),
   }),
-  z.strictObject({ ...appCommand, type: z.literal("app.host.stop") }),
   z.strictObject({ ...appCommand, type: z.literal("app.host.remove") }),
 ]);
 export type AppCommand = z.infer<typeof AppCommandSchema>;
@@ -167,14 +165,12 @@ export const AppCommandResultSchema = z.discriminatedUnion("type", [
     revoked: z.number().int().min(0),
   }),
   z.object({ type: z.literal("app.host.deploy"), app: AppViewSchema }),
-  z.object({ type: z.literal("app.host.stop"), app: AppViewSchema }),
   z.object({ type: z.literal("app.host.remove"), app: AppViewSchema }),
 ]);
 export type AppCommandResult = z.infer<typeof AppCommandResultSchema>;
 export const AppHostedLogsResultSchema = z.object({
   appId: AppIdSchema,
   deploymentId: AppHostedDeploymentIdSchema,
-  state: AppHostedStateSchema,
   logs: z.string().max(128 * 1_024),
   truncated: z.boolean(),
 });

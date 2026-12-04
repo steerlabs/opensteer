@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { HostedAppId, HostedAppKey } from "@opensteer/control-plane-protocol";
 
 export interface HostedAppProvisionedResources {
@@ -19,6 +20,36 @@ export interface HostedAppDeployRuntimeInput {
   readonly existingVolumeId: string | null;
   /** Invoked as soon as Fly creates app/volume/machine resources, before startup wait. */
   readonly onResourcesProvisioned?: (resources: HostedAppProvisionedResources) => Promise<void>;
+  /** Told when the machine runs and the app is being asked whether it answers. */
+  readonly onStage?: (stage: "checking") => Promise<void>;
+  /**
+   * The live image and its environment, put back if this deploy does not answer; null when
+   * nothing is live.
+   */
+  readonly rollback: {
+    readonly imageRef: string;
+    readonly env: Readonly<Record<string, string>>;
+    readonly persistentData: boolean;
+  } | null;
+  readonly signal?: AbortSignal;
+}
+
+/** The header the app's own proxy requires; only the gateway and deploy checks know its value. */
+export const hostedAppEdgeAuthHeader = "x-opensteer-edge-auth";
+
+/**
+ * A deploy that did not answer. `liveLost` says the previous live copy could not be put back,
+ * so nothing verified is running any more.
+ */
+export class HostedAppDeployError extends Error {
+  readonly stage: "starting" | "checking";
+  readonly liveLost: boolean;
+  constructor(stage: "starting" | "checking", message: string, liveLost: boolean) {
+    super(message);
+    this.name = "HostedAppDeployError";
+    this.stage = stage;
+    this.liveLost = liveLost;
+  }
 }
 
 export interface HostedAppRuntimeDeployment {
@@ -36,11 +67,8 @@ export interface HostedAppRuntimeLogs {
 export interface HostedAppRuntime {
   /** Ensures the runtime app/registry repository and public routing exist before image push. */
   ensureApp?(appName: string): Promise<void>;
+  /** Runs this image on the app's machine and returns once it answers a request. */
   deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment>;
-  stop(deployment: {
-    readonly runtimeAppName: string;
-    readonly runtimeMachineId: string;
-  }): Promise<void>;
   destroy(deployment: {
     readonly runtimeAppName: string;
     readonly runtimeMachineId: string | null;
@@ -62,6 +90,10 @@ export interface FlyMachinesHostedAppRuntimeConfig {
   readonly guestCpus?: number;
   readonly volumeSizeGb?: number;
   readonly fetch?: typeof fetch;
+  /** How long a machine may take to start, then the app to answer. */
+  readonly startTimeoutMs?: number;
+  readonly answerTimeoutMs?: number;
+  readonly pollIntervalMs?: number;
 }
 
 const defaultFlyApiBaseUrl = "https://api.machines.dev/v1";
@@ -91,6 +123,9 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
   readonly #guestCpus: number;
   readonly #volumeSizeGb: number;
   readonly #fetch: typeof fetch;
+  readonly #startTimeoutMs: number;
+  readonly #answerTimeoutMs: number;
+  readonly #pollIntervalMs: number;
 
   constructor(config: FlyMachinesHostedAppRuntimeConfig) {
     this.#apiBaseUrl = (config.apiBaseUrl ?? defaultFlyApiBaseUrl).replace(/\/+$/u, "");
@@ -104,6 +139,9 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     this.#guestCpus = config.guestCpus ?? 1;
     this.#volumeSizeGb = config.volumeSizeGb ?? 1;
     this.#fetch = config.fetch ?? fetch;
+    this.#startTimeoutMs = config.startTimeoutMs ?? 90_000;
+    this.#answerTimeoutMs = config.answerTimeoutMs ?? 90_000;
+    this.#pollIntervalMs = config.pollIntervalMs ?? 1_000;
   }
 
   async ensureApp(appName: string): Promise<void> {
@@ -132,10 +170,14 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       });
     }
 
-    const machineConfig = {
-      image: input.imageRef,
+    const machineConfig = (
+      image: string,
+      env: Readonly<Record<string, string>>,
+      mountVolumeId: string | null,
+    ) => ({
+      image,
       env: {
-        ...input.env,
+        ...env,
         OPENSTEER_EDGE_SECRET: input.edgeSecret,
         OPENSTEER_PUBLIC_PORT: "8080",
         OPENSTEER_APP_PORT: "49152",
@@ -164,7 +206,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
           },
         },
       ],
-      ...(volumeId ? { mounts: [{ volume: volumeId, path: "/data" }] } : {}),
+      ...(mountVolumeId ? { mounts: [{ volume: mountVolumeId, path: "/data" }] } : {}),
       restart: {
         policy: "on-failure",
         max_retries: 5,
@@ -172,26 +214,47 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       metadata: {
         opensteer_hosted_app_id: input.hostedAppId,
       },
-    };
+    });
 
+    const deployMountVolumeId = input.persistentData ? volumeId : null;
+    const deployConfig = machineConfig(input.imageRef, input.env, deployMountVolumeId);
     let machineId: string;
-    let instanceId: string | undefined;
+    let expectedInstanceId: string | undefined;
     if (input.existingMachineId) {
-      const updated = await this.#requestJson<{ id: string; instance_id?: string }>(
-        "POST",
-        `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(input.existingMachineId)}`,
-        { region: this.#region, config: machineConfig },
+      const updated = await this.#tryUpdateMachine(
+        appName,
+        input.existingMachineId,
+        deployConfig,
+        input.signal,
       );
-      machineId = updated.id;
-      instanceId = updated.instance_id;
+      if (updated) {
+        machineId = input.existingMachineId;
+        expectedInstanceId = updated.instance_id;
+      } else {
+        // Externally destroyed machine (404): provision a fresh machine so retries recover.
+        const created = await this.#requestJson<{ id: string; instance_id?: string }>(
+          "POST",
+          `/apps/${encodeURIComponent(appName)}/machines`,
+          { name: "app", region: this.#region, config: deployConfig },
+          input.signal,
+        );
+        machineId = created.id;
+        expectedInstanceId = created.instance_id;
+        await input.onResourcesProvisioned?.({
+          runtimeAppName: appName,
+          runtimeMachineId: machineId,
+          runtimeVolumeId: volumeId,
+        });
+      }
     } else {
       const created = await this.#requestJson<{ id: string; instance_id?: string }>(
         "POST",
         `/apps/${encodeURIComponent(appName)}/machines`,
-        { name: "app", region: this.#region, config: machineConfig },
+        { name: "app", region: this.#region, config: deployConfig },
+        input.signal,
       );
       machineId = created.id;
-      instanceId = created.instance_id;
+      expectedInstanceId = created.instance_id;
       await input.onResourcesProvisioned?.({
         runtimeAppName: appName,
         runtimeMachineId: machineId,
@@ -199,34 +262,166 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       });
     }
 
-    await this.#waitForState(appName, machineId, "started", instanceId);
+    const upstreamUrl = `https://${appName}.fly.dev`;
+    let stage: "starting" | "checking" = "starting";
+    try {
+      await this.#runUntilStarted(appName, machineId, expectedInstanceId, input.signal);
+      stage = "checking";
+      await input.onStage?.("checking");
+      await this.#waitUntilAnswers(upstreamUrl, input.edgeSecret, input.signal);
+    } catch (error) {
+      if (input.signal?.aborted) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (!input.rollback) throw new HostedAppDeployError(stage, message, false);
+      // The update replaced the live copy in place: put the live image back before answering.
+      try {
+        const rollbackMountVolumeId = input.rollback.persistentData ? input.existingVolumeId : null;
+        const rolled = await this.#updateMachine(
+          appName,
+          machineId,
+          machineConfig(input.rollback.imageRef, input.rollback.env, rollbackMountVolumeId),
+          input.signal,
+        );
+        await this.#runUntilStarted(appName, machineId, rolled.instance_id, input.signal);
+        await this.#waitUntilAnswers(upstreamUrl, input.edgeSecret, input.signal);
+      } catch (rollbackError) {
+        if (input.signal?.aborted) throw rollbackError;
+        const detail =
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        throw new HostedAppDeployError(
+          stage,
+          `${message}\nThe previous version could not be restored: ${detail}`,
+          true,
+        );
+      }
+      throw new HostedAppDeployError(stage, message, false);
+    }
 
     return {
       runtimeAppName: appName,
       runtimeMachineId: machineId,
       runtimeVolumeId: volumeId,
-      upstreamUrl: `https://${appName}.fly.dev`,
+      upstreamUrl,
     };
   }
 
-  async stop(deployment: {
-    readonly runtimeAppName: string;
-    readonly runtimeMachineId: string;
-  }): Promise<void> {
-    const response = await this.#rawRequest(
+  async #updateMachine(
+    appName: string,
+    machineId: string,
+    config: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ readonly id?: string; readonly instance_id?: string }> {
+    return this.#requestJson<{ id?: string; instance_id?: string }>(
       "POST",
-      `/apps/${encodeURIComponent(deployment.runtimeAppName)}/machines/${encodeURIComponent(deployment.runtimeMachineId)}/stop`,
-      {},
+      `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}`,
+      { region: this.#region, config },
+      signal,
     );
+  }
+
+  async #tryUpdateMachine(
+    appName: string,
+    machineId: string,
+    config: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ readonly id?: string; readonly instance_id?: string } | null> {
+    const path = `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}`;
+    const response = await this.#rawRequest("POST", path, { region: this.#region, config }, signal);
     if (response.status === 404) {
       await response.body?.cancel();
-      return;
+      return null;
     }
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 400);
-      throw new Error(`Fly machine stop failed (HTTP ${response.status}): ${detail}`);
+      throw new Error(`Fly Machines API POST ${path} failed (HTTP ${response.status}): ${detail}`);
     }
-    await response.body?.cancel();
+    return (await response.json()) as { id?: string; instance_id?: string };
+  }
+
+  /**
+   * Brings the updated machine instance to `started`. Fly leaves a machine that was stopped when
+   * it was updated stopped, and on a warm update the old instance briefly reports `started` until
+   * the new `instance_id` replaces it. Waiting for `expectedInstanceId` prevents probing the old
+   * container, and requesting `/start` at most once per settling cycle avoids hammering a crash loop.
+   */
+  async #runUntilStarted(
+    appName: string,
+    machineId: string,
+    expectedInstanceId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const path = `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}`;
+    const deadline = Date.now() + this.#startTimeoutMs;
+    let state = "unknown";
+    let startAccepted = false;
+    let sawStarting = false;
+    for (;;) {
+      signal?.throwIfAborted();
+      const machine = await this.#requestJson<{ state?: string; instance_id?: string }>(
+        "GET",
+        path,
+        undefined,
+        signal,
+      );
+      state = machine.state ?? "unknown";
+      const instanceMatches =
+        !expectedInstanceId || !machine.instance_id || machine.instance_id === expectedInstanceId;
+      if (state === "started" && instanceMatches) return;
+      if (state === "destroyed" || state === "destroying" || state === "failed") break;
+      if (instanceMatches) {
+        if (state === "starting") {
+          sawStarting = true;
+        } else if (state === "stopped" && sawStarting) {
+          // The new instance started and immediately exited back to stopped (crash loop).
+          break;
+        } else if (
+          (state === "stopped" || state === "suspended" || state === "created") &&
+          !startAccepted
+        ) {
+          // A machine still settling may refuse to start; only stop re-sending once accepted.
+          const started = await this.#rawRequest("POST", `${path}/start`, {}, signal);
+          await started.body?.cancel();
+          if (started.ok) startAccepted = true;
+        }
+      }
+      if (Date.now() >= deadline) break;
+      await delay(this.#pollIntervalMs, undefined, { signal });
+    }
+    throw new Error(`The cloud machine did not start (it is ${state}).`);
+  }
+
+  /**
+   * Asks the app for its home page through its own proxy until the app answers without a proxy
+   * auth rejection (403) or server/gateway error (5xx).
+   */
+  async #waitUntilAnswers(
+    upstreamUrl: string,
+    edgeSecret: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const deadline = Date.now() + this.#answerTimeoutMs;
+    let last = "no answer";
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        const timeout = AbortSignal.timeout(30_000);
+        const response = await this.#fetch(`${upstreamUrl}/`, {
+          method: "GET",
+          headers: { [hostedAppEdgeAuthHeader]: edgeSecret },
+          redirect: "manual",
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        });
+        await response.body?.cancel();
+        if (response.status >= 200 && response.status < 500 && response.status !== 403) return;
+        last = `HTTP ${response.status}`;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        last = error instanceof Error ? error.message : String(error);
+      }
+      if (Date.now() >= deadline) break;
+      await delay(this.#pollIntervalMs, undefined, { signal });
+    }
+    throw new Error(`The app did not answer requests (${last}).`);
   }
 
   async destroy(deployment: {
@@ -441,29 +636,13 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     return created.id;
   }
 
-  async #waitForState(
-    appName: string,
-    machineId: string,
-    state: "started" | "stopped",
-    instanceId?: string,
-  ): Promise<void> {
-    const query = new URLSearchParams({ state, timeout: "60" });
-    if (instanceId) query.set("instance_id", instanceId);
-    const response = await this.#rawRequest(
-      "GET",
-      `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/wait?${query.toString()}`,
-    );
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).slice(0, 400);
-      throw new Error(
-        `Fly machine failed to reach '${state}' (HTTP ${response.status}): ${detail}`,
-      );
-    }
-    await response.body?.cancel();
-  }
-
-  async #requestJson<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await this.#rawRequest(method, path, body);
+  async #requestJson<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const response = await this.#rawRequest(method, path, body, signal);
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 400);
       throw new Error(
@@ -473,7 +652,13 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     return (await response.json()) as T;
   }
 
-  async #rawRequest(method: string, path: string, body?: unknown): Promise<Response> {
+  async #rawRequest(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const timeout = AbortSignal.timeout(70_000);
     return this.#fetch(`${this.#apiBaseUrl}${path}`, {
       method,
       headers: {
@@ -481,20 +666,21 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(70_000),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
   }
 }
 
 /**
- * In-memory hosted app runtime for fast unit and integration tests.
+ * In-memory hosted app runtime for fast unit and integration tests. `answers` decides whether a
+ * deployed image answers requests; one that does not is rolled back like the Fly runtime does.
  */
 export class MemoryHostedAppRuntime implements HostedAppRuntime {
   readonly deployments = new Map<
     string,
     {
       input: HostedAppDeployRuntimeInput;
-      state: "running" | "stopped";
+      imageRef: string;
       machineId: string;
       volumeId: string | null;
       upstreamUrl: string;
@@ -503,12 +689,17 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
   >();
 
   readonly #upstreamUrlForApp: (input: HostedAppDeployRuntimeInput) => string;
+  readonly #answers: (input: HostedAppDeployRuntimeInput) => boolean | Promise<boolean>;
 
   constructor(
-    options: { readonly upstreamUrlForApp?: (input: HostedAppDeployRuntimeInput) => string } = {},
+    options: {
+      readonly upstreamUrlForApp?: (input: HostedAppDeployRuntimeInput) => string;
+      readonly answers?: (input: HostedAppDeployRuntimeInput) => boolean | Promise<boolean>;
+    } = {},
   ) {
     this.#upstreamUrlForApp =
       options.upstreamUrlForApp ?? ((input) => `http://127.0.0.1:1/${input.appKey}`);
+    this.#answers = options.answers ?? (() => true);
   }
 
   async deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment> {
@@ -517,32 +708,40 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
     const volumeId = input.persistentData
       ? (input.existingVolumeId ?? `vol_${input.appKey.slice(0, 12)}`)
       : input.existingVolumeId;
+    if (!input.existingMachineId) {
+      await input.onResourcesProvisioned?.({
+        runtimeAppName: appName,
+        runtimeMachineId: machineId,
+        runtimeVolumeId: volumeId,
+      });
+    }
     const upstreamUrl = this.#upstreamUrlForApp(input);
+    const previous = this.deployments.get(appName);
     this.deployments.set(appName, {
       input,
-      state: "running",
+      imageRef: input.imageRef,
       machineId,
       volumeId,
       upstreamUrl,
-      logs: `started ${input.startCommand}\n`,
+      logs: `${previous?.logs ?? ""}started ${input.startCommand}\n`,
     });
+    await input.onStage?.("checking");
+    if (!(await this.#answers(input))) {
+      if (previous && input.rollback) {
+        this.deployments.set(appName, { ...previous, logs: `${previous.logs}rolled back\n` });
+      }
+      throw new HostedAppDeployError(
+        "checking",
+        "The app did not answer requests (HTTP 502).",
+        false,
+      );
+    }
     return {
       runtimeAppName: appName,
       runtimeMachineId: machineId,
       runtimeVolumeId: volumeId,
       upstreamUrl,
     };
-  }
-
-  async stop(deployment: {
-    readonly runtimeAppName: string;
-    readonly runtimeMachineId: string;
-  }): Promise<void> {
-    const entry = this.deployments.get(deployment.runtimeAppName);
-    if (entry) {
-      entry.state = "stopped";
-      entry.logs += "stopped\n";
-    }
   }
 
   async destroy(deployment: {

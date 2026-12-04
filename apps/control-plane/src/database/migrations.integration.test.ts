@@ -1019,3 +1019,185 @@ integration("retired pre-baseline cloud_computers table (0026_cloud_computers)",
     expect(count.rows).toEqual([{ count: "0" }]);
   });
 });
+
+integration("control-plane hosted app operations migration (0043)", () => {
+  const databaseName = `opensteer_control_hosted_ops_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  let maintenance: Pool;
+  let database: Kysely<ControlPlaneDatabaseSchema>;
+
+  function urlForDatabase(name: string): string {
+    const url = new URL(databaseUrl ?? "postgres://unconfigured");
+    url.pathname = `/${name}`;
+    return url.toString();
+  }
+
+  beforeAll(async () => {
+    maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
+    await maintenance.query(`drop database if exists ${databaseName}`);
+    await maintenance.query(`create database ${databaseName}`);
+    database = createControlPlaneDatabase({
+      connectionString: urlForDatabase(databaseName),
+      maxConnections: 2,
+    });
+    await migrateControlPlaneTo(database, "0042_hosted_apps");
+  });
+
+  afterAll(async () => {
+    await database?.destroy();
+    await maintenance?.query(`drop database if exists ${databaseName}`);
+    await maintenance?.end();
+  });
+
+  it("keeps state for rolling deploys, preserves running apps, revokes stopped apps, and records failed/deploying rows", async () => {
+    await sql`
+      insert into public.users(id, display_name, email)
+      values ('acct_11111111-1111-4111-8111-111111111111', 'Owner', 'owner@example.test')
+    `.execute(database);
+    await sql`
+      insert into public.deployments(
+        id, owner_account_id, name, reachability, active_host_instance_id,
+        canonical_origin, host_key_fingerprint
+      ) values (
+        'dep_11111111-1111-4111-8111-111111111111',
+        'acct_11111111-1111-4111-8111-111111111111',
+        'Home',
+        'canonical',
+        'hst_11111111-1111-4111-8111-111111111111',
+        'https://home.example.test',
+        ${`sha256:${"b".repeat(43)}`}
+      )
+    `.execute(database);
+
+    const insertApp = async (
+      id: string,
+      appId: string,
+      appKey: string,
+      state: string,
+      opts: { deployed?: boolean; lastError?: string | null } = {},
+    ) => {
+      await sql`
+        insert into public.hosted_apps (
+          id, owner_account_id, deployment_id, app_id, app_key, name, state,
+          source_version, source_sha256, start_command, persistent_data, env_keys,
+          sealed_edge_secret, sealed_share_secret, image_ref, runtime_upstream_url,
+          last_error, deployed_at
+        ) values (
+          ${id},
+          'acct_11111111-1111-4111-8111-111111111111',
+          'dep_11111111-1111-4111-8111-111111111111',
+          ${appId},
+          ${appKey},
+          ${`App ${state}`},
+          ${state},
+          2,
+          ${"a".repeat(64)},
+          'python3 server.py',
+          false,
+          '[]'::jsonb,
+          'edge',
+          'share',
+          ${opts.deployed ? "registry.fly.io/test:1" : null},
+          ${opts.deployed ? "https://test.fly.dev" : null},
+          ${opts.lastError ?? null},
+          ${opts.deployed ? new Date() : null}
+        )
+      `.execute(database);
+    };
+
+    const hadRun = "had_11111111-1111-4111-8111-111111111111";
+    const hadStop = "had_22222222-2222-4222-8222-222222222222";
+    const hadFail = "had_33333333-3333-4333-8333-333333333333";
+    const hadDep = "had_44444444-4444-4444-8444-444444444444";
+    const accRun = "11111111-1111-4111-8111-111111111111";
+    const accStop = "22222222-2222-4222-8222-222222222222";
+
+    await insertApp(
+      hadRun,
+      "app_11111111-1111-4111-8111-111111111111",
+      "runningappkey12345678",
+      "running",
+      { deployed: true },
+    );
+    await insertApp(
+      hadStop,
+      "app_22222222-2222-4222-8222-222222222222",
+      "stoppedappkey12345678",
+      "stopped",
+      { deployed: true },
+    );
+    await insertApp(
+      hadFail,
+      "app_33333333-3333-4333-8333-333333333333",
+      "failedappkey123456789",
+      "failed",
+      { deployed: true, lastError: null },
+    );
+    await insertApp(
+      hadDep,
+      "app_44444444-4444-4444-8444-444444444444",
+      "deployingappkey123456",
+      "deploying",
+      { deployed: false },
+    );
+    await sql`
+      insert into public.hosted_app_access (access_id, hosted_app_id)
+      values (${accRun}, ${hadRun}), (${accStop}, ${hadStop})
+    `.execute(database);
+
+    await migrateControlPlaneToLatest(database);
+
+    const rows = await database
+      .selectFrom("hostedApps")
+      .select([
+        "id",
+        "state",
+        "sourceVersion",
+        "imageRef",
+        "runtimeUpstreamUrl",
+        "deployedAt",
+        "failureStage",
+        "failureSourceVersion",
+        "lastError",
+      ])
+      .orderBy("id")
+      .execute();
+
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId[hadRun]).toMatchObject({
+      state: "running",
+      sourceVersion: 2,
+      imageRef: "registry.fly.io/test:1",
+      failureStage: null,
+    });
+    expect(byId[hadStop]).toMatchObject({
+      state: "stopped",
+      sourceVersion: null,
+      imageRef: null,
+      runtimeUpstreamUrl: null,
+      deployedAt: null,
+      failureStage: null,
+    });
+    expect(byId[hadFail]).toMatchObject({
+      sourceVersion: null,
+      imageRef: null,
+      failureStage: "starting",
+      failureSourceVersion: 2,
+      lastError: "Interrupted before it finished. Try again.",
+    });
+    expect(byId[hadDep]).toMatchObject({
+      sourceVersion: null,
+      imageRef: null,
+      failureStage: "starting",
+      failureSourceVersion: 2,
+      lastError: "Interrupted before it finished. Try again.",
+    });
+
+    const access = await database
+      .selectFrom("hostedAppAccess")
+      .select(["accessId", "revokedAt"])
+      .orderBy("accessId")
+      .execute();
+    expect(access.find((a) => a.accessId === accRun)?.revokedAt).toBeNull();
+    expect(access.find((a) => a.accessId === accStop)?.revokedAt).not.toBeNull();
+  });
+});

@@ -127,7 +127,6 @@ export async function handleAppCommand(
     | "grantAccess"
     | "revokeAccess"
     | "deployHosted"
-    | "stopHosted"
     | "removeHosted"
   >,
   command: AppCommand,
@@ -141,8 +140,6 @@ export async function handleAppCommand(
       return apps.revokeAccess(actor, command);
     case "app.host.deploy":
       return { type: command.type, app: await apps.deployHosted(actor, command) };
-    case "app.host.stop":
-      return { type: command.type, app: await apps.stopHosted(actor, command) };
     case "app.host.remove":
       return { type: command.type, app: await apps.removeHosted(actor, command) };
     case "app.rename":

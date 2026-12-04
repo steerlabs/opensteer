@@ -394,8 +394,8 @@ describe("the command rule, generated from the table", () => {
       // on (B1, destroy) an automation needs Full access. a and c each count making a browser
       // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
       // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`),
-      // plus cloud hosting (`app.host.deploy`, `.stop`, `.remove`).
-    }).toEqual({ a: 58, b: 19, c: 53, d: 24 });
+      // plus cloud hosting (`app.host.deploy`, `.remove`).
+    }).toEqual({ a: 57, b: 19, c: 52, d: 24 });
   });
 });
 

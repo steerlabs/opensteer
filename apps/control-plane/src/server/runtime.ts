@@ -391,6 +391,7 @@ export async function startControlPlane(
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();
           hostedApps?.gateway.close();
+          await hostedApps?.service.close();
           apns?.close();
           await server.close();
           await database.destroy();

@@ -26,7 +26,7 @@ import {
   type AppApiGrantAccess,
   type AppBundleManifest,
   type AppHostedDeploymentId,
-  type AppHostedState,
+  type AppHostedStage,
   type AppId,
   type AppServerSpec,
   type AppUiSlot,
@@ -58,16 +58,44 @@ export interface AppServerRecord {
   readonly generation: number;
   readonly lastError: string | null;
 }
+/** The Host's copy of an app's cloud record, with the Host's own stages while it uploads. */
 export interface AppHostedRecord {
   readonly deploymentId: AppHostedDeploymentId;
-  readonly state: AppHostedState;
   readonly url: string;
-  readonly sourceVersion: number;
+  readonly live: { readonly sourceVersion: number; readonly deployedAt: Date } | null;
+  readonly operation: {
+    readonly stage: AppHostedStage;
+    readonly sourceVersion: number;
+    readonly startedAt: Date;
+  } | null;
+  readonly failure: {
+    readonly stage: AppHostedStage;
+    readonly sourceVersion: number;
+    readonly message: string;
+    readonly at: Date;
+  } | null;
   readonly persistentData: boolean;
   readonly envKeys: readonly string[];
-  readonly lastError: string | null;
-  readonly deployedAt: Date | null;
   readonly updatedAt: Date;
+}
+
+function hostedColumns(hosted: AppHostedRecord) {
+  return {
+    deploymentId: hosted.deploymentId,
+    url: hosted.url,
+    persistentData: hosted.persistentData,
+    envKeys: jsonValue(hosted.envKeys),
+    liveVersion: hosted.live?.sourceVersion ?? null,
+    deployedAt: hosted.live?.deployedAt ?? null,
+    operationStage: hosted.operation?.stage ?? null,
+    operationVersion: hosted.operation?.sourceVersion ?? null,
+    operationStartedAt: hosted.operation?.startedAt ?? null,
+    failureStage: hosted.failure?.stage ?? null,
+    failureVersion: hosted.failure?.sourceVersion ?? null,
+    failureMessage: hosted.failure?.message ?? null,
+    failedAt: hosted.failure?.at ?? null,
+    updatedAt: hosted.updatedAt,
+  };
 }
 export interface AppVersionRecord {
   readonly version: number;
@@ -426,33 +454,31 @@ export class AppStore {
       const app = await lockApp(tx, ownerId, appId);
       await tx
         .insertInto("appHostedDeployments")
-        .values({
-          appId: app.id,
-          deploymentId: hosted.deploymentId,
-          state: hosted.state,
-          url: hosted.url,
-          sourceVersion: hosted.sourceVersion,
-          persistentData: hosted.persistentData,
-          envKeys: jsonValue(hosted.envKeys),
-          lastError: hosted.lastError,
-          deployedAt: hosted.deployedAt,
-          updatedAt: hosted.updatedAt,
-        })
-        .onConflict((oc) =>
-          oc.column("appId").doUpdateSet({
-            deploymentId: hosted.deploymentId,
-            state: hosted.state,
-            url: hosted.url,
-            sourceVersion: hosted.sourceVersion,
-            persistentData: hosted.persistentData,
-            envKeys: jsonValue(hosted.envKeys),
-            lastError: hosted.lastError,
-            deployedAt: hosted.deployedAt,
-            updatedAt: hosted.updatedAt,
-          }),
-        )
+        .values({ appId: app.id, ...hostedColumns(hosted) })
+        .onConflict((oc) => oc.column("appId").doUpdateSet(hostedColumns(hosted)))
         .execute();
       await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
+    });
+  }
+
+  /**
+   * Rewrites an app's copy of its cloud record, only while it still has one: false once the app
+   * was deleted, published as a page or had its cloud copy removed meanwhile.
+   */
+  async updateHostedDeployment(
+    ownerId: UserId,
+    appId: AppId,
+    hosted: AppHostedRecord,
+  ): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const app = await lockApp(tx, ownerId, appId).catch(() => null);
+      if (!app) return false;
+      const result = await tx
+        .updateTable("appHostedDeployments")
+        .set(hostedColumns(hosted))
+        .where("appId", "=", app.id)
+        .executeTakeFirst();
+      return Number(result.numUpdatedRows ?? 0n) > 0;
     });
   }
 
@@ -465,6 +491,25 @@ export class AppStore {
       await tx.deleteFrom("appHostedCleanupQueue").where("appId", "=", app.id).execute();
       return revoked;
     });
+  }
+
+  /** Every app whose cloud deploy has not finished, for a starting Host to follow or close. */
+  async listHostedOperations(): Promise<
+    Array<{ readonly ownerId: UserId; readonly appId: AppId; readonly stage: AppHostedStage }>
+  > {
+    const rows = await this.database
+      .selectFrom("appHostedDeployments")
+      .innerJoin("apps", "apps.id", "appHostedDeployments.appId")
+      .select([
+        "apps.ownerId as ownerId",
+        "apps.id as appId",
+        "appHostedDeployments.operationStage as stage",
+      ])
+      .where("appHostedDeployments.operationStage", "is not", null)
+      .where("apps.deleting", "=", false)
+      .orderBy("apps.id")
+      .execute();
+    return rows.flatMap((row) => (row.stage ? [{ ...row, stage: row.stage }] : []));
   }
 
   /** Pending cloud hosted-app removals that survived local HTML replacement, offline delete, or reconnect. */
@@ -1618,20 +1663,38 @@ export class AppStore {
           ? {
               hosted:
                 row.hostedDeploymentId != null &&
-                row.hostedState != null &&
                 row.hostedUrl != null &&
-                row.hostedSourceVersion != null &&
                 row.hostedPersistentData != null &&
                 row.hostedUpdatedAt != null
                   ? {
                       deploymentId: row.hostedDeploymentId,
-                      state: row.hostedState,
                       url: row.hostedUrl,
-                      sourceVersion: row.hostedSourceVersion,
+                      live:
+                        row.hostedLiveVersion != null && row.hostedDeployedAt != null
+                          ? {
+                              sourceVersion: row.hostedLiveVersion,
+                              deployedAt: row.hostedDeployedAt,
+                            }
+                          : null,
+                      operation:
+                        row.hostedOperationStage != null && row.hostedOperationVersion != null
+                          ? {
+                              stage: row.hostedOperationStage,
+                              sourceVersion: row.hostedOperationVersion,
+                              startedAt: row.hostedOperationStartedAt ?? row.hostedUpdatedAt,
+                            }
+                          : null,
+                      failure:
+                        row.hostedFailureStage != null && row.hostedFailureVersion != null
+                          ? {
+                              stage: row.hostedFailureStage,
+                              sourceVersion: row.hostedFailureVersion,
+                              message: row.hostedFailureMessage ?? "",
+                              at: row.hostedFailedAt ?? row.hostedUpdatedAt,
+                            }
+                          : null,
                       persistentData: row.hostedPersistentData,
                       envKeys: Array.isArray(row.hostedEnvKeys) ? row.hostedEnvKeys : [],
-                      lastError: row.hostedLastError ?? null,
-                      deployedAt: row.hostedDeployedAt ?? null,
                       updatedAt: row.hostedUpdatedAt,
                     }
                   : null,
@@ -1669,13 +1732,18 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHost
         .leftJoin("appHostedDeployments", "appHostedDeployments.appId", "apps.id")
         .select([
           "appHostedDeployments.deploymentId as hostedDeploymentId",
-          "appHostedDeployments.state as hostedState",
           "appHostedDeployments.url as hostedUrl",
-          "appHostedDeployments.sourceVersion as hostedSourceVersion",
           "appHostedDeployments.persistentData as hostedPersistentData",
           "appHostedDeployments.envKeys as hostedEnvKeys",
-          "appHostedDeployments.lastError as hostedLastError",
+          "appHostedDeployments.liveVersion as hostedLiveVersion",
           "appHostedDeployments.deployedAt as hostedDeployedAt",
+          "appHostedDeployments.operationStage as hostedOperationStage",
+          "appHostedDeployments.operationVersion as hostedOperationVersion",
+          "appHostedDeployments.operationStartedAt as hostedOperationStartedAt",
+          "appHostedDeployments.failureStage as hostedFailureStage",
+          "appHostedDeployments.failureVersion as hostedFailureVersion",
+          "appHostedDeployments.failureMessage as hostedFailureMessage",
+          "appHostedDeployments.failedAt as hostedFailedAt",
           "appHostedDeployments.updatedAt as hostedUpdatedAt",
         ]),
     )

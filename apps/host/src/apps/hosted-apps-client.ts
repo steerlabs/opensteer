@@ -14,9 +14,7 @@ import {
   hostedAppDeployPath,
   hostedAppLogsPath,
   HostedAppLogsResponseSchema,
-  hostedAppStopPath,
   RevokeHostedAppAccessResponseSchema,
-  StopHostedAppResponseSchema,
   type DeployHostedAppMetadata,
   type HostedAppAccessSummary,
   type HostedAppCapabilitiesResponse,
@@ -28,7 +26,8 @@ import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 const capabilitiesTtlMs = 60_000;
 const negativeCapabilitiesTtlMs = 15_000;
 const maxControlPlaneResponseBytes = 256 * 1_024;
-const deployRequestTimeoutMs = 6 * 60 * 1_000;
+// The cloud answers once it has the archive; the time is the upload's, on a slow uplink.
+const deployRequestTimeoutMs = 5 * 60 * 1_000;
 const managementRequestTimeoutMs = 30_000;
 
 export interface HostedAppsAccountLink {
@@ -39,9 +38,15 @@ export interface HostedAppsAccountLink {
 export interface HostedAppsClientPort {
   isAvailable(): Promise<boolean>;
   capabilities(): Promise<HostedAppCapabilitiesResponse>;
-  deploy(metadata: DeployHostedAppMetadata, archive: Uint8Array): Promise<HostedAppSummary>;
-  get(appId: AppId): Promise<HostedAppSummary>;
-  stop(appId: AppId): Promise<HostedAppSummary>;
+  /** The app's cloud record, created with nothing live when it has none. */
+  register(appId: AppId, name: string): Promise<HostedAppSummary>;
+  /** Uploads the archive and starts a deploy; answers with the deploy in progress. */
+  deploy(
+    metadata: DeployHostedAppMetadata,
+    archive: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<HostedAppSummary>;
+  get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary>;
   remove(appId: AppId): Promise<void>;
   logs(appId: AppId): Promise<HostedAppLogsResponse>;
   grantAccess(
@@ -134,9 +139,14 @@ export class HostedAppsClient implements HostedAppsClientPort {
     }
   }
 
-  async deploy(metadata: DeployHostedAppMetadata, archive: Uint8Array): Promise<HostedAppSummary> {
+  async deploy(
+    metadata: DeployHostedAppMetadata,
+    archive: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<HostedAppSummary> {
     const link = await this.#requireLink();
     const payload = encodeHostedAppDeployBody(metadata, archive);
+    const timeout = AbortSignal.timeout(deployRequestTimeoutMs);
     const response = await this.#fetch(new URL(hostedAppDeployPath, link.issuer), {
       method: "POST",
       headers: {
@@ -145,13 +155,13 @@ export class HostedAppsClient implements HostedAppsClientPort {
       },
       body: new Uint8Array(payload),
       redirect: "error",
-      signal: AbortSignal.timeout(deployRequestTimeoutMs),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     const parsed = await parseControlPlaneResponse(response, DeployHostedAppResponseSchema);
     return parsed.hostedApp;
   }
 
-  async get(appId: AppId): Promise<HostedAppSummary> {
+  async get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary> {
     const link = await this.#requireLink();
     const parsed = await this.#requestJson(
       link,
@@ -159,18 +169,20 @@ export class HostedAppsClient implements HostedAppsClientPort {
       hostedAppByAppIdPath(appId),
       undefined,
       GetHostedAppResponseSchema,
+      managementRequestTimeoutMs,
+      signal,
     );
     return parsed.hostedApp;
   }
 
-  async stop(appId: AppId): Promise<HostedAppSummary> {
+  async register(appId: AppId, name: string): Promise<HostedAppSummary> {
     const link = await this.#requireLink();
     const parsed = await this.#requestJson(
       link,
-      "POST",
-      hostedAppStopPath(appId),
-      {},
-      StopHostedAppResponseSchema,
+      "PUT",
+      hostedAppByAppIdPath(appId),
+      { name },
+      GetHostedAppResponseSchema,
     );
     return parsed.hostedApp;
   }
@@ -246,7 +258,9 @@ export class HostedAppsClient implements HostedAppsClientPort {
     body: unknown,
     schema: { parse(input: unknown): T },
     timeoutMs = managementRequestTimeoutMs,
+    signal?: AbortSignal,
   ): Promise<T> {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const response = await this.#fetch(new URL(path, link.issuer), {
       method,
       headers: {
@@ -255,7 +269,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     return parseControlPlaneResponse(response, schema);
   }

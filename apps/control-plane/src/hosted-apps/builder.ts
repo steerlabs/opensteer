@@ -22,6 +22,7 @@ export interface HostedAppBuildInput {
   readonly sourceSha256: string;
   readonly archive: Uint8Array;
   readonly startCommand: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface HostedAppBuildResult {
@@ -107,9 +108,11 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
       envOverrides: Readonly<Record<string, string>> = {},
     ): Promise<void> => {
       try {
+        input.signal?.throwIfAborted();
         const result = await execFileAsync(cmd, [...args], {
           cwd: workDir,
           timeout: timeoutMs,
+          signal: input.signal,
           maxBuffer: 4 * 1_024 * 1_024,
           env: {
             ...process.env,

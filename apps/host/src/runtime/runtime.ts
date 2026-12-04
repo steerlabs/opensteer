@@ -3768,6 +3768,8 @@ export async function createHostRuntime(
       tokens: runToolTokens,
     });
     await apps.collectGarbage({ drainHostedCleanups: false });
+    // Deploys run on in the cloud while the Host is away; follow the ones it left.
+    void apps.resumeHostedOperations().catch(() => undefined);
     const plugins = new PluginPackageService({
       stillGranted: packageStillGranted({
         store,
@@ -4359,6 +4361,7 @@ export async function createHostRuntime(
     );
     attachmentGcTimer.unref();
     app.addHook("onClose", async () => clearInterval(attachmentGcTimer));
+    app.addHook("onClose", async () => apps.closeHostedOperations());
     app.addHook("onClose", async () => pluginStopCoordinator.close());
     if (directory) {
       app.addHook("onClose", async () => directory.close());

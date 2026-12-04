@@ -14,8 +14,19 @@ export const AppKvKeySchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,200}$/u);
 export const AppIdSchema = z.string().regex(/^app_[0-9a-f-]{36}$/u);
 export const AppHostedDeploymentIdSchema = z.string().regex(/^had_[0-9a-f-]{36}$/u);
 export type AppHostedDeploymentId = z.infer<typeof AppHostedDeploymentIdSchema>;
-export const AppHostedStateSchema = z.enum(["deploying", "running", "stopped", "failed"]);
-export type AppHostedState = z.infer<typeof AppHostedStateSchema>;
+/**
+ * Where a cloud deploy is. The Host packages and uploads the app's folder; Opensteer's cloud then
+ * builds an image, starts it, and checks that it answers a request before it is live.
+ */
+export const AppHostedStageSchema = z.enum([
+  "packaging",
+  "uploading",
+  "building",
+  "starting",
+  "checking",
+]);
+export type AppHostedStage = z.infer<typeof AppHostedStageSchema>;
+export const hostedAppMaxFailureMessageBytes = 4_000;
 export const hostedAppMaxEnvVars = 64;
 export const hostedAppMaxEnvValueBytes = 16_384;
 export const hostedAppMaxEnvTotalBytes = 65_536;
@@ -58,15 +69,54 @@ export const AppHostedEnvSchema = z
     { message: "Hosted app environment exceeds 64 KiB limit" },
   );
 export type AppHostedEnv = z.infer<typeof AppHostedEnvSchema>;
+/** The version a cloud copy serves to its links: it changes only once a new one answered. */
+export const AppHostedLiveSchema = z.object({
+  sourceVersion: z.number().int().positive(),
+  deployedAt: z.iso.datetime({ offset: true }),
+});
+export type AppHostedLive = z.infer<typeof AppHostedLiveSchema>;
+/** A deploy that has not finished. Whatever is live keeps serving meanwhile. */
+export const AppHostedOperationSchema = z.object({
+  stage: AppHostedStageSchema,
+  sourceVersion: z.number().int().positive(),
+  startedAt: z.iso.datetime({ offset: true }),
+});
+export type AppHostedOperation = z.infer<typeof AppHostedOperationSchema>;
+/** The last deploy that did not go live, until another one starts. */
+export const AppHostedFailureSchema = z.object({
+  stage: AppHostedStageSchema,
+  sourceVersion: z.number().int().positive(),
+  message: z.string().max(hostedAppMaxFailureMessageBytes),
+  at: z.iso.datetime({ offset: true }),
+});
+export type AppHostedFailure = z.infer<typeof AppHostedFailureSchema>;
+/** Changes to a cloud copy's environment: a value sets a key, null removes it, others stay. */
+export const AppHostedEnvPatchSchema = z
+  .record(AppHostedEnvKeySchema, z.string().max(hostedAppMaxEnvValueBytes).nullable())
+  .refine((env) => Object.keys(env).length <= hostedAppMaxEnvVars, {
+    message: `At most ${hostedAppMaxEnvVars} environment variables are allowed`,
+  });
+export type AppHostedEnvPatch = z.infer<typeof AppHostedEnvPatchSchema>;
+/** Applies an environment patch, refusing a result over the limits. */
+export function applyHostedAppEnvPatch(
+  current: Readonly<Record<string, string>>,
+  patch: AppHostedEnvPatch | undefined,
+): AppHostedEnv {
+  const next: Record<string, string> = { ...current };
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (value === null) delete next[key];
+    else next[key] = value;
+  }
+  return AppHostedEnvSchema.parse(next);
+}
 export const AppHostedViewSchema = z.object({
   deploymentId: AppHostedDeploymentIdSchema,
-  state: AppHostedStateSchema,
   url: z.url().max(1_024),
-  sourceVersion: z.number().int().positive(),
+  live: AppHostedLiveSchema.nullable(),
+  operation: AppHostedOperationSchema.nullable(),
+  failure: AppHostedFailureSchema.nullable(),
   persistentData: z.boolean(),
   envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
-  lastError: z.string().max(2_000).nullable(),
-  deployedAt: z.iso.datetime({ offset: true }).nullable(),
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type AppHostedView = z.infer<typeof AppHostedViewSchema>;

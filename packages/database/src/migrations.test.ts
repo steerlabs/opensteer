@@ -33,6 +33,7 @@ import { agentDirectoryMigrationName } from "./agent-directory-migration.js";
 import { automationsContractMigrationName } from "./automation-scripts-migration.js";
 import { programmableAppsMigrationName } from "./programmable-apps-migration.js";
 import { threadFoldersAndUiThemesMigrationName } from "./thread-folders-and-ui-themes-migration.js";
+import { appHostedOperationsMigrationName } from "./app-hosted-operations-migration.js";
 it("exposes the fresh, uniquely named Host baseline and the migrations after it", async () => {
   const names = Object.keys(await migrationProvider().getMigrations());
   expect(names).toEqual([
@@ -123,6 +124,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     appHostedDeploymentsMigrationName,
     programmableAppsMigrationName,
     threadFoldersAndUiThemesMigrationName,
+    appHostedOperationsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

@@ -3642,30 +3642,6 @@
       }
     },
     {
-      "type": "app.host.stop",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `stopHosted`: stops the app's hosted cloud container; it only takes authority away",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:78: stops the hosted cloud container via the Control Plane",
-        "ongoing": false
-      }
-    },
-    {
       "type": "app.host.remove",
       "family": "tabs-apps",
       "governs": "same",

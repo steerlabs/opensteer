@@ -1,7 +1,7 @@
 import type {
   App,
   AppApiGrantAccess,
-  AppHostedEnv,
+  AppHostedEnvPatch,
   AppId,
   AppUiSlot,
   AppVersionSummary,
@@ -73,13 +73,14 @@ export interface TabsClient {
   bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
   /** Resets a UI surface slot back to Opensteer's default UI. */
   resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
-  /** Snapshots and deploys a server app to Opensteer's cloud so it can be shared safely. */
+  /**
+   * Starts deploying a server app to Opensteer's cloud so it can be shared safely. Answers at once
+   * with the deploy in progress (`hosted.operation`); the app's record follows it to the end.
+   */
   deployHostedApp(
     appId: AppId,
-    input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnv },
+    input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnvPatch },
   ): Promise<App>;
-  /** Stops a server app's hosted cloud container. */
-  stopHostedApp(appId: AppId): Promise<App>;
   /** Removes a server app's hosted cloud deployment, volume, and hosted share links. */
   removeHostedApp(appId: AppId): Promise<App>;
   /** Reads recent runtime logs for a cloud-hosted server app. */
