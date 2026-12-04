@@ -1,4 +1,4 @@
-import { useAppView } from "@opensteer/client/react";
+import { useApp, useAppView } from "@opensteer/client/react";
 import type { AppEntry, HostClient } from "@opensteer/client/host";
 import { AppIdSchema, type TabId } from "@opensteer/core";
 import {
@@ -148,8 +148,10 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
+  const parsedAppId = AppIdSchema.safeParse(entry.appId);
+  const app = useApp(client, parsedAppId.success ? parsedAppId.data : null);
   const { view, failed, retry, reopen } = useAppView(client, entry.appId, theme, near);
-  const title = view?.title || entry.title;
+  const title = app?.name || view?.title || entry.title;
   return (
     <>
       <header className="app-card__header">

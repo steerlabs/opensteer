@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppIdSchema, TabIdSchema, createId } from "@opensteer/core";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 import type { AppEntry, TranscriptFixtureSnapshot } from "@opensteer/client/host";
-import { useAppView } from "@opensteer/client/react";
+import { useApp, useAppView } from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AppCard } from "./app-card.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
@@ -199,6 +199,96 @@ it("opens as a tab at once, runs no second copy there, and comes back live when 
   expect(showPlace).toHaveBeenCalledExactlyOnceWith(destination);
   await setOpen(false);
   expect(container.querySelector("iframe")?.src).toBe(appUrl);
+});
+
+it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, and retries after failures", async () => {
+  const client = new MockHostClient();
+  const parsedId = AppIdSchema.parse(appId);
+  let snapshot = {
+    ...client.getSnapshot(),
+    appsRevision: 0,
+    appsResyncRevision: 0,
+    appRecordVersions: {} as Record<string, number>,
+  };
+  const listeners = new Set<() => void>();
+  vi.spyOn(client, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  });
+  vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
+  const firstRead = Promise.withResolvers<Awaited<ReturnType<MockHostClient["getApp"]>>>();
+  const makeApp = (name: string) =>
+    ({ appId: parsedId, name }) as unknown as Awaited<ReturnType<MockHostClient["getApp"]>>;
+  const getApp = vi.spyOn(client, "getApp").mockReturnValueOnce(firstRead.promise);
+
+  function Reader({ label }: { readonly label: string }) {
+    const app = useApp(client, parsedId);
+    return <span data-reader={label}>{app?.name ?? "pending"}</span>;
+  }
+
+  const container = document.createElement("div");
+  root = createRoot(container);
+  // Two siblings mounting together share a single in-flight getApp RPC.
+  await act(async () =>
+    root!.render(
+      <>
+        <Reader key="a" label="a" />
+        <Reader key="b" label="b" />
+      </>,
+    ),
+  );
+  expect(getApp).toHaveBeenCalledTimes(1);
+  await act(async () => firstRead.resolve(makeApp("First")));
+  expect(container.textContent).toBe("FirstFirst");
+
+  // Once settled, a late-mounting reader issues a fresh read instead of inheriting stale data.
+  getApp.mockResolvedValueOnce(makeApp("Fresh"));
+  await act(async () =>
+    root!.render(
+      <>
+        <Reader key="a" label="a" />
+        <Reader key="b" label="b" />
+        <Reader key="c" label="c" />
+      </>,
+    ),
+  );
+  expect(getApp).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[data-reader="c"]')?.textContent).toBe("Fresh");
+
+  // Unrelated app record changes do not refetch this appId.
+  await act(async () => {
+    snapshot = {
+      ...snapshot,
+      appsRevision: 1,
+      appRecordVersions: { "app_99999999-9999-4999-8999-999999999999": 1 },
+    };
+    for (const listener of listeners) listener();
+  });
+  expect(getApp).toHaveBeenCalledTimes(2);
+
+  // A failed read is never cached; the next revision or mount retries cleanly.
+  getApp.mockRejectedValueOnce(new Error("transient")).mockResolvedValueOnce(makeApp("Recovered"));
+  await act(async () => {
+    snapshot = {
+      ...snapshot,
+      appsRevision: 2,
+      appRecordVersions: { ...snapshot.appRecordVersions, [parsedId]: 1 },
+    };
+    for (const listener of listeners) listener();
+  });
+  expect(getApp).toHaveBeenCalledTimes(3);
+  await act(async () =>
+    root!.render(
+      <>
+        <Reader key="a" label="a" />
+        <Reader key="d" label="d" />
+      </>,
+    ),
+  );
+  expect(getApp).toHaveBeenCalledTimes(4);
+  expect(container.querySelector('[data-reader="d"]')?.textContent).toBe("Recovered");
 });
 it("says why an open failed and leaves the running card usable", async () => {
   const client = new MockHostClient();

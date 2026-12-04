@@ -6432,9 +6432,35 @@ class MockHostState {
           });
     return done({ kind: tab.kind, view });
   }
-  /** As the real client does on `host.apps.changed`: an Apps page reads again. */
-  appsChanged(): void {
-    this.snapshot = { ...this.snapshot, appsRevision: this.snapshot.appsRevision + 1 };
+  /** As the real client does on `host.apps.changed`: refreshes records, and reloads views only for `viewAppIds`. */
+  appsChanged(options?: {
+    readonly appIds?: readonly App["appId"][];
+    readonly viewAppIds?: readonly App["appId"][];
+    readonly surfacesChanged?: boolean;
+  }): void {
+    const appIds = options?.appIds;
+    const viewIds = options?.viewAppIds ?? [];
+    const surfacesChanged = options?.surfacesChanged ?? true;
+    const appRecordVersions = { ...this.snapshot.appRecordVersions };
+    if (appIds) {
+      for (const appId of appIds) {
+        appRecordVersions[appId] = (appRecordVersions[appId] ?? 0) + 1;
+      }
+    }
+    let appVersions = this.snapshot.appVersions;
+    if (viewIds.length > 0) {
+      const next = { ...this.snapshot.appVersions };
+      for (const appId of viewIds) next[appId] = (next[appId] ?? 0) + 1;
+      appVersions = next;
+    }
+    this.snapshot = {
+      ...this.snapshot,
+      appsRevision: this.snapshot.appsRevision + 1,
+      appsResyncRevision: (this.snapshot.appsResyncRevision ?? 0) + (appIds ? 0 : 1),
+      appsSurfacesRevision: (this.snapshot.appsSurfacesRevision ?? 0) + (surfacesChanged ? 1 : 0),
+      appRecordVersions,
+      ...(appVersions ? { appVersions } : {}),
+    };
     this.emit();
   }
   /** The mock Host's person-side app lifecycle; servers start and stop at once. */
@@ -6449,16 +6475,26 @@ class MockHostState {
         message: "This app is no longer published.",
       });
     const at = this.now().toISOString();
-    const put = (next: App) => {
+    const put = (
+      next: App,
+      effect: { readonly view?: boolean; readonly surfaces?: boolean } = {},
+    ) => {
       this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-      this.appsChanged();
+      this.appsChanged({
+        appIds: [next.appId],
+        viewAppIds: effect.view ? [next.appId] : [],
+        surfacesChanged: effect.surfaces ?? false,
+      });
       return next;
     };
     switch (command.type) {
       case "app.rename":
         return {
           type: command.type,
-          app: put({ ...app, name: outsideName(command.name, 160) || "App", updatedAt: at }),
+          app: put(
+            { ...app, name: outsideName(command.name, 160) || "App", updatedAt: at },
+            { view: false, surfaces: true },
+          ),
         };
       case "app.start":
       case "app.stop": {
@@ -6471,25 +6507,28 @@ class MockHostState {
         const state = command.type === "app.start" ? "running" : "stopped";
         return {
           type: command.type,
-          app: put({
-            ...app,
-            state,
-            updatedAt: at,
-            server: {
-              ...app.server,
-              desiredState: state,
+          app: put(
+            {
+              ...app,
               state,
-              generation: app.server.generation + 1,
-              lastError: null,
+              updatedAt: at,
+              server: {
+                ...app.server,
+                desiredState: state,
+                state,
+                generation: app.server.generation + 1,
+                lastError: null,
+              },
             },
-          }),
+            { view: true, surfaces: true },
+          ),
         };
       }
       case "app.delete":
         this.apps = this.apps.filter((held) => held.appId !== app.appId);
         this.programmableApps.onAppDeleted(app.appId);
         this.tabCatalog.removeApp(app.appId);
-        this.appsChanged();
+        this.appsChanged({ appIds: [app.appId], viewAppIds: [app.appId], surfacesChanged: true });
         return { type: command.type, appId: app.appId, deleted: true };
       case "app.access.grant": {
         if (app.server && !app.hosted)
@@ -7806,14 +7845,7 @@ class MockHostState {
       this.now().toISOString(),
     );
     this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.snapshot = {
-      ...this.snapshot,
-      appVersions: {
-        ...this.snapshot.appVersions,
-        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
-      },
-    };
-    this.appsChanged();
+    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: false });
     return next;
   }
 
@@ -7828,14 +7860,7 @@ class MockHostState {
       });
     const next = this.programmableApps.revokeApiAccess(app, version, this.now().toISOString());
     this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.snapshot = {
-      ...this.snapshot,
-      appVersions: {
-        ...this.snapshot.appVersions,
-        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
-      },
-    };
-    this.appsChanged();
+    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: false });
     return next;
   }
 
@@ -7850,14 +7875,7 @@ class MockHostState {
       });
     const next = this.programmableApps.rollback(app, version, this.now().toISOString());
     this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.snapshot = {
-      ...this.snapshot,
-      appVersions: {
-        ...this.snapshot.appVersions,
-        [appId]: (this.snapshot.appVersions?.[appId] ?? 0) + 1,
-      },
-    };
-    this.appsChanged();
+    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: true });
     return next;
   }
 
@@ -7873,8 +7891,10 @@ class MockHostState {
         status: 404,
         message: "This app is no longer published.",
       });
+    const previous = this.programmableApps.listSurfaces().find((b) => b.slot === slot)?.appId;
     const surfaces = this.programmableApps.bindSurface(slot, app, this.now().toISOString());
-    this.appsChanged();
+    const affected = previous && previous !== appId ? [previous, appId] : [appId];
+    this.appsChanged({ appIds: affected, viewAppIds: [], surfacesChanged: true });
     return surfaces;
   }
 
@@ -7882,8 +7902,13 @@ class MockHostState {
     slot: import("@opensteer/core").AppUiSlot,
   ): import("@opensteer/core").UiSurfaceBinding[] {
     this.#requireOwner();
+    const previous = this.programmableApps.listSurfaces().find((b) => b.slot === slot)?.appId;
     const surfaces = this.programmableApps.resetSurface(slot);
-    this.appsChanged();
+    this.appsChanged({
+      appIds: previous ? [previous] : [],
+      viewAppIds: [],
+      surfacesChanged: true,
+    });
     return surfaces;
   }
   setUiThemeMock(
@@ -15931,6 +15956,10 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
   return {
     tabs,
     appsRevision: 0,
+    appsResyncRevision: 0,
+    appsSurfacesRevision: 0,
+    appRecordVersions: {},
+    appVersions: {},
     assignments: {},
     threadAutomations: {},
     inputQueues: {},

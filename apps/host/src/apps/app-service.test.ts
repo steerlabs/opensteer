@@ -11,7 +11,7 @@ import type { AppStore, PublishedApp } from "@opensteer/database";
 import type { RunnerConnectionId } from "@opensteer/protocol";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { expect, it, vi } from "vitest";
-import { AppService } from "./app-service.js";
+import { AppService, dispatchAppChange } from "./app-service.js";
 
 function fixture(app: PublishedApp) {
   let current = app;
@@ -256,4 +256,164 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it("scopes change effects per mutation and suppresses duplicate unchanged runner running reports", async () => {
+  const app = serverApp();
+  const changed = vi.fn();
+  const apps = {
+    get: vi.fn(async () => app),
+    record: async () => app,
+    setLastError: async () => false,
+    runtimeSet: async () => [],
+    deleting: async () => [],
+    access: async () => [],
+    boundSlotsByApp: async () => new Map(),
+    rename: vi.fn(async () => undefined),
+    bindSurface: vi.fn(async () => ({ surfaces: [], affectedAppIds: [app.id] })),
+    resetSurface: vi.fn(async () => ({ surfaces: [], affectedAppIds: [app.id] })),
+    grantApiAccess: vi.fn(async () => undefined),
+    revokeApiAccess: vi.fn(async () => undefined),
+    rollback: vi.fn(async () => ({
+      app,
+      retiredServer: null,
+      retiredHosted: false,
+      revokedAccess: [],
+    })),
+  };
+  const connectionId = `rcn_${crypto.randomUUID()}` as RunnerConnectionId;
+  const tunnels = {
+    connection: vi.fn(() => ({ connectionId, signal: new AbortController().signal })),
+    sync: vi.fn(async () => ({ ok: true })),
+    connect: vi.fn(),
+    start: vi.fn(),
+    stop: vi.fn(),
+    close: vi.fn(),
+    accept: vi.fn(),
+  };
+  const service = new AppService({
+    dataDirectory: tmpdir(),
+    apps: apps as unknown as AppStore,
+    files: { list: vi.fn(), download: vi.fn() },
+    agentHome: async () => ({ computerId: app.computerId, path: "/fixture/home" }),
+    tokens: { reauthorize: async (scope) => scope },
+    tunnels: tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
+    tabs: { removeTabs: async () => [] },
+    changed,
+  });
+
+  await service.rename(app.ownerId, app.id, "Renamed");
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: false,
+    tab: true,
+    surfaces: true,
+  });
+
+  await service.bindSurface(app.ownerId, "home", app.id);
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: false,
+    tab: false,
+    surfaces: true,
+  });
+
+  await service.resetSurface(app.ownerId, "home");
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: false,
+    tab: false,
+    surfaces: true,
+  });
+
+  await service.grantApiAccess(app.ownerId, app.id, 1, "read");
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: true,
+    tab: false,
+    surfaces: false,
+  });
+
+  await service.revokeApiAccess(app.ownerId, app.id);
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: true,
+    tab: false,
+    surfaces: false,
+  });
+
+  await service.rollback(app.ownerId, app.id, 1);
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: true,
+    tab: true,
+    surfaces: true,
+  });
+
+  await service.onRunnerConnected(app.computerId);
+  changed.mockClear();
+  await service.onAppState(app.computerId, connectionId, {
+    appId: app.id,
+    generation: 1,
+    state: "running",
+  });
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
+    view: true,
+    tab: true,
+    surfaces: true,
+  });
+
+  // Duplicate identical running report for the same connection and generation is a no-op.
+  await service.onAppState(app.computerId, connectionId, {
+    appId: app.id,
+    generation: 1,
+    state: "running",
+  });
+  expect(changed).toHaveBeenCalledTimes(1);
+
+  // State transition to failed still notifies.
+  await service.onAppState(app.computerId, connectionId, {
+    appId: app.id,
+    generation: 1,
+    state: "failed",
+    error: "crashed",
+  });
+  expect(changed).toHaveBeenCalledTimes(2);
+});
+
+it("maps AppChangeEffect into host.apps.changed and tab notifications via dispatchAppChange", () => {
+  const ownerId = createId("user");
+  const appId = `app_${crypto.randomUUID()}` as AppId;
+  const notifyRealtime = vi.fn();
+  const notifyTabs = vi.fn();
+  const announceTabResource = vi.fn();
+  const targets = { notifyRealtime, notifyTabs, announceTabResource };
+
+  // Metadata-only change skips view reloads, surface refetches, and tab projections.
+  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false, surfaces: false });
+  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+    type: "host.apps.changed",
+    appIds: [appId],
+    viewAppIds: [],
+    surfacesChanged: false,
+  });
+  expect(notifyTabs).not.toHaveBeenCalled();
+  expect(announceTabResource).not.toHaveBeenCalled();
+
+  // Rename updates tabs and surfaces without reloading open app views.
+  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true, surfaces: true });
+  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+    type: "host.apps.changed",
+    appIds: [appId],
+    viewAppIds: [],
+    surfacesChanged: true,
+  });
+  expect(notifyTabs).toHaveBeenCalledTimes(1);
+  expect(announceTabResource).toHaveBeenCalledTimes(1);
+
+  // Omitted effect defaults to full view + tab + surface invalidation.
+  dispatchAppChange(targets, ownerId, [appId]);
+  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+    type: "host.apps.changed",
+    appIds: [appId],
+    viewAppIds: [appId],
+    surfacesChanged: true,
+  });
+  expect(notifyTabs).toHaveBeenCalledTimes(2);
+  expect(announceTabResource).toHaveBeenCalledTimes(2);
 });

@@ -109,6 +109,63 @@ export interface AppCallLifetime {
   readonly checkLive?: () => Promise<void>;
 }
 
+/**
+ * Which client surfaces are invalidated by an app change. Every change refreshes app records
+ * (`apps.list` / `apps.get`), while view reloads, tab projections, and UI surface lists are
+ * scoped to mutations that can actually change them.
+ */
+export interface AppChangeEffect {
+  /** Served app content, version, runtime state, or API access changed: open views should reload. */
+  readonly view?: boolean;
+  /** Tab-visible app properties (`name`, `kind`, `state`, or deletion) changed. */
+  readonly tab?: boolean;
+  /** Bound UI surfaces (`apps.surfaces.list`) may have changed. */
+  readonly surfaces?: boolean;
+}
+
+/**
+ * Fans out an `AppService` change into the realtime `host.apps.changed` notice and (only when
+ * tab-visible fields changed) the tab projection + resource announcement.
+ */
+export function dispatchAppChange(
+  targets: {
+    readonly notifyRealtime: (
+      ownerId: UserId,
+      message: {
+        readonly type: "host.apps.changed";
+        readonly appIds: AppId[];
+        readonly viewAppIds: AppId[];
+        readonly surfacesChanged: boolean;
+      },
+    ) => void;
+    readonly notifyTabs?: ((appIds: AppId[]) => void) | undefined;
+    readonly announceTabResource: () => void;
+  },
+  ownerId: UserId,
+  appIds: AppId[],
+  effect?: AppChangeEffect,
+): void {
+  const view = effect?.view ?? true;
+  const tab = effect?.tab ?? true;
+  const surfaces = effect?.surfaces ?? true;
+  targets.notifyRealtime(ownerId, {
+    type: "host.apps.changed",
+    appIds,
+    viewAppIds: view ? appIds : [],
+    surfacesChanged: surfaces,
+  });
+  if (tab) {
+    targets.notifyTabs?.(appIds);
+    targets.announceTabResource();
+  }
+}
+
+const appMetadataChange: AppChangeEffect = { view: false, tab: false, surfaces: false };
+const appSurfaceChange: AppChangeEffect = { view: false, tab: false, surfaces: true };
+const appRenameChange: AppChangeEffect = { view: false, tab: true, surfaces: true };
+const appApiAccessChange: AppChangeEffect = { view: true, tab: false, surfaces: false };
+const appRuntimeChange: AppChangeEffect = { view: true, tab: true, surfaces: true };
+
 interface AppServiceOptions {
   readonly dataDirectory: string;
   readonly apps: AppStore;
@@ -121,8 +178,8 @@ interface AppServiceOptions {
     "connection" | "start" | "stop" | "sync" | "close" | "connect" | "accept"
   >;
   readonly tabs: Pick<AppTabPort, "removeTabs">;
-  /** The owner's Apps page and app tabs reread these apps. */
-  readonly changed: (ownerId: UserId, appIds: AppId[]) => void;
+  /** Notifies the owner's clients and tab projection about changed apps and affected surfaces. */
+  readonly changed: (ownerId: UserId, appIds: AppId[], effect?: AppChangeEffect) => void;
   /** Only where other people can reach this Home's apps (an app host suffix): their links. */
   readonly shareLinks?: AppShareLinks;
   /** Cloud-hosted server apps client backed by the linked Opensteer Account. */
@@ -252,7 +309,7 @@ export class AppService {
       if (result.revokedAccess.length) this.#endVisits(result.appId, result.revokedAccess);
       // A new version drops active API access until approved: end existing bridge SSE streams.
       this.#endBridge(result.appId);
-      this.#options.changed(scope.userId, [result.appId]);
+      this.#options.changed(scope.userId, [result.appId], appRuntimeChange);
       return { appId: result.appId, version: result.version };
     });
   }
@@ -303,7 +360,7 @@ export class AppService {
           },
           this.#authorize(actor, lifetime),
         );
-    if (previous) this.#options.changed(run.userId, [previous.id]);
+    if (previous) this.#options.changed(run.userId, [previous.id], appRuntimeChange);
     const spec: AppRuntimeSpec = {
       appId: reservation.appId,
       version: (previous?.latestVersion ?? 0) + 1,
@@ -319,7 +376,7 @@ export class AppService {
         await this.#halt(spec.folder.computerId, spec.appId, spec.generation).catch(
           () => undefined,
         );
-        this.#options.changed(run.userId, [spec.appId]);
+        this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
       } else {
         const record = await this.#options.apps.markDeleting(
           run.userId,
@@ -330,7 +387,7 @@ export class AppService {
           await this.#halt(record.computerId, record.id, record.server!.generation);
           await this.#remove(record);
         } catch {
-          this.#options.changed(run.userId, [spec.appId]);
+          this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
         }
       }
     };
@@ -839,7 +896,7 @@ export class AppService {
       if (grant.accessId !== proposedAccessId) {
         await this.#options.hostedApps.revokeAccess(appId, proposedAccessId).catch(() => undefined);
       }
-      this.#options.changed(ownerId, [appId]);
+      this.#options.changed(ownerId, [appId], appMetadataChange);
       return {
         type: command.type,
         appId,
@@ -864,7 +921,7 @@ export class AppService {
       expiresAt: command.expiresAt ? new Date(command.expiresAt) : null,
       identity,
     });
-    this.#options.changed(ownerId, [appId]);
+    this.#options.changed(ownerId, [appId], appMetadataChange);
     return {
       type: command.type,
       appId,
@@ -898,14 +955,14 @@ export class AppService {
       try {
         await this.#options.hostedApps.revokeAccess(appId, command.accessId);
       } catch {
-        this.#options.changed(ownerId, [appId]);
+        this.#options.changed(ownerId, [appId], appMetadataChange);
         throw outcomeUnknown(
           "Opensteer could not confirm the hosted share link stopped in the cloud. Try revoking again.",
         );
       }
     }
     if (revoked.length) this.#endVisits(appId, revoked);
-    this.#options.changed(ownerId, [appId]);
+    this.#options.changed(ownerId, [appId], appMetadataChange);
     return { type: command.type, appId, revoked: revoked.length };
   }
 
@@ -957,7 +1014,7 @@ export class AppService {
       const registered = await hostedApps.register(app.id, app.name);
       if (registered.operation) {
         await this.#options.apps.upsertHostedDeployment(ownerId, app.id, hostedRecord(registered));
-        this.#options.changed(ownerId, [app.id]);
+        this.#options.changed(ownerId, [app.id], appMetadataChange);
         this.#startHostedJob(app.id, (signal) =>
           this.#followHosted(ownerId, app.id, registered, signal),
         );
@@ -980,7 +1037,7 @@ export class AppService {
         app.id,
         hostedRecord(registered, { operation }),
       );
-      this.#options.changed(ownerId, [app.id]);
+      this.#options.changed(ownerId, [app.id], appMetadataChange);
       this.#startHostedJob(app.id, (signal) =>
         this.#hostedDeploy(ownerId, app, command, registered, operation, signal),
       );
@@ -1235,7 +1292,7 @@ export class AppService {
       await this.#saveHosted(ownerId, appId, summary);
       return;
     }
-    await this.#options.apps.updateHostedDeployment(ownerId, appId, {
+    const outcome = await this.#options.apps.updateHostedDeployment(ownerId, appId, {
       ...hostedRecord(summary),
       operation: null,
       failure: {
@@ -1246,12 +1303,12 @@ export class AppService {
       },
       updatedAt: new Date(),
     });
-    this.#options.changed(ownerId, [appId]);
+    if (outcome === "updated") this.#options.changed(ownerId, [appId], appMetadataChange);
   }
 
   async #clearRemovedHosted(ownerId: UserId, appId: AppId): Promise<void> {
     await this.#options.apps.deleteHostedDeployment(ownerId, appId).catch(() => undefined);
-    this.#options.changed(ownerId, [appId]);
+    this.#options.changed(ownerId, [appId], appMetadataChange);
   }
 
   /** Ends a deploy the Host can no longer follow, unless the cloud still runs it. */
@@ -1283,7 +1340,7 @@ export class AppService {
       await this.#saveHosted(ownerId, appId, summary);
       return;
     }
-    await this.#options.apps.updateHostedDeployment(ownerId, appId, {
+    const outcome = await this.#options.apps.updateHostedDeployment(ownerId, appId, {
       ...(summary ? hostedRecord(summary) : hosted),
       operation: null,
       failure: {
@@ -1294,12 +1351,13 @@ export class AppService {
       },
       updatedAt: new Date(),
     });
-    this.#options.changed(ownerId, [appId]);
+    if (outcome === "updated") this.#options.changed(ownerId, [appId], appMetadataChange);
   }
 
   /**
-   * Writes the app's copy of its cloud record. False once the app no longer has one (removed,
-   * deleted or published as a page meanwhile): its deploy is no longer this app's to follow.
+   * Writes the app's copy of its cloud record when it changed. Returns false once the app no
+   * longer has one (removed, deleted or published as a page meanwhile): its deploy is no longer
+   * this app's to follow. Broadcasts only when a field actually changed, never on unchanged polls.
    * Transient database errors throw so callers retry rather than abandoning tracking.
    */
   async #saveHosted(
@@ -1309,13 +1367,13 @@ export class AppService {
     operation?: AppHostedRecord["operation"],
     failure?: AppHostedRecord["failure"],
   ): Promise<boolean> {
-    const saved = await this.#options.apps.updateHostedDeployment(
+    const outcome = await this.#options.apps.updateHostedDeployment(
       ownerId,
       appId,
       hostedRecord(summary, { operation, failure }),
     );
-    if (saved) this.#options.changed(ownerId, [appId]);
-    return saved;
+    if (outcome === "updated") this.#options.changed(ownerId, [appId], appMetadataChange);
+    return outcome !== "missing";
   }
 
   /** Destroys the hosted cloud container, its persistent volume, and all hosted share links. */
@@ -1351,7 +1409,7 @@ export class AppService {
           );
         }
         await this.#options.apps.deleteHostedDeployment(ownerId, app.id);
-        this.#options.changed(ownerId, [app.id]);
+        this.#options.changed(ownerId, [app.id], appMetadataChange);
       }
       return actor.kind === "person" ? this.read(ownerId, app.id) : this.get(ownerId, app.id);
     });
@@ -1509,7 +1567,7 @@ export class AppService {
     const id = parseAppId(appId);
     await this.#options.apps.grantApiAccess(ownerId, id, version, access);
     this.#endBridge(id);
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appApiAccessChange);
     return this.read(ownerId, id);
   }
 
@@ -1521,7 +1579,7 @@ export class AppService {
     const id = parseAppId(appId);
     await this.#options.apps.revokeApiAccess(ownerId, id, version);
     this.#endBridge(id);
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appApiAccessChange);
     return this.read(ownerId, id);
   }
 
@@ -1545,7 +1603,7 @@ export class AppService {
     if (revokedAccess.length) this.#endVisits(app.id, revokedAccess);
     this.#endBridge(id);
     if (retiredHosted) await this.drainPendingHostedCleanups().catch(() => undefined);
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appRuntimeChange);
     return this.read(ownerId, id);
   }
 
@@ -1571,20 +1629,22 @@ export class AppService {
 
   async bindSurface(ownerId: UserId, slot: AppUiSlot, appId: string): Promise<UiSurfaceBinding[]> {
     const { surfaces, affectedAppIds } = await this.#options.apps.bindSurface(ownerId, slot, appId);
-    if (affectedAppIds.length > 0) this.#options.changed(ownerId, [...affectedAppIds]);
+    if (affectedAppIds.length > 0)
+      this.#options.changed(ownerId, [...affectedAppIds], appSurfaceChange);
     return surfaces;
   }
 
   async resetSurface(ownerId: UserId, slot: AppUiSlot): Promise<UiSurfaceBinding[]> {
     const { surfaces, affectedAppIds } = await this.#options.apps.resetSurface(ownerId, slot);
-    if (affectedAppIds.length > 0) this.#options.changed(ownerId, [...affectedAppIds]);
+    if (affectedAppIds.length > 0)
+      this.#options.changed(ownerId, [...affectedAppIds], appSurfaceChange);
     return surfaces;
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
     const id = parseAppId(appId);
     await this.#options.apps.rename(ownerId, id, name);
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appRenameChange);
     return this.get(ownerId, id);
   }
 
@@ -1608,7 +1668,7 @@ export class AppService {
         "running",
         this.#authorize(actor, lifetime, "read-write", true, command),
       );
-      this.#options.changed(ownerId, [id]);
+      this.#options.changed(ownerId, [id], appRuntimeChange);
       if (actor.kind === "person" && !this.#computers.has(record.computerId))
         return this.get(ownerId, id);
       let dispatched = false;
@@ -1621,7 +1681,7 @@ export class AppService {
         if (!dispatched || lifetime.signal?.aborted) {
           await this.#options.apps.cancelStart(id, record.server.generation);
           await this.#halt(record.computerId, id, record.server.generation).catch(() => undefined);
-          this.#options.changed(ownerId, [id]);
+          this.#options.changed(ownerId, [id], appRuntimeChange);
           lifetime.signal?.throwIfAborted();
           throw startFailure(error);
         }
@@ -1649,7 +1709,7 @@ export class AppService {
       "stopped",
       this.#authorize(actor, lifetime),
     );
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appRuntimeChange);
     if (!this.#computers.has(record.computerId)) return this.get(ownerId, id);
     try {
       await this.#halt(record.computerId, id, record.server.generation);
@@ -1676,7 +1736,7 @@ export class AppService {
     );
     this.#abortHostedJob(id);
     this.#revoke(id);
-    this.#options.changed(ownerId, [id]);
+    this.#options.changed(ownerId, [id], appRuntimeChange);
     // Tear down any hosted cloud deployment immediately (independent of whether the local
     // computer is online); markDeleting already enqueued durable cleanup for retries.
     if (record.hosted && this.#options.hostedApps)
@@ -1685,7 +1745,7 @@ export class AppService {
         await this.#options.apps.completePendingHostedCleanup(id);
       } catch {
         this.#scheduleHostedCleanupRetry();
-        this.#options.changed(ownerId, [id]);
+        this.#options.changed(ownerId, [id], appMetadataChange);
         throw outcomeUnknown(
           "Opensteer could not confirm this app's cloud deployment was removed. Delete it again once online.",
         );
@@ -1694,7 +1754,7 @@ export class AppService {
       try {
         await this.#halt(record.computerId, id, record.server.generation);
       } catch {
-        this.#options.changed(ownerId, [id]);
+        this.#options.changed(ownerId, [id], appRuntimeChange);
         throw outcomeUnknown(
           "Opensteer could not confirm this app's server stopped. The app is hidden and its deletion finishes when its computer reconnects.",
         );
@@ -1761,7 +1821,7 @@ export class AppService {
       report.state === "failed" ? (report.error ?? "App server failed") : null,
     );
     const record = await this.#options.apps.record(appId);
-    if (record) this.#options.changed(record.ownerId, [appId]);
+    if (record) this.#options.changed(record.ownerId, [appId], appRuntimeChange);
   }
 
   /** The person's view of an app: its frame's path, and the app as the person reads it. */
@@ -2136,15 +2196,15 @@ export class AppService {
         ]),
       );
       lifetime.signal?.throwIfAborted();
-      this.#observe(
+      const observed = this.#observe(
         spec.folder.computerId,
         connection.connectionId,
         spec.appId,
         spec.generation,
         "running",
       );
-      if (await this.#options.apps.setLastError(spec.appId, spec.generation, null))
-        this.#options.changed(ownerId, [spec.appId]);
+      const clearedError = await this.#options.apps.setLastError(spec.appId, spec.generation, null);
+      if (observed || clearedError) this.#options.changed(ownerId, [spec.appId], appRuntimeChange);
     } catch (error) {
       if (connection.signal.aborted) throw new ComputerOfflineError();
       this.#observe(
@@ -2159,7 +2219,7 @@ export class AppService {
         spec.generation,
         error instanceof Error ? error.message : "App server failed to start",
       );
-      this.#options.changed(ownerId, [spec.appId]);
+      this.#options.changed(ownerId, [spec.appId], appRuntimeChange);
       throw error;
     }
   }
@@ -2198,7 +2258,8 @@ export class AppService {
     const apps = await this.#options.apps.runtimeSet(computerId);
     const byOwner = new Map<UserId, AppId[]>();
     for (const app of apps) byOwner.set(app.ownerId, [...(byOwner.get(app.ownerId) ?? []), app.id]);
-    for (const [ownerId, appIds] of byOwner) this.#options.changed(ownerId, appIds);
+    for (const [ownerId, appIds] of byOwner)
+      this.#options.changed(ownerId, appIds, appRuntimeChange);
   }
 
   #observe(
@@ -2211,6 +2272,14 @@ export class AppService {
     if (this.#computers.get(computerId)?.connection.connectionId !== connectionId) return false;
     const previous = this.#actual.get(appId);
     if (previous?.connectionId === connectionId && previous.generation > generation) return false;
+    if (
+      previous?.connectionId === connectionId &&
+      previous.generation === generation &&
+      previous.state === state &&
+      state !== "failed"
+    ) {
+      return false;
+    }
     this.#actual.set(appId, { connectionId, generation, state });
     return true;
   }
@@ -2218,7 +2287,7 @@ export class AppService {
   async #remove(record: AppRecord): Promise<void> {
     await this.#options.apps.remove(record.id, this.#options.tabs.removeTabs);
     this.#actual.delete(record.id);
-    this.#options.changed(record.ownerId, [record.id]);
+    this.#options.changed(record.ownerId, [record.id], appRuntimeChange);
     await this.drainPendingHostedCleanups().catch(() => undefined);
   }
 

@@ -79,6 +79,8 @@ export interface AppHostedRecord {
   readonly updatedAt: Date;
 }
 
+export type HostedDeploymentUpdateOutcome = "updated" | "unchanged" | "missing";
+
 function hostedColumns(hosted: AppHostedRecord) {
   return {
     deploymentId: hosted.deploymentId,
@@ -96,6 +98,50 @@ function hostedColumns(hosted: AppHostedRecord) {
     failedAt: hosted.failure?.at ?? null,
     updatedAt: hosted.updatedAt,
   };
+}
+
+type HostedColumnKey = keyof ReturnType<typeof hostedColumns>;
+
+const hostedColumnKeys = {
+  deploymentId: true,
+  url: true,
+  persistentData: true,
+  envKeys: true,
+  liveVersion: true,
+  deployedAt: true,
+  operationStage: true,
+  operationVersion: true,
+  operationStartedAt: true,
+  failureStage: true,
+  failureVersion: true,
+  failureMessage: true,
+  failedAt: true,
+  updatedAt: true,
+} as const satisfies Record<HostedColumnKey, true>;
+
+const hostedSelectColumns = Object.keys(hostedColumnKeys) as HostedColumnKey[];
+
+function sameColumnValue(left: unknown, right: unknown): boolean {
+  if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
+  if (Array.isArray(left) && Array.isArray(right)) {
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index++) {
+      if (left[index] !== right[index]) return false;
+    }
+    return true;
+  }
+  return left === right;
+}
+
+function sameHostedRow(existing: Record<HostedColumnKey, unknown>, next: AppHostedRecord): boolean {
+  const target: Record<HostedColumnKey, unknown> = {
+    ...hostedColumns(next),
+    envKeys: next.envKeys,
+  };
+  for (const key of hostedSelectColumns) {
+    if (!sameColumnValue(existing[key], target[key])) return false;
+  }
+  return true;
 }
 export interface AppVersionRecord {
   readonly version: number;
@@ -462,23 +508,35 @@ export class AppStore {
   }
 
   /**
-   * Rewrites an app's copy of its cloud record, only while it still has one: false once the app
-   * was deleted, published as a page or had its cloud copy removed meanwhile.
+   * Rewrites an app's copy of its cloud record only when it still has one and a field changed:
+   * - `"missing"` once the app was deleted, published as a page, or had its cloud copy removed;
+   * - `"unchanged"` when the persisted row already matches `hosted` (skips the write);
+   * - `"updated"` when the row changed and was persisted.
    */
   async updateHostedDeployment(
     ownerId: UserId,
     appId: AppId,
     hosted: AppHostedRecord,
-  ): Promise<boolean> {
+  ): Promise<HostedDeploymentUpdateOutcome> {
     return commitPersonalMutation(this.database, async (tx) => {
       const app = await lockApp(tx, ownerId, appId).catch(() => null);
-      if (!app) return false;
+      if (!app) return "missing";
+      const existing = await tx
+        .selectFrom("appHostedDeployments")
+        .select(hostedSelectColumns)
+        .where("appId", "=", app.id)
+        .executeTakeFirst();
+      if (!existing) return "missing";
+      const existingEnvKeys = Array.isArray(existing.envKeys)
+        ? existing.envKeys.filter((value): value is string => typeof value === "string")
+        : [];
+      if (sameHostedRow({ ...existing, envKeys: existingEnvKeys }, hosted)) return "unchanged";
       const result = await tx
         .updateTable("appHostedDeployments")
         .set(hostedColumns(hosted))
         .where("appId", "=", app.id)
         .executeTakeFirst();
-      return Number(result.numUpdatedRows ?? 0n) > 0;
+      return Number(result.numUpdatedRows ?? 0n) > 0 ? "updated" : "missing";
     });
   }
 

@@ -189,35 +189,80 @@ export function useTabsRevision(hostClient: HostClient): number {
   return useSyncExternalStore(subscribe, get, get);
 }
 
+interface InFlightAppRead {
+  readonly revision: string;
+  readonly promise: Promise<App>;
+}
+
+const inFlightAppReads = new WeakMap<HostClient, Map<AppId, InFlightAppRead>>();
+
+function appRecordRevision(snapshot: HostSnapshot, appId: AppId | null): string {
+  if (appId === null) return "none";
+  if (snapshot.appRecordVersions !== undefined && snapshot.appsResyncRevision !== undefined) {
+    return `${snapshot.appsResyncRevision}:${snapshot.appRecordVersions[appId] ?? 0}`;
+  }
+  return String(snapshot.appsRevision);
+}
+
 /**
- * One app's record, read when shown and again on each apps change. Null until
- * the first read lands or if it fails; a failed reread keeps the last answer.
+ * One app's record, read when shown and again only when that app's record changes or on reconnect.
+ * Concurrent in-flight readers of the same `(hostClient, appId)` at the same revision share one
+ * RPC, while later mounts after settlement read fresh. Null until the first read lands or if it
+ * fails; a failed reread keeps the last answer.
  */
-export function useApp(hostClient: HostClient, appId: AppId | null): App | null {
-  const store = hostSnapshotStore(hostClient);
-  const revision = useSyncExternalStore(
-    store.subscribe,
-    () => hostClient.getSnapshot().appsRevision,
-    () => hostClient.getSnapshot().appsRevision,
+export function useApp(hostClient: HostClient | null, appId: AppId | null): App | null {
+  const store = hostClient ? hostSnapshotStore(hostClient) : null;
+  const subscribe = useCallback(
+    (listener: () => void) => (store ? store.subscribe(listener) : noUiSurfaceSubscription()),
+    [store],
   );
-  const [read, setRead] = useState<{ readonly appId: AppId; readonly app: App | null } | null>(
-    null,
+  const readRevision = useCallback(
+    () => (hostClient ? appRecordRevision(hostClient.getSnapshot(), appId) : "none"),
+    [hostClient, appId],
   );
+  const revision = useSyncExternalStore(subscribe, readRevision, readRevision);
+  const [read, setRead] = useState<{
+    readonly client: HostClient;
+    readonly appId: AppId;
+    readonly app: App | null;
+  } | null>(null);
   useEffect(() => {
-    if (appId === null) return;
+    if (!hostClient || appId === null) return;
     let current = true;
-    // A client that cannot answer for the app leaves it unread, as a failed read does.
-    Promise.resolve()
-      .then(() => hostClient.getApp(appId))
-      .then(
-        (app) => current && setRead({ appId, app }),
-        () => current && setRead((held) => (held?.appId === appId ? held : { appId, app: null })),
-      );
+    let byApp = inFlightAppReads.get(hostClient);
+    if (!byApp) {
+      byApp = new Map();
+      inFlightAppReads.set(hostClient, byApp);
+    }
+    const existing = byApp.get(appId);
+    let entry: InFlightAppRead;
+    if (existing && existing.revision === revision) {
+      entry = existing;
+    } else {
+      // A client that cannot answer for the app leaves it unread, as a failed read does.
+      const promise = Promise.resolve().then(() => hostClient.getApp(appId));
+      entry = { revision, promise };
+      byApp.set(appId, entry);
+      const cleanup = () => {
+        if (byApp?.get(appId) === entry) byApp.delete(appId);
+      };
+      void promise.then(cleanup, cleanup);
+    }
+    void entry.promise.then(
+      (app) => current && setRead({ client: hostClient, appId, app }),
+      () =>
+        current &&
+        setRead((held) =>
+          held?.client === hostClient && held.appId === appId
+            ? held
+            : { client: hostClient, appId, app: null },
+        ),
+    );
     return () => {
       current = false;
     };
   }, [appId, hostClient, revision]);
-  return read?.appId === appId ? read.app : null;
+  return hostClient && read?.client === hostClient && read.appId === appId ? read.app : null;
 }
 
 export interface UiSurfacesHook {
@@ -235,9 +280,9 @@ const noUiSurfaceSubscription = () => () => undefined;
 const emptyUiSurfaces: readonly UiSurfaceBinding[] = [];
 
 /**
- * The owner's bound UI surfaces (`home`, `sidebar`), refreshed whenever `appsRevision`
- * changes or after `bind`/`reset`. Returns empty with no RPC calls on Hosts that do not
- * advertise `programmable-apps-v1`.
+ * The owner's bound UI surfaces (`home`, `sidebar`), refreshed whenever `appsSurfacesRevision`
+ * changes (falling back to `appsRevision` for snapshots that omit it) or after `bind`/`reset`.
+ * Returns empty with no RPC calls on Hosts that do not advertise `programmable-apps-v1`.
  */
 export function useUiSurfaces(hostClient: HostClient | null, enabled = true): UiSurfacesHook {
   const hasSnapshot =
@@ -254,10 +299,18 @@ export function useUiSurfaces(hostClient: HostClient | null, enabled = true): Ui
     () => (hasSnapshot ? hostClient.getSnapshot().programmableAppsAvailable === true : false),
     () => (hasSnapshot ? hostClient.getSnapshot().programmableAppsAvailable === true : false),
   );
-  const appsRevision = useSyncExternalStore(
+  const surfacesRevision = useSyncExternalStore(
     subscribe,
-    () => (hasSnapshot ? hostClient.getSnapshot().appsRevision : 0),
-    () => (hasSnapshot ? hostClient.getSnapshot().appsRevision : 0),
+    () => {
+      if (!hasSnapshot) return 0;
+      const snapshot = hostClient.getSnapshot();
+      return snapshot.appsSurfacesRevision ?? snapshot.appsRevision;
+    },
+    () => {
+      if (!hasSnapshot) return 0;
+      const snapshot = hostClient.getSnapshot();
+      return snapshot.appsSurfacesRevision ?? snapshot.appsRevision;
+    },
   );
   const [surfaces, setSurfaces] = useState<readonly UiSurfaceBinding[]>(emptyUiSurfaces);
   const [loading, setLoading] = useState(false);
@@ -295,7 +348,7 @@ export function useUiSurfaces(hostClient: HostClient | null, enabled = true): Ui
     return () => {
       active = false;
     };
-  }, [canRead, hostClient, appsRevision, reloadTick]);
+  }, [canRead, hostClient, surfacesRevision, reloadTick]);
 
   const bind = useCallback(
     async (slot: AppUiSlot, appId: AppId): Promise<boolean> => {
