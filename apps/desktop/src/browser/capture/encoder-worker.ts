@@ -213,8 +213,13 @@ export class StreamEncoderWorker {
     this.#keyframe();
   }
 
-  /** Decodes a still of the page as it is now; it becomes the picture, sent as an IDR. */
+  /**
+   * Decodes a still of the page as it is now; it becomes the picture, sent as an IDR. A still
+   * shows the page at the config it arrived under, so one that a config change overtakes while it
+   * decodes is dropped rather than stamped with the new geometry.
+   */
   async pushStill(jpeg: Uint8Array<ArrayBuffer>): Promise<void> {
+    const configSeq = this.#hostConfigSeq;
     let frame: VideoFrame;
     try {
       const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
@@ -227,7 +232,8 @@ export class StreamEncoderWorker {
       // The TabStream takes another.
       return;
     }
-    if (this.#closed) {
+    if (this.#closed || this.#hostConfigSeq !== configSeq) {
+      // The TabStream takes another.
       frame.close();
       return;
     }

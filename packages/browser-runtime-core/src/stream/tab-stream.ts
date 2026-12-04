@@ -491,19 +491,36 @@ export class TabStream {
     const binding = this.#readBinding();
     const layout = this.#readViewport();
     if (this.#stillInFlight || !binding || !layout) return;
+    // The producer stamps a still with the config it holds, so the still must show the page at
+    // exactly that config: taken while it is current, and pushed only if nothing moved meanwhile.
+    const configSeq = this.#configSeq;
+    if (!this.#showsProducerConfig(binding)) return;
     this.#stillInFlight = true;
     try {
       const { data } = await binding.page.captureViewport(
         { format: "jpeg", quality: 80, layout, pageScale: this.#readPageScale(binding) },
         owed,
       );
-      if (!owed.aborted && (this.#nativeSession ?? this.#cdpDriver) === producer)
+      const now = this.#readBinding();
+      if (
+        !owed.aborted &&
+        (this.#nativeSession ?? this.#cdpDriver) === producer &&
+        this.#configSeq === configSeq &&
+        now?.page === binding.page &&
+        this.#showsProducerConfig(now)
+      )
         producer.pushStill(Buffer.from(data, "base64"));
     } catch {
       // The next step takes another.
     } finally {
       this.#stillInFlight = false;
     }
+  }
+
+  /** The page is laid out and captured as the config the producer last took says. */
+  #showsProducerConfig(binding: SurfaceBinding): boolean {
+    if (binding.page.capture && binding.page.capture.read() === null) return false;
+    return sameMediaConfig(this.#lastConfig, readPageMediaConfig(binding, this.#readViewport()));
   }
 
   #scheduleRetry(_reason: string): void {

@@ -474,6 +474,38 @@ describe("StreamEncoderWorker", () => {
       }
     });
 
+    it("drops a still that a resize overtakes while it decodes, and stays owed", async () => {
+      const env = setupEnvironment();
+      const decoding = Promise.withResolvers<{ width: number; height: number; close(): void }>();
+      vi.stubGlobal("createImageBitmap", () => decoding.promise);
+      const worker = start(env);
+      try {
+        const pushed = worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+        // Taken at 1280x800; the page is resized before it decodes.
+        worker.updateConfig(1, { ...config, viewportWidth: 1440, viewportHeight: 900 });
+        decoding.resolve({ width: 1280, height: 800, close: () => undefined });
+        await pushed;
+        await Promise.resolve();
+        expect(env.encoders).toHaveLength(0);
+        expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toEqual([]);
+        expect(pictures(env).some((event) => (event as { owed?: boolean }).owed === false)).toBe(
+          false,
+        );
+
+        // A still taken under the new config is the picture.
+        vi.stubGlobal("createImageBitmap", async () => ({
+          width: 1440,
+          height: 900,
+          close: () => undefined,
+        }));
+        await worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        expect(env.encoders[0]!.encoded[0]!.keyFrame).toBe(true);
+      } finally {
+        await worker.stop();
+      }
+    });
+
     it("scales a pushed still to the stream's long side, as it does real frames", async () => {
       const env = setupEnvironment();
       const worker = start(env, 800);

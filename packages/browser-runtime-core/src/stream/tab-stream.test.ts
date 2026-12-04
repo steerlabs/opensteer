@@ -579,6 +579,8 @@ describe("TabStream picture ladder", () => {
 
   /** A native producer that delivers nothing until the test says so. */
   function native(options: { capture?: () => unknown } = {}) {
+    let viewport = { width: 1200, height: 900 };
+    const ledgerListeners = new Set<() => void>();
     const starts: PageMediaStartRequest[] = [];
     const sessions: Array<{
       nudge: ReturnType<typeof vi.fn>;
@@ -615,12 +617,19 @@ describe("TabStream picture ladder", () => {
       stream: 3,
       surfaceId,
       readBinding: () => binding,
-      readViewport: () => ({ width: 1200, height: 900 }),
-      subscribeLedger: () => () => undefined,
+      readViewport: () => viewport,
+      subscribeLedger: (listener) => {
+        ledgerListeners.add(listener);
+        return () => ledgerListeners.delete(listener);
+      },
       retryBaseMs: 100,
       retryMaxMs: 100,
     });
-    return { stream, starts, sessions, captureViewport };
+    const resize = (width: number, height: number) => {
+      viewport = { width, height };
+      for (const listener of ledgerListeners) listener();
+    };
+    return { stream, starts, sessions, captureViewport, resize };
   }
 
   it("owes a picture at start and escalates: paint at 0 and 150 ms, stills from 400 ms, restart at 3 s", async () => {
@@ -731,6 +740,35 @@ describe("TabStream picture ladder", () => {
     slow.resolve({ data: still.toString("base64") });
     await vi.advanceTimersByTimeAsync(0);
     expect(sessions[0]!.pushStill).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("never pushes a still taken across a resize, which the producer would stamp with the new size", async () => {
+    vi.useFakeTimers();
+    const { stream, sessions, captureViewport, resize } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    const slow = Promise.withResolvers<{ data: string }>();
+    captureViewport.mockReturnValueOnce(slow.promise);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(captureViewport).toHaveBeenCalledTimes(1);
+    const session = sessions[0]!;
+    // The window resizes while the still is taken: the producer takes the new config.
+    resize(1000, 700);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.updateConfig).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ viewportWidth: 1000, viewportHeight: 700 }),
+    );
+    slow.resolve({ data: still.toString("base64") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.pushStill).not.toHaveBeenCalled();
+    // The next step takes a still of the page as it is now.
+    await vi.advanceTimersByTimeAsync(600);
+    expect(captureViewport).toHaveBeenCalledTimes(2);
+    expect(captureViewport.mock.calls[1]![0]).toMatchObject({
+      layout: { width: 1000, height: 700 },
+    });
+    expect(session.pushStill).toHaveBeenCalledTimes(1);
     await stream.close();
   });
 
