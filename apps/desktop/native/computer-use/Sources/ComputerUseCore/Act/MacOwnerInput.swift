@@ -779,7 +779,9 @@ final class MacOwnerInputWorker {
       case "mouse": try await mouse(event, lease: lease, map: map, proceed: proceed)
       case "scroll":
         let pid = lease.binding.target.process.processIdentifier
-        let liveWindows = WindowGroup.liveMembers(root: map.rootWindowID, processIdentifier: pid)
+        let liveWindows = WindowGroup.liveMembers(
+          root: map.rootWindowID, processIdentifier: pid,
+          resolvedMembers: Set(map.windows.map(\.windowID)))
         let resolved = try map.liveTarget(x: event.x!, y: event.y!, process: pid, liveWindows: liveWindows)
         let expectedFrame = resolved.frame
         let targetWindowID = resolved.target.windowID
@@ -852,7 +854,9 @@ final class MacOwnerInputWorker {
       if button == .left { focusAfterClickUntil = ProcessInfo.processInfo.systemUptime + 0.5 }
       return
     }
-    let liveWindows = WindowGroup.liveMembers(root: map.rootWindowID, processIdentifier: pid)
+    let liveWindows = WindowGroup.liveMembers(
+      root: map.rootWindowID, processIdentifier: pid,
+      resolvedMembers: Set(map.windows.map(\.windowID)))
     let resolved = try map.liveTarget(
       x: event.x!, y: event.y!, process: pid, liveWindows: liveWindows,
       pinned: held?.target, checkDisappearedMember: phase == "down")

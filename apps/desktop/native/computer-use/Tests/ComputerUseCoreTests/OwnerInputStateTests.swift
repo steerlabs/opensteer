@@ -271,6 +271,34 @@ final class OwnerInputStateTests: XCTestCase {
     XCTAssertFalse(check(0))
   }
 
+  func testLiveMembersPreservesResolvedMenuBarWindowsWithoutAdmittingUnrelatedMenus() {
+    let root = AppWindows.Entry(
+      window: ObservedWindow(windowID: 10, frame: CGRect(x: 0, y: 0, width: 600, height: 400)),
+      layer: 0, onScreen: true, alpha: 1)
+    let associatedPopup = AppWindows.Entry(
+      window: ObservedWindow(windowID: 11, frame: CGRect(x: 100, y: 100, width: 200, height: 120)),
+      layer: 0, onScreen: true, alpha: 1)
+    let resolvedBarMenu = AppWindows.Entry(
+      window: ObservedWindow(windowID: 12, frame: CGRect(x: 20, y: 24, width: 180, height: 240)),
+      layer: AppWindows.popUpMenuLevel, onScreen: true, alpha: 1)
+    let unrelatedMenu = AppWindows.Entry(
+      window: ObservedWindow(windowID: 13, frame: CGRect(x: 300, y: 24, width: 180, height: 240)),
+      layer: AppWindows.popUpMenuLevel, onScreen: true, alpha: 1)
+    let reusedAsNormalWindow = AppWindows.Entry(
+      window: ObservedWindow(windowID: 14, frame: CGRect(x: 50, y: 50, width: 300, height: 300)),
+      layer: 0, onScreen: true, alpha: 1)
+
+    let live = WindowGroup.liveMembers(
+      root: root.window.windowID,
+      associated: [associatedPopup.window.windowID],
+      resolvedMembers: [root.window.windowID, resolvedBarMenu.window.windowID, reusedAsNormalWindow.window.windowID],
+      onScreenEntries: [resolvedBarMenu, unrelatedMenu, associatedPopup, reusedAsNormalWindow, root])
+
+    XCTAssertEqual(
+      live.map(\.windowID),
+      [resolvedBarMenu.window.windowID, associatedPopup.window.windowID, root.window.windowID])
+  }
+
   func testLiveTargetHitsLivePopupAndRefusesDisappearedSnappedMemberOnDown() throws {
     let root = ObservedWindow(windowID: 10, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
     let snappedPopup = ObservedWindow(windowID: 20, frame: CGRect(x: 100, y: 50, width: 120, height: 80))
