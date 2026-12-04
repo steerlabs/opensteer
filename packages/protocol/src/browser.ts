@@ -473,13 +473,6 @@ const BaselineBrowserClientMessageSchema = z
     BrowserAgentActionSchema.extend(browserBase),
     z.strictObject({
       ...browserBase,
-      type: z.literal("cursor.query"),
-      surfaceId: BrowserSurfaceIdSchema,
-      cursorSequence,
-      pointSequence: cursorSequence,
-    }),
-    z.strictObject({
-      ...browserBase,
       type: z.literal("cursor.reset"),
       surfaceId: BrowserSurfaceIdSchema,
     }),
@@ -902,7 +895,6 @@ export const BrowserViewerSnapshotSchema = z
     /** Host → viewer only: its own token, for a client whose input never crosses this socket. */
     consumerToken: z.uuid().optional(),
     targetedStreamingVersion: z.literal(1).optional(),
-    inputLanesVersion: z.literal(1).optional(),
     /** Runtime → Host only; permits Host-issued navigationId on navigation commands. */
     navigationAttributionVersion: z.literal(1).optional(),
     /** Present only when the attach ticket claimed it, and projected only to viewers that opted in. */

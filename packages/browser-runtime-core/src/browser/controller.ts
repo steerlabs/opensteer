@@ -367,8 +367,6 @@ export class BrowserController {
    * page's dialogs and changes, and the page counts as viewed. Pictures travel over the media link.
    */
   private readonly viewerSubscriptions = new Map<BrowserSurfaceId, DialogFollower>();
-  /** An untargeted viewer subscription: it follows whichever page is active. */
-  private readonly activeSubscriptions = new Set<BrowserSurfaceId>();
   private readonly mediaStreams = new Map<number, TabStream>();
   private mediaSink: TabStreamSink | undefined;
 
@@ -564,12 +562,7 @@ export class BrowserController {
   }
 
   sleepProtection(id: BrowserSurfaceId): "viewer" | "held-input" | "sign-in" | null {
-    if (
-      this.viewerSubscriptions.has(id) ||
-      this.activeSubscriptions.has(id) ||
-      this.findMediaStream(id) !== undefined
-    )
-      return "viewer";
+    if (this.viewerSubscriptions.has(id) || this.findMediaStream(id) !== undefined) return "viewer";
     if (this.gestures.has(id) || this.keyOwners.has(id)) return "held-input";
     if (
       this.personOffers.has(id) ||
@@ -758,7 +751,6 @@ export class BrowserController {
       sessionId: this.claims.sessionId,
       state: "ready",
       targetedStreamingVersion: 1,
-      inputLanesVersion: 1,
       cdpReplyBudget: 1,
       scriptAttachments: 1,
       scriptCancellation: 1,
@@ -795,11 +787,7 @@ export class BrowserController {
 
   private needsRemoteEditing(surfaceId: BrowserSurfaceId): boolean {
     if (!this.nativePresented.has(surfaceId)) return true;
-    return (
-      this.viewerSubscriptions.has(surfaceId) ||
-      this.activeSubscriptions.has(surfaceId) ||
-      this.findMediaStream(surfaceId) !== undefined
-    );
+    return this.viewerSubscriptions.has(surfaceId) || this.findMediaStream(surfaceId) !== undefined;
   }
 
   private syncRemoteEditing(surfaceId: BrowserSurfaceId): void {
@@ -1127,8 +1115,6 @@ export class BrowserController {
       !this.clipboardParts.stage(message)
     )
       return Promise.resolve();
-    // Cursor hints are pushed (`PageCursorHints`): a query asks nothing of the page.
-    if (message.type === "cursor.query") return Promise.resolve();
     if (message.type === "cursor.reset") {
       if (message.producerId)
         this.cursorHints.get(message.surfaceId)?.hints.invalidate(message.producerId);
@@ -2004,15 +1990,9 @@ export class BrowserController {
         this.viewerSubscriptions.set(surfaceId, dialogs);
         this.syncRemoteEditing(surfaceId);
         dialogs.start();
-      } else {
-        const id = this.ledger.activeSurfaceId;
-        if (id) {
-          if (message.type === "stream.subscribe") this.activeSubscriptions.add(id);
-          else this.activeSubscriptions.delete(id);
-          this.syncRemoteEditing(id);
-          this.ledger.touch(id);
-        }
       }
+      // The Host follows pages by name (`#reconcileStreaming`); a subscription that names none
+      // follows nothing, and protects nothing from sleep.
       return;
     }
     if (message.type === "surface.activate") {
@@ -4836,12 +4816,7 @@ function preservesMenuConsumer(
   message: BrowserClientMessage,
   owner: { readonly consumerToken: string; readonly release: string },
 ): boolean {
-  if (
-    message.type === "cursor.query" ||
-    message.type === "cursor.reset" ||
-    message.type === "viewport.follow"
-  )
-    return true;
+  if (message.type === "cursor.reset" || message.type === "viewport.follow") return true;
   if (message.type === "input.pointer") {
     if (message.consumerToken !== owner.consumerToken) return false;
     return (

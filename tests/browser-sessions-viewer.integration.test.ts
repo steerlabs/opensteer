@@ -1169,7 +1169,15 @@ run("Browser Sessions through a whole deployment", () => {
         for (;;) {
           const command = await runtime.nextCommand();
           if (command.type !== "cdp.command") {
-            forwarded.push(command);
+            // What is forwarded, without the identity, sequence and generation the Host stamps on
+            // every viewer command.
+            const {
+              producerId: _producerId,
+              inputGeneration: _inputGeneration,
+              inputSequence: _inputSequence,
+              ...viewerCommand
+            } = command;
+            forwarded.push(viewerCommand);
             continue;
           }
           const method = (command.command as { method?: string } | undefined)?.method;

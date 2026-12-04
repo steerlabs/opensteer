@@ -109,7 +109,6 @@ test("every phone relay variant crosses the native boundary without converting n
         ...snapshot,
         dialog: { id: uuid, message: "Fixture", surfaceId: "tab", type: "confirm" },
         targetedStreamingVersion: 1,
-        inputLanesVersion: 1,
         navigationAttributionVersion: 1,
         basicInput: 1,
         surfaceState: 1,

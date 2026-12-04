@@ -1360,6 +1360,9 @@ describe("BrowserController", () => {
       expect(record.personUsed).toBe(false);
       await controller.handle({ type: "stream.unsubscribe", surfaceId: id });
       expect(controller.sleepProtection(id)).toBeNull();
+      // A subscription that names no page follows none, so it keeps none awake.
+      await controller.handle({ type: "stream.subscribe" });
+      expect(controller.sleepProtection(id)).toBeNull();
     } finally {
       held.release();
       await command;
@@ -2777,13 +2780,7 @@ describe("BrowserController", () => {
         viewportHeight: 720,
         consumerToken: viewerA,
       });
-      await controller.handle({
-        type: "cursor.query",
-        surfaceId,
-        producerId: viewerA,
-        cursorSequence: 1,
-        pointSequence: 1,
-      });
+      await controller.handle({ type: "cursor.reset", surfaceId, producerId: viewerA });
       await controller.handle({
         type: "input.pointer",
         action: "up",

@@ -1770,7 +1770,11 @@ describe("BrowserService", () => {
       const nextInput = async () => {
         for (;;) {
           const command = await runtime.nextCommand();
-          if (command.type !== "stream.subscribe" && command.type !== "stream.unsubscribe")
+          if (
+            command.type !== "stream.subscribe" &&
+            command.type !== "stream.unsubscribe" &&
+            command.type !== "input.cancel"
+          )
             return command;
         }
       };
@@ -2355,7 +2359,7 @@ describe("BrowserService", () => {
         ),
         false,
       );
-      const key = await runtime.nextCommand();
+      const key = await nextAfterCancels(runtime);
       expect(key.type).toBe("input.key");
       expect(key.targeted).toBe(true);
       expect(key.consumerToken).not.toBe(forgedToken);
@@ -2703,10 +2707,9 @@ describe("BrowserService", () => {
         ),
       ).rejects.toMatchObject({ code: "forbidden" });
       await send({ type: "navigation.reload", surfaceId: "page-1" });
-      expect(await runtime.nextCommand()).toEqual({
-        type: "navigation.reload",
-        surfaceId: "page-1",
-      });
+      const reload = await runtime.nextCommand();
+      expect(reload).toMatchObject({ type: "navigation.reload", surfaceId: "page-1" });
+      expect(reload).not.toHaveProperty("ignoreCache");
     },
   );
   it.each([false, true])(
@@ -3184,13 +3187,16 @@ describe("BrowserService", () => {
     );
     second.close();
     await send({ type: "stream.subscribe", surfaceId: "page-1" });
-    expect(await runtime.nextCommand()).toEqual({
+    expect(await nextAfterCancels(runtime)).toEqual({
       type: "stream.unsubscribe",
       surfaceId: "page-2",
     });
-    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-1" });
+    expect(await nextAfterCancels(runtime)).toEqual({
+      type: "stream.subscribe",
+      surfaceId: "page-1",
+    });
     attachment.close();
-    expect(await runtime.nextCommand()).toEqual({
+    expect(await nextAfterCancels(runtime)).toEqual({
       type: "stream.unsubscribe",
       surfaceId: "page-1",
     });
@@ -3230,7 +3236,7 @@ describe("BrowserService", () => {
     ).toEqual({ type: "stream.subscribe", surfaceId: "page-2" });
     asleep.close();
     expect(
-      await withTimeout(runtime.nextCommand(), 1_000, {
+      await withTimeout(nextAfterCancels(runtime), 1_000, {
         timeoutError: () => new Error("The suspended tab's unsubscribe never reached the runtime"),
       }),
     ).toEqual({
@@ -3383,7 +3389,7 @@ describe("BrowserService", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(peer.closed).toMatchObject({ code: 4003 });
       expect(watchPeer.closed).toMatchObject({ code: 4003 });
-      expect(await runtime.nextCommand()).toEqual({
+      expect(await nextAfterCancels(runtime)).toEqual({
         type: "stream.unsubscribe",
         surfaceId: "page-1",
       });
@@ -4250,7 +4256,7 @@ describe("BrowserService", () => {
       ),
       false,
     );
-    await expect(runtime.nextCommand()).resolves.toEqual({
+    await expect(runtime.nextCommand()).resolves.toMatchObject({
       height: 900,
       surfaceId: "page-1",
       type: "viewport.set",
@@ -4345,7 +4351,7 @@ describe("BrowserService", () => {
       false,
     );
     await attachment.handle(Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })), false);
-    await expect(runtime.nextCommand()).resolves.toMatchObject({ type: "stream.unsubscribe" });
+    await expect(nextAfterCancels(runtime)).resolves.toMatchObject({ type: "stream.unsubscribe" });
     expect(peer.binaryFrames).toEqual([]);
     expect(joining.binaryFrames).toEqual([]);
 
@@ -6520,6 +6526,16 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
   }
 }
 
+/** The runtime's next command after a viewer's input cancels: its release on close, or a re-target. */
+async function nextAfterCancels(runtime: {
+  nextCommand(): Promise<Record<string, unknown>>;
+}): Promise<Record<string, unknown>> {
+  for (;;) {
+    const command = await runtime.nextCommand();
+    if (command.type !== "input.cancel") return command;
+  }
+}
+
 async function startFakeRuntime(
   publicKey: CryptoKeyLike,
   keyId: string,
@@ -6529,7 +6545,6 @@ async function startFakeRuntime(
     readonly deferInitialSnapshot?: boolean;
     readonly initialTabCount?: number;
     readonly initialDialog?: Record<string, unknown> | null;
-    readonly inputLanes?: boolean;
     readonly targetedStreaming?: boolean;
     readonly navigationAttribution?: boolean;
     readonly navigation?: boolean;
@@ -6742,7 +6757,6 @@ async function startFakeRuntime(
             : {}),
           ...(claims.surfaceState === 1 ? { surfaceState: 1 } : {}),
           ...(claims.personFillVersion ? { personFillVersion: claims.personFillVersion } : {}),
-          ...(options.inputLanes ? { inputLanesVersion: 1 } : {}),
           ...(options.targetedStreaming !== false ? { targetedStreamingVersion: 1 } : {}),
           ...(options.cdpReplyBudget ? { cdpReplyBudget: 1, scriptCancellation: 1 } : {}),
           ...(options.scriptAttachments
@@ -7138,9 +7152,9 @@ it("runs the next control socket command after a passkey authorization deadline"
   }
 });
 
-it("delivers cursor hints only to their controller and refuses Watch cursor queries", async () => {
+it("delivers cursor hints only to their controller and refuses Watch cursor resets", async () => {
   const keys = generateKeyPairSync("ed25519");
-  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", { inputLanes: true });
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
   const ownerId = createId("user");
   const service = freshService({
     keys,
@@ -7207,14 +7221,7 @@ it("delivers cursor hints only to their controller and refuses Watch cursor quer
     const before = runtime.receivedCommands().length;
     await expect(
       watching.handle(
-        Buffer.from(
-          JSON.stringify({
-            type: "cursor.query",
-            surfaceId: "page-1",
-            cursorSequence: 3,
-            pointSequence: 3,
-          }),
-        ),
+        Buffer.from(JSON.stringify({ type: "cursor.reset", surfaceId: "page-1" })),
         false,
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
@@ -7281,7 +7288,6 @@ it("routes ephemeral autofill only to its opted-in controlling consumer and stam
   const keys = generateKeyPairSync("ed25519");
   const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
     targetedStreaming: true,
-    inputLanes: true,
   });
   const ownerId = createId("user");
   const service = freshService({

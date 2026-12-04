@@ -626,7 +626,6 @@ function isPersonFrame(message: BrowserClientMessage): boolean {
     case "tabs.resync":
     case "session.state":
     case "session.saved":
-    case "cursor.query":
     case "cursor.reset":
     case "stream.subscribe":
     case "stream.unsubscribe":

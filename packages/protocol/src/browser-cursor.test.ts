@@ -28,7 +28,7 @@ it("admits only bounded cursor enums with controller, point, document and geomet
   }
   expect(BrowserServerMessageSchema.safeParse({ ...hint, image: "private" }).success).toBe(false);
 });
-it("admits cursor refresh and reset without page mutation or arbitrary CSS", () => {
+it("admits cursor reset without page mutation, and no cursor query: hints are pushed", () => {
   expect(
     BrowserClientMessageSchema.safeParse({
       type: "cursor.query",
@@ -36,7 +36,7 @@ it("admits cursor refresh and reset without page mutation or arbitrary CSS", () 
       cursorSequence: 3,
       pointSequence: 3,
     }).success,
-  ).toBe(true);
+  ).toBe(false);
   expect(
     BrowserClientMessageSchema.safeParse({ type: "cursor.reset", surfaceId: "page-1" }).success,
   ).toBe(true);

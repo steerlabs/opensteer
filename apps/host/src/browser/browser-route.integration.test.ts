@@ -177,7 +177,7 @@ integration("Host browser broker vertical", () => {
         width: 1_600,
       }),
     );
-    await expect(browserRuntime.nextCommand()).resolves.toEqual({
+    await expect(browserRuntime.nextCommand()).resolves.toMatchObject({
       height: 1_000,
       surfaceId: "page-integration",
       type: "viewport.set",

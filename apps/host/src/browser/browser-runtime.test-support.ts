@@ -442,9 +442,7 @@ export async function startBrowserRuntime(
             ...(latestClaims.navigationAttributionVersion === 1
               ? { navigationAttributionVersion: 1 }
               : {}),
-            ...(latestClaims.basicInput
-              ? { basicInput: latestClaims.basicInput, inputLanesVersion: 1 }
-              : {}),
+            ...(latestClaims.basicInput ? { basicInput: latestClaims.basicInput } : {}),
             ...(latestClaims.surfaceState ? { surfaceState: latestClaims.surfaceState } : {}),
             ...(options.targetedStreaming !== false ? { targetedStreamingVersion: 1 } : {}),
             access: latestClaims.access,

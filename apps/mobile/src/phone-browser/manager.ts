@@ -858,7 +858,6 @@ export class PhoneBrowserManager {
       state: "ready",
       dialog: first?.dialog ?? null,
       targetedStreamingVersion: 1,
-      inputLanesVersion: 1,
       ...(claims.navigationAttributionVersion ? { navigationAttributionVersion: 1 } : {}),
       ...(claims.basicInput ? { basicInput: 1 } : {}),
       ...(claims.surfaceState ? { surfaceState: 1 } : {}),
@@ -1093,7 +1092,7 @@ export class PhoneBrowserManager {
       await this.#dialog(tab, message.dialogId, message.accept, message.promptText);
       return;
     }
-    if (message.type === "cursor.query" || message.type === "cursor.reset") {
+    if (message.type === "cursor.reset") {
       await this.#native.applyViewerInput({ ...this.#ref(tab), channelId: channel.id, message });
       return;
     }

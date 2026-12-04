@@ -84,7 +84,6 @@ async function harness(options: { readonly generation?: () => Promise<number | n
     state: "ready",
     dialog: null,
     targetedStreamingVersion: 1,
-    inputLanesVersion: 1,
   });
   const surfaceId = BrowserSurfaceIdSchema.parse("page-1");
   const rows = new Map([

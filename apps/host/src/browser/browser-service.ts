@@ -12220,7 +12220,7 @@ export class HostedBrowserBroker {
       // Every end of a control socket (a close, an error, a half-open one liveness ended)
       // releases what it held: its keys and buttons go up in the page. A runtime that is away
       // gets the release once it is back.
-      if (outlet.mode === "control" && this.#snapshot?.inputLanesVersion === 1)
+      if (outlet.mode === "control")
         this.#releaseViewer(outlet.clipboardToken, outlet.inputGeneration, outlet.commands);
       if (wasSubscribed) void this.#reconcileStreaming().catch(() => undefined);
     });
@@ -13665,8 +13665,7 @@ export class HostedBrowserBroker {
           ? message.surfaceId
           : outlet.surfaceId;
     const rejectRetarget = async (surfaceId: string, revision: number): Promise<void> => {
-      if (outlet.mode === "control" && outlet.subscribed && this.#snapshot?.inputLanesVersion === 1)
-        this.#cancelViewerInput(outlet);
+      if (outlet.mode === "control" && outlet.subscribed) this.#cancelViewerInput(outlet);
       outlet.surfaceId = null;
       outlet.tabGeneration = null;
       outlet.subscribed = false;
@@ -13696,12 +13695,7 @@ export class HostedBrowserBroker {
         // incoming tab's shared socket.
         if (outlet.surfaceId !== null && outlet.surfaceId !== message.surfaceId) {
           detachedOutgoing = outlet.subscribed;
-          if (
-            outlet.mode === "control" &&
-            outlet.subscribed &&
-            this.#snapshot?.inputLanesVersion === 1
-          )
-            this.#cancelViewerInput(outlet);
+          if (outlet.mode === "control" && outlet.subscribed) this.#cancelViewerInput(outlet);
           outlet.subscriptionInputGeneration = outlet.inputGeneration;
           outlet.surfaceId = null;
           outlet.tabGeneration = null;
@@ -13871,12 +13865,7 @@ export class HostedBrowserBroker {
         // A viewer's queued input is cancelled when it stops showing its tab (another tab, or none;
         // a closed socket cancels too).
         const switchedSurface = outlet.surfaceId !== surfaceId;
-        if (
-          outlet.mode === "control" &&
-          outlet.subscribed &&
-          switchedSurface &&
-          this.#snapshot?.inputLanesVersion === 1
-        )
+        if (outlet.mode === "control" && outlet.subscribed && switchedSurface)
           this.#cancelViewerInput(outlet);
         const previous = {
           subscribed: outlet.subscribed,
@@ -14062,8 +14051,6 @@ export class HostedBrowserBroker {
         this.#onViewerInput?.(outlet.userId, addressedSurface);
       }
     }
-    if (message.type === "input.cancel" && this.#snapshot?.inputLanesVersion !== 1)
-      return Promise.resolve();
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
@@ -14290,33 +14277,7 @@ export class HostedBrowserBroker {
             );
             return;
           }
-          let compatible: BrowserClientMessage = message;
-          if (this.#snapshot?.inputLanesVersion !== 1) {
-            const {
-              producerId: _producerId,
-              inputGeneration: _inputGeneration,
-              inputSequence: _inputSequence,
-              inputSequenceStart: _inputSequenceStart,
-              ...legacy
-            } = compatible;
-            compatible =
-              message.type === "autofill.fill" || message.type === "passwordSave.answer"
-                ? { ...legacy, producerId: message.producerId }
-                : legacy;
-            if (legacy.type === "input.pointer") {
-              const {
-                geometryRevision: _revision,
-                modifiers: _modifiers,
-                buttons: _buttons,
-                ...pointer
-              } = legacy;
-              compatible = pointer;
-            } else if (legacy.type === "input.wheel") {
-              const { geometryRevision: _revision, modifiers: _modifiers, ...wheel } = legacy;
-              compatible = wheel;
-            }
-          }
-          let runtimeMessage: object = compatible;
+          let runtimeMessage: object = message;
           if (!this.sharedControl) {
             switch (message.type) {
               case "viewport.follow":
