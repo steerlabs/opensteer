@@ -125,6 +125,7 @@ export function defaultThreadPlacement(
   environments: readonly EnvironmentSummary[],
   harnesses: readonly HarnessSummary[],
   localRunner: LocalRunnerIdentity | null = null,
+  environmentId?: string,
 ): ThreadPlacementOption | undefined {
   const mainEnvironmentIds = new Set(
     environments.filter((environment) => environment.kind === "main").map(({ id }) => id),
@@ -133,7 +134,9 @@ export function defaultThreadPlacement(
     (option) =>
       automaticallyRunnable(option) &&
       option.defaultAccount &&
-      mainEnvironmentIds.has(option.environmentId),
+      (environmentId !== undefined
+        ? option.environmentId === environmentId
+        : mainEnvironmentIds.has(option.environmentId)),
   );
 }
 
@@ -282,6 +285,16 @@ function placementOption(
       availability: "disconnected",
       available: false,
       detail: "This work location is not connected",
+      models: [],
+      modelSelection: unavailableSelection,
+    };
+  }
+  if (!environment.can.executeTasks && advertised?.readiness !== "unavailable") {
+    return {
+      ...base,
+      availability: "disabled",
+      available: false,
+      detail: "Tasks are turned off on this computer",
       models: [],
       modelSelection: unavailableSelection,
     };

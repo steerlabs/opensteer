@@ -68,7 +68,7 @@ function button(node: HTMLElement, name: string) {
 }
 it("inspects managed passes, links the worker, and retains Pause/Resume without destructive controls", async () => {
   const { node, trigger } = await mount("waiting-for-model");
-  expect(node.textContent).toContain("Waiting for an eligible AI account on the hosting computer.");
+  expect(node.textContent).toContain("Waiting for an eligible AI account on this task’s computer.");
   expect(node.textContent).toContain("findings go into your agent’s memory");
   expect(node.querySelector(`a[href="/tasks/${trigger.anchorThreadId}"]`)).not.toBeNull();
   for (const label of ["Delete", "Run now", "Edit code"])
@@ -77,7 +77,7 @@ it("inspects managed passes, links the worker, and retains Pause/Resume without 
   await vi.waitFor(() => expect(button(node, "Resume")).toBeDefined(), { timeout: 2000 });
   // Paused by the person, it no longer says it is waiting.
   expect(node.textContent).not.toContain(
-    "Waiting for an eligible AI account on the hosting computer.",
+    "Waiting for an eligible AI account on this task’s computer.",
   );
   await act(async () => button(node, "Resume").click());
   await vi.waitFor(() => expect(button(node, "Pause")).toBeDefined(), { timeout: 2000 });

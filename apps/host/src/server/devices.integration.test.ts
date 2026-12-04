@@ -64,7 +64,13 @@ async function enrolled() {
   const device = (
     await testRpcData(host.origin, "machines.list", {}, { headers: host.ownerHeaders })
   ).machines.find((row) => row.id === runnerId)!;
-  expect(device.allowedModules).toEqual(["browser", "integrations", "messaging", "shell"]);
+  expect(device.allowedModules).toEqual([
+    "agents",
+    "browser",
+    "integrations",
+    "messaging",
+    "shell",
+  ]);
   expect(device.access?.policy).toMatchObject({ browser: false, apps: false, reach: "nobody" });
   return { ...keys, runnerId };
 }

@@ -107,6 +107,8 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       },
     });
     await mkdir(path.join(root, "skills"));
+    const temporary = path.join(root, "tmp");
+    await mkdir(temporary);
     const revoked = Promise.withResolvers<void>();
     let sessionHeaders = home.ownerHeaders;
     let lifecycleSession: HostSession | undefined;
@@ -142,12 +144,14 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
         homeDirectory: root,
         targets,
         runtimeRelease: async () => ({
-          agentSkillsDirectory: path.join(root, "skills"),
+          agentSkillsDirectory: path.resolve("apps/runner/agent-skills"),
           browserHarnessExecutable: process.execPath,
           harnessExecutables: shippedHarnessKindRecord(() => process.execPath),
           nodeExecutable: process.execPath,
         }),
-        userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+        userEnvironment: {
+          resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+        },
         fork: (_module, _args, options) => {
           const child = fork(
             path.resolve("tests/runner-utility-process.test-support.ts"),
@@ -213,17 +217,16 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
         return result;
       });
     const mint = async (key: string) => {
-      await service!.setUpDevice({ deploymentId, runnerName: "Devices E2E Mac", runAgents: false });
+      await service!.setUpDevice({ deploymentId, runnerName: "Devices E2E Mac" });
       const preparedIdentity = await service!.prepareDeviceSetup({
         deploymentId,
         runnerName: "Devices E2E Mac",
-        runAgents: false,
       });
       const result = await command({
         type: "runner.enrollment.createLocal",
         preparedIdentity,
         name: "Devices E2E Mac",
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         access: { browser: true, apps: false, files: false },
         idempotencyKey: key,
       });
@@ -234,7 +237,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     const start = await service.start({
       deploymentId,
       enrollmentToken: await mint("enroll"),
-      runAgents: false,
       runnerName: "Devices E2E Mac",
     });
     expect(start.runner.state).toBe("running");
@@ -395,7 +397,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       await expect(lifecycleSession.establish(deploymentId)).rejects.toThrow("Sign in again");
       expect(establish).not.toHaveBeenCalled();
       expect((await row()).revokedAt).toBeNull();
-      await service.setUpDevice({ deploymentId, runnerName: "Devices E2E Mac", runAgents: false });
+      await service.setUpDevice({ deploymentId, runnerName: "Devices E2E Mac" });
       await lifecycleSession.establish(deploymentId);
       expect(establish).toHaveBeenCalledOnce();
       expect((await service.status(deploymentId)).membership?.runnerId).toBe(runnerId);
@@ -521,7 +523,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     const second = await service.setUpDevice({
       deploymentId,
       enrollmentToken: await mint("second"),
-      runAgents: false,
       runnerName: "New identity",
     });
     expect(second.runner.runnerId).not.toBe(runnerId);
@@ -559,7 +560,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     const third = await service.setUpDevice({
       deploymentId,
       enrollmentToken: await mint("third"),
-      runAgents: false,
       runnerName: "Newer identity",
     });
     expect((await leave({ ...proof, runnerId: third.runner.runnerId! })).status).toBe(403);
@@ -610,11 +610,11 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     };
     service = createService();
     sessionHeaders = otherHeaders;
-    await service.setUpDevice({ deploymentId, runnerName: "Legacy Mac", runAgents: false });
+    await service.setUpDevice({ deploymentId, runnerName: "Legacy Mac" });
     const legacyReceipt = await command({
       type: "runner.enrollment.createLocal",
       name: "Legacy Mac",
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       idempotencyKey: "legacy-mint",
     });
     if (legacyReceipt.type !== "runner.enrollment.createLocal")
@@ -623,7 +623,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       deploymentId,
       enrollmentToken: legacyReceipt.token,
       runnerName: "Legacy Mac",
-      runAgents: false,
     });
     legacySessionCleared = false;
     leaveFetch.mockImplementation(async () => new Response(null, { status: 404 }));
@@ -642,11 +641,11 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
           .executeTakeFirstOrThrow()
       ).revokedAt,
     ).not.toBeNull();
-    await service.setUpDevice({ deploymentId, runnerName: "Legacy rejoin", runAgents: false });
+    await service.setUpDevice({ deploymentId, runnerName: "Legacy rejoin" });
     const again = await command({
       type: "runner.enrollment.createLocal",
       name: "Legacy rejoin",
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       idempotencyKey: "legacy-again",
     });
     if (again.type !== "runner.enrollment.createLocal") throw new Error("Missing rejoin receipt");
@@ -654,7 +653,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       deploymentId,
       enrollmentToken: again.token,
       runnerName: "Legacy rejoin",
-      runAgents: false,
     });
     expect(rejoined.runner.runnerId).not.toBe(legacy.runner.runnerId);
     console.info(
@@ -731,7 +729,6 @@ it.each(["before", "after"] as const)(
               devicesAvailable: true,
               hostUrl: origin,
               key: "fixture",
-              mayRunAgents: false,
             }),
             isCurrent: async () => true,
             subscribe: () => () => undefined,
@@ -742,7 +739,7 @@ it.each(["before", "after"] as const)(
           leaveFetch: signedLeaves,
         });
       service = createService();
-      const input = { deploymentId, runnerName: "Prepared Mac", runAgents: false };
+      const input = { deploymentId, runnerName: "Prepared Mac" };
       const neverIssued = await service.prepareDeviceSetup(input);
       await service.leaveDeployment({ deploymentId });
       expect(signedLeaves).not.toHaveBeenCalled();
@@ -900,7 +897,7 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
       supervisedDeploymentId: async () => null,
     });
     const target = await targets.resolve(deploymentId);
-    expect(target).toMatchObject({ hostUrl: home.origin.origin, mayRunAgents: false });
+    expect(target).toMatchObject({ hostUrl: home.origin.origin });
     const workerPath = integrationBundleEntrySync(path.resolve("."), "desktop");
     const { config } = readDesktopConfiguration({
       appDataDirectory: root,
@@ -913,6 +910,8 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
       },
     });
     await mkdir(path.join(root, "skills"));
+    const temporary = path.join(root, "tmp");
+    await mkdir(temporary);
     service = new LocalRunnerService(config, {
       computerName: async () => "Owner's Mac",
       hostApi: (_id, origin) =>
@@ -927,18 +926,20 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
       homeDirectory: root,
       targets,
       runtimeRelease: async () => ({
-        agentSkillsDirectory: path.join(root, "skills"),
+        agentSkillsDirectory: path.resolve("apps/runner/agent-skills"),
         browserHarnessExecutable: process.execPath,
         harnessExecutables: shippedHarnessKindRecord(() => process.execPath),
         nodeExecutable: process.execPath,
       }),
-      userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+      userEnvironment: {
+        resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+      },
       // This harness's Home is a Mac's (loopback); see step 6 below.
       fork: () => {
         throw new Error("This test stops before the Runner starts.");
       },
     });
-    const setup = { deploymentId, runnerName: "Owner's Mac", runAgents: false } as const;
+    const setup = { deploymentId, runnerName: "Owner's Mac" } as const;
     await service.setUpDevice(setup);
     const preparedIdentity = await service.prepareDeviceSetup(setup);
     const mint: Parameters<typeof testRpcData<"commands.dispatch">>[2] = {

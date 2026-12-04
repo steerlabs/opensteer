@@ -58,9 +58,32 @@ describe("a device page's switches", () => {
       ["browser", true, true],
       ["apps", false, false],
       ["files", true, true],
+      ["agents", true, true],
     ]);
     expect(home.rows[0]?.detail).toBe(homeFixed);
     expect(home.footer).toBe("Your Opensteer lives on this Mac, so it can’t be removed.");
+
+    const laptop = deviceSwitches(
+      machine({
+        allowedModules: ["agents", "browser", "integrations", "shell"],
+        modules: {
+          agents: { checkedAt: null, detail: null, readiness: "ready" },
+          browser: { checkedAt: null, detail: null, readiness: "ready" },
+          integrations: { checkedAt: null, detail: null, readiness: "ready" },
+          shell: { checkedAt: null, detail: null, readiness: "ready" },
+        },
+        kind: "computer",
+      }),
+      { devicesAvailable: true },
+    );
+    expect(laptop.rows.find(({ key }) => key === "agents")).toEqual({
+      detail: "Start and run tasks here",
+      disabled: false,
+      fixed: false,
+      key: "agents",
+      title: "Run tasks",
+      value: true,
+    });
   });
 
   it("never tells a Cloud Computer or a server that it is a Mac", () => {

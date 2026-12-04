@@ -155,7 +155,10 @@ export async function removeDevice(
   links: ChannelLinks,
   deviceId: DeviceId,
   ownerId: UserId,
-  options: { readonly administration?: AdministrationCommandIdentity } = {},
+  options: {
+    readonly administration?: AdministrationCommandIdentity | undefined;
+    readonly temporaryExpiry?: { readonly connectionGeneration: number };
+  } = {},
 ): Promise<DeviceRemovalEffects> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
     const device = await transaction

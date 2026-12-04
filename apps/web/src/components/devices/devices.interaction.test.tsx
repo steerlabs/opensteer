@@ -220,7 +220,6 @@ it("finishes a prepared attempt after renderer restart through enrollment instea
   const prepared = await setup.bridge.prepareDeviceSetup({
     deploymentId: DeploymentIdSchema.parse(deploymentId),
     runnerName: "Prepared Mac",
-    runAgents: false,
   });
   const before = setup.host.getSnapshot().machines.length;
   await render(setup);

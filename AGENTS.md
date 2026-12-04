@@ -9,15 +9,16 @@ authority, sessions, Stop or Disconnect.
 - **Home**: where a person's browser profiles, apps, plugins, tasks and rules live. The Host
   (`apps/host`) with its own PostgreSQL, on their Mac (loopback), a Linux server (`deploy/home`)
   or an Opensteer Cloud Computer (a VM Opensteer runs: `apps/control-plane` is the Opensteer
-  account service, `apps/home-provisioner` its reconciler).
-- **Device**: a Mac, a phone or a Cloud Computer, connected once. Runners (`apps/runner`), the
-  Android Agent Phone app and the Chrome tab sharing extension serve devices; they always dial
-  the Home.
-- **Agent**: a **connected agent** signs in over MCP with OAuth and consent and holds an
-  `AgentGrant` (`everything`, or selected tasks, browser profiles, Mac apps and phone screens,
-  plugins, shared Chrome tabs, and the covering kinds: everything on a device, all apps on a
-  computer, its Guest browser). **Your own agents** are the engines Opensteer runs as Runs of a
-  task (Claude Code, Codex, Grok, Antigravity, Muse Code, Cursor, OpenCode, Pi).
+  account service, `apps/home-provisioner` its reconciler). Its own computer holds Agent home.
+- **Device**: a Mac, a Linux server, a phone or a Cloud Computer, connected once. Every computer
+  among them runs tasks. Runners (`apps/runner`), the Android Agent Phone app and the Chrome tab
+  sharing extension serve devices; they always dial the Home.
+- **Agent**: a **connected agent** signs in over MCP with OAuth and consent — or a person-created
+  access token (`connection.token.create`) — and holds an `AgentGrant` (`everything`, or selected
+  tasks, browser profiles, Mac apps and phone screens, plugins, shared Chrome tabs, and the covering
+  kinds: everything on a device, all apps on a computer, its Guest browser). **Your own agents** are
+  the engines Opensteer runs as Runs of a task (Claude Code, Codex, Grok, Antigravity, Muse Code,
+  Cursor, OpenCode, Pi).
 - **You**: the person, on the web, desktop (Electron) and mobile (Expo) clients. They grant,
   answer Requests (Needs you), watch, Stop and Disconnect.
 
@@ -27,7 +28,9 @@ authority, sessions, Stop or Disconnect.
    approval, resolved in `packages/database/src/resource-access.ts` (`admitExecution`,
    `authorizeTarget`). Never decide authority anywhere else, never default to `full-access`, and
    read where a connection stands (its grant, mode and state) only through
-   `readConnectionStanding`, in one statement.
+   `readConnectionStanding`, in one statement. A task runs on its environment's computer, admitted
+   only by `executionEnvironmentAdmitted` there (`lineageHoldsComputer` for a connection's
+   lineage); Agent home is only on the Home's own computer.
 2. **Direct tools of a connected agent go through `AgentSessionService.run()`**
    (`apps/host/src/agent-sessions/agent-session-service.ts`): one recorded operation, the witness
    re-checked before each command, the person asked when the mode says so. **A change to the Home

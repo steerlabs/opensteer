@@ -67,11 +67,13 @@ import {
   type HarnessAuthenticationState,
   type ModelServer,
   type HarnessInstanceCatalog,
+  type LiveMachineFacts,
   type PendingAgentEvent,
   type RunnerCommand,
   type RunnerCommandAccepted,
   type RunnerConnectionId,
   type RunnerDescriptor,
+  type RunnerMachineFacts,
   type RunnerOperationalMessage,
   type WatchReconcileActivation,
   type TaskRuntimeFenceSchema,
@@ -572,6 +574,12 @@ interface RunnerConnection {
   observedRunIds: Set<RunId>;
   observedTriggerOccurrenceIds: Set<TriggerOccurrenceId>;
   /**
+   * The computer's memory, CPU and power as its last heartbeat stated them.
+   * Like `observedRunIds`, each heartbeat replaces it, and it lives only here:
+   * it is never written to the database, so an idle heartbeat stays free.
+   */
+  machine: RunnerMachineFacts | undefined;
+  /**
    * Orders authoritative reconciliations against one another, and nothing else.
    * Two reconciliations disagree about the complete desired set, so the later
    * one must win; a read-only inspection has no such relationship with anything
@@ -858,6 +866,7 @@ export class RunnerRegistry {
       ownedTriggerOccurrenceIds: new Set(),
       observedRunIds: new Set(),
       observedTriggerOccurrenceIds: new Set(),
+      machine: undefined,
       sleepAnnouncedAtMs: undefined,
       agentsStoppedAtMs:
         identity.agentsStoppedSince && identity.capabilities.includes(runnerAgentStopCapability)
@@ -973,21 +982,28 @@ export class RunnerRegistry {
   }
 
   /**
-   * Whether the environment's Runner can take another Run beside `dispatching`
-   * Runs already on their way to it. Runs dispatched to it and not yet ended
-   * count against the capacity it advertised, so a Run waiting on a person
-   * holds a place on its own Runner and nowhere else.
+   * Whether the environment's Runner takes a new Run now: it is attached and its
+   * person has not stopped agents on it. There is no count of Runs: how many a
+   * computer runs at once is bounded only by the machine itself.
    */
-  hasRunCapacity(environmentId: EnvironmentId, dispatching = 0): boolean {
+  takesNewRuns(environmentId: EnvironmentId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
-    if (!connection?.attached) return false;
-    // A computer whose person stopped agents takes nothing new until they resume.
-    if (connection.agentsStoppedAtMs !== undefined) return false;
-    const capacity = connection.identity.modules.agents?.maxConcurrentRuns ?? 1;
-    return connection.ownedRunIds.size + dispatching < capacity;
+    return connection?.attached === true && connection.agentsStoppedAtMs === undefined;
   }
   isRunnerConnected(runnerId: RunnerId): boolean {
     return this.#byRunner.has(runnerId);
+  }
+  /**
+   * What a connected computer's last heartbeat said about its memory, CPU and
+   * power, with the Runs the Host has dispatched to it and not yet seen end.
+   * Read from memory alone: no database work, so projecting it costs nothing.
+   * Undefined when the Runner is not connected, its lease has lapsed, or its
+   * last heartbeat carried no facts.
+   */
+  liveMachineFacts(runnerId: RunnerId): LiveMachineFacts | undefined {
+    const connection = this.#byRunner.get(runnerId);
+    if (!connection?.machine || connection.leaseExpiresAt <= this.#now()) return undefined;
+    return { ...connection.machine, runningTasks: connection.ownedRunIds.size };
   }
   /**
    * When this disconnected Runner reported it was going to sleep, or null when
@@ -2161,22 +2177,22 @@ export class RunnerRegistry {
       throw new OpensteerError({
         code: "runner_offline",
         ...(asleep ? { reason: "device-asleep" } : {}),
-        message: asleep ? "The hosting computer is asleep" : "The hosting computer is offline",
+        message: asleep ? "The Home computer is asleep" : "The Home computer is offline",
       });
     }
     if (!connection.identity.capabilities.includes(agentHomeFilesCapability))
       throw new OpensteerError({
         code: "conflict",
         reason: "unsupported-runner",
-        message: "Update the hosting computer to access Agent home files",
+        message: "Update the Home computer to access Agent home files",
       });
     const readsOutputImage = "root" in request && request.root === "output-images";
     if (!readsOutputImage && connection.identity.runnerKind !== "main")
-      throw new OpensteerError({ code: "forbidden", message: "This is not the hosting computer" });
+      throw new OpensteerError({ code: "forbidden", message: "This is not the Home computer" });
     if (!readsOutputImage && !connection.agentHomeReady)
       throw new OpensteerError({
         code: "folder_unavailable",
-        message: "Agent home is not ready on the hosting computer",
+        message: "Agent home is not ready on the Home computer",
       });
     signal.throwIfAborted();
     const fence = connection.identity.fence;
@@ -2192,7 +2208,7 @@ export class RunnerRegistry {
         ]).then(([result]) => result),
         runFileRequestTimeoutMs,
         signal,
-        "The hosting computer did not finish the Agent home file operation in time",
+        "The Home computer did not finish the Agent home file operation in time",
       );
       if (!sameRunnerConnectionFence(result, fence))
         throw new OpensteerError({
@@ -3055,6 +3071,8 @@ export class RunnerRegistry {
         // remains monotonic independently, so a racing omission cannot erase it.
         connection.observedRunIds = new Set(message.activeRunIds);
         connection.observedTriggerOccurrenceIds = new Set(message.activeTriggerOccurrenceIds);
+        // A heartbeat without facts clears the last ones rather than letting them go stale.
+        connection.machine = message.machine;
         await connection.peer.send({
           ...connection.identity.fence,
           connectionLeaseExpiresAt: new Date(connection.leaseExpiresAt).toISOString(),
@@ -3869,6 +3887,7 @@ export class RunnerRegistry {
     connection.ownedTriggerOccurrenceIds.clear();
     connection.observedRunIds.clear();
     connection.observedTriggerOccurrenceIds.clear();
+    connection.machine = undefined;
     connection.peer.close(code, error.message);
     connection.disconnected.controller.abort(new Error("App connection was lost"));
     connection.disconnected.resolve();

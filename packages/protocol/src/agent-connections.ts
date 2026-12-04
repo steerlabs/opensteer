@@ -11,8 +11,22 @@ import {
 
 import { ChromeTabGrantCatalogSchema } from "./browser-sources.js";
 
-/** The Host's one MCP resource; an agent adds the Host's origin plus this path. */
-export const agentConnectionMcpPath = "/internal/v1/mcp";
+/** The Host's public MCP resource path; an agent adds the Host's origin plus this path. */
+export const agentConnectionMcpPath = "/mcp";
+/** Runners' internal MCP path; still accepted as a legacy alias for connected agents. */
+export const agentConnectionLegacyMcpPath = "/internal/v1/mcp";
+export const AgentConnectionRouteSchema = z.enum(["local", "remote"]);
+export type AgentConnectionRoute = z.infer<typeof AgentConnectionRouteSchema>;
+/** Logical MCP resource identifiers bound by route kind, not a literal origin string. */
+export const agentConnectionResource = {
+  local: "opensteer:mcp/local",
+  remote: "opensteer:mcp/remote",
+  any: "opensteer:mcp/any",
+} as const;
+export type AgentConnectionResource =
+  (typeof agentConnectionResource)[keyof typeof agentConnectionResource];
+export const AgentConnectionCredentialSchema = z.enum(["oauth", "token"]);
+export type AgentConnectionCredential = z.infer<typeof AgentConnectionCredentialSchema>;
 export const AgentConnectionIdSchema = z.string().regex(/^mcn_[0-9a-f-]{36}$/);
 
 /**
@@ -179,6 +193,8 @@ export const AgentConnectionSchema = z.object({
   verificationWithdrawnAt: z.iso.datetime({ offset: true }).optional(),
   identity: AgentConnectionIdentityPresentationSchema.optional(),
 
+  /** How this connected agent authenticates over MCP; absent for messaging chats. */
+  credential: AgentConnectionCredentialSchema.optional(),
   /**
    * Present when this connection is a messaging bridge: reached through a chat, not over MCP.
    * A bridge covers direct messages (`conversationId` null) or one named channel or group.
@@ -308,3 +324,22 @@ export function parseAgentConnectionDeepLink(
     return null;
   }
 }
+
+export const AgentConnectionAttemptReasonSchema = z.enum([
+  "no-credential",
+  "rejected-credential",
+  "other-credential",
+]);
+export type AgentConnectionAttemptReason = z.infer<typeof AgentConnectionAttemptReasonSchema>;
+
+/** A recent failed MCP attempt recorded in Host memory for Connect setup diagnostics. */
+export const AgentConnectionAttemptSchema = z.object({
+  id: z.string().min(1).max(64),
+  at: z.iso.datetime({ offset: true }),
+  route: AgentConnectionRouteSchema,
+  reason: AgentConnectionAttemptReasonSchema,
+  /** Allowlisted guide id guessed from User-Agent, or null; never raw outside text. */
+  agent: z.string().min(1).max(64).nullable(),
+  signInStartedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type AgentConnectionAttempt = z.infer<typeof AgentConnectionAttemptSchema>;

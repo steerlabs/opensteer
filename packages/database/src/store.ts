@@ -131,7 +131,10 @@ import * as credentialStore from "./credential-store.js";
 import { type CredentialRecord } from "./credential-store.js";
 import * as deploymentStore from "./deployment-store.js";
 import * as environmentStore from "./environment-store.js";
-import { type ExecutionEnvironmentRecord } from "./environment-store.js";
+import {
+  type ExecutionEnvironmentRecord,
+  type PersonalEnvironmentRecord,
+} from "./environment-store.js";
 import { listRunNodes } from "./execution-nodes.js";
 import * as executionRecovery from "./execution-recovery.js";
 import {
@@ -615,6 +618,8 @@ export class OpensteerStore {
     readonly ownerUserId?: UserId;
     readonly requestFingerprint: string;
     readonly runnerKind: "main" | "local" | "managed";
+    /** A temporary computer: it exists only while it is connected. */
+    readonly ephemeral?: boolean;
     readonly tokenHash: string;
   }): Promise<RunnerEnrollmentIssuanceRecord> {
     return runnerStore.createRunnerEnrollment(this.#database, input);
@@ -1366,7 +1371,7 @@ export class OpensteerStore {
     userId: UserId,
     limit = 1_000,
     page?: Parameters<typeof environmentStore.listEnvironmentsForUser>[3],
-  ): Promise<readonly ExecutionEnvironmentRecord[]> {
+  ): Promise<readonly PersonalEnvironmentRecord[]> {
     return environmentStore.listEnvironmentsForUser(this.#database, userId, limit, page);
   }
   async environmentIsAvailableToUser(
@@ -1832,10 +1837,6 @@ export class OpensteerStore {
   async markCommandFrameSent(commandId: CommandRow["id"]): Promise<void> {
     return commandStore.markCommandFrameSent(this.#database, commandId);
   }
-  /** Holds a queued Run as waiting for another Run on its computer; false when it has a hold. */
-  async holdRunForAnotherRun(runId: RunId): Promise<boolean> {
-    return commandStore.holdQueuedRunForAnotherRun(this.#database, runId);
-  }
   async retryCommand(
     commandId: CommandRow["id"],
     error: unknown,
@@ -2164,7 +2165,7 @@ export type { ExecutionAttachment } from "./execution-recovery.js";
 export type { RunRecoveryOutcome } from "./execution-recovery.js";
 export type { HarnessInstanceRecord } from "./harness-store.js";
 export type { CreateHarnessInstanceInput } from "./harness-store.js";
-export type { ExecutionEnvironmentRecord } from "./environment-store.js";
+export type { ExecutionEnvironmentRecord, PersonalEnvironmentRecord } from "./environment-store.js";
 export type { AgentThreadListPage } from "./thread-store.js";
 export type { AgentThreadListScope } from "./thread-store.js";
 export type { RunnerAuthenticationRecord } from "./runner-store.js";
@@ -2178,12 +2179,12 @@ export type {
 } from "./browser-session-store.js";
 export type { BrowserSessionWithAttachmentCountRecord } from "./browser-session-store.js";
 export { runnerAdvertisesItsEnvironmentBinding } from "./runner-store.js";
-export { personalReachableGrantRefusal } from "./runner-store.js";
+export { personalComputerGrantRefusal } from "./runner-store.js";
 export { personalRemoteAccessRequiredRefusal } from "./runner-store.js";
 export { personalRemoteAccessRefusedReason } from "./runner-store.js";
 export { runnerIdentityRevokedReason } from "./runner-store.js";
 export { runnerEnrollmentExpiredReason } from "./runner-store.js";
-export { personalReachableGrant, phoneRunnerGrant } from "./runner-store.js";
+export { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 export type { MachineAccessTargetRecord } from "./machine-store.js";
 export type { ReachableMachineRecord } from "./machine-store.js";
 export type { ShellSessionHistoryRecord } from "./machine-store.js";

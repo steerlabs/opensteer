@@ -27,7 +27,6 @@ const DeviceMembershipFieldsSchema = z.strictObject({
     .nullable(),
   runnerName: z.string().trim().min(1).max(120),
   deploymentName: z.string().trim().min(1).max(120).nullable().default(null),
-  runAgents: z.boolean(),
   pendingEnrollment: z
     .strictObject({
       id: z.string().min(1).max(256),
@@ -72,7 +71,7 @@ export type DeviceMembership = z.infer<typeof DeviceMembershipSchema>;
 export const DeviceMembershipsSchema = z
   .strictObject({
     runners: z.record(DeploymentIdSchema, DeviceMembershipSchema),
-    version: z.literal(5),
+    version: z.literal(6),
   })
   .superRefine((value, context) => {
     if (Object.keys(value.runners).length > 100)
@@ -94,6 +93,14 @@ export const DeviceMembershipsSchema = z
   });
 export type DeviceMemberships = z.infer<typeof DeviceMembershipsSchema>;
 
+const v5Runner = z.strictObject({
+  ...DeviceMembershipFieldsSchema.shape,
+  runAgents: z.boolean(),
+});
+const v5 = z.strictObject({
+  runners: z.record(DeploymentIdSchema, v5Runner),
+  version: z.literal(5),
+});
 const legacyRunner = z.strictObject({
   enrolled: z.boolean(),
   runAgents: z.boolean(),
@@ -114,7 +121,7 @@ const v3 = z.strictObject({
   version: z.literal(3),
 });
 
-export function membershipIntent(runnerName: string, runAgents: boolean): DeviceMembership {
+export function membershipIntent(runnerName: string): DeviceMembership {
   return {
     state: "active",
     generation: 1,
@@ -124,7 +131,6 @@ export function membershipIntent(runnerName: string, runAgents: boolean): Device
     lastVerifiedRoute: null,
     runnerName,
     deploymentName: null,
-    runAgents,
     pendingEnrollment: null,
     boundSession: null,
     needsSignIn: false,
@@ -147,9 +153,21 @@ export async function readMemberships(filePath: string): Promise<DeviceMembershi
     invalid,
     exposed: invalid,
   });
-  if (contents === undefined) return { runners: {}, version: 5 };
+  if (contents === undefined) return { runners: {}, version: 6 };
   try {
     const decoded: unknown = JSON.parse(contents);
+    const previous = v5.safeParse(decoded);
+    if (previous.success) {
+      return DeviceMembershipsSchema.parse({
+        version: 6,
+        runners: Object.fromEntries(
+          Object.entries(previous.data.runners).map(([id, { runAgents: _runAgents, ...row }]) => [
+            id,
+            row,
+          ]),
+        ),
+      });
+    }
     const old = v4.safeParse(decoded);
     const older = v3.safeParse(decoded);
     if (old.success || older.success) {
@@ -160,18 +178,17 @@ export async function readMemberships(filePath: string): Promise<DeviceMembershi
               id,
               {
                 enrolled: row.enabled,
-                runAgents: true,
                 runnerName: row.runnerName,
               },
             ]),
           );
       return DeviceMembershipsSchema.parse({
-        version: 5,
+        version: 6,
         runners: Object.fromEntries(
           Object.entries(runners).map(([id, row]) => [
             id,
             {
-              ...membershipIntent(row.runnerName, row.runAgents),
+              ...membershipIntent(row.runnerName),
               state: row.enrolled ? "active" : "removed",
               erasePending: !row.enrolled,
             },

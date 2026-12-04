@@ -10,6 +10,7 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { agentHomeFilesCapability } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 import { PersonalExecution } from "./personal-execution.js";
+import type { TemporaryComputer } from "./temporary-computers.js";
 
 export async function initializePersonalState(
   database: Kysely<DatabaseSchema>,
@@ -21,16 +22,36 @@ export async function initializePersonalState(
       readonly computerId: RunnerId;
       readonly path: string;
     };
+    /**
+     * The temporary computers not yet removed, read in the same statement as the hosting
+     * computer, so the Host start's read of its runners finds both.
+     */
+    readonly temporaryComputers?: (computers: readonly TemporaryComputer[]) => void;
   },
 ): Promise<PersonalExecution | null> {
   const ownerId = await personalDeploymentOwner(database);
-  const hosting = await database
+  const runners = await database
     .selectFrom("runners")
-    .select(["id", "capabilities"])
-    .where("kind", "=", "main")
-    .where("ownerKind", "=", "deployment")
+    .select(["id", "capabilities", "kind", "ownerKind", "ephemeral", "connectionGeneration"])
     .where("revokedAt", "is", null)
-    .executeTakeFirst();
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("kind", "=", "main"), eb("ownerKind", "=", "deployment")]),
+        eb("ephemeral", "=", true),
+      ]),
+    )
+    .execute();
+  config.temporaryComputers?.(
+    runners
+      .filter((runner) => runner.ephemeral)
+      .map((runner) => ({
+        runnerId: runner.id,
+        connectionGeneration: Number(runner.connectionGeneration),
+      })),
+  );
+  const hosting = runners.find(
+    (runner) => runner.kind === "main" && runner.ownerKind === "deployment",
+  );
   if (!ownerId || !hosting) return null;
   const reportedPath =
     config.reportedAgentHome?.computerId === hosting.id ? config.reportedAgentHome.path : undefined;
@@ -59,6 +80,8 @@ export async function initializePersonalState(
           "browser-availability",
           "browser-placement",
           "browser-home",
+          // The Home's own computer is now reachable from the person's other computers.
+          "machine",
         ] as const)
           mutation.bumpResource(kind);
       }
@@ -77,7 +100,7 @@ export async function initializePersonalState(
   return new PersonalExecution({
     hostingComputerId: hosting.id,
     ownerId,
-    environmentId: config.environmentId,
+    homeEnvironmentId: config.environmentId,
     agentHome: settings.agentHome,
     assertOwner: (userId) => requirePersonalOwner(database, userId),
   });

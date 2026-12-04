@@ -20,7 +20,7 @@ import {
   verifyDeviceLeaveSignature,
   verifyDeviceSessionBindingSignature,
 } from "@opensteer/runner-auth";
-import { type Kysely, sql } from "kysely";
+import { type Kysely, type RawBuilder, sql } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { personalDeploymentOwner } from "./machine-store.js";
@@ -207,6 +207,28 @@ export async function leaveDevice(
   });
 }
 
+/**
+ * Whether the Agents switch of an environment's computer is off, as SQL over an environment id:
+ * that computer does not run tasks. A new task or delegation there is refused, and a Run queued
+ * there is held, not failed, until it is on again. The Home's own computer always runs tasks.
+ */
+export function environmentAgentsOff(
+  environmentId: RawBuilder<unknown> | string,
+): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from execution_environments switch_environment
+    join device_drivers switch_driver on switch_driver.runner_id = switch_environment.runner_id
+      and switch_driver.role = 'self' and switch_driver.detached_at is null
+    join devices switch_device on switch_device.id = switch_driver.device_id
+    where switch_environment.id = ${environmentId}
+      and switch_device.kind <> 'home'
+      and switch_device.access_policy->>'agents' = 'false')`;
+}
+
+/** Said when a task would start on a computer whose Agents switch is off. */
+export const agentsOffMessage =
+  "Tasks are off on this computer. Ask the person to turn them on, or use another computer.";
+
 export type DeviceAccessState = "enabled" | "disabled" | "unsupported";
 export function deviceAccessStates(
   policy: MachineAccessPolicy,
@@ -229,5 +251,9 @@ export function deviceAccessStates(
     files: home
       ? ("enabled" as const)
       : state(modules.includes("shell") && descriptors.shell !== undefined, access.files),
+    // Tasks always run on the Home's own computer.
+    agents: home
+      ? ("enabled" as const)
+      : state(modules.includes("agents") && descriptors.agents !== undefined, access.agents),
   };
 }

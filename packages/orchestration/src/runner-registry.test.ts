@@ -17,6 +17,7 @@ import {
   type RunnerAuxiliaryTicketClaims,
   type RunnerCommand,
   type RunnerConnectionFence,
+  type RunnerMachineFacts,
 } from "@opensteer/protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it, vi } from "vitest";
@@ -1543,7 +1544,7 @@ describe("Runner connection registry", () => {
    * - a second announcement on one connection would re-open what was settled;
    * - a resumed Run reports on the new connection, and its terminal event is
    *   acknowledged at once so the Runner can forget it;
-   * - capacity counts resumed Runs, so a full Runner is given no more.
+   * - a resumed Run never keeps a new one out, and its end wakes dispatch.
    */
   it("settles a connection's Runs before dispatching anything on it", async () => {
     const runnerId = createId("runner");
@@ -1561,7 +1562,7 @@ describe("Runner connection registry", () => {
       ]),
       onDisconnect: vi.fn(async () => undefined),
       onEvent: vi.fn(commitThrough),
-      onRunDispatchAvailable: () => availableCapacity(registry.hasRunCapacity(environmentId, 1)),
+      onRunDispatchAvailable: () => availableCapacity(registry.takesNewRuns(environmentId)),
     };
     const registry = new RunnerRegistry({
       hooks,
@@ -1603,10 +1604,8 @@ describe("Runner connection registry", () => {
       }),
     );
     expect(registry.isAttached(environmentId)).toBe(true);
-    // The resumed Run holds one of the Runner's two places; one more on its
-    // way fills it.
-    expect(registry.hasRunCapacity(environmentId)).toBe(true);
-    expect(registry.hasRunCapacity(environmentId, 1)).toBe(false);
+    // There is no count of Runs: the resumed Run keeps no new one out.
+    expect(registry.takesNewRuns(environmentId)).toBe(true);
     expect(availableCapacity).not.toHaveBeenCalled();
     await registry.handle(peer, {
       ...fenceOf(peer),
@@ -1636,7 +1635,7 @@ describe("Runner connection registry", () => {
         ],
       }),
     );
-    expect(registry.hasRunCapacity(environmentId, 1)).toBe(true);
+    expect(registry.takesNewRuns(environmentId)).toBe(true);
     expect(availableCapacity).toHaveBeenCalledExactlyOnceWith(true);
     await expect(
       registry.handle(peer, {
@@ -1656,7 +1655,19 @@ describe("Runner connection registry", () => {
       hooks: { authorize: vi.fn(async () => undefined), onEvent: vi.fn(commitThrough) },
     });
     const peer = new MemoryRunnerPeer("runner");
-    await registerAttached(registry, hello(createId("runner"), environmentId, "boot-1"), peer);
+    const runnerId = createId("runner");
+    await registerAttached(registry, hello(runnerId, environmentId, "boot-1"), peer);
+    // The Runs the Host holds on this Runner, as its live facts count them.
+    await registry.handle(peer, {
+      ...fenceOf(peer),
+      activeRunIds: [],
+      activeTriggerOccurrenceIds: [],
+      activeWatchActivationIds: [],
+      machine: { cpuCount: 2, memoryAvailableBytes: 1024 ** 3, memoryTotalBytes: 2 * 1024 ** 3 },
+      sentAt: new Date().toISOString(),
+      type: "runner.heartbeat",
+    });
+    const held = () => registry.liveMachineFacts(runnerId)?.runningTasks;
     const first = executeCommand(environmentId);
     const next = {
       ...first,
@@ -1671,9 +1682,9 @@ describe("Runner connection registry", () => {
       await waitFor(() => peer.messages.some((message) => message.type === "host.command"));
       const retire = (bindingGeneration: number) =>
         registry.retireRunBinding(first.context.runId, bindingGeneration);
-      expect(registry.hasRunCapacity(environmentId, 1)).toBe(false);
+      expect(held()).toBe(1);
       retire(first.context.bindingGeneration);
-      expect(registry.hasRunCapacity(environmentId, 1)).toBe(true);
+      expect(held()).toBe(0);
       const replacement = send(next);
       await waitFor(() =>
         peer.messages.some(
@@ -1697,9 +1708,42 @@ describe("Runner connection registry", () => {
         error: { code: "conflict", message: "Old execution no longer exists", retryable: true },
       });
       await refused;
-      expect(registry.hasRunCapacity(environmentId, 1)).toBe(false);
+      expect(held()).toBe(1);
       retire(next.context.bindingGeneration);
-      expect(registry.hasRunCapacity(environmentId, 1)).toBe(true);
+      expect(held()).toBe(0);
+    } finally {
+      await registry.close();
+    }
+  });
+  it("takes any number of new Runs while attached, and none once its agents are stopped", async () => {
+    const environmentId = createId("environment");
+    const registry = new RunnerRegistry({
+      hooks: { authorize: vi.fn(async () => undefined), onEvent: vi.fn(commitThrough) },
+    });
+    const peer = new MemoryRunnerPeer("runner");
+    const identity = hello(createId("runner"), environmentId, "boot-1");
+    try {
+      expect(registry.takesNewRuns(environmentId)).toBe(false);
+      await registerAttached(
+        registry,
+        { ...identity, capabilities: [...identity.capabilities, "runner-agent-stop-v1"] },
+        peer,
+      );
+      // Three Runs of three tasks on their way to one Runner: none keeps the next out.
+      for (let index = 0; index < 3; index += 1)
+        void registry
+          .dispatch(executeCommand(environmentId), new AbortController().signal)
+          .catch(() => undefined);
+      await waitFor(
+        () => peer.messages.filter((message) => message.type === "host.command").length === 3,
+      );
+      expect(registry.takesNewRuns(environmentId)).toBe(true);
+      await registry.handle(peer, {
+        ...fenceOf(peer),
+        stoppedAt: new Date().toISOString(),
+        type: "runner.agents.stopped",
+      });
+      expect(registry.takesNewRuns(environmentId)).toBe(false);
     } finally {
       await registry.close();
     }
@@ -1917,6 +1961,105 @@ describe("Runner connection registry", () => {
     });
     expect(hooks.onDisconnect.mock.calls[0]?.[1]?.runIds).not.toContain(firstObserved);
     await rejected;
+  });
+  it("keeps a computer's live facts from its latest heartbeat in memory, and forgets them with the connection", async () => {
+    const hooks = {
+      authorize: vi.fn(async () => undefined),
+      onDisconnect: vi.fn(async () => undefined),
+      onEvent: vi.fn(commitThrough),
+      onHeartbeat: vi.fn(async () => []),
+    };
+    const registry = new RunnerRegistry({ commandAckTimeoutMs: 1_000, hooks });
+    const runnerId = createId("runner");
+    const environmentId = createId("environment");
+    const peer = new MemoryRunnerPeer("runner");
+    await registerAttached(registry, hello(runnerId, environmentId, "boot-1"), peer);
+    let sentAt = Date.now();
+    const heartbeat = (machine?: RunnerMachineFacts) =>
+      registry.handle(peer, {
+        ...fenceOf(peer),
+        activeRunIds: [],
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+        ...(machine ? { machine } : {}),
+        sentAt: new Date((sentAt += 1_000)).toISOString(),
+        type: "runner.heartbeat",
+      });
+    const laptop: RunnerMachineFacts = {
+      cpuCount: 10,
+      loadAverage1m: 2.35,
+      memoryAvailableBytes: 6 * 1024 ** 3,
+      memoryTotalBytes: 16 * 1024 ** 3,
+      power: { batteryPercent: 84, source: "battery" },
+    };
+
+    // Connected, but nothing said yet.
+    expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
+    await heartbeat(laptop);
+    expect(registry.liveMachineFacts(runnerId)).toEqual({ ...laptop, runningTasks: 0 });
+
+    // The Runs counted are the ones the Host dispatched to this computer.
+    const dispatched = executeCommand(environmentId);
+    const dispatch = registry.dispatch(dispatched, new AbortController().signal);
+    const settled = expect(dispatch).rejects.toMatchObject({ disposition: "uncertain" });
+    await waitFor(() => peer.messages.some((message) => message.type === "host.command"));
+    expect(registry.liveMachineFacts(runnerId)).toEqual({ ...laptop, runningTasks: 1 });
+
+    // Each heartbeat replaces the facts; one without them clears them.
+    const plugged = {
+      ...laptop,
+      memoryAvailableBytes: 1024 ** 3,
+      power: { source: "ac" as const },
+    };
+    await heartbeat(plugged);
+    expect(registry.liveMachineFacts(runnerId)).toEqual({ ...plugged, runningTasks: 1 });
+    await heartbeat();
+    expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
+    await heartbeat(laptop);
+    expect(registry.liveMachineFacts(runnerId)).toMatchObject({ cpuCount: 10, runningTasks: 1 });
+    // The facts are the connection's alone: the heartbeat hook, which reaches the database
+    // when Runs are active, never hears about them.
+    expect(hooks.onHeartbeat).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(hooks.onHeartbeat.mock.calls)).not.toContain("memoryTotalBytes");
+
+    registry.disconnect(peer);
+    await waitFor(() => hooks.onDisconnect.mock.calls.length === 1);
+    await settled;
+    expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
+
+    // A new connection starts with nothing until its own heartbeat speaks.
+    const next = new MemoryRunnerPeer("runner");
+    await registerAttached(registry, hello(runnerId, environmentId, "boot-2"), next);
+    expect(registry.isRunnerConnected(runnerId)).toBe(true);
+    expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
+  });
+  it("does not report live facts once a silent connection's lease has lapsed", async () => {
+    let now = Date.now();
+    const registry = new RunnerRegistry({
+      connectionLeaseMs: 60_000,
+      hooks: {
+        authorize: vi.fn(async () => undefined),
+        onDisconnect: vi.fn(async () => undefined),
+        onEvent: vi.fn(commitThrough),
+      },
+      now: () => now,
+    });
+    const runnerId = createId("runner");
+    const peer = new MemoryRunnerPeer("runner");
+    await registerAttached(registry, hello(runnerId, createId("environment"), "boot-1"), peer);
+    await registry.handle(peer, {
+      ...fenceOf(peer),
+      activeRunIds: [],
+      activeTriggerOccurrenceIds: [],
+      activeWatchActivationIds: [],
+      machine: { cpuCount: 2, memoryAvailableBytes: 1024 ** 3, memoryTotalBytes: 2 * 1024 ** 3 },
+      sentAt: new Date(now + 1).toISOString(),
+      type: "runner.heartbeat",
+    });
+    expect(registry.liveMachineFacts(runnerId)).toMatchObject({ cpuCount: 2, runningTasks: 0 });
+    now += 60_001;
+    expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
+    await registry.close();
   });
   it("retries disconnect recovery without losing the exact ownership scope", async () => {
     const environmentId = createId("environment");
@@ -3030,8 +3173,6 @@ function hello(
       agents: {
         environmentIds: [environmentId],
         harnessDrivers,
-
-        maxConcurrentRuns: 2,
       },
     },
     name: "Runner",
@@ -3079,7 +3220,10 @@ function executeCommand(
 
   return {
     commandId,
-    agentHome: { computerId: createId("runner"), path: "/tmp/agent-home" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: createId("runner"), path: "/tmp/agent-home" },
+    },
     context: {
       personalContext: true,
       personLineage: true,
@@ -3258,7 +3402,10 @@ function triggerCommand(environmentId: ReturnType<typeof createId<"environment">
     },
     correlationId: CorrelationIdSchema.parse("trigger-dispatch-test"),
     environmentId,
-    agentHome: { computerId: createId("runner"), path: "/tmp/agent-home" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: createId("runner"), path: "/tmp/agent-home" },
+    },
     type: "trigger.execute",
   }) as Extract<
     RunnerCommand,

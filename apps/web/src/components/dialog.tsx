@@ -14,6 +14,12 @@ interface DialogProps {
   /** Takes over from another dialog in place, so it does not enter again. */
   continued?: boolean;
   footer?: ReactNode;
+  /**
+   * Shows a one-time secret (or is about to): a failed read of the page behind it neither closes
+   * it nor takes the secret away. Only the person closing it does. Draw such a dialog in its
+   * gate's `overlay`, outside the page's disabled fieldset, so its copy buttons still work.
+   */
+  holdsSecret?: boolean;
   /** Names the dialog for the control whose `aria-controls` points at it. */
   id?: string | undefined;
   labelledBy?: string;
@@ -31,9 +37,10 @@ interface DialogProps {
  * restoration to the opener. Every overlay in the product uses this shell so
  * behavior is consistent.
  */
-export function Dialog(props: DialogProps) {
-  // Inside a page whose last read failed nothing acts: a dialog closes without acting.
-  const failed = useReadFailed();
+export function Dialog({ holdsSecret = false, ...props }: DialogProps) {
+  // Inside a page whose last read failed nothing acts: a dialog closes without acting, unless it
+  // holds a secret shown once, which a failed refresh behind it must not destroy.
+  const failed = useReadFailed() && !holdsSecret;
   const close = useRef(props.onClose);
   close.current = props.onClose;
   useEffect(() => {
@@ -59,7 +66,7 @@ function DialogContent({
   title,
   narrow,
   wide,
-}: DialogProps) {
+}: Omit<DialogProps, "holdsSecret">) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
 

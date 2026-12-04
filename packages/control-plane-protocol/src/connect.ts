@@ -3,6 +3,7 @@ import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
   HostKeyFingerprintSchema,
+  IsoDateTimeSchema,
 } from "@opensteer/core";
 import { PersonalAccessRouteOriginSchema } from "@opensteer/deployment-authority/personal-access-route";
 import { z } from "zod";
@@ -86,6 +87,8 @@ export const ConnectCredentialResponseSchema = z.object({
   connectorCredentialGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   hostInstanceId: HostInstanceIdSchema,
   hostKeyFingerprint: HostKeyFingerprintSchema,
+  legacyRouteOrigins: z.array(PersonalAccessRouteOriginSchema).max(4).optional(),
+  legacyRouteOriginsExpiresAt: IsoDateTimeSchema.optional(),
   routeOrigin: PersonalAccessRouteOriginSchema,
   tunnelToken: z.string().trim().min(32).max(16_384),
 });

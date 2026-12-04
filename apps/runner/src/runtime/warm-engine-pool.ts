@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { totalmem } from "node:os";
+import { platform, totalmem } from "node:os";
 import type { RunnerCommand } from "@opensteer/protocol";
 import type { HarnessCapabilities, HarnessSkillPlan } from "@opensteer/harness";
 import type { HarnessInstanceId, ThreadId } from "@opensteer/core";
@@ -49,13 +49,10 @@ const gibibyte = 1024 ** 3;
 /**
  * The memory one Run's engine may need, measured: OpenCode 1.18.32 writing a
  * 500-word essay on a 4 GB Cloud Computer (Nov 25) peaked at 0.98 to 1.06 GiB
- * of anonymous memory; this is that peak and half again, the same allowance a
- * Cloud Computer's Home sizes its Runner's Runs by (deploy/home/common.sh
- * run_allowance). The other engines are not measured yet.
+ * of anonymous memory; this is that peak and half again. The other engines are
+ * not measured yet.
  */
 export const runMemoryAllowanceBytes = 1536 * mebibyte;
-/** The Runner's own process and its supervisor: 131 MiB at rest there, 152 at that peak. */
-const runnerItselfBytes = 192 * mebibyte;
 
 /**
  * The memory the Runner runs under: its container's limit when it has one below the computer's
@@ -69,24 +66,27 @@ export function runnerMemoryBytes(
 }
 
 /**
- * How many idle engines a Runner keeps warm. Each is a resident provider
- * process tree, so a small laptop keeps one or two rather than eight; and what
- * the Runner may hold at once, its Runs and its warm engines together, fits its
- * memory at one allowance each: a warm engine takes only the room its
- * `maxConcurrentRuns` Runs leave. A Runner without room for a second allowance beside its Runs
- * (a Cloud Computer's on a 4 GiB machine, 2,450 MiB, with no swap) therefore keeps none: one
- * beside the Run would invite an out-of-memory kill.
+ * The memory the Runner can still use, where `process.availableMemory()` reports it meaningfully:
+ * on Linux (`MemAvailable` or container headroom) and Windows (`ullAvailPhys`). On macOS, Mach
+ * free pages alone exclude reclaimable inactive/purgeable pages, so `RunnerRuntime` wires
+ * `MachineFactsSampler.availableMemoryBytes()` (backed by `vm_stat`) instead.
  */
-export function warmEngineIdleCap(
-  totalMemoryBytes: number = runnerMemoryBytes(),
-  maxConcurrentRuns = 1,
-): number {
-  const sized = totalMemoryBytes <= 4 * gibibyte ? 1 : totalMemoryBytes <= 8 * gibibyte ? 2 : 8;
-  const room = Math.floor(
-    (totalMemoryBytes - runnerItselfBytes - maxConcurrentRuns * runMemoryAllowanceBytes) /
-      runMemoryAllowanceBytes,
-  );
-  return Math.max(0, Math.min(sized, room));
+export function runnerAvailableMemoryBytes(
+  currentPlatform: NodeJS.Platform = platform(),
+): number | undefined {
+  return currentPlatform === "linux" || currentPlatform === "win32"
+    ? process.availableMemory()
+    : undefined;
+}
+
+/**
+ * How many idle engines a Runner keeps warm. Each is a resident provider
+ * process tree, so a small laptop keeps one or two rather than eight. Runs
+ * themselves are not counted: when memory runs low as a Run starts,
+ * `relieveMemoryPressure` retires idle engines first.
+ */
+export function warmEngineIdleCap(totalMemoryBytes: number = runnerMemoryBytes()): number {
+  return totalMemoryBytes <= 4 * gibibyte ? 1 : totalMemoryBytes <= 8 * gibibyte ? 2 : 8;
 }
 
 interface Idle {
@@ -106,15 +106,19 @@ export class WarmEnginePool {
   readonly #idle = new Map<ThreadId, Idle>();
   readonly #idleMs: number;
   readonly #maxIdle: number;
+  readonly #availableMemory: () => number | undefined;
   readonly #retire: (engine: WarmEngine) => Promise<void>;
   readonly #retiring = new Map<ThreadId, Promise<void>>();
   #closed = false;
 
   constructor(options: {
+    /** The machine's available memory, or none where it cannot be read meaningfully. */
+    readonly availableMemory?: () => number | undefined;
     readonly idleMs?: number;
     readonly maxIdle?: number;
     readonly retire: (engine: WarmEngine) => Promise<void>;
   }) {
+    this.#availableMemory = options.availableMemory ?? runnerAvailableMemoryBytes;
     this.#idleMs = options.idleMs ?? 15 * 60 * 1_000;
     this.#maxIdle = options.maxIdle ?? warmEngineIdleCap();
     this.#retire = options.retire;
@@ -135,8 +139,13 @@ export class WarmEnginePool {
     return idle.engine;
   }
 
-  /** Keeps an engine the Run released, until its Thread's next Run or its idle time ends. */
-  async put(engine: WarmEngine): Promise<void> {
+  /**
+   * Keeps an engine the Run released, until its Thread's next Run or its idle time ends. While
+   * other Runs are still running (`othersRunning`), the pressure rule of a starting Run applies
+   * right after: an idle engine kept beside a Run that is about to peak gives its memory back
+   * before the kernel ends that Run for it.
+   */
+  async put(engine: WarmEngine, options?: { readonly othersRunning?: boolean }): Promise<void> {
     if (this.#closed) {
       await this.#retireTracked(engine);
       return;
@@ -155,12 +164,26 @@ export class WarmEnginePool {
     timer.unref();
     this.#idle.set(engine.threadId, { engine, since: Date.now(), timer });
     while (this.#idle.size > this.#maxIdle) {
-      const [threadId, oldest] = [...this.#idle].reduce((left, right) =>
-        right[1].since < left[1].since ? right : left,
-      );
+      const [threadId, oldest] = this.#oldest();
       this.#idle.delete(threadId);
       clearTimeout(oldest.timer);
       await this.#retireTracked(oldest.engine);
+    }
+    if (options?.othersRunning === true) await this.relieveMemoryPressure();
+  }
+
+  /**
+   * Called as a Run starts, and as a Run's engine is kept while others run: while the machine has less than one Run's allowance available
+   * (`runMemoryAllowanceBytes`, 1,536 MiB: an engine's measured peak and half again), retires
+   * idle engines oldest first, reading the memory again after each. An idle engine is the
+   * cheapest memory to give back; the Run starts either way.
+   */
+  async relieveMemoryPressure(): Promise<void> {
+    while (this.#idle.size > 0) {
+      const available = this.#availableMemory();
+      if (available === undefined || available >= runMemoryAllowanceBytes) return;
+      const [, oldest] = this.#oldest();
+      await this.evict((engine) => engine === oldest.engine);
     }
   }
 
@@ -182,6 +205,10 @@ export class WarmEnginePool {
 
   get size(): number {
     return this.#idle.size;
+  }
+
+  #oldest(): [ThreadId, Idle] {
+    return [...this.#idle].reduce((left, right) => (right[1].since < left[1].since ? right : left));
   }
 
   async #retireTracked(engine: WarmEngine): Promise<void> {

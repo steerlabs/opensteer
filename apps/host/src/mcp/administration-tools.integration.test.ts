@@ -29,9 +29,9 @@ afterAll(async () => {
   await owner?.close();
 });
 function fixture() {
-  const environmentId = createId("environment"),
-    harnessInstanceId = createId("harnessInstance"),
-    machineId = createId("runner"),
+  // The Home's own computer as its database holds it: the main Runner and its environment.
+  const { environmentId, runnerId: machineId } = owner.resources!;
+  const harnessInstanceId = createId("harnessInstance"),
     profileId = createId("browserProfile"),
     grantId = crypto.randomUUID();
   const deviceId = DeviceIdSchema.parse(machineId);
@@ -62,9 +62,9 @@ function fixture() {
     database: owner.database,
     replayAdministrationCommand: vi.fn(async () => undefined),
 
-    listEnvironmentsForUser: vi.fn(async () => [
-      { id: environmentId, kind: "local", runnerId: machineId },
-    ]),
+    listEnvironmentsForUser: vi.fn<OpensteerStore["listEnvironmentsForUser"]>((user) =>
+      owner.store.listEnvironmentsForUser(user),
+    ),
     listAgentHarnessInstancesForUser: vi.fn(async () => [harness]),
     listHarnessInstances: vi.fn(async () => [harness]),
     getHarnessInstance: vi.fn(async () => harness),
@@ -107,11 +107,11 @@ function fixture() {
           name: "Mac",
           lastSeenAt: null,
           revokedAt: null,
-          kind: "local",
-          ownerKind: "user",
+          kind: "main",
+          ownerKind: "deployment",
           capabilities: ["shell"],
           accessPolicy: { reach: "nobody", commands: false, forwarding: false, shares: [] },
-          allowedModules: [],
+          allowedModules: ["agents"],
           moduleDescriptors: {},
         },
       ],
@@ -156,9 +156,7 @@ function fixture() {
   };
   const service = new AdministrationService(deps as unknown as AdministrationDependencies, vi.fn());
   const handlers = {
-    ...administrationToolHandlers(
-      new AdministrationToolHandlers(service, (id) => id === environmentId),
-    ),
+    ...administrationToolHandlers(new AdministrationToolHandlers(service)),
     ...localServerToolHandlers({
       remove: vi.fn(async () => ({ ok: true as const })),
       list: async () => [],

@@ -70,7 +70,7 @@ describe("threadStartHold", () => {
 });
 
 describe("threadStartWait", () => {
-  // A Run held for another Run on its computer says so only while nothing else holds it now.
+  // What holds a Run now comes first: an unconfirmed stop, then its computer offline or stopped.
   const environment = (state: { connected?: boolean; agentsStoppedSince?: string | null }) =>
     ({
       capabilities: [],
@@ -87,7 +87,7 @@ describe("threadStartWait", () => {
       agentsStoppedSince: state.agentsStoppedSince ?? null,
     }) as unknown as EnvironmentSummary;
   const wait = (
-    reason: "previous-stop-unconfirmed" | "waiting-for-run" | null,
+    reason: "previous-stop-unconfirmed" | null,
     state: { connected?: boolean; agentsStoppedSince?: string | null },
   ) =>
     threadStartWait({
@@ -103,44 +103,12 @@ describe("threadStartWait", () => {
       },
     })?.kind ?? null;
   it.each([
-    ["waiting-for-run", {}, "waiting-for-run"],
-    ["waiting-for-run", { connected: false }, "computer-offline"],
-    ["waiting-for-run", { agentsStoppedSince: "2026-11-25T10:00:00.000Z" }, "agents-stopped"],
+    ["previous-stop-unconfirmed", {}, "stop-unconfirmed"],
     ["previous-stop-unconfirmed", { connected: false }, "stop-unconfirmed"],
+    [null, { agentsStoppedSince: "2026-11-25T10:00:00.000Z" }, "agents-stopped"],
     [null, { connected: false }, "computer-offline"],
     [null, {}, null],
   ] as const)("a Run held %s on a computer %j reads as %s", (reason, state, kind) => {
     expect(wait(reason, state)).toBe(kind);
-  });
-  it("words the wait for another Run with its computer's name", () => {
-    expect(
-      threadStartHold({
-        environments: [environment({})],
-        runQueue: [{ ...run("queued"), startHoldReason: "waiting-for-run" }],
-        thread: {
-          ...thread,
-          status: "running" as const,
-          environmentId: "env_cc",
-          harnessInstanceId: "hin_1",
-          harnessLabel: "OpenCode",
-          runStartHoldReason: "waiting-for-run",
-        },
-      }),
-    ).toBe("Waiting for another Run on Cloud Computer to finish.");
-    // Its computer went offline after the hold: that is what the person reads now.
-    expect(
-      threadStartHold({
-        environments: [environment({ connected: false })],
-        runQueue: [{ ...run("queued"), startHoldReason: "waiting-for-run" }],
-        thread: {
-          ...thread,
-          status: "running" as const,
-          environmentId: "env_cc",
-          harnessInstanceId: "hin_1",
-          harnessLabel: "OpenCode",
-          runStartHoldReason: "waiting-for-run",
-        },
-      }),
-    ).toBe("Cloud Computer is offline");
   });
 });

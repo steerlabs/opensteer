@@ -143,14 +143,17 @@ function world(
       listEnvironmentsForUser: async () => [
         {
           id: main,
+          kind: "main",
           name: "Studio Mac",
         },
         {
           id: laptop,
+          kind: "local",
           name: "Laptop",
         },
       ],
-      listHarnessInstances: async () => harnesses,
+      listHarnessInstances: async (input: { readonly environmentIds: readonly string[] }) =>
+        harnesses.filter((harness) => input.environmentIds.includes(harness.environmentId)),
       listHarnessCatalogs: async () => catalogs,
       getThreadForOwner: async () => options.chat ?? null,
     },
@@ -439,9 +442,10 @@ describe("automatic model resolution on the Host", () => {
       });
       return { candidates: candidates.length, reasons: skipped.map((skip) => skip.reason) };
     };
-    expect(await resolve(world([{ models: [haiku], environmentId: laptop }]))).toMatchObject({
+    // Another computer's accounts are never read for background work.
+    expect(await resolve(world([{ models: [haiku], environmentId: laptop }]))).toEqual({
       candidates: 0,
-      reasons: expect.arrayContaining(["wrong-computer"]),
+      reasons: [],
     });
     expect(
       await resolve(world([{ models: [haiku] }], { accessModes: ["approval-required"] })),
@@ -482,7 +486,7 @@ describe("automatic model resolution on the Host", () => {
       }),
     );
   });
-  it("shows what runs each background job: naming anywhere, memory on the hosting computer", async () => {
+  it("shows what runs each background job: naming and memory on the Home's computer", async () => {
     const error = {
       path: "/Users/alex/Opensteer/settings.json",
       line: 3,
@@ -528,18 +532,12 @@ describe("automatic model resolution on the Host", () => {
         }),
       },
     });
-    // Opus lives on the laptop: naming may use it, memory may not, so nightly memory ends with Chat's model.
+    // Opus lives on the laptop: background work runs with the Home's accounts only, so naming has
+    // nothing it asked for and nightly memory ends with Chat's model.
     expect(await readAutomaticModelPreview(dependencies, userId)).toEqual({
       file: { status: "invalid", error },
       excludedAccounts: [],
-      naming: {
-        harnessInstanceId: harnesses[0]!.id,
-        accountDisplayName: "Account 1",
-        computerDisplayName: "Laptop",
-        modelDisplayName: "Display claude-opus-5-5",
-        effortDisplayName: "Medium",
-        usageLimited: false,
-      },
+      naming: null,
       light: null,
       deep: {
         harnessInstanceId: harnesses[1]!.id,

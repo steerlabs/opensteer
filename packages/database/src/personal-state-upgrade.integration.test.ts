@@ -45,7 +45,8 @@ import { completePersonalToolCall } from "./personal-tool-calls.js";
 import { resolvePersonalToolImages } from "./personal-tool-images.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { enrollTestRunner } from "./store.integration.test-support.js";
-import { personalReachableGrant } from "./runner-store.js";
+import { personalComputerGrant } from "./runner-store.js";
+import { TEMPORARY_COMPUTERS_SQL } from "./temporary-computers-migration.js";
 import { OpensteerStore } from "./store.js";
 import { TabStore } from "./tab-store.js";
 import { bindBrowserProfile } from "./browser-profile-storage-store.js";
@@ -160,6 +161,10 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0139_programmable_apps",
         "0140_thread_folders_and_ui_themes",
         "0141_app_hosted_operations_contract",
+        "0142_agent_connection_credentials_contract",
+        "0143_tasks_on_every_computer",
+        "0144_runs_without_a_count_contract",
+        "0145_temporary_computers",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -933,7 +938,10 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       .onConflict((c) => c.column("singletonKey").doUpdateSet(enabled))
       .execute();
 
-    // A second computer that will be removed via real revokeRunner (device removal).
+    // A second computer that will be removed via real revokeRunner (device removal). The current
+    // store enrolls it, and it names whether a computer is temporary: that one later column is
+    // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
+    await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,
@@ -942,7 +950,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       runnerKind: "local",
       name: "Old Laptop",
       tokenSuffix: removedRunnerId,
-      allowedModules: personalReachableGrant,
+      allowedModules: personalComputerGrant,
       modules: { browser: { runtimeId: removedRunnerId, wireVersion: 2 } },
     });
 

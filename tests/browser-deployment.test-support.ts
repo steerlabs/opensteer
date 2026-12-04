@@ -101,7 +101,6 @@ export async function deployment(
   browser: Pick<Browser, "runtimeId" | "bridgeToken" | "url" | "close"> | undefined,
   options: {
     readonly scenario?: string;
-    readonly maxConcurrentRuns?: number;
     readonly activityClock?: import("@opensteer/shared/clock").Clock;
   } = {},
 ): Promise<VerticalStack> {
@@ -130,7 +129,6 @@ export async function deployment(
     harnesses,
     harnessInstance: { config: {}, driverKind: "codex", sourceId: "openai", stateKind: "isolated" },
     runTimeoutMs: 90_000,
-    maxConcurrentRuns: options.maxConcurrentRuns ?? 1,
   });
   addCleanup("deployment", () => stack.close(), 0);
   // The stack owns browser teardown ordering, including cancellation during startup.

@@ -35,6 +35,7 @@ import type {
 } from "../database/schema.js";
 
 const defaultOperationLeaseMilliseconds = 5 * 60 * 1_000;
+const legacyHostnameGraceMilliseconds = 30 * 24 * 60 * 60 * 1_000;
 
 interface ConnectAuthority {
   readonly canonicalOrigin: string;
@@ -46,6 +47,9 @@ interface ConnectAuthority {
 interface BegunCredentialOperation {
   readonly authority: ConnectAuthority;
   readonly generation: number;
+  readonly legacyHostname?: string;
+  readonly legacyUntil?: Date | null;
+  readonly retireLegacyHostname?: string;
   readonly localOrigin: string;
   readonly routeOrigin: string;
   readonly replay: boolean;
@@ -56,6 +60,7 @@ interface BegunRevokeOperation {
   readonly alreadyRevoked: boolean;
   readonly generation: number;
   readonly hostname?: string;
+  readonly legacyHostname?: string;
   readonly resource?: CloudflareConnectResource;
 }
 
@@ -73,11 +78,13 @@ export class ConnectLifecycleService {
   readonly #operationLeaseMilliseconds: number;
   readonly #provider: ConnectResourceProvider;
   readonly #managedConnectDomain: string;
+  readonly #legacyManagedConnectDomains: readonly string[];
 
   constructor(
     database: Kysely<ControlPlaneDatabaseSchema>,
     provider: ConnectResourceProvider,
     options: {
+      readonly legacyManagedConnectDomains?: readonly string[];
       readonly managedConnectDomain?: string;
       readonly operationLeaseMilliseconds?: number;
     } = {},
@@ -86,6 +93,9 @@ export class ConnectLifecycleService {
     this.#provider = provider;
     this.#managedConnectDomain = managedConnectDomain(
       options.managedConnectDomain ?? "connect.opensteer.invalid",
+    );
+    this.#legacyManagedConnectDomains = (options.legacyManagedConnectDomains ?? []).map((domain) =>
+      managedConnectDomain(domain),
     );
     this.#operationLeaseMilliseconds =
       options.operationLeaseMilliseconds ?? defaultOperationLeaseMilliseconds;
@@ -113,14 +123,38 @@ export class ConnectLifecycleService {
           deploymentId,
           ...(begun.resource ? { expected: begun.resource } : {}),
           hostname: new URL(begun.routeOrigin).hostname,
+          ...(begun.legacyHostname ? { legacyHostname: begun.legacyHostname } : {}),
           localOrigin: begun.localOrigin,
         });
+        if (!begun.replay && begun.retireLegacyHostname) {
+          await this.#provider.deleteDnsAlias?.({
+            deploymentId,
+            hostname: begun.retireLegacyHostname,
+          });
+        }
         const generation = begun.replay
           ? begun.generation
-          : await this.#completeProvision(database, deploymentId, request.operationId, provisioned);
+          : await this.#completeProvision(
+              database,
+              deploymentId,
+              request.operationId,
+              provisioned,
+              {
+                legacyHostname: begun.legacyHostname ?? null,
+                legacyUntil: begun.legacyUntil ?? null,
+              },
+            );
         return ConnectCredentialResponseSchema.parse({
           ...begun.authority,
           connectorCredentialGeneration: generation,
+          ...(begun.legacyHostname
+            ? {
+                legacyRouteOrigins: [`https://${begun.legacyHostname}`],
+                ...(begun.legacyUntil
+                  ? { legacyRouteOriginsExpiresAt: begun.legacyUntil.toISOString() }
+                  : {}),
+              }
+            : {}),
           routeOrigin: begun.routeOrigin,
           tunnelToken: provisioned.connectorToken,
         });
@@ -160,6 +194,14 @@ export class ConnectLifecycleService {
         return ConnectCredentialResponseSchema.parse({
           ...begun.authority,
           connectorCredentialGeneration: generation,
+          ...(begun.legacyHostname
+            ? {
+                legacyRouteOrigins: [`https://${begun.legacyHostname}`],
+                ...(begun.legacyUntil
+                  ? { legacyRouteOriginsExpiresAt: begun.legacyUntil.toISOString() }
+                  : {}),
+              }
+            : {}),
           routeOrigin: begun.routeOrigin,
           tunnelToken,
         });
@@ -214,6 +256,7 @@ export class ConnectLifecycleService {
           deploymentId,
           ...(begun.resource ? { expected: begun.resource } : {}),
           hostname: begun.hostname,
+          ...(begun.legacyHostname ? { legacyHostname: begun.legacyHostname } : {}),
         });
         const generation = await this.#completeRevoke(database, deploymentId, request.operationId);
         return RevokeConnectResponseSchema.parse({ generation, revoked: true });
@@ -264,6 +307,73 @@ export class ConnectLifecycleService {
     });
   }
 
+  /** Removes expired legacy hostnames from tunnel ingress and DNS after their 30-day grace period. */
+  async sweepExpiredLegacyHostnames(
+    now: Date = new Date(),
+    onError?: (deploymentId: DeploymentId, error: unknown) => void,
+  ): Promise<number> {
+    const expired = await this.#database
+      .selectFrom("deploymentConnectResources")
+      .select("deploymentId")
+      .where("state", "=", "ready")
+      .where("legacyHostname", "is not", null)
+      .where("legacyUntil", "<=", now)
+      .orderBy("legacyUntil", "asc")
+      .orderBy("deploymentId", "asc")
+      .execute();
+    let swept = 0;
+    for (const { deploymentId } of expired) {
+      try {
+        const cleaned = await this.#withDeploymentLock(deploymentId, async (database) => {
+          const row = await database
+            .selectFrom("deploymentConnectResources")
+            .selectAll()
+            .where("deploymentId", "=", deploymentId)
+            .executeTakeFirst();
+          if (
+            !row ||
+            row.state !== "ready" ||
+            !row.legacyHostname ||
+            !row.legacyUntil ||
+            row.legacyUntil > now ||
+            !row.tunnelId ||
+            !row.dnsRecordId
+          ) {
+            return false;
+          }
+          const ensured = await this.#provider.ensure({
+            deploymentId,
+            expected: storedResource(row),
+            hostname: row.hostname,
+            localOrigin: row.localOrigin,
+          });
+          await this.#provider.deleteDnsAlias?.({
+            deploymentId,
+            hostname: row.legacyHostname,
+          });
+          const recreated = ensured.tunnelId !== row.tunnelId;
+          await database
+            .updateTable("deploymentConnectResources")
+            .set({
+              ...(recreated ? { credentialGeneration: nextGeneration(storedGeneration(row)) } : {}),
+              dnsRecordId: ensured.dnsRecordId,
+              legacyHostname: null,
+              legacyUntil: null,
+              tunnelId: ensured.tunnelId,
+              updatedAt: now,
+            })
+            .where("deploymentId", "=", deploymentId)
+            .executeTakeFirstOrThrow();
+          return true;
+        });
+        if (cleaned) swept += 1;
+      } catch (error) {
+        onError?.(deploymentId, error);
+      }
+    }
+    return swept;
+  }
+
   /**
    * Confirms that a Host-signed Connect route names the exact currently
    * provisioned provider endpoint. Host route generations are deliberately
@@ -274,14 +384,19 @@ export class ConnectLifecycleService {
     const origin = new URL(routeOrigin);
     const resource = await this.#database
       .selectFrom("deploymentConnectResources")
-      .select(["hostname", "state"])
+      .select(["hostname", "legacyHostname", "legacyUntil", "state"])
       .where("deploymentId", "=", deploymentId)
       .executeTakeFirst();
+    const matchesCurrent = resource?.hostname === origin.hostname;
+    const matchesLegacy =
+      resource?.legacyHostname === origin.hostname &&
+      resource.legacyUntil !== null &&
+      resource.legacyUntil > new Date();
     if (
       origin.protocol !== "https:" ||
       origin.origin !== routeOrigin ||
       resource?.state !== "ready" ||
-      resource.hostname !== origin.hostname
+      (!matchesCurrent && !matchesLegacy)
     ) {
       throw new ControlPlaneError(
         "conflict",
@@ -327,7 +442,7 @@ export class ConnectLifecycleService {
         .forNoKeyUpdate()
         .executeTakeFirst();
 
-      if (row) assertStoredIdentity(row, hostname, tunnelName);
+      if (row) assertStoredIdentity(row, hostname, tunnelName, this.#legacyManagedConnectDomains);
       const now = new Date();
       const claimed = await claimConnectOperation(
         transaction,
@@ -342,9 +457,14 @@ export class ConnectLifecycleService {
         if (!row || row.localOrigin !== request.localOrigin || row.state !== "ready") {
           throw operationReuse();
         }
+        const activeLegacy =
+          row.legacyHostname && row.legacyUntil && row.legacyUntil > now
+            ? row.legacyHostname
+            : undefined;
         return {
           authority,
           generation: claimed.generation,
+          ...(activeLegacy ? { legacyHostname: activeLegacy, legacyUntil: row.legacyUntil } : {}),
           localOrigin: row.localOrigin,
           routeOrigin: `https://${row.hostname}`,
           replay: true,
@@ -360,6 +480,20 @@ export class ConnectLifecycleService {
         throw operationReuse();
       }
       if (row) assertOperationAvailable(row, request.operationId, "provision", now);
+      let legacyHostname: string | undefined;
+      let legacyUntil: Date | null = null;
+      let retireLegacyHostname: string | undefined;
+      if (row && row.state !== "revoked") {
+        if (row.hostname !== hostname) {
+          legacyHostname = row.hostname;
+          legacyUntil = new Date(now.getTime() + legacyHostnameGraceMilliseconds);
+        } else if (row.legacyHostname && row.legacyUntil && row.legacyUntil > now) {
+          legacyHostname = row.legacyHostname;
+          legacyUntil = row.legacyUntil;
+        } else if (row.legacyHostname) {
+          retireLegacyHostname = row.legacyHostname;
+        }
+      }
       const operationExpiresAt = new Date(now.getTime() + this.#operationLeaseMilliseconds);
       if (!row) {
         await transaction
@@ -404,6 +538,8 @@ export class ConnectLifecycleService {
           row?.state === "revoked"
             ? nextGeneration(currentGeneration)
             : Math.max(1, currentGeneration),
+        ...(legacyHostname ? { legacyHostname, legacyUntil } : {}),
+        ...(retireLegacyHostname ? { retireLegacyHostname } : {}),
         localOrigin: request.localOrigin,
         routeOrigin: `https://${hostname}`,
         replay: false,
@@ -440,9 +576,14 @@ export class ConnectLifecycleService {
         row,
         connectHostname(deployment.id, this.#managedConnectDomain),
         tunnelNameFor(deploymentId),
+        this.#legacyManagedConnectDomains,
       );
       const resource = storedResource(row);
       const now = new Date();
+      const activeLegacy =
+        row.legacyHostname && row.legacyUntil && row.legacyUntil > now
+          ? { legacyHostname: row.legacyHostname, legacyUntil: row.legacyUntil }
+          : undefined;
       const claimed = await claimConnectOperation(
         transaction,
         deploymentId,
@@ -456,6 +597,7 @@ export class ConnectLifecycleService {
         return {
           authority: connectAuthority(deployment),
           generation: claimed.generation,
+          ...activeLegacy,
           localOrigin: row.localOrigin,
           routeOrigin: `https://${row.hostname}`,
           replay: true,
@@ -477,6 +619,7 @@ export class ConnectLifecycleService {
       return {
         authority: connectAuthority(deployment),
         generation: nextGeneration(storedGeneration(row)),
+        ...activeLegacy,
         localOrigin: row.localOrigin,
         routeOrigin: `https://${row.hostname}`,
         replay: false,
@@ -492,13 +635,7 @@ export class ConnectLifecycleService {
     request: RevokeConnectRequest,
   ): Promise<BegunRevokeOperation> {
     return database.transaction().execute(async (transaction) => {
-      const deployment = await requireConnectCallerAuthority(
-        transaction,
-        authority,
-        deploymentId,
-        request,
-      );
-      const hostname = connectHostname(deployment.id, this.#managedConnectDomain);
+      await requireConnectCallerAuthority(transaction, authority, deploymentId, request);
       const row = await transaction
         .selectFrom("deploymentConnectResources")
         .selectAll()
@@ -551,7 +688,8 @@ export class ConnectLifecycleService {
       return {
         alreadyRevoked: false,
         generation: nextGeneration(storedGeneration(row)),
-        hostname,
+        hostname: row.hostname,
+        ...(row.legacyHostname ? { legacyHostname: row.legacyHostname } : {}),
         ...resourceIfComplete(row),
       };
     });
@@ -562,16 +700,23 @@ export class ConnectLifecycleService {
     deploymentId: DeploymentId,
     operationId: ConnectOperationId,
     provisioned: CloudflareConnectResource,
+    legacy: {
+      readonly legacyHostname: string | null;
+      readonly legacyUntil: Date | null;
+    },
   ): Promise<number> {
     return database.transaction().execute(async (transaction) => {
       const locked = await lockedOperation(transaction, deploymentId, operationId, "provision");
       if (locked.completed) return locked.generation;
       const row = locked.row;
       const prior = storedGeneration(row);
-      // A row without external IDs is either the first provision or a
-      // re-provision after revocation. An existing resource keeps its current
-      // credential generation because `ensure` does not rotate the token.
-      const generation = row.tunnelId ? Math.max(1, prior) : nextGeneration(prior);
+      // A row without external IDs (first provision / post-revoke) or whose tunnel
+      // was recreated with a new tunnelId gets a new credential generation so Desktop
+      // replaces the rejected tunnel token. An unchanged tunnel keeps its generation.
+      const generation =
+        !row.tunnelId || provisioned.tunnelId !== row.tunnelId
+          ? nextGeneration(prior)
+          : Math.max(1, prior);
       await transaction
         .updateTable("deploymentConnectResources")
         .set({
@@ -580,6 +725,8 @@ export class ConnectLifecycleService {
           hostname: provisioned.hostname,
           lastCompletedOperationId: operationId,
           lastCompletedOperationKind: "provision",
+          legacyHostname: legacy.legacyHostname,
+          legacyUntil: legacy.legacyUntil,
           operationExpiresAt: null,
           operationId: null,
           operationKind: null,
@@ -628,6 +775,8 @@ export class ConnectLifecycleService {
           dnsRecordId: null,
           lastCompletedOperationId: operationId,
           lastCompletedOperationKind: "revoke",
+          legacyHostname: null,
+          legacyUntil: null,
           operationExpiresAt: null,
           operationId: null,
           operationKind: null,
@@ -683,7 +832,14 @@ export class ConnectLifecycleService {
       const now = new Date();
       await transaction
         .updateTable("deploymentConnectResources")
-        .set({ operationExpiresAt: now, state: "error", updatedAt: now })
+        .set({
+          operationExpiresAt: now,
+          // Keep an unfinished revoke pinned so provision/rotate cannot bypass authority reduction;
+          // clear failed provision/rotate kinds so a later repair or provision is never trapped.
+          ...(operationKind === "revoke" ? {} : { operationKind: null }),
+          state: "error",
+          updatedAt: now,
+        })
         .where("deploymentId", "=", deploymentId)
         .where("operationId", "=", operationId)
         .where("operationKind", "=", operationKind)
@@ -858,7 +1014,7 @@ async function claimConnectOperation(
     if (
       !resource ||
       resource.operationId !== operationId ||
-      resource.operationKind !== operationKind
+      (resource.operationKind !== null && resource.operationKind !== operationKind)
     ) {
       throw new ControlPlaneError("conflict", "Connect operation was superseded", {
         reason: "connect-operation-superseded",
@@ -963,8 +1119,14 @@ function assertStoredIdentity(
   row: DeploymentConnectResourceRow,
   hostname: string,
   tunnelName: string,
+  legacyManagedDomains: readonly string[] = [],
 ): void {
-  if (row.provider !== "cloudflare" || row.hostname !== hostname || row.tunnelName !== tunnelName) {
+  const allowedHostname =
+    row.hostname === hostname ||
+    legacyManagedDomains.some(
+      (domain) => row.hostname === connectHostname(row.deploymentId, domain),
+    );
+  if (row.provider !== "cloudflare" || !allowedHostname || row.tunnelName !== tunnelName) {
     throw new ControlPlaneError("conflict", "Stored Connect resource identity is invalid");
   }
 }

@@ -240,4 +240,40 @@ describe("a cold message link on the web", () => {
       document.body.replaceChildren();
     }
   });
+
+  it("says a task whose computer was removed can't run again, instead of its composer", async () => {
+    const idle = threadActivityScenarios(thread).find(({ status }) => status === "idle")!;
+    const node = await renderScenario(idle);
+    const snap = client!.getSnapshot();
+    expect(snap.environments.length).toBeGreaterThan(0);
+    // The task's computer is no longer one of the places the person's tasks run.
+    vi.spyOn(client!, "getSnapshot").mockReturnValue({
+      ...snap,
+      threads: snap.threads.map((candidate) =>
+        candidate.id === thread.id
+          ? { ...candidate, environmentId: "env_removed_computer" }
+          : candidate,
+      ),
+    });
+    await act(async () =>
+      root?.render(
+        <ToastProvider>
+          <MemoryRouter initialEntries={[`/tasks/${thread.id}`]}>
+            <Routes>
+              <Route element={<AppShell hostClient={client!} />}>
+                <Route path="tasks/:threadId" element={<ThreadRoute />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>,
+      ),
+    );
+    expect(node.querySelector("textarea")).toBeNull();
+    expect(node.textContent).toContain(
+      "This task’s computer was removed, so this task can’t run again.",
+    );
+    const label = snap.threads.find(({ id }) => id === thread.id)?.runnerLabel;
+    expect(label).toBeTruthy();
+    expect(node.textContent).toContain(`${label} was removed`);
+  });
 });

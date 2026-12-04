@@ -207,8 +207,6 @@ integration.sequential("Trigger failure auto-pause", () => {
                 ],
               },
             ],
-
-            maxConcurrentRuns: 4,
           },
         },
         name: "Trigger test Runner",
@@ -2969,6 +2967,7 @@ integration.sequential("Trigger failure auto-pause", () => {
         accessMode: "full-access",
         clientName: "External Agent",
         createdAt: now,
+        credential: "oauth",
         expiresAt: new Date(now.getTime() + 60 * 60 * 1_000),
         grant: { scope: "everything" },
         grantRevision: 1,

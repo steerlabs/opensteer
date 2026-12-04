@@ -19,6 +19,8 @@ interface ComputerConnectionInput {
   readonly deploymentShape: DeploymentShape;
   /** Names the storage this addition gets, so two computers never share one. */
   readonly enrollmentId: string;
+  /** Temporary computer: removed once it has been disconnected for 10 minutes, so its container never restarts or keeps state. */
+  readonly ephemeral?: boolean;
   readonly hostOrigin: string;
   readonly name: string;
   /**
@@ -105,7 +107,8 @@ export function computerConnectionCommands(
     ...common,
     OPENSTEER_RUNNER_DATA_DIR: "/var/lib/opensteer",
   } as const;
-  const volume = `opensteer-computer-${slug}`;
+  const ephemeral = input.ephemeral === true;
+  const volume = ephemeral ? null : `opensteer-computer-${slug}`;
   const install = installScript(input.runnerDistribution, bareHostDataDirectory);
   return {
     bareHost: bareHostCommand(localBare, install),
@@ -113,6 +116,7 @@ export function computerConnectionCommands(
       localContainer,
       volume,
       input.runnerImage ?? runnerImageReference(undefined),
+      ephemeral,
     ),
   };
 }
@@ -174,12 +178,13 @@ function bareHostCommand(
 
 function containerCommand(
   environment: Readonly<Record<string, string>>,
-  volume: string,
+  volume: string | null,
   image: string,
+  ephemeral: boolean,
 ): string {
   return [
-    "docker run --detach --restart unless-stopped",
-    `--volume ${volume}:/var/lib/opensteer`,
+    ephemeral ? "docker run --detach --rm" : "docker run --detach --restart unless-stopped",
+    ...(volume ? [`--volume ${volume}:/var/lib/opensteer`] : []),
     ...Object.entries(environment).map(([name, value]) => `--env ${name}=${shellValue(value)}`),
     image,
   ].join(" ");

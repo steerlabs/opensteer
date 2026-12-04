@@ -282,6 +282,10 @@ it("labels refused, uncertain and stopped delivery, and clears it when confirmed
     ["stopped", "Not sent: you stopped the reply."],
     ["run-ended-before-start", "Not sent: run ended before start."],
     ["run-ended-delivery-unknown", "Steer was not delivered: run ended delivery unknown."],
+    [
+      "computer-removed",
+      "Not sent: this task’s computer was removed, so this task can’t run again.",
+    ],
     [null, "Not sent."],
   ] as const)
     expect(threadInputDelivery({ state: "cancelled", policy: "queue", cancelReason })).toEqual({

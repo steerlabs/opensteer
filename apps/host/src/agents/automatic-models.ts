@@ -162,7 +162,11 @@ export async function readAuthorizedModelAccounts(
   { store, runners }: AutomaticModelDependencies,
   userId: UserId,
 ): Promise<AuthorizedModelAccounts> {
-  const environments = await store.listEnvironmentsForUser(userId);
+  // Background text (naming) and the memory passes run on the Home's own computer with its
+  // accounts, on purpose, wherever the task they serve runs: the Home's is the `main` one.
+  const environments = (await store.listEnvironmentsForUser(userId)).filter(
+    (environment) => environment.kind === "main",
+  );
   const environmentIds = environments.map((environment) => environment.id);
   const [harnesses, catalogs] = await Promise.all([
     store.listHarnessInstances({
@@ -262,7 +266,7 @@ export function memoryPassModelRequest(input: {
 
 /**
  * What runs each background job now, as Settings shows it. Naming needs
- * background text on the account's computer; memory runs on each managed
+ * background text on the Home's computer, with its accounts; memory runs on each managed
  * worker's computer and access mode (or the hosting computer in full access
  * before provisioning), and nightly memory falls back to Chat's model.
  */

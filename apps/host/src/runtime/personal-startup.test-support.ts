@@ -93,7 +93,6 @@ export async function startPersonalRuntime(input: {
   readonly onPersonalScopeCut?: import("./runtime.js").HostRuntimeOptions["onPersonalScopeCut"];
   readonly onPersonalReaction?: import("./runtime.js").HostRuntimeOptions["onPersonalReaction"];
   readonly runnerWire?: import("../agents/runner-wire.test-support.js").RunnerWireOptions;
-  readonly maxConcurrentRuns?: number;
   readonly webDistribution?: NonNullable<ReturnType<typeof parseHostConfig>["webDistribution"]>;
   readonly browser?: NonNullable<VerticalStackOptions["browser"]>;
 }): Promise<PersonalRuntime> {
@@ -267,9 +266,6 @@ export async function startPersonalRuntime(input: {
         ...(vertical?.integrations || vertical?.runnerChild?.stopJourney ? ["integrations"] : []),
         ...(browser ? ["browser"] : []),
       ].join(","),
-      OPENSTEER_MAX_CONCURRENT_RUNS: String(
-        vertical?.maxConcurrentRuns ?? input.maxConcurrentRuns ?? 1,
-      ),
     });
     const config = {
       ...parsed,
@@ -294,7 +290,7 @@ export async function startPersonalRuntime(input: {
       );
     const keys = await loadOrCreateHostKeys({ dataDirectory: join(directory, "host") });
     const bootId = RunnerBootIdSchema.parse(`rbt_${crypto.randomUUID()}`);
-    const agentHome = new AgentHomeManager(input.agentHome.computerId);
+    const agentHome = new AgentHomeManager(input.agentHome.computerId, config.dataDirectory);
     runnerIntegrations = vertical?.integrations?.();
     const containment = new ExecutionContainment({ bootId, dataDirectory: config.dataDirectory });
     const earlierBoots = await containment.reapEarlierBoots();
@@ -327,7 +323,6 @@ export async function startPersonalRuntime(input: {
         directories: [],
         skills: [],
       }),
-      maxConcurrentRuns: vertical?.maxConcurrentRuns ?? input.maxConcurrentRuns ?? 1,
       maxConcurrentTriggerPrograms: 1,
       mode: "development",
       nativeFsHelperBinary: resolve("apps/runner/native-fs-helper/opensteer-native-fs-test"),

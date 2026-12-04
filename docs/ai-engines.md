@@ -21,7 +21,7 @@ for the viewer, and an unbound preference never reaches an `openai-compatible` e
 
 The person's choices live in `settings.json` in Agent home
 ([schema](../packages/core/src/background-models.ts)); their agent edits it with file tools and
-nothing else writes it. Agent home belongs to the hosting computer, so its Runner reports the file
+nothing else writes it. Agent home belongs to the Home's own computer, so its Runner reports the file
 and the Host keeps the last valid version: a broken file changes nothing, shows in Settings and
 reaches the agent's next Run. The recommended order always follows each role's list, so a stale or
 mistyped choice never strands naming or memory.
@@ -140,6 +140,9 @@ URL and authorization header and cannot pin a Cursor tool-call timeout.
 Every Runner runs its engines as its own user, under each engine's own sandbox and safety modes;
 nothing asks what kind of Runner it is. OpenCode and Pi have no per-command sandbox, so their modes
 decide only what is asked about. An installed engine a computer lacks reports how to install it.
+Engine accounts belong to an execution environment (`harness_instances.environment_id`), so each
+computer that runs tasks has its own engines and sign-ins, and the new task composer offers the
+engines and models of the computer picked there.
 Never advertise a sign-in whose OAuth callback port a Runner cannot reach, and Runner death must end
 inspection subprocesses too.
 

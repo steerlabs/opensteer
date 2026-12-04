@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { OpensteerError, appMaxBytes, type ComputerFolder } from "@opensteer/core";
+import { OpensteerError, appMaxBytes, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
   FolderDirectoryPageSchema,
   FolderFileKeySchema,
@@ -68,10 +68,23 @@ function mapHomeFileError(result: RunnerHomeFileResult, maxBytes?: number): Open
   }
 }
 
-/** Proxies Agent home file operations to the hosting Runner over the authenticated channel. */
+/** `OpensteerError.reason` of an Agent home AGENTS.md a Run on the Home would refuse to load. */
+export const agentInstructionsUnusable = "agent-instructions-unusable";
+/** A local file of at most `agentInstructionsMaxBytes`; the dispatch slot waits for it. */
+const agentInstructionsReadTimeoutMs = 5_000;
+
+/** Proxies Agent home file operations to the Home Runner over the authenticated channel. */
 export class AgentHomeFiles {
   readonly #reader: RootedFileReader;
   readonly #lifetime = new AbortController();
+  readonly #instructionsInFlight = new Map<
+    RunnerId,
+    {
+      readonly controller: AbortController;
+      readonly promise: Promise<string | null>;
+      waiters: number;
+    }
+  >();
   readonly options: {
     readonly agentHome: () => Promise<ComputerFolder>;
     readonly transport: HomeFilesTransport;
@@ -166,7 +179,7 @@ export class AgentHomeFiles {
     )
       throw new OpensteerError({
         code: "folder_unavailable",
-        message: "The hosting computer returned an invalid file preview",
+        message: "The Home computer returned an invalid file preview",
       });
     return {
       bytes,
@@ -178,6 +191,85 @@ export class AgentHomeFiles {
         truncated: !result.data.eof,
       },
     };
+  }
+
+  /**
+   * Agent home's AGENTS.md as text, read live on `computerId` (the Agent home computer) by that
+   * Runner's own read of it (`readAgentHomeInstructions`), so a Run away from the Home starts with
+   * exactly what a Run there loads; null when there is none. Concurrent in-flight reads for the
+   * same `computerId` share one Runner round-trip and clear on settlement, preserving live-read
+   * semantics with zero staleness. A file that read refuses (too large, not UTF-8, not a regular
+   * file, leaving Agent home) throws `agentInstructionsUnusable`, as a Run on the Home fails; a
+   * Runner that cannot answer now (offline, not ready, out of time, the file changing while read)
+   * throws anything else.
+   */
+  async instructions(computerId: RunnerId, signal: AbortSignal): Promise<string | null> {
+    if (signal.aborted) throw signal.reason;
+    if (this.#lifetime.signal.aborted) throw this.#lifetime.signal.reason;
+    let flight = this.#instructionsInFlight.get(computerId);
+    if (!flight) {
+      const controller = new AbortController();
+      const requestSignal = AbortSignal.any([
+        controller.signal,
+        this.#lifetime.signal,
+        AbortSignal.timeout(agentInstructionsReadTimeoutMs),
+      ]);
+      const promise = this.#fetchInstructions(computerId, requestSignal).finally(() => {
+        if (this.#instructionsInFlight.get(computerId)?.promise === promise) {
+          this.#instructionsInFlight.delete(computerId);
+        }
+      });
+      // Prevent unhandled rejection if every caller aborts before the shared read settles.
+      void promise.catch(() => undefined);
+      flight = { controller, promise, waiters: 0 };
+      this.#instructionsInFlight.set(computerId, flight);
+    }
+    const current = flight;
+    current.waiters += 1;
+    const callerSignal = AbortSignal.any([signal, this.#lifetime.signal]);
+    return await new Promise<string | null>((resolve, reject) => {
+      let settled = false;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        callerSignal.removeEventListener("abort", onAbort);
+        current.waiters -= 1;
+        if (current.waiters === 0) current.controller.abort();
+        callback();
+      };
+      const onAbort = () => finish(() => reject(callerSignal.reason));
+      callerSignal.addEventListener("abort", onAbort, { once: true });
+      if (callerSignal.aborted) {
+        onAbort();
+        return;
+      }
+      current.promise.then(
+        (value) => finish(() => resolve(value)),
+        (error: unknown) => finish(() => reject(error)),
+      );
+    });
+  }
+
+  async #fetchInstructions(computerId: RunnerId, signal: AbortSignal): Promise<string | null> {
+    signal.throwIfAborted();
+    const result = await this.options.transport.requestHomeFile(
+      computerId,
+      { type: "host.home-files.instructions" },
+      signal,
+    );
+    if (result.ok && result.data?.kind === "instructions") return result.data.text;
+    // The Runner answers a file its read refuses with these two; every other answer (a fence that
+    // moved, a busy or unready Runner, a file changing while read) may succeed when asked again.
+    if (!result.ok && (result.errorCode === "bad_request" || result.errorCode === "file_too_large"))
+      throw new OpensteerError({
+        code: "bad_request",
+        reason: agentInstructionsUnusable,
+        message: result.message ?? "Agent home instructions cannot be used",
+      });
+    throw new OpensteerError({
+      code: "folder_unavailable",
+      message: result.message ?? "The Home computer could not read Agent home's AGENTS.md",
+    });
   }
 
   async download(

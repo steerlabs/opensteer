@@ -7,12 +7,12 @@ web or phone.
 There are two product names: **Opensteer** and **Opensteer Cloud Computer**. Everything else a
 person reads is plain words.
 
-| Noun       | What it is                                                                                                                                                                                                                                                                                                                          | In code                                                                                                                                |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| **Home**   | The one place a person's browser profiles, apps, plugins, tasks and rules live. It is the Host, its PostgreSQL and the hosting device where the person's own agents run. It runs on their own Mac, on a Linux server or on an Opensteer Cloud Computer.                                                                             | A `personal` Deployment (`apps/host`). A Mac Home listens on loopback; a Linux Home has a public HTTPS origin. Both are the same kind. |
-| **Device** | Something an agent acts through: a Mac, a Linux server, an Android Agent Phone, an iPhone screen driven through a Mac, a Chrome the person shares tabs from. It is connected once, has its own switches, and dials the Home.                                                                                                        | `devices` and `device_drivers`, served by a Runner (`apps/runner`), the Agent Phone app or the tab sharing extension.                  |
-| **Agent**  | Any AI agent. A **connected agent** is one the person already uses elsewhere (Claude, ChatGPT, Cursor, an agent someone built) that connects over the Model Context Protocol with ordinary sign-in and consent. **Your own agents** are the coding agents Opensteer runs on the person's devices (Claude Code, Codex and the rest). | An `AgentConnection` with an `AgentGrant` for a connected agent. A `Run` of a task for the person's own agents.                        |
-| **You**    | The person, on phone, web or desktop. They decide what each agent gets, answer what needs them, watch the work and stop it.                                                                                                                                                                                                         | Owner sessions of the `@opensteer/client` clients (`apps/web`, `apps/desktop`, `apps/mobile`).                                         |
+| Noun       | What it is                                                                                                                                                                                                                                                                                                                            | In code                                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Home**   | The one place a person's browser profiles, apps, plugins, tasks and rules live. It is the Host, its PostgreSQL and its own computer, which holds Agent home and runs tasks by default. It runs on their own Mac, on a Linux server or on an Opensteer Cloud Computer.                                                                 | A `personal` Deployment (`apps/host`). A Mac Home listens on loopback; a Linux Home has a public HTTPS origin. Both are the same kind. |
+| **Device** | Something an agent acts through: a Mac, a Linux server, an Android Agent Phone, an iPhone screen driven through a Mac, a Chrome the person shares tabs from. It is connected once, has its own switches, and dials the Home. A computer the person connects also runs tasks.                                                          | `devices` and `device_drivers`, served by a Runner (`apps/runner`), the Agent Phone app or the tab sharing extension.                  |
+| **Agent**  | Any AI agent. A **connected agent** is one the person already uses elsewhere (Claude, ChatGPT, Cursor, an agent someone built) that connects over the Model Context Protocol with ordinary sign-in and consent. **Your own agents** are the coding agents Opensteer runs on the person's computers (Claude Code, Codex and the rest). | An `AgentConnection` with an `AgentGrant` for a connected agent. A `Run` of a task for the person's own agents.                        |
+| **You**    | The person, on phone, web or desktop. They decide what each agent gets, answer what needs them, watch the work and stop it.                                                                                                                                                                                                           | Owner sessions of the `@opensteer/client` clients (`apps/web`, `apps/desktop`, `apps/mobile`).                                         |
 
 ## The one authority rule
 
@@ -83,11 +83,11 @@ holds at most 64 resources, each named once.
 things whose device only the Home knows, by `grantCoverage` in the standing read; it is listed
 for approvals by `grantedDeviceApprovals`.
 
-| Covering resource | On a computer                                                                                                                                                                                                                                                                      | On a phone                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `device`          | browser profiles whose home is that computer (its own Runner, never where a session runs; never the AI engine sign-in profile), its Guest browser, every app approved there, its device data accounts and local servers, a shell to it (never on the computer that hosts the Home) | its screen and its device data |
-| `device-apps`     | every Mac app approved there                                                                                                                                                                                                                                                       | nothing (refused when written) |
-| `guest-browser`   | its Guest browser                                                                                                                                                                                                                                                                  | nothing (refused when written) |
+| Covering resource | On a computer                                                                                                                                                                                                                                                                                                                    | On a phone                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `device`          | browser profiles whose home is that computer (its own Runner, never where a session runs; never the AI engine sign-in profile), its Guest browser, every app approved there, its device data accounts and local servers, a shell to it and, with `tasks`, its tasks running there (no shell on the computer that hosts the Home) | its screen and its device data |
+| `device-apps`     | every Mac app approved there                                                                                                                                                                                                                                                                                                     | nothing (refused when written) |
+| `guest-browser`   | its Guest browser                                                                                                                                                                                                                                                                                                                | nothing (refused when written) |
 
 - Approvals stay the person's: a covering resource covers approval **rows** while they stand
   (connected, not blocked, device not removed), at the row's own access. An app never approved
@@ -98,11 +98,14 @@ for approvals by `grantedDeviceApprovals`.
 - A shell to the device needs `device` (or `everything`) and an effective mode of Full access, the
   same mode rule as any lineage shell (`apps/host/src/shell/shell-hub.ts`). Files, forwarding and
   mini-apps are not a device's: only `everything` holds them.
+- A task on a computer runs commands there, so a selected grant's tasks run on a computer other
+  than the Home's own only where it holds `device` for that computer, the same term as its shell
+  (`lineageHoldsComputer`; see "Where a task runs").
 - On the computer that hosts the Home (`devices.kind = 'home'`), `device` holds everything in the
   table above except the shell: the standing read (`grantAsHeld`) holds it as what it covers there,
   by name, and not as itself, so a shell there reads as outside the grant. Such a shell would run
   beside the Host and reach its database and keys, which is `everything`. The connection's tasks
-  run on that computer regardless, as every Run of the Home does, under their own mode.
+  run on that computer with `tasks` alone, under their own mode.
 - A connection's own browser work is in a profile or a shared Chrome tab: a Guest browser it holds
   is for the tasks it starts (their tabs, through `apps/host/src/tabs/tab-authority.ts`).
 - A covering resource on a device that is removed, or is no longer the person's, grants nothing:
@@ -117,7 +120,8 @@ for approvals by `grantedDeviceApprovals`.
 - **`everything`** reaches what the person's own agents can reach, through the tools offered to
   connected agents.
 - **`tasks`** lets the agent ask the person's own agents to work. Those agents use the files,
-  commands, credentials and network of their account on the device, under the task's mode.
+  commands, credentials and network of their account on the computer the task runs on, under the
+  task's mode.
   Consent says: "Opensteer can stop what happens next, but can't undo what an agent already did."
 - **A browser profile** gives full control of that profile, including every site signed in there.
   There is no cookie blocklist and no per-site allowlist. Consent offers existing profiles and a
@@ -140,17 +144,37 @@ is shown is what it can call: the listing and the call ask the same consent rule
 
 ### How a connected agent connects
 
-Over OAuth 2 with PKCE (S256) and a public client (`apps/host/src/mcp/connections/`).
+Connected agents reach the Home at `<origin>/mcp` (`/internal/v1/mcp` stays as the Runners' path
+and a legacy alias for connected agents; `/mcp` rejects non-connection credentials). A connected
+agent signs in over OAuth 2 with PKCE (S256) and a public client, or uses a direct access token the
+person creates in Opensteer (`apps/host/src/mcp/connections/`).
 
 - **Registration** is stateless. The `client_id` the Home returns is a document the Home signed,
   listing the client's name and up to five redirect addresses (`https:`, or `http:` on loopback).
   Client ID metadata documents are not built.
-- **Tokens.** An access token lasts an hour; a refresh token rotates on each use. Both are kept
-  only as hashes (`agent_connection_tokens`), the retired refresh tokens a while longer so their
-  reuse is recognised. A connection is live from the moment its sign-in finishes until it is
-  revoked or goes 90 days unused (`connectionState`); an access token's own expiry is never a
+- **Route-kind resource binding.** OAuth connections bind to the route kind they signed in on
+  (`opensteer:mcp/local` on loopback, `opensteer:mcp/remote` on HTTPS), so active access tokens
+  keep working across `/mcp` and `/internal/v1/mcp` or while a legacy domain alias is still routed
+  alongside a rehomed origin, while still separating loopback from remote routes. Stateless OAuth
+  `client_id` tokens remain bound to the origin that issued them, so refresh stays pinned to that
+  origin and re-signing in is required once a retired legacy domain stops routing. Protected-
+  resource metadata is served per path (`/.well-known/oauth-protected-resource/mcp`,
+  `/.well-known/oauth-protected-resource/internal/v1/mcp`, and bare
+  `/.well-known/oauth-protected-resource` pointing to `/mcp`).
+- **Tokens.** An OAuth access token lasts an hour; a refresh token rotates on each use. A person can
+  also create a direct access token (`connection.token.create`, `personView` — `not_found` to all
+  agents and Runs) for MCP clients that do not implement OAuth: it uses the same `ost_mcp_` bearer
+  format, binds to `opensteer:mcp/any`, holds the same `AgentGrant` and safety mode, and is shown
+  once. All tokens are kept only as hashes (`agent_connection_tokens`), retired refresh tokens a
+  while longer so their reuse is recognised. A connection is live from creation until it is revoked
+  or goes 90 days unused (`connectionState`); an OAuth access token's own expiry is never a
   connection event. A reused refresh token, other than one retry of the last within 30 seconds,
   revokes the connection through the same transaction as the person's Disconnect.
+- **Silent-401 diagnostics.** Unauthenticated or rejected requests to `/mcp` that do not proceed to
+  OAuth (`/register` or `/authorize`) are recorded in a bounded in-memory ring buffer
+  (`connections.attempts.list`, owner session only, storing agent family, route, timestamp and
+  reason — never raw headers or secrets) so the Connect dialog can offer an access token when an
+  agent does not support OAuth.
 - **The sign-in belongs to the browser that started it.** Each `/authorize` mints a new binding
   for that browser's cookie (a `__Host-` cookie on HTTPS; never a value the browser sends), and
   only that browser reads the sign-in's 6-digit code and finishes it; a request id from a link or a
@@ -553,6 +577,113 @@ and `PreToolUse` approval guard in Supervised and Auto-accept edits; Codex runs 
 approval policy and sandbox on every turn and disables ambient MCP servers and rules; Opensteer's
 own tools are decided by the Home from the task's mode, not by the engine.
 
+## Where a task runs
+
+A task runs on its own environment's computer: `threads.environment_id` names an execution
+environment whose Runner is that computer. It is set when the task is created and never changes;
+the task's Runs, automations and commands carry the same environment, and the dispatcher routes by
+it. The Home's own computer is the default.
+
+1. **One predicate.** `executionEnvironmentAdmitted` in `packages/database/src/resource-access.ts`
+   says whether the person's execution may use an environment: the person owns the Home and is
+   enabled, and the environment's Runner is not revoked, holds `agents`, and is theirs (a Runner
+   they own, or the Home's own `main` Runner). Task creation (`prepareThreadInsertion`), execution
+   authority and the environment, engine account and browser session stores all call it. A Run's
+   commands and events are fenced separately to the Runner, boot and binding generation it is
+   bound to (`executionBindingHolds`).
+2. **Which computers.** Every computer the person connects is enrolled with `agents`
+   (`personalComputerGrant` in `packages/database/src/runner-store.ts`): a Mac that serves the
+   Home as a device and a Linux server added from Add a device both run tasks. Phones do not.
+3. **The switch.** Each computer has a **Run tasks** switch (`MachineAccessPolicy.agents`, read as
+   on when absent by `deviceAccess` in `packages/protocol/src/shell.ts`). Off, a new task or
+   delegation there is refused (`agentsOffMessage`), and a Run or an automation's program
+   (`trigger.execute`) queued there is held, not failed, until it is on again
+   (`environmentAgentsOff`, read at task creation and at the dispatcher's listing and claim). A
+   watch there stays wanted but is not sent to its Runner (`reconcileWatchesForRunner`); turning
+   the switch on or off reconciles that computer's watches and wakes the dispatcher. On the
+   Home's own computer it is fixed on.
+4. **Where a Run works.** `run.execute`, `trigger.execute` and watch reconcile carry a `workspace`
+   (`RunWorkspaceSchema`, `packages/protocol/src/runner.ts`), chosen by comparing the executing
+   Runner with the Agent home's computer (`runWorkspaceOn`):
+   - `agent-home`: the Run works in Agent home, and its Runner reads AGENTS.md itself.
+   - `away`: the Run works in `<runner data dir>/workspace`, one owner-only folder the Runner
+     creates on first use and keeps, so its path is the same for every Run and an engine keyed by
+     its working folder finds its sessions again (`AgentHomeManager`,
+     `apps/runner/src/folders/agent-home.ts`). With personal context the Host asks the Home's
+     Runner to read AGENTS.md as a Run on the Home reads it (`host.home-files.instructions`) and
+     sends the text. A Home that does not answer leaves the Run to be retried, never started
+     without it; an AGENTS.md that read refuses fails the Run, as it would on the Home. Without
+     personal context nothing is read and the Run works in a temporary folder of its own.
+
+   An away Run writes no Agent home file to that computer. Its engine's own session store there
+   keeps the conversation, and the instructions file OpenCode and Pi are given is removed when the
+   session stops or closes, not after a crash. Agent home stays on the Home's own computer and is
+   reached over the existing SSH: migration `0143_tasks_on_every_computer` opens
+   the Home's own computer to the person's own Runs (owner reach, commands and forwarding, Agent
+   home shared read-write), and the Run's computers note marks it (`home`, `agentHomePath`).
+   Memory passes, background text, connected agents' direct sessions, published apps, and saved
+   logins and cards stay on the Home's own computer.
+
+5. **Connected agents.** A connected agent's lineage holds the Home's own computer with what a
+   task needs. A task on another computer runs commands there, so its lineage holds that computer
+   only where it holds what a shell there needs: `everything` (never a chat anyone may speak in),
+   or a selected grant naming that computer's live device whole. A selected grant never holds a
+   shell on the Home's own computer (`grantAsHeld` is unchanged). The one definition is
+   `lineageHoldsComputer`: the door asks it through `admitExecutionComputer` for `thread.create`
+   and, for a selected grant, for a command that starts or steers work in a task there; the
+   standing read asks it again, in the same statement, wherever that work is later admitted (a
+   Run's claim and hand-off, a steer, the task's tool calls, an automation's anchor); and the
+   Disconnect set takes in work on a computer the grant no longer holds. Not held reads as
+   `not_found`.
+6. **Live facts and the choice.** Each Runner samples memory, CPU and power
+   (`apps/runner/src/machine-facts.ts`) and sends them on its heartbeat
+   (`RunnerMachineFactsSchema`). The Host keeps them in memory only, with the Runs it has that
+   computer executing, and shows them in the per-Run computers note, `computer_list` and
+   `machines.list`. The person picks the computer in the new task composer when more than one can
+   run tasks; a task shows its computer and does not change it. A task whose computer was removed
+   can never run again: a message to it is recorded, not sent, with `computer-removed`, and every
+   app says "This task’s computer was removed, so this task can’t run again." where its composer
+   was (`taskComputerRemovedSentence`). An agent may pass `computerId` to
+   `opensteer_task_delegate` or `opensteer_task_create` (omitted: the caller's own task's
+   computer, or for a connection the Home's own). Nothing else chooses. `computer_list` and, for
+   a connection, `opensteer_state` (`devices`: a device's `id` is its `computerId`) say
+   `canRunTasks` by the rule naming it is answered by (`environmentsTakingTasks`,
+   `apps/host/src/mcp/computers-taking-tasks.ts`): the computer is admitted for the caller
+   (`admittedExecutionComputers`, over `lineageHoldsComputer`), its switch is on, and it is
+   connected. A selected grant is told it only of a device it holds whole. A permanent computer
+   that is offline stays listed with `canRunTasks: false`; an agent naming it while it is offline
+   is told it is not connected now.
+7. **No Run count.** Nothing limits how many Runs a computer runs at once, and no Run waits for
+   another to end (migration `0144_runs_without_a_count_contract`). What bounds them: one Run per
+   task; a heartbeat reports at most 1,000 active Runs; Run starts in flight, until their Runner
+   accepts them, are bounded Host-wide (`OPENSTEER_MAX_CONCURRENT_DISPATCHES`) and to four per
+   environment (`maxStartsInFlightPerEnvironment`); on Linux each Run's process tree starts at
+   `oom_score_adj` 1000 (`apps/runner/src/runtime/execution-containment.ts`), so the kernel ends a
+   Run before the Host or PostgreSQL (-500 in `deploy/home/compose.yaml`); and a Runner retires
+   its idle warm engines when memory runs short.
+8. **Temporary computers.** `runner.enrollment.createLocal` with `ephemeral: true` (migration
+   `0145_temporary_computers`) enrolls a computer that exists only while it is connected. Once its
+   Runner has been gone for 10 minutes, the Home removes it through the ordinary device removal
+   (`TemporaryComputers`, `apps/host/src/runtime/temporary-computers.ts`): its Runs fail as that
+   removal fails them and its identity is refused if it returns. The removal names the connection
+   generation it last saw, so a Runner that came back in the meantime refuses it
+   (`temporary-computer-returned`). It writes a `security_audit` row, `device.expired`. While it
+   is gone and waiting out those 10 minutes it takes no new task: naming it in `computerId` is
+   answered "That computer is not available", and the composer lists it with its state but does
+   not aim a new task at it.
+
+### What each part is, in the code
+
+- **What runs the agent loop** is the harness driver interface (`HarnessDriver`, `HarnessAdapter`
+  in `packages/harness/src/types.ts`).
+- **How an engine gets its sign-in** is the engine account's source and state kind, resolved by
+  `prepareHarnessProviderState` (`apps/runner/src/harness/harness-provider-state.ts`). Engine
+  accounts belong to an environment, so each computer has its own.
+- **How a Run gets its files and context** is the `RunWorkspace` union.
+- **Who picks the computer** is the task's environment, set by the person's picker or an agent's
+  `computerId`.
+- **Where a computer comes from** is enrollment, permanent or temporary.
+
 ## Stop and Disconnect
 
 ### Stop on a task or a tab
@@ -623,9 +754,9 @@ A boot mode of the Mac's Runners, not a flag the Home has to honour.
 
 1. The desktop app saves the choice to a local file first (`apps/desktop/src/app/local-stop.ts`).
    A file it cannot read means stopped.
-2. It restarts the Home's own Runner and each device Runner with the saved time. A Runner booted
-   that way refuses agent work: agent shells, agent browser attaches and CDP, computer use,
-   messaging. The person's own tabs, frames and owner views still work.
+2. It restarts the Home's own Runner and each device Runner with the saved time, so it stops the
+   tasks running on this Mac for every Home it serves. A Runner booted that way refuses agent
+   work: agent shells, agent browser attaches and CDP, computer use, messaging. The person's own tabs, frames and owner views still work.
 3. It shows a confirmed Stop time only after each old Runner exited, the desktop proved its
    processes are gone (`apps/runner/src/runtime/execution-containment.ts`), and each new Runner
    reported that earlier boots are contained. Otherwise it says "Couldn't confirm everything
@@ -836,7 +967,7 @@ approval for one merchant site each time, with one 30-minute deadline for approv
 approval protects which login or card is released, to which site, each time.
 
 Where fills work: only in the browser of the person's own Mac that hosts the Home. The standard
-CDP endpoint refuses both fill commands. A Home whose hosting device has no Passwords broker (an
+CDP endpoint refuses both fill commands. A Home whose own computer has no Passwords broker (an
 Opensteer Cloud Computer, a self-hosted Linux Home) does not list the two tools.
 
 ## Chats: Slack and iMessage
@@ -977,9 +1108,28 @@ inviting sign-in. Tailscale, an own address and pairing codes are under Remote a
 (`phoneShowsCloudComputerPrice`, `apps/mobile/src/screens/cloud-computer-entry.ts`). Every client
 names a Home's kind from one table (`homeKindWords`, `packages/control-plane-protocol`).
 
-The Host never opens a device's files. The hosting device creates the Agent home folder and
+The Host never opens a device's files. The Home's own computer creates the Agent home folder and
 serves bounded listings, previews and bytes over its authenticated channel. Devices always dial
 the Home; nothing dials a device.
+
+**Remote access self-heal.** When Remote access is on through Opensteer Connect, the Mac app keeps
+that already-committed route reachable across sleep/wake, offline boots, network switches and
+deleted Cloudflare tunnels without asking the person to toggle it off and on. Just like liveness
+refresh for an already-committed Connect route (`alreadyCommittedConnectRoute`), re-provisioning
+its tunnel credential (`connect-repair` in `requireRemoteAccessOperation`) is admitted without a
+fresh door operation **only** when `mode === "connect"` and the Account returns either the exact
+committed origin or its signed rehome target for this deployment (widening nothing, and recorded as
+`remote-access.connect-repaired` in activity). The person's explicit retry sends
+`personal.remoteAccess.request` with `{ action: "repair" }`. The Home tracks live connector health
+in memory (`reach`: `live`, `connecting`, or `down`) from the desktop app's projection reports so
+clients never claim Remote access is live while the tunnel is down. During a Connect domain
+migration (`OPENSTEER_CONNECT_LEGACY_DOMAINS`), the Account keeps the retired hostname on the same
+tunnel for 30 days and the Home accepts both origins so existing connected agents do not break.
+
+A Mac that serves another Home as a device runs that Home's tasks: every device Runner the app
+starts is enrolled with `agents`, and there is no per-Mac choice about it
+(`apps/desktop/src/supervisor/local-runner-service.ts`; device membership file version 6 in
+`device-membership.ts`). The device's Run tasks switch, on the Home, is what turns it off.
 
 ### The Linux Home
 
@@ -994,6 +1144,12 @@ The same Home on a Linux server, packaged in `deploy/home` ([operator guide](../
 - **Your own agents** on a Linux Home: the image ships Codex, Claude Code, OpenCode and Pi, and
   Antigravity downloads itself. Grok, Muse Code and Cursor are not in the image; they show as not
   installed.
+- **A Linux server as a computer.** A server can also join a Home without hosting one: Add a
+  device → Linux server gives a one-use command, with Docker or without, that starts a Runner with
+  an enrollment token (`computerConnectionCommands`,
+  `packages/client/src/computers/connection-commands.ts`). It runs tasks like any computer the
+  person connects. Marked Temporary, it is enrolled with `ephemeral: true`, its container runs with
+  `--rm` and no volume, and the Home removes it 10 minutes after its Runner disconnects.
 - **Claim.** A self-hosted Home prints a single-use setup link for the first owner (24 hours by
   default). A managed Home is claimed through the person's Opensteer account. There is no local
   bootstrap.
@@ -1012,9 +1168,12 @@ An Opensteer Cloud Computer is two things Opensteer runs for one person, bought 
 checkout with Stripe:
 
 - **Their own small VM, which is their Home.** One Google Compute Engine VM per person, `e2-medium`
-  (4 GiB) by default, running the Host, its PostgreSQL, the Runner where their own agents run, the
-  gateway and the Channel Runtime. No browser runs in it. It sizes each service's CPU and memory
-  limits from the machine it is on, so together they never ask for more than it has.
+  (4 GiB) by default, running the Host, its PostgreSQL, the Runner of the Home's own computer
+  (where tasks run unless the person picks another computer), the gateway and the Channel Runtime.
+  No browser runs in it. It sizes each service's CPU and memory limits from the machine it is on;
+  the limits are ceilings, nothing counts Runs, and when Runs outgrow the machine the kernel ends
+  the plugin engine or a Run before the Host or PostgreSQL (`home_limits` in
+  `deploy/home/common.sh`).
 - **Their browser, in the browser pool.** The pool is a set of shared Compute Engine hosts. Each
   person's browser is its own Firecracker micro-VM on one of them, and their browser profiles live
   on that host's durable profile disk, in the part kept for their slot. What they share with other
@@ -1187,6 +1346,14 @@ product analytics on devices are never to be built.
 - **The Linux Home verifier does not prove** public certificates, real IPv6, a pristine
   Ubuntu install, or a VM reboot during boot or restore. It proves AMD64 only when run on an
   AMD64 server in local mode.
+- **A task does not move between computers.** Its environment is fixed when it is created. A task
+  whose computer was removed cannot run again: the removal fails its Runs, and the predicate
+  refuses a revoked Runner.
+- **Engine sign-ins are per computer.** Engine accounts belong to an environment, so an engine
+  signed in on the Home's own computer is not signed in on another one.
+- **An away Run's files are on its computer.** What it writes stays in that computer's
+  workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
+  stay in the browser of the Home's own Mac.
 
 ## Not built, on purpose
 
@@ -1194,3 +1361,8 @@ Fleets of micro-VMs, a broker across server providers, throwaway CI sandboxes, m
 proxies, cookie or event blocklists on the browser protocol, per-site allowlists, per-app tools,
 "take over and give back" modes, a Home shared by several people, an organization above a person
 that caps what they may grant, a builder for custom roles, and card filling on another device.
+
+For computers that run tasks, a temporary computer is the one lifecycle the Home knows; whatever
+boots a Runner with a temporary enrollment token is outside the Home. There is no scheduler, no
+placement policy, no model gateway, no forwarding of engine credentials between computers, and
+no filesystem shared between them.

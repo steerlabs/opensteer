@@ -7,14 +7,14 @@ import {
   type ScheduleItem,
   type ScheduleState,
 } from "@opensteer/client/host";
-import { useHostSelector, useSchedules } from "@opensteer/client/react";
+import { useHostSelector, useMinuteClock, useSchedules } from "@opensteer/client/react";
 import {
   StackActions,
   useIsFocused,
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { headerActions } from "../navigation-header.js";
 import { space } from "../theme.js";
@@ -137,28 +137,6 @@ export function ScheduleProblem(props: {
 /** The most `triggers.list` answers with; a full answer may not be all of them. */
 const hostListCap = 100;
 
-/** The time to the minute while the screen is in front, so "in 4 min" stays true. */
-function useMinute(active: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    let interval: ReturnType<typeof setInterval> | undefined;
-    const start = setTimeout(
-      () => {
-        setNow(Date.now());
-        interval = setInterval(() => setNow(Date.now()), 60_000);
-      },
-      60_000 - (Date.now() % 60_000),
-    );
-    return () => {
-      clearTimeout(start);
-      if (interval !== undefined) clearInterval(interval);
-    };
-  }, [active]);
-  return now;
-}
-
 const selectFamily = (snapshot: HostSnapshot) => snapshot;
 const sameFamily = (
   left: Pick<HostSnapshot, "assignments" | "threads">,
@@ -184,7 +162,7 @@ function ScheduleList(props: {
         : every.filter((item) => inConversation(item, threadId, family)),
     [every, family, threadId],
   );
-  const now = useMinute(focused && foreground);
+  const now = useMinuteClock(focused && foreground);
 
   // A new one is asked for in words: in a new task from Home, or in the conversation that listed these.
   useLayoutEffect(() => {

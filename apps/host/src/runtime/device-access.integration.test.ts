@@ -50,12 +50,20 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
           expect.objectContaining({
             computerId: target.runnerId,
             online: true,
-            access: { browser: "unsupported", apps: "unsupported", files: "disabled" },
+            // Its Runner offers no agents module, so it does not run tasks.
+            access: {
+              browser: "unsupported",
+              apps: "unsupported",
+              files: "disabled",
+              agents: "unsupported",
+            },
+            canRunTasks: false,
           }),
           expect.objectContaining({
             computerId: caller.runnerId,
             hosting: true,
-            access: expect.objectContaining({ files: "enabled" }),
+            access: expect.objectContaining({ files: "enabled", agents: "enabled" }),
+            canRunTasks: true,
           }),
         ]),
       },
@@ -141,7 +149,12 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
               expect.objectContaining({
                 computerId: target.runnerId,
                 online: false,
-                access: { browser: "unsupported", apps: "unsupported", files: "enabled" },
+                access: {
+                  browser: "unsupported",
+                  apps: "unsupported",
+                  files: "enabled",
+                  agents: "unsupported",
+                },
               }),
             ]),
           },

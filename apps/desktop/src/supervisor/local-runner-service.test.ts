@@ -100,7 +100,6 @@ describe("LocalRunnerService", () => {
     const input = {
       deploymentId: target.deploymentId,
       runnerName: "Prepared Mac",
-      runAgents: false,
     };
     const original = await first.service.prepareDeviceSetup(input);
     await first.service.shutdown();
@@ -269,7 +268,6 @@ describe("LocalRunnerService", () => {
     await running.service.setUpDevice({
       deploymentId: target.deploymentId,
       runnerName: "Mac",
-      runAgents: false,
     });
     const joiningAgain = running.service.start(startInput(target.deploymentId));
     await eventually(() => running.children.length === 2);
@@ -321,7 +319,6 @@ describe("LocalRunnerService", () => {
     await restarted.service.setUpDevice({
       deploymentId: target.deploymentId,
       runnerName: "Mac",
-      runAgents: false,
     });
     expect((await restarted.service.status(target.deploymentId)).membership?.leaveUnconfirmed).toBe(
       true,
@@ -720,7 +717,6 @@ describe("LocalRunnerService", () => {
     await running.service.setUpDevice({
       deploymentId: first.deploymentId,
       runnerName: "Rejoined",
-      runAgents: false,
     });
     await expect(running.service.assertSessionAllowed(first.deploymentId)).resolves.toBeUndefined();
     expect(
@@ -912,7 +908,6 @@ describe("LocalRunnerService", () => {
         const resumed = await running.service.setUpDevice({
           deploymentId: target.deploymentId,
           runnerName: "Same Mac",
-          runAgents: false,
         });
         expect(resumed.membership?.runnerId).toBe(runnerId);
       } finally {
@@ -975,7 +970,6 @@ describe("LocalRunnerService", () => {
       const resumed = await running.service.setUpDevice({
         deploymentId: target.deploymentId,
         runnerName: "Same Mac",
-        runAgents: false,
       });
       expect(resumed.membership).toMatchObject({ runnerId, sessionState: "ready" });
     } finally {
@@ -1045,7 +1039,6 @@ describe("LocalRunnerService", () => {
     const input = {
       deploymentId: target.deploymentId,
       runnerName: "Prepared Mac",
-      runAgents: false,
     };
     try {
       await running.service.prepareDeviceSetup(input);
@@ -1142,7 +1135,6 @@ describe("LocalRunnerService", () => {
       const input = {
         deploymentId: target.deploymentId,
         runnerName: "Prepared Mac",
-        runAgents: false,
       };
       const original = await running.service.prepareDeviceSetup(input);
       if (state === "removed") await running.service.markRemoved(target.deploymentId);
@@ -1214,7 +1206,6 @@ describe("LocalRunnerService", () => {
       const prepared = await running.service.prepareDeviceSetup({
         deploymentId: target.deploymentId,
         runnerName: "Prepared Mac",
-        runAgents: false,
       });
       expect(Object.keys(prepared).sort()).toEqual(["publicKeyPem", "runnerId"]);
       const file = path.join(directory, "runner", "desktop-runner.json");
@@ -1297,7 +1288,6 @@ describe("LocalRunnerService", () => {
     const input = {
       deploymentId: target.deploymentId,
       runnerName: "Prepared Mac",
-      runAgents: false,
     };
     const prepared = await running.service.prepareDeviceSetup(input);
     const command = {
@@ -1356,7 +1346,6 @@ describe("LocalRunnerService", () => {
       const input = {
         deploymentId: target.deploymentId,
         runnerName: "Prepared Mac",
-        runAgents: false,
       };
       const prepared = await first.service.prepareDeviceSetup(input);
       await first.service.observeHostCommand(
@@ -1549,7 +1538,6 @@ describe("LocalRunnerService", () => {
     await running.service.setUpDevice({
       deploymentId: target.deploymentId,
       runnerName: "Again",
-      runAgents: false,
     });
     const fresh = running.service.bindDeviceSession(target.deploymentId);
     expect(fresh).not.toBe(stale);
@@ -1591,10 +1579,10 @@ describe("LocalRunnerService", () => {
     ) as unknown;
     expect(preference).toMatchObject({
       runners: {
-        [first.deploymentId]: { state: "active", runAgents: true, runnerName: "Office Mac" },
-        [second.deploymentId]: { state: "active", runAgents: true, runnerName: "Office Mac" },
+        [first.deploymentId]: { state: "active", runnerName: "Office Mac" },
+        [second.deploymentId]: { state: "active", runnerName: "Office Mac" },
       },
-      version: 5,
+      version: 6,
     });
 
     const stopping = firstRun.service.shutdown();
@@ -1787,7 +1775,7 @@ describe("LocalRunnerService", () => {
     await expect(running.service.status(first.deploymentId)).resolves.toMatchObject({
       deploymentId: first.deploymentId,
       runner: { state: "running" },
-      schemaVersion: 4,
+      schemaVersion: 5,
     });
     await expect(running.service.status(second.deploymentId)).resolves.toMatchObject({
       deploymentId: second.deploymentId,
@@ -1856,9 +1844,9 @@ describe("LocalRunnerService", () => {
     ).resolves.toMatchObject({
       runners: {
         [first.deploymentId]: { state: "removed", erasePending: false },
-        [second.deploymentId]: { state: "active", runAgents: true, runnerName: "Studio Mac" },
+        [second.deploymentId]: { state: "active", runnerName: "Studio Mac" },
       },
-      version: 5,
+      version: 6,
     });
     await expect(running.service.status(second.deploymentId)).resolves.toMatchObject({
       runner: { state: "running" },
@@ -1993,7 +1981,6 @@ describe("LocalRunnerService", () => {
     }
     expect(child.environment.OPENSTEER_RUNNER_NAME).toBe("Office Mac");
     await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
-      runAgents: true,
       runner: { state: "running" },
     });
   });
@@ -2067,13 +2054,10 @@ describe("LocalRunnerService", () => {
     );
   });
 
-  it("starts a browser with agents off and without any execution assets", async () => {
+  it("starts a device Runner slot with the agents module and an environment-bearing identity", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
-    const personal = targets.add("https://studio.connect.opensteer.test", "personal", false);
-    // A Mac that is only reachable never looks for the agent runtime.
-    await rm(path.join(directory, "agent-skills"), { force: true, recursive: true });
-    await rm(path.join(directory, "browser-harness"), { force: true });
+    const personal = targets.add("https://studio.connect.opensteer.test", "personal");
     const browser = vi.fn(async (input: { runtimeId: string }) => ({
       bridgeToken: "t".repeat(43),
       signIn: false,
@@ -2084,144 +2068,206 @@ describe("LocalRunnerService", () => {
     }));
     const running = fixture(await configuration(directory), targets, undefined, browser);
 
-    const start = running.service.start(startInput(personal.deploymentId, "Studio Mac", false));
+    const prepared = await running.service.prepareDeviceSetup({
+      deploymentId: personal.deploymentId,
+      runnerName: "Studio Mac",
+    });
+    const preparedIdentity = readTestIdentity(
+      path.join(directory, "runner", "deployments", personal.deploymentId),
+    );
+    expect(preparedIdentity?.runnerId).toBe(prepared.runnerId);
+    expect(preparedIdentity?.environmentId).toEqual(expect.stringMatching(/^env_/u));
+
+    const enrollment = startInput(personal.deploymentId, "Studio Mac");
+    await running.service.observeHostCommand(
+      personal.deploymentId,
+      {
+        type: "runner.enrollment.createLocal",
+        name: "Studio Mac",
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+        idempotencyKey: "prepared-agents",
+        preparedIdentity: prepared,
+      },
+      {
+        type: "runner.enrollment.createLocal",
+        token: enrollment.enrollmentToken,
+        enrollmentId: "prepared-agents",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    );
+
+    const start = running.service.start(enrollment);
     await eventually(() => running.children.length === 1);
     const child = childAt(running.children, 0);
-    connect(child, null);
+    connect(child);
     await expect(start).resolves.toMatchObject({
-      mayRunAgents: false,
-      runAgents: false,
-      runner: { detail: "This Mac is connected.", state: "running" },
+      runner: {
+        detail: "This Mac is connected.",
+        environmentId: preparedIdentity?.environmentId,
+        runnerId: preparedIdentity?.runnerId,
+        state: "running",
+      },
     });
 
-    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("browser,integrations,shell");
+    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,browser,integrations,shell");
     expect(child.environment.OPENSTEER_HOST_URL).toBe("https://studio.connect.opensteer.test/");
     expect(child.environment.OPENSTEER_NATIVE_FS_HELPER).toBe(
       path.join(directory, "opensteer-native-fs"),
     );
     expect(child.environment.OPENSTEER_NODE_EXECUTABLE).toBe(path.join(directory, "node"));
     expect(child.environment.OPENSTEER_RUNNER_KIND).toBe("local");
-    for (const name of [
-      "OPENSTEER_AGENT_SKILLS_DIRECTORY",
-      "OPENSTEER_BROWSER_HARNESS",
-      ...harnessCatalog.map((entry) => harnessExecutableEnvironmentVariable(entry.kind)),
-      "OPENSTEER_LOCAL_WORKSPACE_REGISTRY_PATH",
-      "OPENSTEER_LOCAL_WORKSPACE_ROOT",
-      "OPENSTEER_MAX_CONCURRENT_RUNS",
-      "OPENSTEER_RUNNER_WORKSPACE_BACKINGS",
-    ]) {
-      expect(child.environment[name]).toBeUndefined();
-    }
+    expect(child.environment.OPENSTEER_AGENT_SKILLS_DIRECTORY).toBe(
+      path.join(directory, "agent-skills"),
+    );
+    expect(child.environment.OPENSTEER_BROWSER_HARNESS).toBe(
+      path.join(directory, "browser-harness"),
+    );
 
-    // The slot is durable, so the app brings the same reach-only Runner back.
+    running.service.recheckEngines();
+    expect(child.messages).toContainEqual({ type: "runner.worker.engines.recheck" });
+
     const preference = JSON.parse(
       await readFile(path.join(directory, "runner", "desktop-runner.json"), "utf8"),
-    ) as unknown;
+    ) as { runners: Record<string, Record<string, unknown>>; version: number };
     expect(preference).toMatchObject({
       runners: {
-        [personal.deploymentId]: { state: "active", runAgents: false, runnerName: "Studio Mac" },
+        [personal.deploymentId]: { state: "active", runnerName: "Studio Mac" },
       },
-      version: 5,
+      version: 6,
     });
-    const stopping = running.service.shutdown();
-    await eventually(() => hasStopMessage(child));
-    child.emit("exit", 0);
-    await stopping;
-    running.service.dispose();
+    expect(preference.runners[personal.deploymentId]).not.toHaveProperty("runAgents");
+  });
 
-    const relaunched = fixture(await configuration(directory), targets, undefined, browser);
-    await expect(relaunched.service.status(personal.deploymentId)).resolves.toMatchObject({
-      mayRunAgents: false,
-      runAgents: false,
+  it("fails device Runner start when bundled execution assets are missing", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const personal = targets.add("https://missing-assets.opensteer.test", "personal");
+    const config = await configuration(directory);
+    await rm(path.join(directory, "agent-skills"), { force: true, recursive: true });
+    const running = fixture(config, targets);
+
+    await expect(
+      running.service.start(startInput(personal.deploymentId, "Studio Mac")),
+    ).rejects.toThrow(
+      "Bundled agent skills is missing. Repair or reinstall Opensteer to connect this Mac.",
+    );
+    expect(running.fork).not.toHaveBeenCalled();
+  });
+
+  it("upgrades an enrolled device identity without an environmentId while keeping its runnerId and key", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://upgrade-env.opensteer.test", "personal");
+    const identityDirectory = path.join(directory, "runner", "deployments", target.deploymentId);
+    await mkdir(identityDirectory, { mode: 0o700, recursive: true });
+    const pair = generateKeyPairSync("ed25519");
+    const originalRunnerId = createId("runner");
+    const originalPrivateKeyPem = pair.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString();
+    const originalPublicKeyPem = pair.publicKey.export({ format: "pem", type: "spki" }).toString();
+    await writeFile(
+      identityPath(identityDirectory),
+      JSON.stringify({
+        createdAt: new Date().toISOString(),
+        environmentId: null,
+        lastConnectionGeneration: 2,
+        privateKeyPem: originalPrivateKeyPem,
+        publicKeyPem: originalPublicKeyPem,
+        runnerId: originalRunnerId,
+        version: 3,
+      }),
+      { mode: 0o600 },
+    );
+
+    const running = fixture(await configuration(directory), targets);
+    const starting = running.service.start({
+      deploymentId: target.deploymentId,
+      runnerName: "Upgraded Mac",
     });
-    const restoring = relaunched.service.startIfEnabled();
-    await eventually(() => relaunched.children.length === 1);
-    connect(childAt(relaunched.children, 0));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await starting;
+
+    const upgraded = JSON.parse(await readFile(identityPath(identityDirectory), "utf8")) as {
+      environmentId: string | null;
+      privateKeyPem: string;
+      publicKeyPem: string;
+      runnerId: string;
+    };
+    expect(upgraded.environmentId).toMatch(/^env_/u);
+    expect(upgraded.runnerId).toBe(originalRunnerId);
+    expect(upgraded.privateKeyPem).toBe(originalPrivateKeyPem);
+    expect(upgraded.publicKeyPem).toBe(originalPublicKeyPem);
+    expect(child.environment.OPENSTEER_RUNNER_MODULES?.split(",")).toContain("agents");
+  });
+
+  it("migrates a v5 membership row carrying runAgents to v6 and starts with agents", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://v5-migrated.opensteer.test", "personal");
+    const identityDirectory = path.join(directory, "runner", "deployments", target.deploymentId);
+    await mkdir(identityDirectory, { recursive: true });
+    writeTestIdentity(identityDirectory, true);
+    const identity = readTestIdentity(identityDirectory)!;
+    const preferencePath = path.join(directory, "runner", "desktop-runner.json");
+    await writeFile(
+      preferencePath,
+      JSON.stringify({
+        version: 5,
+        runners: {
+          [target.deploymentId]: {
+            state: "active",
+            generation: 2,
+            runnerId: identity.runnerId,
+            provenance: { kind: "manual" },
+            hostAuthority: target.authority,
+            lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
+            runnerName: "Legacy v5 Mac",
+            deploymentName: "Home",
+            runAgents: false,
+            pendingEnrollment: null,
+            boundSession: null,
+            needsSignIn: false,
+            confirmingSession: false,
+            prepared: false,
+            issuanceStarted: true,
+            devicesAvailable: true,
+            legacyLeaves: [],
+            erasePending: false,
+            leaveProof: null,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const migrated = await readMemberships(preferencePath);
+    expect(migrated.version).toBe(6);
+    expect(migrated.runners[target.deploymentId]).toMatchObject({
+      state: "active",
+      generation: 2,
+      runnerId: identity.runnerId,
+      runnerName: "Legacy v5 Mac",
+    });
+    expect(migrated.runners[target.deploymentId]).not.toHaveProperty("runAgents");
+
+    const running = fixture(await configuration(directory), targets);
+    const restoring = running.service.startIfEnabled();
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
     await restoring;
 
-    expect(childAt(relaunched.children, 0).environment.OPENSTEER_RUNNER_MODULES).toBe(
-      "browser,integrations,shell",
-    );
-  });
-
-  it("refuses to run agents on a computer whose Deployment never granted them", async () => {
-    const directory = await temporaryDirectory();
-    const targets = mutableTargetAuthority();
-    const personal = targets.add("https://studio.connect.opensteer.test", "personal", false);
-    const running = fixture(await configuration(directory), targets);
-
-    await expect(
-      running.service.start(startInput(personal.deploymentId, "Studio Mac", true)),
-    ).rejects.toThrow("A Personal Deployment runs agents only on the Mac that hosts it.");
-    expect(running.fork).not.toHaveBeenCalled();
-    await expect(running.service.hasEnrolledRunners()).resolves.toBe(false);
-  });
-
-  it("restarts the Runner with the other module set when Runs agents changes", async () => {
-    const directory = await temporaryDirectory();
-    const targets = mutableTargetAuthority();
-    const target = targets.add("https://modules.opensteer.test");
-    const browser = vi.fn(async (input: { runtimeId: string; profileRoot: string }) => {
-      await mkdir(input.profileRoot, { recursive: true });
-      return {
-        bridgeToken: "t".repeat(43),
-        signIn: false,
-        personFill: false,
-        runtimeId: input.runtimeId,
-        stop: async () => {},
-        url: new URL("http://127.0.0.1:7788/"),
-      };
-    });
-    const running = fixture(await configuration(directory), targets, undefined, browser);
-
-    const start = running.service.start(startInput(target.deploymentId, "Studio Mac", true));
-    await eventually(() => running.children.length === 1);
-    const withAgents = childAt(running.children, 0);
-    connect(withAgents);
-    await start;
-    expect(withAgents.environment.OPENSTEER_RUNNER_MODULES).toBe(
-      "agents,browser,integrations,shell",
-    );
-    const identity = await readFile(
-      path.join(directory, "runner", "deployments", target.deploymentId, "identity.json"),
-      "utf8",
-    );
-
-    const profileRoot = desktopDeploymentPaths(
-      directory,
-      target.deploymentId,
-    ).browserProfilesDirectory;
-    await writeFile(path.join(profileRoot, "sign-ins"), "unchanged");
-    const switching = running.service.start({
-      deploymentId: target.deploymentId,
-      runnerName: "Studio Mac",
-      runAgents: false,
-    });
-    await eventually(() => hasStopMessage(withAgents));
-    withAgents.emit("exit", 0);
-    await eventually(() => running.children.length === 2);
-    const reachOnly = childAt(running.children, 1);
-    connect(reachOnly);
-    await expect(switching).resolves.toMatchObject({ runAgents: false });
-
-    expect(reachOnly.environment.OPENSTEER_RUNNER_MODULES).toBe("browser,integrations,shell");
-    expect(browser).toHaveBeenCalledTimes(2);
-    expect(browser.mock.calls[1]?.[0].profileRoot).toBe(profileRoot);
-    await expect(readFile(path.join(profileRoot, "sign-ins"), "utf8")).resolves.toBe("unchanged");
-    expect(postedSecrets(reachOnly).OPENSTEER_RUNNER_ENROLLMENT_TOKEN).toBeUndefined();
-    // The identity, its data directory and its host key are untouched.
-    expect(reachOnly.environment.OPENSTEER_RUNNER_DATA_DIR).toBe(
-      withAgents.environment.OPENSTEER_RUNNER_DATA_DIR,
-    );
-    await expect(
-      readFile(
-        path.join(directory, "runner", "deployments", target.deploymentId, "identity.json"),
-        "utf8",
-      ),
-    ).resolves.toBe(identity);
-    // Starting again with the same value leaves the running worker alone.
-    await running.service.start(startInput(target.deploymentId, "Studio Mac", false));
-    expect(running.fork).toHaveBeenCalledTimes(2);
+    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,integrations,shell");
+    expect(child.environment.OPENSTEER_RUNNER_NAME).toBe("Legacy v5 Mac");
+    const persisted = JSON.parse(await readFile(preferencePath, "utf8")) as {
+      runners: Record<string, Record<string, unknown>>;
+      version: number;
+    };
+    expect(persisted.version).toBe(6);
+    expect(persisted.runners[target.deploymentId]).not.toHaveProperty("runAgents");
   });
 
   it("records membership before the worker exists, so a crash cannot lose it", async () => {
@@ -2245,11 +2291,10 @@ describe("LocalRunnerService", () => {
         [target.deploymentId]: {
           state: "active",
           runnerId: readTestIdentity(child.dataDirectory)?.runnerId,
-          runAgents: true,
           runnerName: "Office Mac",
         },
       },
-      version: 5,
+      version: 6,
     });
 
     // The Runner finished enrolling; the app died before it heard about it.
@@ -2703,7 +2748,6 @@ describe("LocalRunnerService", () => {
     child.emit("exit", 0);
 
     await expect(removing).resolves.toMatchObject({
-      runAgents: false,
       runner: {
         detail: "This Mac was removed from this Deployment.",
         enrolled: false,
@@ -3201,27 +3245,23 @@ describe("LocalRunnerService", () => {
     });
   });
 
-  it("gives every enrolled slot a computer-use bridge, agents or not", async () => {
+  it("gives every enrolled slot a computer-use bridge", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
     const personal = targets.add("https://studio.connect.opensteer.test", "personal");
-    await rm(path.join(directory, "agent-skills"), { force: true, recursive: true });
-    await rm(path.join(directory, "browser-harness"), { force: true });
     const computerUse = fakeComputerUse();
     const running = fixture(await configuration(directory), targets, undefined, undefined, {
       computerUse,
     });
 
-    // `runAgents: false`. Computer use rides the `integrations` module a
-    // reach-only Runner already has, so it must not be gated on agents.
-    const start = running.service.start(startInput(personal.deploymentId, "Studio Mac", false));
+    const start = running.service.start(startInput(personal.deploymentId, "Studio Mac"));
     await eventually(() => running.children.length === 1);
     const child = childAt(running.children, 0);
     connect(child);
-    await expect(start).resolves.toMatchObject({ runAgents: false });
+    await expect(start).resolves.toMatchObject({ runner: { state: "running" } });
 
     // Its own transports, iMessage through the same helper, come beside it.
-    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("integrations,messaging,shell");
+    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,integrations,messaging,shell");
     expect(child.environment.OPENSTEER_COMPUTER_USE_BRIDGE_URL).toBe(
       "ws://127.0.0.1:7788/v1/computer-use",
     );
@@ -3462,7 +3502,7 @@ function fixture(
 }
 
 function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
-  add(hostUrl: string, kind?: "personal", mayRunAgents?: boolean): DesktopLocalRunnerTarget;
+  add(hostUrl: string, kind?: "personal"): DesktopLocalRunnerTarget;
   changeRoute(deploymentId: DeploymentId, hostUrl: string): void;
   notify(): void;
   restore(target: DesktopLocalRunnerTarget): void;
@@ -3472,7 +3512,7 @@ function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
   const targets = new Map<DeploymentId, DesktopLocalRunnerTarget>();
   const listeners = new Set<() => void>();
   return {
-    add: (hostUrl, kind = "personal", mayRunAgents = true) => {
+    add: (hostUrl, kind = "personal") => {
       const deploymentId = createId("deployment");
       const keys = testHostAuthorityKeys();
       const authority = signTestDiscoveryEnvelope(
@@ -3503,7 +3543,6 @@ function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
         deploymentShape: { kind },
         hostUrl,
         key: `${deploymentId}:1`,
-        mayRunAgents,
       };
       targets.set(deploymentId, target);
       return target;
@@ -3544,8 +3583,8 @@ function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
   };
 }
 
-function startInput(deploymentId: DeploymentId, runnerName = "Studio Mac", runAgents = true) {
-  return { deploymentId, enrollmentToken: "e".repeat(64), runAgents, runnerName };
+function startInput(deploymentId: DeploymentId, runnerName = "Studio Mac") {
+  return { deploymentId, enrollmentToken: "e".repeat(64), runnerName };
 }
 
 /** The Host's welcome is what marks a persisted identity enrolled. */

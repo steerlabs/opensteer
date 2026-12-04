@@ -116,11 +116,17 @@ import {
   type RunnerOperationalReport,
   type RunnerVoiceCommand,
   type RunnerVoiceResult,
+  type RunWorkspace,
 } from "@opensteer/protocol";
 import type { TriggerExecutionOutput } from "@opensteer/triggers";
 import type { ProviderContinuationIdentityProjector } from "@opensteer/runner-client";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
-import type { AgentHomeAccess, AgentHomeWorkspace } from "../folders/agent-home.js";
+import {
+  runInstructionsDirectoryName,
+  type AgentHomeAccess,
+  type AgentHomeWorkspace,
+} from "../folders/agent-home.js";
+import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
 import { cacheRunPlugins } from "../skills/plugin-cache.js";
@@ -234,6 +240,8 @@ export interface RunnerRuntimeOptions {
   readonly credentialRefreshClock?: Pick<Clock, "schedule">;
   readonly attachmentCache?: AttachmentCache;
   readonly agentSkills: AgentSkillBundle;
+  /** Available-memory callback for warm-engine pressure eviction; defaults to `machineFacts` or platform fallback. */
+  readonly availableMemory?: () => number | undefined;
   readonly browserHarnessExecutable: string;
   readonly bootId: string;
   /** Proves each execution's processes gone; built from the boot and data directory when omitted. */
@@ -247,7 +255,8 @@ export interface RunnerRuntimeOptions {
   readonly harnesses: HarnessRegistry;
   readonly plugins: typeof cacheRunPlugins;
   readonly logger?: RunnerLogger;
-  readonly maxConcurrentRuns: number;
+  /** Shared live machine-facts sampler (provides macOS `vm_stat` available memory for warm-engine eviction). */
+  readonly machineFacts?: MachineFactsSource;
   /**
    * The kernel's count of the Runner's processes killed for lack of memory,
    * where the Runner can read one (its Linux cgroup); marked as each Run starts
@@ -449,6 +458,12 @@ interface ActiveTriggerProgram {
 
 // Durable events only: streaming text travels as live progress and counts
 // against its own budget, which ends streaming rather than the Run.
+/**
+ * The most Runs one Runner holds at once: running, plus ended ones whose events the Host has yet
+ * to acknowledge. Not a limit on work: the heartbeat and the attach lists carry at most 1,000
+ * Runs on the wire, and the attach list carries both, so a Run past them could not be reported.
+ */
+export const maxRunningRuns = 1_000;
 const defaultMaxRunEvents = 10_000;
 const defaultMaxRunEventBytes = 64 * 1_024 * 1_024;
 const liveFlushIntervalMs = 50;
@@ -527,7 +542,6 @@ export class RunnerRuntime {
   readonly #ledger = new CommandLedger();
   readonly #logger: RunnerLogger | undefined;
   readonly #safeMessageOptions: typeof safeMessageOptions;
-  readonly #maxConcurrentRuns: number;
   readonly #memoryKills: MemoryKills | undefined;
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
@@ -648,7 +662,7 @@ export class RunnerRuntime {
       ? await this.#agentHome.ensure(agentHome, signal, requireCanonical)
       : (
           await this.#agentHome.prepare({
-            agentHome,
+            workspace: { kind: "agent-home", folder: agentHome },
             personalContext: false,
             signal,
           })
@@ -678,7 +692,11 @@ export class RunnerRuntime {
     if (!observer) return;
     if (home) {
       const workspace = await this.#agentHome
-        .prepare({ agentHome: home.agentHome, personalContext: false, signal: home.signal })
+        .prepare({
+          workspace: { kind: "agent-home", folder: home.agentHome },
+          personalContext: false,
+          signal: home.signal,
+        })
         .catch(() => undefined);
       if (this.#settingsObserver !== observer) return;
       if (workspace) this.#settingsHome = workspace.path;
@@ -739,7 +757,7 @@ export class RunnerRuntime {
     signal: AbortSignal,
   ): Promise<void> {
     const workspace = await this.#agentHome.prepare({
-      agentHome,
+      workspace: { kind: "agent-home", folder: agentHome },
       personalContext: false,
       signal,
     });
@@ -785,12 +803,6 @@ export class RunnerRuntime {
       : undefined;
     this.#memoryKills = options.memoryKills;
     this.#engineKilled = options.engineKilled ?? engineKilledBySignal;
-    this.#maxConcurrentRuns = boundedPositiveInteger(
-      options.maxConcurrentRuns,
-      1,
-      1_000,
-      "maxConcurrentRuns",
-    );
     this.#maxConcurrentTriggerPrograms = boundedPositiveInteger(
       options.maxConcurrentTriggerPrograms ?? defaultRunnerMaxConcurrentTriggerPrograms,
       1,
@@ -842,8 +854,14 @@ export class RunnerRuntime {
       planLaunch: (id) => this.#planProgramLaunch(id),
       terminate: (id, stopEngine) => this.#containment.terminate(id, stopEngine),
     });
+    const availableMemory =
+      options.availableMemory ??
+      (options.machineFacts?.availableMemoryBytes
+        ? () => options.machineFacts!.availableMemoryBytes!()
+        : undefined);
     this.#warm = new WarmEnginePool({
-      maxIdle: warmEngineIdleCap(runnerMemoryBytes(), this.#maxConcurrentRuns),
+      ...(availableMemory ? { availableMemory } : {}),
+      maxIdle: warmEngineIdleCap(runnerMemoryBytes()),
       retire: async (engine) => {
         await this.#retireWarmEngine(engine);
       },
@@ -1109,19 +1127,23 @@ export class RunnerRuntime {
   }
 
   /**
-   * What a Run may reach on disk, decided once from whether it has personal context: its working
-   * directory (also its environment's workspace and its warm engine's), the roots it may write,
-   * the folder a file it sends by a relative path is read from, and Agent home where it may read
-   * the person's skills and settings. Without personal context the Run's own folder is all it has:
+   * What a Run may reach on disk, decided once from whether it has personal context and whether
+   * this computer holds Agent home: its working directory (also its environment's workspace and
+   * its warm engine's), the roots it may write, the folder a file it sends by a relative path is
+   * read from, and Agent home where it may read the person's skills and settings. Away from the
+   * Agent home computer a personal Run works in this Runner's own workspace folder and has no
+   * Agent home here; its AGENTS.md came from the Host. Without personal context the Run's own folder is all it has:
    * nothing of Agent home (memory, AGENTS.md, home skills, settings) is a root, a file source,
    * named in its environment or part of its warm engine. Nothing else reads Agent home's path on a
    * Run's behalf (`runtime-agent-home.test.ts`).
    */
   async #runFolders(
     context: { readonly personalContext: boolean; readonly providerSessionId: string },
+    kind: RunWorkspace["kind"],
     workspace: AgentHomeWorkspace,
   ): Promise<RunFolders> {
-    if (context.personalContext) {
+    // On the Agent home computer, the person's own Run works in Agent home (or its task folder).
+    if (context.personalContext && kind === "agent-home") {
       const workingDirectory = workspace.workingDirectory ?? workspace.path;
       return {
         workingDirectory,
@@ -1131,6 +1153,24 @@ export class RunnerRuntime {
             : [workspace.path],
         fileRoot: workingDirectory,
         agentHome: workspace.path,
+      };
+    }
+    // Away from it, in this Runner's own workspace folder (or an explicit absolute task folder),
+    // not the account home: no shell startup files, SSH config or engine configuration in the
+    // folder an engine edits, indexes or reads as its project. The same folder every time, so an
+    // engine that keys its sessions by working folder resumes them, and no Agent home here (no
+    // home skills, settings or memory prompts are read or written on this computer). In Full
+    // access the Run still reaches the whole computer.
+    if (context.personalContext) {
+      const workingDirectory = workspace.workingDirectory ?? workspace.path;
+      return {
+        workingDirectory,
+        writableRoots:
+          workingDirectory !== workspace.path
+            ? [workingDirectory, workspace.path]
+            : [workspace.path],
+        fileRoot: workingDirectory,
+        agentHome: null,
       };
     }
     // Shared Messaging must not trigger native discovery of the owner's home instructions.
@@ -3408,10 +3448,18 @@ export class RunnerRuntime {
     if (this.#threads.has(command.context.threadId)) {
       return reject("conflict", "Thread already has an active run", true);
     }
-    if (this.#runs.size >= this.#maxConcurrentRuns) {
-      return reject("conflict", "Runner Run concurrency limit is saturated", true, {
-        reason: "run-concurrency-limit",
-      });
+    // Not a setting: the attach list carries the running Runs and the ended ones whose events the
+    // Host has yet to acknowledge, and it and the heartbeat carry at most this many. An ended
+    // attempt this one replaces is dropped below, so it does not count.
+    const replaced = this.#settledRuns.get(command.context.runId);
+    const held =
+      this.#runs.size +
+      this.#settledRuns.size -
+      (replaced && replaced.command.context.bindingGeneration < command.context.bindingGeneration
+        ? 1
+        : 0);
+    if (held >= maxRunningRuns) {
+      return reject("conflict", "This computer holds as many Runs as it can report", true);
     }
     if (command.context.environmentId !== command.environmentId) {
       return reject("forbidden", "Run context targets a different execution environment", false);
@@ -3575,7 +3623,7 @@ export class RunnerRuntime {
     active.abort.signal.addEventListener("abort", endAccess, { once: true });
     try {
       workspace = await this.#agentHome.prepare({
-        agentHome: active.command.agentHome,
+        workspace: active.command.workspace,
         signal: active.abort.signal,
       });
       let currentMcpToken = context.mcp.token;
@@ -3757,7 +3805,7 @@ export class RunnerRuntime {
         providerState: { kind: context.harness.stateKind },
       });
       workspace = await this.#agentHome.prepare({
-        agentHome: command.agentHome,
+        workspace: command.workspace,
         ...(command.folder ? { taskFolder: command.folder } : {}),
         personalContext: context.personalContext,
         signal: active.abort.signal,
@@ -3814,11 +3862,13 @@ export class RunnerRuntime {
       const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
       this.#requireInputAttachments(command.inputs, attachments);
       this.#requireInputAttachments(command.reports.messages, attachments);
-      const folders = await this.#runFolders(context, workspace);
+      const folders = await this.#runFolders(context, command.workspace.kind, workspace);
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
+      // Low on memory, the other Threads' idle engines give it back before this Run uses it.
+      await this.#warm.relieveMemoryPressure();
       // An engine that failed or was recycled while it waited serves no Run.
       if (
         warmEngine &&
@@ -3840,7 +3890,8 @@ export class RunnerRuntime {
       plugins = runSkills;
       const homeSkills = folders.agentHome
         ? await this.#scanAgentHomeSkills(folders.agentHome, context.bindingGeneration)
-        : { skills: [], warnings: [], digest: "personal-context-disabled" };
+        : // No Agent home for this Run here: without personal context, or away from the Home.
+          { skills: [], warnings: [], digest: "no-agent-home-on-this-run" };
       if (folders.agentHome) {
         await this.#readAgentHomeSettings(folders.agentHome);
         if (context.personalContext && context.agentTools.skills.includes("opensteer:memory")) {
@@ -4086,6 +4137,14 @@ export class RunnerRuntime {
             : renderMachineAccessNotice(
                 {
                   callerMachineName: machineAccessContext.callerMachineName,
+                  // Still said with nothing reachable: which computer this is, and for a Run
+                  // away from the Home, that the Agent home is not on it.
+                  ...(machineAccessContext.callerIsHome !== undefined
+                    ? { callerIsHome: machineAccessContext.callerIsHome }
+                    : {}),
+                  ...(machineAccessContext.live !== undefined
+                    ? { live: machineAccessContext.live }
+                    : {}),
                   machines: [],
                   omittedMachines:
                     machineAccessContext.machines.length + machineAccessContext.omittedMachines,
@@ -4098,11 +4157,15 @@ export class RunnerRuntime {
         imageStore: this.#imageStore,
         platformGuide: [
           context.agentTools.instructions,
-          appHostingGuide({ platform: hostCommandPlatform(), tools: context.agentTools.tools }),
+          // Apps are published and run on the Home computer, so only a Run there is told how.
+          command.workspace.kind === "agent-home"
+            ? appHostingGuide({ platform: hostCommandPlatform(), tools: context.agentTools.tools })
+            : undefined,
         ]
           .filter(Boolean)
           .join("\n\n"),
         providerState,
+        runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
         sharedEngine,
         signal: engineLifetime.signal,
         skills,
@@ -4489,7 +4552,9 @@ export class RunnerRuntime {
     engine.credentialProxy.suspend();
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
-    await this.#warm.put(engine);
+    await this.#warm.put(engine, {
+      othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
+    });
     return true;
   }
 

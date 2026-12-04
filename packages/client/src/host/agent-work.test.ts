@@ -795,7 +795,7 @@ describe("outside names in agent work copy (Y3)", () => {
       ).toThrow();
       expect(() =>
         (agentWords as (id: string, values: Record<string, string>) => string)(
-          "agents.add.connected",
+          "agents.connect.connected",
           { [key]: "Opensteer" },
         ),
       ).toThrow();

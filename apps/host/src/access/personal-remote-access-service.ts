@@ -59,6 +59,8 @@ import {
   type IssuePersonalPairingCodeResponse,
   type PersonalPairingCodeCredential,
   type PersonalRemoteAccessStatus,
+  type PersonalRemoteConnectorReport,
+  type PersonalRemoteReach,
   PersonalAccountLinkStatusSchema,
   type PersonalAccountLinkStatus,
 } from "@opensteer/protocol";
@@ -99,6 +101,8 @@ const maximumPendingPairingCodes = 64;
 const sessionGrantReplayRetentionMilliseconds = 10 * 60 * 1_000;
 const maximumSessionExchangesPerAccount = 30;
 const maximumSessionExchangesPerIp = 60;
+const connectReachLiveMaxAgeMs = 150_000;
+const connectReachOfflineDownAfterMs = 120_000;
 
 export interface PersonalRemoteSessionAuthenticator {
   authenticateRemoteCredential(credential: string): Promise<AuthenticatedSession | null>;
@@ -128,6 +132,18 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
+  #connectProjection: {
+    readonly state: "ready" | "offline" | "disabled";
+    readonly connector: PersonalRemoteConnectorReport | undefined;
+    readonly observedAt: Date;
+  } | null = null;
+  #connectingSince: Date | null = null;
+  #offlineSince: Date | null = null;
+  #reachTracking: {
+    readonly state: PersonalRemoteReach["state"];
+    readonly since: Date;
+  } | null = null;
+  #reachTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: {
     readonly authority: PersonalHostAccountAuthority;
@@ -159,6 +175,8 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       authorityEnvelope: signHostDiscovery(options.keys, options.authority),
       database: options.database,
       readAccess: () => this.status(),
+      readReach: (mode) => this.reach(mode),
+      onClose: () => this.#clearReachTimer(),
       resumeAccountOperation: (intent) => this.#resumeAccountOperation(intent.action === "unlink"),
       accountIssuer: options.grantVerifier?.issuer ?? null,
     });
@@ -186,6 +204,110 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       .where("singletonKey", "=", "personal")
       .executeTakeFirstOrThrow();
     return state.mode === "off" ? null : state.routeOrigin;
+  }
+
+  /** Every active remote origin this Home answers on (committed origin plus any non-expired legacy rehome aliases). */
+  async remoteOrigins(): Promise<readonly string[]> {
+    const state = await this.#database
+      .selectFrom("personalRemoteAccess")
+      .select(["mode", "routeOrigin", "legacyRouteOrigins", "legacyRouteOriginsExpiresAt"])
+      .where("singletonKey", "=", "personal")
+      .executeTakeFirstOrThrow();
+    if (state.mode === "off" || state.routeOrigin === null) return [];
+    if (state.mode !== "connect") return [state.routeOrigin];
+    const now = this.#now().getTime();
+    const active =
+      state.legacyRouteOriginsExpiresAt != null &&
+      new Date(state.legacyRouteOriginsExpiresAt).getTime() > now;
+    const legacy =
+      active && Array.isArray(state.legacyRouteOrigins)
+        ? state.legacyRouteOrigins.filter(
+            (origin): origin is string =>
+              typeof origin === "string" && origin !== state.routeOrigin,
+          )
+        : [];
+    return [state.routeOrigin, ...legacy];
+  }
+
+  /** Live Connect reachability derived from the desktop connector's latest projection report. */
+  reach(mode: PersonalRemoteAccessStatus["mode"]): PersonalRemoteReach | null {
+    if (mode !== "connect") return null;
+    const now = this.#now();
+    const projection = this.#connectProjection;
+    let nextState: PersonalRemoteReach["state"] = "connecting";
+    if (!projection) {
+      this.#connectingSince ??= now;
+      const waitingMs = now.getTime() - this.#connectingSince.getTime();
+      nextState = waitingMs > connectReachOfflineDownAfterMs ? "down" : "connecting";
+    } else {
+      const connectorState = projection.connector?.state;
+      const ageMs = now.getTime() - projection.observedAt.getTime();
+      if (connectorState === "rejected") {
+        nextState = "down";
+      } else if (
+        projection.state === "ready" &&
+        (connectorState === undefined || connectorState === "healthy")
+      ) {
+        if (ageMs < connectReachLiveMaxAgeMs) {
+          nextState = "live";
+        } else if (ageMs >= connectReachLiveMaxAgeMs + connectReachOfflineDownAfterMs) {
+          nextState = "down";
+        } else {
+          nextState = "connecting";
+        }
+      } else if (projection.state === "offline") {
+        const offlineMs = now.getTime() - (this.#offlineSince ?? projection.observedAt).getTime();
+        nextState = offlineMs > connectReachOfflineDownAfterMs ? "down" : "connecting";
+      }
+    }
+    if (this.#reachTracking?.state !== nextState) {
+      this.#reachTracking = { state: nextState, since: now };
+    }
+    return {
+      state: nextState,
+      since: this.#reachTracking.since.toISOString(),
+    };
+  }
+
+  #clearReachTimer(): void {
+    if (this.#reachTimer !== null) {
+      clearTimeout(this.#reachTimer);
+      this.#reachTimer = null;
+    }
+  }
+
+  #scheduleReachTimer(): void {
+    this.#clearReachTimer();
+    const projection = this.#connectProjection;
+    if (!projection || projection.state === "disabled") return;
+    if (projection.connector?.state === "rejected") return;
+    const nowMs = this.#now().getTime();
+    let nextBoundaryMs: number | null = null;
+    if (
+      projection.state === "ready" &&
+      (projection.connector === undefined || projection.connector.state === "healthy")
+    ) {
+      const staleAt = projection.observedAt.getTime() + connectReachLiveMaxAgeMs;
+      const downAt = staleAt + connectReachOfflineDownAfterMs;
+      if (nowMs < staleAt) nextBoundaryMs = staleAt - nowMs;
+      else if (nowMs < downAt) nextBoundaryMs = downAt - nowMs;
+    } else if (projection.state === "offline") {
+      const downAt =
+        (this.#offlineSince ?? projection.observedAt).getTime() + connectReachOfflineDownAfterMs;
+      if (nowMs <= downAt) nextBoundaryMs = downAt - nowMs + 1;
+    }
+    if (nextBoundaryMs === null) return;
+    this.#reachTimer = setTimeout(
+      () => {
+        this.#reachTimer = null;
+        const before = this.#reachTracking?.state ?? null;
+        const after = this.reach("connect")?.state ?? null;
+        if (before !== after) this.administration.changed();
+        this.#scheduleReachTimer();
+      },
+      Math.max(1, nextBoundaryMs),
+    );
+    this.#reachTimer.unref?.();
   }
 
   async #readStatus(database: Kysely<DatabaseSchema>): Promise<PersonalRemoteAccessStatus> {
@@ -266,10 +388,17 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
         return;
       }
-      // An executor's step (AD10): the Mac app carries out a `personal.remoteAccess.request` the
-      // door admitted, so the change stands only while that operation is unfinished and asks for
-      // this mode. Turning it on is the person's to approve, there, never here.
-      await requireRemoteAccessOperation(transaction, request.mode);
+      // Rehoming an already-committed Connect route (legacy domain -> current domain) was durably
+      // authorized by the linked Account's own credential response (persisted in
+      // `pendingRehomeOrigin` so it survives Host restarts); every other change requires the
+      // person's unfinished `personal.remoteAccess.request` operation (AD10).
+      const rehomeApproved =
+        request.mode === "connect" &&
+        current.mode === "connect" &&
+        current.routeOrigin !== null &&
+        typeof current.pendingRehomeOrigin === "string" &&
+        current.pendingRehomeOrigin === request.routeOrigin;
+      if (!rehomeApproved) await requireRemoteAccessOperation(transaction, request.mode);
       const generation = Number(current.generation) + 1;
       if (!Number.isSafeInteger(generation)) {
         throw new OpensteerError({ code: "conflict", message: "Route generation is exhausted" });
@@ -293,12 +422,18 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         .forUpdate()
         .execute();
       await transaction.deleteFrom("personalRemoteSessionGrantUses").execute();
+      const legacyUpdates =
+        request.mode !== "connect"
+          ? { legacyRouteOrigins: JSON.stringify([]), legacyRouteOriginsExpiresAt: null }
+          : {};
       await transaction
         .updateTable("personalRemoteAccess")
         .set({
           generation,
           mode: request.mode,
+          pendingRehomeOrigin: null,
           routeOrigin: request.routeOrigin,
+          ...legacyUpdates,
           updatedAt: this.#now(),
         })
         .where("singletonKey", "=", "personal")
@@ -316,6 +451,15 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     // each of them reconnects when a route exists again, and until then its
     // shell sessions have ended as the disconnection they are.
     if (reconfigured) {
+      if (request.mode === "connect") {
+        this.#connectingSince = this.#now();
+      } else {
+        this.#clearReachTimer();
+        this.#connectProjection = null;
+        this.#connectingSince = null;
+        this.#offlineSince = null;
+        this.#reachTracking = null;
+      }
       this.administration.changed();
       // From the route this transaction committed, before the computers are taken away: what they
       // reconnect to issues tickets with it, and agents attached under the old set attach again.
@@ -1011,7 +1155,35 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         },
       });
     });
+    this.#recordConnectProjection(request.state, request.connector);
     await this.#executeAccountOperation(admitted);
+  }
+
+  #recordConnectProjection(
+    state: "ready" | "offline" | "disabled",
+    connector: PersonalRemoteConnectorReport | undefined,
+  ): void {
+    const now = this.#now();
+    const before = this.#reachTracking?.state ?? null;
+    if (state === "disabled") {
+      this.#clearReachTimer();
+      this.#connectProjection = null;
+      this.#connectingSince = null;
+      this.#offlineSince = null;
+      this.#reachTracking = null;
+      if (before !== null) this.administration.changed();
+      return;
+    }
+    this.#connectingSince = null;
+    this.#connectProjection = { state, connector, observedAt: now };
+    if (state === "offline") {
+      this.#offlineSince ??= now;
+    } else {
+      this.#offlineSince = null;
+    }
+    const after = this.reach("connect")?.state ?? null;
+    this.#scheduleReachTimer();
+    if (before !== after) this.administration.changed();
   }
 
   async purgeExpiredAccountLinkKeys(): Promise<void> {
@@ -1145,9 +1317,84 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         code: "conflict",
         message: "Link an Opensteer Account before enabling Connect",
       });
-    // A Connect credential is the step of the person's Connect operation, or of a rotate.
-    await requireRemoteAccessOperation(this.#database, rotate ? "rotate" : "connect");
-    return this.#accountClient(link).connectCredential(input, rotate);
+    // A Connect credential is the step of the person's Connect, rotate, or repair operation,
+    // or a self-heal reconnect of an already-committed Connect route (which widens nothing).
+    const admission = await requireRemoteAccessOperation(
+      this.#database,
+      rotate ? "rotate" : "connect-repair",
+    );
+    const credential = await this.#accountClient(link).connectCredential(input, rotate);
+    const isRepair = admission.via === "repair" || admission.action === "repair";
+    const parsedExpiry = credential.legacyRouteOriginsExpiresAt
+      ? new Date(credential.legacyRouteOriginsExpiresAt)
+      : null;
+    const hasValidExpiry =
+      parsedExpiry !== null &&
+      Number.isFinite(parsedExpiry.getTime()) &&
+      parsedExpiry.getTime() > this.#now().getTime();
+    // Fail closed: never persist legacy aliases without a valid future expiry from the Account.
+    const legacyRouteOrigins = hasValidExpiry
+      ? (credential.legacyRouteOrigins ?? []).filter((origin) => origin !== credential.routeOrigin)
+      : [];
+    const legacyRouteOriginsExpiresAt = legacyRouteOrigins.length > 0 ? parsedExpiry : null;
+    let pendingRehomeOrigin: string | null = null;
+    if (isRepair) {
+      if (admission.committedOrigin === null) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Connect route changed unexpectedly while reconnecting.",
+        });
+      }
+      const sameOrigin = credential.routeOrigin === admission.committedOrigin;
+      const rehomeFromCommitted =
+        credential.legacyRouteOrigins?.includes(admission.committedOrigin) ?? false;
+      if (!sameOrigin && !rehomeFromCommitted) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Connect route changed unexpectedly while reconnecting.",
+        });
+      }
+      if (rehomeFromCommitted && !sameOrigin) {
+        pendingRehomeOrigin = credential.routeOrigin;
+      }
+    }
+    // Persist the Account's authoritative legacy aliases, expiry, and approved rehome target in
+    // PostgreSQL so they survive Host restarts and clear once the move commits or aliases end.
+    await this.#database.transaction().execute(async (transaction) => {
+      await lockRemoteAccess(transaction);
+      await transaction
+        .updateTable("personalRemoteAccess")
+        .set({
+          legacyRouteOrigins: JSON.stringify(legacyRouteOrigins),
+          legacyRouteOriginsExpiresAt,
+          pendingRehomeOrigin,
+        })
+        .where("singletonKey", "=", "personal")
+        .executeTakeFirstOrThrow();
+      if (isRepair) {
+        await transaction
+          .insertInto("securityAudit")
+          .values({
+            id: createId("securityAudit"),
+            action: "remote-access.connect-repaired",
+            actorUserId: null,
+            actorSessionId: null,
+            requestId: null,
+            targetType: "remote-access",
+            targetId: null,
+            metadata: JSON.stringify({
+              repair: true,
+              by: admission.via === "operation" ? "person" : "app-reconnect",
+              detail: "Opensteer reconnected Remote access",
+              rehomed:
+                admission.committedOrigin !== null &&
+                credential.routeOrigin !== admission.committedOrigin,
+            }) as never,
+          })
+          .execute();
+      }
+    });
+    return credential;
   }
 
   #accountClient(link: { readonly issuer: string; readonly hostCredential: string }) {
@@ -1541,19 +1788,34 @@ function assertStoredAccountLinkConsume(
 }
 
 /** What a step of the Mac app's Remote access executor would do, as its operation must ask. */
-export type RemoteAccessStep = ConfigurePersonalRemoteAccessRequest["mode"] | "rotate";
+export type RemoteAccessStep =
+  ConfigurePersonalRemoteAccessRequest["mode"] | "rotate" | "connect-repair";
+
+export type RemoteAccessStepAdmission =
+  | {
+      readonly via: "operation";
+      readonly action: string;
+      readonly committedOrigin: string | null;
+    }
+  | {
+      readonly via: "repair";
+      readonly action: "repair";
+      readonly committedOrigin: string;
+    };
 
 /**
  * The one check every executor step makes (AD10): the step stands only while the latest Remote
  * access operation is admitted, unfinished, and asks for it. Turning Remote access off belongs to
  * any of them (unlink, rotate and a change of mode each pass through off); Connect to the
- * operation that asked for Connect, or a rotate of it; private to the one that asked for private;
- * a new Connect credential by rotation only to a rotate.
+ * operation that asked for Connect, a rotate of it, or an explicit repair; private to the one that
+ * asked for private; a new Connect credential by rotation only to a rotate. Reconnecting an
+ * already-committed Connect route (`connect-repair`) also stands without a fresh operation, because
+ * it keeps only the route the person already authorized reachable and widens nothing.
  */
 export async function requireRemoteAccessOperation(
   executor: Kysely<DatabaseSchema>,
   step: RemoteAccessStep,
-): Promise<void> {
+): Promise<RemoteAccessStepAdmission> {
   const operation = await executor
     .selectFrom("personalRemoteAdministration")
     .select(["intent", "state"])
@@ -1565,18 +1827,46 @@ export async function requireRemoteAccessOperation(
   const intent = operation?.intent as
     { readonly action: string; readonly mode?: string } | undefined;
   const unfinished = operation?.state === "pending" || operation?.state === "running";
-  const carries =
+  const carriesOperation =
     unfinished &&
     (step === "off" ||
       (step === "rotate"
         ? intent?.action === "rotate"
-        : (intent?.action === "configure" && intent.mode === step) ||
-          (step === "connect" && intent?.action === "rotate")));
-  if (!carries)
-    throw new OpensteerError({
-      code: "conflict",
-      message: "Remote access changes only as part of a change you asked for in Opensteer.",
-    });
+        : (intent?.action === "configure" &&
+            (intent.mode === step || (step === "connect-repair" && intent.mode === "connect"))) ||
+          ((step === "connect" || step === "connect-repair") && intent?.action === "rotate") ||
+          (step === "connect-repair" && intent?.action === "repair")));
+  if (carriesOperation) {
+    if (step === "connect-repair" && intent?.action === "repair") {
+      const access = await executor
+        .selectFrom("personalRemoteAccess")
+        .select(["mode", "routeOrigin"])
+        .where("singletonKey", "=", "personal")
+        .executeTakeFirstOrThrow();
+      if (access.mode !== "connect" || access.routeOrigin === null) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Remote access changes only as part of a change you asked for in Opensteer.",
+        });
+      }
+      return { via: "operation", action: "repair", committedOrigin: access.routeOrigin };
+    }
+    return { via: "operation", action: intent!.action, committedOrigin: null };
+  }
+  if (step === "connect-repair") {
+    const access = await executor
+      .selectFrom("personalRemoteAccess")
+      .select(["mode", "routeOrigin"])
+      .where("singletonKey", "=", "personal")
+      .executeTakeFirstOrThrow();
+    if (access.mode === "connect" && access.routeOrigin !== null) {
+      return { via: "repair", action: "repair", committedOrigin: access.routeOrigin };
+    }
+  }
+  throw new OpensteerError({
+    code: "conflict",
+    message: "Remote access changes only as part of a change you asked for in Opensteer.",
+  });
 }
 
 /**

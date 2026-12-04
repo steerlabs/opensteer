@@ -57,7 +57,6 @@ import {
   personTaskReader,
   setApprovedUiThemeCssRevision,
 } from "@opensteer/database";
-import type { PersonalExecution } from "./runtime/personal-execution.js";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -70,6 +69,7 @@ import { harnessView, requireMachineAccessManagement } from "./administration/au
 import {
   connectionCredentialPrefix,
   connectionRequestOrigin,
+  mcpResourcePath,
   registerConnectionRoutes,
   createConnectionRpcHandlers,
   handleConnectionCommand,
@@ -415,7 +415,7 @@ export interface HostServerDependencies {
   readonly deviceDrivers?: DeviceDriverManagementPort;
   readonly assets?: AssetService;
   readonly transcriptFiles?: TranscriptFiles;
-  readonly execution: Pick<PersonalExecution, "canExecute"> & {
+  readonly execution: {
     /**
      * The Home has its owner, hosting computer and Personal settings in place, so it can
      * answer the owner's reads. False while it waits for the hosting Runner's agent home.
@@ -501,6 +501,8 @@ export interface HostServerDependencies {
   readonly commands: CommandService;
   /** The Host's end of every `integrations` module stream. */
   readonly computerApps: ComputerAppHub;
+  /** Offers queued work to its computers again: a Run held by a switched-off computer may start. */
+  readonly wakeDispatch?: () => void;
   readonly deviceAsks?: Pick<
     import("./devices/device-ask-reconciler.js").DeviceAskReconciler,
     "reconcileDevice" | "pushDeviceAsk" | "clearDeviceAsk"
@@ -791,9 +793,8 @@ export async function createHostServer(
         loopbackOriginAliases: isLoopbackHostname(
           new URL(dependencies.discovery.document.canonicalOrigin).hostname,
         ),
-        remoteOrigin: async () =>
-          (await dependencies.personalRemoteAccess?.service.status())?.route?.document.route
-            .origin ?? null,
+        remoteOrigins: async () =>
+          (await dependencies.personalRemoteAccess?.service.remoteOrigins()) ?? [],
         // Per client address as this Host's proxy policy vetted it: behind Remote access through
         // the account, the address the tunnel's edge saw.
         admit: (kind: ConnectionRouteLimit, address: string) =>
@@ -1335,6 +1336,7 @@ export async function createHostServer(
                 ...runner.accessPolicy,
                 browser: deviceAccess(runner.accessPolicy).browser,
                 apps: deviceAccess(runner.accessPolicy).apps,
+                agents: deviceAccess(runner.accessPolicy).agents,
               },
               revision: runner.accessPolicyRevision,
             },
@@ -1371,6 +1373,7 @@ export async function createHostServer(
           device: runner.device,
           facts: runner.facts ?? null,
           enrollmentId: runner.enrollmentId,
+          ephemeral: runner.ephemeral,
           id: runner.id,
           kind: runner.kind,
           lastSeenAt: runner.lastSeenAt,
@@ -1491,6 +1494,7 @@ export async function createHostServer(
               ...device.accessPolicy,
               browser: deviceAccess(device.accessPolicy).browser,
               apps: deviceAccess(device.accessPolicy).apps,
+              agents: deviceAccess(device.accessPolicy).agents,
             },
             revision: device.accessPolicyRevision,
           });
@@ -1777,9 +1781,15 @@ export async function createHostServer(
     },
     "machines.list": async (_input, context) => {
       const session = requireRpcSession(context);
+      const summaries = await machineSummaries(session);
       return rpcSuccess(
         hostApi["machines.list"].success.parse({
-          machines: await machineSummaries(session),
+          machines: summaries.map((machine) => {
+            const live = machine.selfRunnerId
+              ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
+              : undefined;
+            return live ? { ...machine, live } : machine;
+          }),
         }),
       );
     },
@@ -2002,6 +2012,11 @@ export async function createHostServer(
         dependencies.personalTelemetry?.emit({
           name: "connected_agent_linked",
           properties: { kind: normalizeTelemetryConnectedAgentKind(command.decision.label) },
+        });
+      } else if (command.type === "connection.token.create") {
+        dependencies.personalTelemetry?.emit({
+          name: "connected_agent_linked",
+          properties: { kind: normalizeTelemetryConnectedAgentKind(command.label) },
         });
       }
       // The person's other devices may be showing the list.
@@ -2789,6 +2804,8 @@ export async function createHostServer(
             if (result.changed.apps && !deviceAccess(command.policy).apps) {
               await dependencies.computerApps.disableAgentAccess(deviceId);
             }
+            // Runs held while the computer's Agents switch was off are offered again.
+            if (result.changed.agents) dependencies.wakeDispatch?.();
             await dependencies.deviceAsks?.reconcileDevice(deviceId);
           }
           return result;
@@ -2880,6 +2897,7 @@ export async function createHostServer(
         const enrollment = await dependencies.runnerAuthenticator.createEnrollment({
           ...(command.access ? { access: command.access } : {}),
           ...(command.preparedIdentity ? { preparedIdentity: command.preparedIdentity } : {}),
+          ...(command.ephemeral ? { ephemeral: true } : {}),
           allowedModules: command.allowedModules,
           createdBy: userId,
           idempotencyKey: command.idempotencyKey,
@@ -3067,6 +3085,12 @@ export async function createHostServer(
               message: "Agent connections are unavailable.",
             });
           },
+          "connections.attempts.list": async () => {
+            throw new OpensteerError({
+              code: "not_found",
+              message: "Agent connections are unavailable.",
+            });
+          },
           "connections.activity": async () => {
             throw new OpensteerError({
               code: "not_found",
@@ -3233,10 +3257,11 @@ export async function createHostServer(
       .send(await dependencies.triggers.watchScripts.get(token, params.revisionId));
   });
 
-  app.route({
-    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
-    handler: async (request, reply) => {
+  const handleMcpRoute =
+    (connectionsOnly: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
       const token = requireBearerToken(request);
+      if (connectionsOnly && (!connectionRoutes || !token.startsWith(connectionCredentialPrefix)))
+        throw new OpensteerError({ code: "unauthorized", message: "Authorization is required" });
       // The connection routes already authenticated this credential for this route.
       const connectionOrigin =
         connectionRoutes && token.startsWith(connectionCredentialPrefix)
@@ -3250,7 +3275,18 @@ export async function createHostServer(
         token,
         connectionOrigin,
       );
-    },
+    };
+
+  app.route({
+    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
+    handler: handleMcpRoute(true),
+    method: ["GET", "POST", "DELETE"],
+    url: mcpResourcePath,
+  });
+
+  app.route({
+    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
+    handler: handleMcpRoute(false),
     method: ["GET", "POST", "DELETE"],
     url: hostInternalRoutePaths.mcp,
   });

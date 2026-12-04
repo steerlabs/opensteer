@@ -13,6 +13,8 @@ export const DeviceInitialAccessSchema = z.strictObject({
   browser: z.boolean(),
   apps: z.boolean(),
   files: z.boolean(),
+  /** Whether tasks run on this computer. Omitted reads as on. */
+  agents: z.boolean().optional(),
 });
 export type DeviceInitialAccess = z.infer<typeof DeviceInitialAccessSchema>;
 export const DeviceSessionBindingProofSchema = z.strictObject({
@@ -123,6 +125,11 @@ export const DeviceCapabilitiesSchema = z.object({
   browser: DeviceCapabilityViewSchema,
   apps: DeviceCapabilityViewSchema,
   files: DeviceCapabilityViewSchema,
+  /**
+   * Whether tasks run on this computer. Every Host sends it; optional because readers such as the
+   * desktop menu bar still parse rows that carry only the first three capabilities.
+   */
+  agents: DeviceCapabilityViewSchema.optional(),
 });
 export type DeviceCapabilities = z.infer<typeof DeviceCapabilitiesSchema>;
 

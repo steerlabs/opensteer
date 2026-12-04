@@ -31,7 +31,7 @@ import {
 } from "./connected-agents-copy.js";
 import { chatAccountPart, chatFacts } from "./chat-view.js";
 import { plainSentence, sentenceWith, siteOrigin, type SentencePart } from "./sentence-parts.js";
-import { formatRelativeTime } from "./thread-list-model.js";
+import { formatTimeAgo } from "./thread-list-model.js";
 
 /**
  * Where a connection stands as the person reads it. `revoked` is this client's own fact
@@ -411,10 +411,7 @@ function formatDay(value: string): string {
 }
 function usedLine(lastUsedAt: string | null, now: Date): string {
   if (!lastUsedAt) return agentWords("agent.status.unused");
-  const when = formatRelativeTime(lastUsedAt, now);
-  return agentWords("agent.status.idleDetail", {
-    time: when === "now" ? "just now" : /^\d+[mhd]$/u.test(when) ? `${when} ago` : when,
-  });
+  return agentWords("agent.status.idleDetail", { time: formatTimeAgo(lastUsedAt, now) });
 }
 
 /**
@@ -649,11 +646,13 @@ export function connectedAgentDetail(
             ...(identity.clientName !== identity.label
               ? [aboutRow(agentWords("agent.about.says"), [{ name: identity.clientName }])]
               : []),
-            aboutRow(agentWords("agent.about.origin"), [
-              identity.origin === null
-                ? agentWords("agent.about.originUnknown")
-                : { address: identity.origin },
-            ]),
+            connection.credential === "token"
+              ? aboutRow(agentWords("agent.about.signsIn"), [agentWords("agents.row.token")])
+              : aboutRow(agentWords("agent.about.origin"), [
+                  identity.origin === null
+                    ? agentWords("agent.about.originUnknown")
+                    : { address: identity.origin },
+                ]),
           ]),
       aboutRow(agentWords("agent.about.connected"), [formatDay(connection.createdAt)]),
       ...(row.phase === "active" && connection.expiresAt

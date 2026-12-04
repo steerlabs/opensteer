@@ -142,6 +142,6 @@ export async function resumeDeviceSignIn(
   deploymentId: string,
 ): Promise<void> {
   const id = DeploymentIdSchema.parse(deploymentId);
-  await bridge.setUpDevice({ deploymentId: id, runnerName: "This Mac", runAgents: false });
+  await bridge.setUpDevice({ deploymentId: id, runnerName: "This Mac" });
   await bridge.select({ deploymentId: id });
 }

@@ -101,7 +101,6 @@ function mainDescriptor(environmentId: string) {
       agents: {
         environmentIds: [environmentId],
         harnessDrivers: [],
-        maxConcurrentRuns: 1,
       },
     },
     name: "Hosting computer",

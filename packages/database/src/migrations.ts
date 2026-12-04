@@ -25,6 +25,21 @@ import {
   appHostedOperationsMigrationName,
 } from "./app-hosted-operations-migration.js";
 export { appHostedOperationsMigrationName } from "./app-hosted-operations-migration.js";
+import {
+  TASKS_ON_EVERY_COMPUTER_SQL,
+  tasksOnEveryComputerMigrationName,
+} from "./tasks-on-every-computer-migration.js";
+export { tasksOnEveryComputerMigrationName } from "./tasks-on-every-computer-migration.js";
+import {
+  RUNS_WITHOUT_A_COUNT_SQL,
+  runsWithoutACountMigrationName,
+} from "./runs-without-a-count-migration.js";
+export { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
+import {
+  TEMPORARY_COMPUTERS_SQL,
+  temporaryComputersMigrationName,
+} from "./temporary-computers-migration.js";
+export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -71,6 +86,11 @@ import {
   agentConnectionTokensMigrationName,
   applyAgentConnectionTokens,
 } from "./agent-connection-tokens-migration.js";
+import {
+  agentConnectionCredentialsMigrationName,
+  applyAgentConnectionCredentials,
+} from "./agent-connection-credentials-migration.js";
+export { agentConnectionCredentialsMigrationName } from "./agent-connection-credentials-migration.js";
 import {
   applyConnectedAgentModes,
   connectedAgentModesMigrationName,
@@ -1268,6 +1288,24 @@ export function migrationProvider(options?: {
               [appHostedOperationsMigrationName]: {
                 async up(database) {
                   await sql.raw(APP_HOSTED_OPERATIONS_SQL).execute(database);
+                },
+              },
+              [agentConnectionCredentialsMigrationName]: {
+                up: applyAgentConnectionCredentials,
+              },
+              [tasksOnEveryComputerMigrationName]: {
+                async up(database) {
+                  await sql.raw(TASKS_ON_EVERY_COMPUTER_SQL).execute(database);
+                },
+              },
+              [runsWithoutACountMigrationName]: {
+                async up(database) {
+                  await sql.raw(RUNS_WITHOUT_A_COUNT_SQL).execute(database);
+                },
+              },
+              [temporaryComputersMigrationName]: {
+                async up(database) {
+                  await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
                 },
               },
             }

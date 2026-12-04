@@ -40,6 +40,7 @@ import {
   type RunnerCommand,
   type RunnerConnectionFence,
   type RunnerAppResult,
+  type RunnerMachineFacts,
   type RunnerOperationalReport,
   type RunnerToHostMessage,
 } from "@opensteer/protocol";
@@ -56,6 +57,7 @@ import {
 import { LocalMcpServers } from "../computer-apps/local-mcp-servers.js";
 import { RunnerRuntime } from "../runtime/runtime.js";
 import { AgentHomeManager } from "../folders/agent-home.js";
+import type { MachineFactsSource } from "../machine-facts.js";
 import {
   providerContinuationIdentityProjector,
   RunnerConnectionFenceLedger,
@@ -654,7 +656,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "f".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["shell"],
@@ -761,7 +762,6 @@ describe("runnerWebSocketUrl", () => {
     const config = parseRunnerConfig({
       OPENSTEER_HOST_URL: `http://127.0.0.1:${address.port}`,
       OPENSTEER_RUNNER_MODULES: "agents,browser",
-      OPENSTEER_MAX_CONCURRENT_RUNS: "1",
       OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "e".repeat(32),
       OPENSTEER_BROWSER_BRIDGE_URL: `http://127.0.0.1:${address.port}`,
       OPENSTEER_BROWSER_BRIDGE_TOKEN: "b".repeat(32),
@@ -777,7 +777,6 @@ describe("runnerWebSocketUrl", () => {
       deploymentShape: serverDeploymentShape,
       environmentId,
       harnesses: new HarnessRegistry(),
-      maxConcurrentRuns: 1,
       dataDirectory: "/tmp/opensteer-browser-agents-test",
       privateStateDirectory: "/tmp/opensteer-browser-agents-test/state",
       browserHarnessExecutable: "/opt/opensteer/browser-harness",
@@ -809,7 +808,7 @@ describe("runnerWebSocketUrl", () => {
         }),
       ).resolves.toMatchObject({
         modules: {
-          agents: { environmentIds: [environmentId], maxConcurrentRuns: 1 },
+          agents: { environmentIds: [environmentId] },
           browser: {
             runtimeId,
             wireVersion: 1,
@@ -970,7 +969,6 @@ describe("runnerWebSocketUrl", () => {
       deploymentShape: serverDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname("/tmp/opensteer-runner-connection-test/state"),
       privateStateDirectory: "/tmp/opensteer-runner-connection-test/state",
       browserHarnessExecutable: "/opt/opensteer/browser-harness",
@@ -1007,7 +1005,6 @@ describe("runnerWebSocketUrl", () => {
       enrollmentToken: "x".repeat(32),
       environmentId,
       hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-      maxConcurrentRuns: 1,
       maxConcurrentTriggerPrograms: 4,
       mode: "development",
       modules: ["agents", "browser", "shell"],
@@ -1261,7 +1258,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "r".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["shell"],
@@ -1501,7 +1497,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "i".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["integrations"],
@@ -1709,7 +1704,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "r".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["shell"],
@@ -1863,7 +1857,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "v".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["shell"],
@@ -1961,12 +1954,11 @@ describe("runnerWebSocketUrl", () => {
       deploymentShape: serverDeploymentShape,
       environmentId,
       harnesses: new HarnessRegistry(),
-      maxConcurrentRuns: 1,
       dataDirectory: join(agentHome, ".runner"),
       privateStateDirectory: join(agentHome, ".runner", "state"),
       browserHarnessExecutable: "/opt/opensteer/browser-harness",
       projectContinuationIdentity,
-      agentHome: new AgentHomeManager(runnerId),
+      agentHome: new AgentHomeManager(runnerId, join(agentHome, ".runner")),
     });
     const pair = generateKeyPairSync("ed25519");
     const identity = {
@@ -1990,7 +1982,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "s".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["agents"],
@@ -2104,7 +2095,6 @@ describe("runnerWebSocketUrl", () => {
       deploymentShape: serverDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname("/tmp/opensteer-runner-reenroll-test/state"),
       privateStateDirectory: "/tmp/opensteer-runner-reenroll-test/state",
       browserHarnessExecutable: "/opt/opensteer/browser-harness",
@@ -2139,7 +2129,6 @@ describe("runnerWebSocketUrl", () => {
         enrollmentToken: "y".repeat(32),
         environmentId,
         hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["agents", "browser", "shell"],
@@ -2477,6 +2466,56 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("carries this computer's live facts on each heartbeat, and heartbeats on without them", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await fakeAgentsHost();
+    const laptop: RunnerMachineFacts = {
+      cpuCount: 10,
+      loadAverage1m: 2.35,
+      memoryAvailableBytes: 6 * 1024 ** 3,
+      memoryTotalBytes: 16 * 1024 ** 3,
+      power: { batteryPercent: 84, source: "battery" },
+    };
+    const answers: (() => RunnerMachineFacts | undefined)[] = [
+      () => laptop,
+      () => ({ ...laptop, memoryAvailableBytes: 5 * 1024 ** 3, power: { source: "ac" } }),
+      () => undefined,
+      () => {
+        throw new Error("sampler broke");
+      },
+      () => laptop,
+    ];
+    let sampled = 0;
+    const runner = engineRecheckRunner(host.url, () => false, undefined, undefined, {
+      sample: () => answers[Math.min(sampled++, answers.length - 1)]!(),
+    });
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "the first connection");
+      for (let beat = 1; beat <= answers.length; beat += 1) {
+        vi.advanceTimersByTime(1_000);
+        await host.until(() => host.heartbeats(1) === beat, `heartbeat ${beat}`);
+      }
+      expect(host.machines).toEqual([
+        laptop,
+        { ...laptop, memoryAvailableBytes: 5 * 1024 ** 3, power: { source: "ac" } },
+        undefined,
+        undefined,
+        laptop,
+      ]);
+      // A heartbeat without facts is a heartbeat: the connection never went anywhere.
+      expect(host.hellos).toHaveLength(1);
+      expect(runner.errors).toEqual([]);
+    } finally {
+      abort.abort(new Error("test complete"));
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the connection during trigger work and reconnects on an explicit recheck once idle", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const host = await fakeAgentsHost();
@@ -2697,6 +2736,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     installed: () => boolean,
     home?: string,
     wakeProbeTimeoutMs?: number,
+    machineFacts?: MachineFactsSource,
   ) {
     const registry = new HarnessRegistry();
     const driver: HarnessDriver = {
@@ -2747,7 +2787,6 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       deploymentShape: serverDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: home ?? "/tmp/opensteer-engine-recheck-test",
       privateStateDirectory: home
         ? join(home, "state")
@@ -2755,7 +2794,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       browserHarnessExecutable: "/opt/opensteer/browser-harness",
       projectContinuationIdentity,
       agentHome: home
-        ? new AgentHomeManager(runnerId)
+        ? new AgentHomeManager(runnerId, home)
         : {
             folder: async ({ path }) => path,
             prepare: async () => Promise.reject(new Error("not used")),
@@ -2786,7 +2825,6 @@ describe("ReconnectingHostConnection engine rechecks", () => {
         enrollmentToken: "e".repeat(32),
         environmentId,
         hostUrl,
-        maxConcurrentRuns: 1,
         maxConcurrentTriggerPrograms: 4,
         mode: "development",
         modules: ["agents"],
@@ -2805,6 +2843,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       logger: { error: (message) => void errors.push(message), info: () => undefined },
       runtimeVersion: "test",
       ...(wakeProbeTimeoutMs !== undefined ? { wakeProbeTimeoutMs } : {}),
+      ...(machineFacts ? { machineFacts } : {}),
     });
     return { connection, environmentId, errors, runtime };
   }
@@ -2849,6 +2888,7 @@ async function fakeAgentsHost(
   const settingsReports: Extract<RunnerToHostMessage, { type: "runner.settings.report" }>[] = [];
   const attaches: unknown[] = [];
   const heartbeats = new Map<number, number>();
+  const machines: (RunnerMachineFacts | undefined)[] = [];
   const connections = new Map<
     number,
     { readonly fence: Record<string, unknown>; readonly socket: import("ws").WebSocket }
@@ -2919,6 +2959,7 @@ async function fakeAgentsHost(
         firstAttach.resolve(capabilities);
       } else if (message.type === "runner.heartbeat") {
         heartbeats.set(generation, (heartbeats.get(generation) ?? 0) + 1);
+        machines.push(message.machine);
       } else if (message.type === "runner.harness-catalog") {
         catalogs.push(message);
       } else if (message.type === "runner.settings.report") {
@@ -2935,6 +2976,8 @@ async function fakeAgentsHost(
     settingsReports,
     attaches,
     heartbeats: (generation: number) => heartbeats.get(generation) ?? 0,
+    /** The machine facts each heartbeat carried, in order. */
+    machines,
     hellos,
     /** Sends a fenced Host message on one connection. */
     send: (generation: number, message: Record<string, unknown>) => {

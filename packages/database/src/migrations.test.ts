@@ -5,6 +5,9 @@ import {
   multiMacScreenDriversMigrationName,
   appHostedDeploymentsMigrationName,
   personalCurrentStateMigrationName,
+  runsWithoutACountMigrationName,
+  tasksOnEveryComputerMigrationName,
+  temporaryComputersMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
   teamKnowledgeNotesMigrationName,
@@ -25,6 +28,7 @@ import {
 } from "./personal-state-schema.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentConnectionTokensMigrationName } from "./agent-connection-tokens-migration.js";
+import { agentConnectionCredentialsMigrationName } from "./agent-connection-credentials-migration.js";
 import { connectedAgentModesMigrationName } from "./connected-agent-modes-migration.js";
 import { deviceFactsAndSetupMigrationName } from "./device-facts-and-setup-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
@@ -125,6 +129,10 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     programmableAppsMigrationName,
     threadFoldersAndUiThemesMigrationName,
     appHostedOperationsMigrationName,
+    agentConnectionCredentialsMigrationName,
+    tasksOnEveryComputerMigrationName,
+    runsWithoutACountMigrationName,
+    temporaryComputersMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

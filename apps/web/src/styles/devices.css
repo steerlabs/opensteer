@@ -177,6 +177,37 @@ a.devices-row:focus-visible {
   font-weight: var(--weight-medium);
 }
 
+.add-device__checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  cursor: pointer;
+}
+
+.add-device__checkbox input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.add-device__checkbox-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.add-device__checkbox-title {
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+
+.add-device__checkbox-detail {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
 .add-device__command {
   display: flex;
   flex-direction: column;

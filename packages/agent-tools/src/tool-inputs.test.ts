@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { createId } from "@opensteer/core";
+import { createId, DeviceIdSchema } from "@opensteer/core";
 import { z } from "zod";
+import { connectionTaskCreateInput } from "./connection-tools.js";
 import { agentTools, type AgentToolName } from "./tools/index.js";
 function tool(name: AgentToolName) {
   const spec = agentTools.find((t) => t.name === name);
@@ -93,6 +94,55 @@ describe("Opensteer tool inputs", () => {
           text: "console.log('hi')",
         },
         source: { kind: "webhook" },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts optional computerId on task delegate and create, and refuses it when continuing a task", () => {
+    const computerId = DeviceIdSchema.parse(createId("device"));
+    const delegate = tool("opensteer_task_delegate").input;
+    const create = tool("opensteer_task_create").input;
+    expect(delegate.safeParse({ message: "Run on laptop", computerId }).success).toBe(true);
+    expect(create.safeParse({ message: "Run on laptop", computerId }).success).toBe(true);
+    expect(
+      connectionTaskCreateInput.safeParse({ message: "Run on laptop", computerId }).success,
+    ).toBe(true);
+    expect(
+      delegate.safeParse({
+        message: "Continue",
+        taskId: createId("thread"),
+        computerId,
+      }).success,
+    ).toBe(false);
+    expect(connectionTaskCreateInput.shape.computerId.description).toContain("Home");
+  });
+
+  it("accepts optional live facts in computer_list output", () => {
+    const output = tool("computer_list").output;
+    expect(
+      output.safeParse({
+        computers: [
+          {
+            computerId: DeviceIdSchema.parse(createId("device")),
+            name: "Laptop",
+            kind: "computer",
+            online: true,
+            live: {
+              cpuCount: 10,
+              memoryAvailableBytes: 12 * 1024 ** 3,
+              memoryTotalBytes: 24 * 1024 ** 3,
+              power: { batteryPercent: 55, source: "battery" },
+              runningTasks: 2,
+            },
+            hosting: true,
+            canRunTasks: true,
+            capabilities: [],
+            revoked: false,
+            access: { browser: "enabled", apps: "enabled", files: "enabled", agents: "enabled" },
+            sessions: [],
+          },
+        ],
+        nextCursor: null,
       }).success,
     ).toBe(true);
   });

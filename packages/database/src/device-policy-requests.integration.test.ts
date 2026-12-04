@@ -15,7 +15,7 @@ import {
   type StoreFixture,
 } from "./store.integration.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { personalReachableGrant, phoneRunnerGrant } from "./runner-store.js";
+import { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 
 type Started = Awaited<ReturnType<StoreFixture["startRunFixture"]>>;
 async function device(f: StoreFixture, run: Started, phone: "ios" | "android" | false = false) {
@@ -73,7 +73,7 @@ async function device(f: StoreFixture, run: Started, phone: "ios" | "android" | 
       createdBy: run.userId,
       name: "Laptop",
       environmentId: createId("environment"),
-      allowedModules: personalReachableGrant,
+      allowedModules: personalComputerGrant,
       modules: {
         integrations: { platform: "darwin" },
         browser: { runtimeId: runnerId, wireVersion: 2 },

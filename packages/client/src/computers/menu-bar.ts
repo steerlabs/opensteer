@@ -11,7 +11,7 @@ import { menuBarWords, type MenuBarCopyId } from "./menu-bar-copy.js";
 export const menuBarMaxHomes = 3;
 export const menuBarMaxRows = 3;
 
-const MenuBarCapabilitySchema = z.enum(["browser", "apps", "files"]);
+const MenuBarCapabilitySchema = z.enum(["browser", "apps", "files", "agents"]);
 const MenuBarRowKindSchema = z.enum(["browser", "apps", "files", "task"]);
 const Text = z.string().min(1).max(600);
 
@@ -104,7 +104,7 @@ export const MenuBarStatusSchema = z.strictObject({
       editable: z.boolean(),
       /** The policy revision these switches show; a change is written against it. */
       revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
-      switches: z.array(MenuBarSwitchSchema).max(3),
+      switches: z.array(MenuBarSwitchSchema).max(4),
     })
     .nullable(),
   thisMacNote: Text.nullable(),
@@ -589,11 +589,13 @@ const switchLabel = {
   browser: "devices.switch.browser",
   apps: "devices.switch.apps",
   files: "devices.switch.files",
+  agents: "devices.switch.agents",
 } as const satisfies Record<DeviceCapability, MenuBarCopyId>;
 const switchDetail = {
   browser: "devices.switch.browserDetail",
   apps: "devices.switch.appsDetail",
   files: "devices.switch.filesDetail",
+  agents: "devices.switch.agentsDetail",
 } as const satisfies Record<DeviceCapability, MenuBarCopyId>;
 
 function switchesFor(entry: MenuBarInput["thisMac"]): MenuBarStatus["thisMac"] {

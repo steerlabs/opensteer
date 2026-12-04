@@ -60,7 +60,7 @@ async function computer(fixture: StoreFixture, ownerId: UserId) {
     runnerKind: "local",
     name: "Mac mini",
     tokenSuffix: runnerId,
-    allowedModules: ["browser", "integrations", "messaging", "shell"],
+    allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
     modules: { browser: { runtimeId: runnerId, wireVersion: 2 } },
   });
   return runnerId;

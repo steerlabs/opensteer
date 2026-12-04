@@ -23,10 +23,13 @@ import {
   conversationPlaces,
   conversationRows,
   conversationTurnRevealing,
+  executionComputerForEnvironment,
   groupTranscriptEntries,
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedSequence,
+  showTaskComputerLabel,
+  taskComputerRemoved,
   threadActivity,
   threadActivityIndicator,
   threadPlacementOptions,
@@ -56,6 +59,7 @@ import {
 } from "@opensteer/client/host";
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
+import { taskComputerRemovedSentence } from "@opensteer/core";
 import { useHostSnapshot, useWaitingInputs } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
@@ -544,8 +548,23 @@ function ThreadPaneForUser(
   // A failed read is asked again once the connection is back; it says nothing until then.
   const { readyRevision } = useClientConnection(props.hostClient.connection);
   useEffect(() => setFailure(null), [readyRevision]);
+  // A task whose computer was removed can never run again; one whose origin ended takes no more
+  // messages either. Either says so where the composer was.
+  const computerRemoved = taskComputerRemoved({
+    environmentId: thread?.environmentId,
+    environments: snapshot.environments,
+  });
+  const endedMessage = thread?.endedOrigin
+    ? taskOriginEndedMessage(thread.endedOrigin)
+    : computerRemoved
+      ? taskComputerRemovedSentence
+      : null;
   const connectionLabel =
-    canRespond && environment?.status === "disconnected" ? `${environment.name} offline` : null;
+    canRespond && computerRemoved && thread
+      ? `${thread.runnerLabel} was removed`
+      : canRespond && environment?.status === "disconnected"
+        ? `${environment.name} offline`
+        : null;
 
   const entries = threadDetail.entries;
   // A voice conversation reads as messages, each reply's steps in its
@@ -1217,7 +1236,7 @@ function ThreadPaneForUser(
             local={local.afterQueue}
             onOpenThread={props.onOpenThread}
             paused={inputQueue?.paused ?? false}
-            resumable={thread.status !== "archived" && !thread.endedOrigin}
+            resumable={thread.status !== "archived" && endedMessage === null}
             threadId={threadId}
             transcript={withOutbox}
             viewerUserId={viewerUserId}
@@ -1408,6 +1427,18 @@ function ThreadPaneForUser(
   const placements = threadPlacementOptions(snapshot.environments, snapshot.harnesses);
   const placement =
     placements.find((option) => option.harnessInstanceId === thread.harnessInstanceId) ?? null;
+  const taskComputer = showTaskComputerLabel({
+    environmentId: thread.environmentId,
+    environments: snapshot.environments,
+    machines: snapshot.machines,
+  })
+    ? executionComputerForEnvironment({
+        environmentId: thread.environmentId,
+        environments: snapshot.environments,
+        fallbackName: thread.runnerLabel,
+        machines: snapshot.machines,
+      })
+    : null;
   const usageNotice =
     snapshot.user === null
       ? null
@@ -1601,7 +1632,7 @@ function ThreadPaneForUser(
   // and the card's waiting menu reaches it.
   const composerAsks =
     !voiceThread &&
-    !thread.endedOrigin &&
+    endedMessage === null &&
     !editingReply &&
     dockableRequests.some(({ status }) => status === "pending");
   const dock = (
@@ -1679,10 +1710,10 @@ function ThreadPaneForUser(
               )}
               <UsageNotice notice={usageNotice} onOpen={openSettings} />
             </>
-          ) : thread.endedOrigin ? (
+          ) : endedMessage !== null ? (
             <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
               <AppText role="secondary" tone="muted">
-                {taskOriginEndedMessage(thread.endedOrigin)}
+                {endedMessage}
               </AppText>
             </View>
           ) : (
@@ -1715,6 +1746,7 @@ function ThreadPaneForUser(
                   accessMode={thread.accessMode}
                   accessModes={placement?.accessModes ?? null}
                   canRespond={canRespond}
+                  computer={taskComputer}
                   deploymentId={props.deploymentId}
                   // Identity, not decoration: the composer's draft and its pending
                   // command belong to one Thread on one Deployment, so a navigation to

@@ -198,6 +198,7 @@ export interface ShellContext {
   executionPreferences: ExecutionPreferences;
   hostClient: HostClient;
   localExecutionStatus: DesktopLocalExecutionStatus | null;
+  localRunner?: LocalRunnerIdentity | null;
   /** Returns from Settings to the workspace address left behind, or Home if opened there. */
   leaveSettings: () => void;
   openMobileNavigation: () => void;
@@ -973,6 +974,7 @@ export function AppShell({
       executionPreferences,
       hostClient,
       localExecutionStatus: viewedLocalExecutionStatus,
+      localRunner,
       leaveSettings: nav.leaveSettings,
       openMobileNavigation,
       addHarnessAccount: harnessAuthenticationEnvironmentIds.size > 0 ? addHarnessAccount : null,
@@ -995,6 +997,7 @@ export function AppShell({
       harnessAuthenticationEnvironmentIds,
       hostClient,
       localBridge,
+      localRunner,
       nav.leaveSettings,
       viewedLocalExecutionStatus,
       openMobileNavigation,

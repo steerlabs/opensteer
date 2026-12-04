@@ -297,19 +297,23 @@ export async function setThreadDone(
         input.authority,
         scope.runs.map((run) => run.id),
       );
-      const runs = scope.runs.length
+      const lockedRunIds = [
+        ...new Set([
+          ...scope.runs.map(({ id }) => id),
+          ...(input.admission && !input.authority ? [input.admission.runId] : []),
+        ]),
+      ].sort();
+      const lockedRuns = lockedRunIds.length
         ? await transaction
             .selectFrom("runs")
             .selectAll()
-            .where(
-              "id",
-              "in",
-              scope.runs.map(({ id }) => id),
-            )
+            .where("id", "in", lockedRunIds)
             .orderBy("id")
             .forNoKeyUpdate()
             .execute()
         : [];
+      const scopeRunIds = new Set(scope.runs.map(({ id }) => id));
+      const runs = lockedRuns.filter((run) => scopeRunIds.has(run.id));
       const activeTriggerOccurrences = scope.activeTriggerOccurrences.length
         ? await transaction
             .selectFrom("triggerOccurrences")

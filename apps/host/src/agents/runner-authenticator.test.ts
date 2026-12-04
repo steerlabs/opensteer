@@ -148,8 +148,9 @@ describe("RunnerAuthenticator enrollment issuance", () => {
     const replay = await authenticator.createEnrollment(request);
 
     expect(replay).toEqual(first);
+    // A computer the person connects runs tasks, whatever its app asked for.
     expect(createRunnerEnrollment.mock.calls[0]?.[0]).toMatchObject({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       issuanceModules: ["shell"],
     });
     expect(first.enrollmentId).toBe(durable?.id);
@@ -164,6 +165,52 @@ describe("RunnerAuthenticator enrollment issuance", () => {
     await expect(
       authenticator.createEnrollment({ ...request, allowedModules: ["shell", "browser"] }),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("mints a temporary computer's token as its own request, and tells the store", async () => {
+    const pair = generateKeyPairSync("ed25519");
+    const durable = new Map<string, string>();
+    const createRunnerEnrollment = vi.fn(
+      async (input: {
+        readonly expiresAt: Date;
+        readonly id: string;
+        readonly idempotencyKey: string;
+        readonly requestFingerprint: string;
+        readonly runnerKind: "main" | "local" | "managed";
+        readonly tokenHash: string;
+      }) => {
+        const fingerprint = durable.get(input.idempotencyKey);
+        if (fingerprint !== undefined && fingerprint !== input.requestFingerprint)
+          throw new OpensteerError({ code: "conflict", message: "idempotency conflict" });
+        durable.set(input.idempotencyKey, input.requestFingerprint);
+        return { ...input };
+      },
+    );
+    const authenticator = new RunnerAuthenticator({
+      issuancePrivateKey: pair.privateKey,
+      store: { createRunnerEnrollment } as never,
+    });
+    const request = {
+      allowedModules: ["agents", "shell"] as const,
+      createdBy: createId("user"),
+      idempotencyKey: "cloud-worker-1",
+      lifetimeSeconds: 600,
+      name: "Cloud worker",
+      runnerKind: "local" as const,
+    };
+    await authenticator.createEnrollment(request);
+    expect(createRunnerEnrollment.mock.calls[0]?.[0]).not.toHaveProperty("ephemeral");
+    // The same key asking for the other lifecycle is a different request, never a replay.
+    await expect(
+      authenticator.createEnrollment({ ...request, ephemeral: true }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await authenticator.createEnrollment({
+      ...request,
+      ephemeral: true,
+      idempotencyKey: "cloud-worker-2",
+    });
+    expect(createRunnerEnrollment.mock.calls[2]?.[0]).toMatchObject({ ephemeral: true });
+    expect(durable.get("cloud-worker-1")).not.toBe(durable.get("cloud-worker-2"));
   });
 
   it("refuses an auxiliary ticket for a module the enrollment never granted", () => {
@@ -309,7 +356,6 @@ describe("RunnerAuthenticator identity refusals", () => {
         agents: {
           environmentIds: [environmentId],
           harnessDrivers: [],
-          maxConcurrentRuns: 1,
         },
         browser: { runtimeId: "older-browser" },
         integrations: { platform: "darwin" },
@@ -364,6 +410,29 @@ describe("RunnerAuthenticator identity refusals", () => {
       },
     });
     expect(authenticateRunnerConnection).toHaveBeenCalledWith(descriptor);
+  });
+
+  it("tells the Home each time a temporary computer is admitted, and nothing for any other", async () => {
+    for (const ephemeral of [true, false]) {
+      const admitted = vi.fn();
+      const authenticator = new RunnerAuthenticator({
+        issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
+        temporaryRunnerAdmitted: admitted,
+        store: {
+          authenticateRunnerConnection: async () => ({
+            ...enrolled,
+            ephemeral,
+            personalRemoteAccessGeneration: null,
+          }),
+          runnerForAuthentication: async () => enrolled,
+        } as never,
+      });
+      const { challenge, proof } = proofFor(authenticator);
+      await authenticator.authenticate(challenge, proof);
+      expect(admitted.mock.calls).toEqual(
+        ephemeral ? [[runnerId, enrolled.connectionGeneration]] : [],
+      );
+    }
   });
 
   it("says a retired identity apart from every other refusal", async () => {

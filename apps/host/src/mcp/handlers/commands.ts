@@ -1,5 +1,6 @@
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import {
+  agentGrantAllows,
   commandAgentStatus,
   CommandRequestPartSchema,
   OpensteerError,
@@ -386,9 +387,22 @@ export class CommandTools {
         return { area: input.area, view: await read("channels.get", {}) };
       case "devices": {
         const view = await read("machines.list", {});
-        const machines = (view.machines ?? []) as readonly { readonly id: string }[];
+        const machines = (view.machines ?? []) as readonly {
+          readonly id: string;
+          readonly selfRunnerId?: string | null;
+        }[];
+        // Whether a task can start there, as `computerId` naming it is answered.
+        const takesTasks = await this.#administration.takesTasks(caller);
         if (scope !== "selected" || grant?.scope !== "selected")
-          return { area: input.area, view: { machines } };
+          return {
+            area: input.area,
+            view: {
+              machines: machines.map((machine) => ({
+                ...machine,
+                canRunTasks: takesTasks(machine.selfRunnerId ?? machine.id),
+              })),
+            },
+          };
         // A selected grant sees the devices of what the one rule lends it now, as its tools do:
         // an approval blocked, on a removed device, or made again as a new row is no device of it.
         // Of each, only what the approvals it holds there need (lentMachineView).
@@ -405,6 +419,14 @@ export class CommandTools {
                 lentMachineView(
                   machine,
                   (lent?.approvals ?? []).filter(({ deviceId }) => deviceId === machine.id),
+                  {
+                    holdsDevice: agentGrantAllows(
+                      grant,
+                      { kind: "shell", deviceId: machine.id },
+                      "read",
+                    ),
+                    canRunTasks: takesTasks(machine.selfRunnerId ?? machine.id),
+                  },
                 ),
               ),
           },

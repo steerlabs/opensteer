@@ -1216,8 +1216,12 @@ async function runDesktop(
     : null;
   const personalRemote = new DesktopPersonalRemoteAccessService({
     connectFactory: (runtime) => {
+      let management: PersonalHostConnectOrchestrator | null = null;
       const supervisor = new CloudflaredConnectorSupervisor({
         fetch: serviceNetwork.fetch.bind(serviceNetwork),
+        onStatus: (status) => {
+          management?.onConnectorStatus(status);
+        },
         privateFiles,
         resourcesDirectory,
         runtime: personal,
@@ -1230,24 +1234,28 @@ async function runDesktop(
         store: personalConnectStore,
         supervisor,
       });
+      management = accountConnect
+        ? new PersonalHostConnectOrchestrator({
+            controlPlane: {
+              provision: (_deploymentId, request) =>
+                personalRemoteHost.connectCredential(runtime, request, false),
+              rotate: (_deploymentId, request) =>
+                personalRemoteHost.connectCredential(runtime, request, true),
+            },
+            deploymentId: runtime.discovery.deploymentId,
+            onConnectorReachChange: (healthy) => {
+              personalRemote.noteConnectorReach(healthy);
+            },
+            projection: personalHostRemote,
+            routes: personalHostRemote,
+            runtime: personal,
+            store: personalConnectStore,
+            supervisor,
+            teardown,
+          })
+        : null;
       return {
-        management: accountConnect
-          ? new PersonalHostConnectOrchestrator({
-              controlPlane: {
-                provision: (_deploymentId, request) =>
-                  personalRemoteHost.connectCredential(runtime, request, false),
-                rotate: (_deploymentId, request) =>
-                  personalRemoteHost.connectCredential(runtime, request, true),
-              },
-              deploymentId: runtime.discovery.deploymentId,
-              projection: personalHostRemote,
-              routes: personalHostRemote,
-              runtime: personal,
-              store: personalConnectStore,
-              supervisor,
-              teardown,
-            })
-          : null,
+        management,
         teardown,
       };
     },
@@ -1326,6 +1334,10 @@ async function runDesktop(
           });
         } else if (intent.action === "rotate") {
           await personalRemote.rotate(
+            ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+          );
+        } else if (intent.action === "repair") {
+          await personalRemote.repair(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
           );
         } else if (intent.action === "unlink") {
@@ -2301,9 +2313,18 @@ async function runDesktop(
   // Returning to the app, or waking the machine, is when a Deployment created
   // on the portal should already be there. Both are throttled by the service.
   // Returning is also when a grant switched on in System Settings should show.
+  const resumePersonalRemoteAccess = () => {
+    if (shutdown.requested) return;
+    void personalRemote
+      .resumeDesiredConnect()
+      .catch((error: unknown) =>
+        reportNonFatal("desktop.personal.remote-access.resume-failed", error),
+      );
+  };
   const refreshOnSystemResume = () => {
     if (shutdown.requested) return;
     access.wake();
+    resumePersonalRemoteAccess();
     const iphoneResumeRevision = ++iphonePowerRevision;
     void iphoneSuspension
       .then(async () => {
@@ -2319,8 +2340,28 @@ async function runDesktop(
     if (shutdown.requested) return;
     localRunner.notifySleeping();
   };
+  let wasOnline = net.isOnline();
+  const networkRecoveryPoll = setInterval(() => {
+    if (shutdown.requested) return;
+    const online = net.isOnline();
+    const cameOnline = online && !wasOnline;
+    wasOnline = online;
+    if (cameOnline) resumePersonalRemoteAccess();
+  }, 30_000);
+  networkRecoveryPoll.unref?.();
   powerMonitor.on("suspend", notifyRunnersSleeping);
   powerMonitor.on("resume", refreshOnSystemResume);
+  powerMonitor.on("unlock-screen", resumePersonalRemoteAccess);
+  shutdown.add({
+    component: "remote-access-wake",
+    step: "stop",
+    order: 18,
+    timeoutMs: 500,
+    stop: async () => {
+      clearInterval(networkRecoveryPoll);
+      powerMonitor.off("unlock-screen", resumePersonalRemoteAccess);
+    },
+  });
 
   app.on("activate", () => {
     if (!shutdown.requested) void mainProcess.activate().catch(handleAsyncFatal);

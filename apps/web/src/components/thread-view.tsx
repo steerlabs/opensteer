@@ -25,7 +25,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { placeContentLabel, type ModelSelection, type Request } from "@opensteer/core";
+import {
+  placeContentLabel,
+  taskComputerRemovedSentence,
+  type ModelSelection,
+  type Request,
+} from "@opensteer/core";
 import {
   type AssignmentEntry,
   type ConversationActivitySelection,
@@ -33,11 +38,15 @@ import {
   canRespondToRequests,
   conversationActivityTurn,
   conversationTurnRevealing,
+  executionComputerForEnvironment,
   groupTranscriptEntries,
   incomingTranscriptMessages,
   observedSequence,
   placementAccountTitle,
   selectionForModel,
+  showTaskComputerLabel,
+  taskComputerRemoved,
+  type ExecutionComputer,
   threadActivity,
   threadComposerPlaceholder,
   threadStartHold,
@@ -132,6 +141,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const {
     executionPreferences,
     hostClient,
+    localRunner = null,
     openHarnessAuthentication,
     placements,
     refreshHarnessCatalog,
@@ -176,6 +186,28 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const environmentId = thread?.environmentId ?? null;
   const environmentStatus =
     snapshot.environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
+  const computerRemoved = taskComputerRemoved({
+    environmentId,
+    environments: snapshot.environments,
+  });
+  const taskComputer = useMemo(
+    () =>
+      thread &&
+      showTaskComputerLabel({
+        environmentId: thread.environmentId,
+        environments: snapshot.environments,
+        machines: snapshot.machines,
+      })
+        ? executionComputerForEnvironment({
+            environmentId: thread.environmentId,
+            environments: snapshot.environments,
+            fallbackName: thread.runnerLabel,
+            localRunner,
+            machines: snapshot.machines,
+          })
+        : null,
+    [localRunner, snapshot.environments, snapshot.machines, thread],
+  );
   // Only Codex carries a call, so the Voice Thread can change account but not engine.
   const executionPlacements = useMemo(
     () =>
@@ -227,7 +259,9 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
           inputQueueError={transcript.inputQueueError}
           entries={transcript.entries}
           environmentStatus={environmentStatus}
+          computerRemoved={computerRemoved}
           executionPlacements={executionPlacements}
+          taskComputer={taskComputer}
           thread={thread}
           runQueue={transcript.runQueue}
           detailCurrent={transcript.synchronized}
@@ -275,7 +309,10 @@ interface ThreadViewProps {
   generation?: number;
   runQueue?: readonly import("@opensteer/client/host").RunQueueEntry[];
   environmentStatus: EnvironmentStatus;
+  /** This task's computer was removed: it can never run again. */
+  computerRemoved?: boolean;
   executionPlacements: ThreadPlacementOption[];
+  taskComputer?: ExecutionComputer | null;
   thread: ThreadSummary;
 }
 
@@ -307,7 +344,9 @@ const ThreadView = memo(function ThreadView({
   deploymentId,
   entries,
   environmentStatus,
+  computerRemoved = false,
   executionPlacements,
+  taskComputer = null,
   requests,
   runQueue = noRuns,
   detailCurrent = true,
@@ -1156,7 +1195,12 @@ const ThreadView = memo(function ThreadView({
       [live, runQueue, thread],
     ),
   );
-  const endedOriginMessage = thread.endedOrigin ? taskOriginEndedMessage(thread.endedOrigin) : null;
+  // A task whose origin ended, or whose computer was removed, takes no more messages.
+  const endedOriginMessage = thread.endedOrigin
+    ? taskOriginEndedMessage(thread.endedOrigin)
+    : computerRemoved
+      ? taskComputerRemovedSentence
+      : null;
   const composerPlaceholder = threadComposerPlaceholder(conversation.length === 0);
   // The field names whom it writes to: the task by its name.
   const recipient = useMemo(() => ({ lead: "Reply to", name: thread.title }), [thread.title]);
@@ -1164,9 +1208,11 @@ const ThreadView = memo(function ThreadView({
   const taskLabel =
     thread.status === "archived"
       ? "Archived"
-      : environmentStatus === "disconnected"
-        ? `${thread.runnerLabel} offline`
-        : null;
+      : computerRemoved
+        ? `${thread.runnerLabel} was removed`
+        : environmentStatus === "disconnected"
+          ? `${thread.runnerLabel} offline`
+          : null;
   const taskStatus =
     taskLabel !== null ? (
       <span className="thread__connection" role="status">
@@ -1801,6 +1847,9 @@ const ThreadView = memo(function ThreadView({
                             },
                             startedByOther: thread.startedByOther,
                           }}
+                          computer={
+                            taskComputer ? { computer: taskComputer, kind: "label" } : undefined
+                          }
                           disabled={!canRespond || thread.status === "archived"}
                           onAuthenticate={openHarnessAuthentication ?? undefined}
                           onRefresh={refreshHarnessCatalog}

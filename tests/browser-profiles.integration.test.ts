@@ -141,7 +141,6 @@ async function profileDeployment() {
   addCleanup("profile journey Browser Runtime", () => browser.close());
   const stack = await deployment(browser, {
     scenario: "browser-profiles",
-    maxConcurrentRuns: 2,
   });
   await browserAvailable(stack);
   return { stack, browser };

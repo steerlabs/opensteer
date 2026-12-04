@@ -18,7 +18,6 @@ export async function assertPersonalOwner(database: Kysely<DatabaseSchema>, owne
     .select([
       "hostComputer.id as hostingComputerId",
       "personalSettings.ownerId",
-      "personalSettings.agentHomeComputerId",
       "personalSettings.agentHomePath",
       "deployments.id as deploymentId",
       "deployments.deploymentShape",

@@ -84,31 +84,14 @@ export function threadStopTarget(input: ThreadStopTargetInput): RunQueueEntry | 
   );
 }
 
-/**
- * Why the Thread's next Run has not started, in words, when the client knows
- * the Host is holding it: its AI account is still getting ready. Null for an
- * ordinary start, which takes a moment and needs no reason, and once the Run
- * has been handed to its computer.
- */
-/** What the web and the phone say of a Run that waits for another Run on its computer to end. */
-export function waitingForAnotherRun(environmentName: string | undefined): string {
-  return environmentName
-    ? `Waiting for another Run on ${environmentName} to finish.`
-    : "Waiting for another Run to finish.";
-}
-
 /** Why the next Run has not started, in the order a person needs it: what is true now first. */
 export type ThreadStartWaitKind =
-  | "stop-unconfirmed"
-  | "computer-offline"
-  | "agents-stopped"
-  | "waiting-for-run"
-  | "account-preparing";
+  "stop-unconfirmed" | "computer-offline" | "agents-stopped" | "account-preparing";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
  * what held it last: an unconfirmed stop, then the computer offline or its agents stopped, then
- * the wait for another Run there (recorded when its Runner had no free slot), then its account.
+ * its account.
  */
 export function threadStartWait(
   input: ThreadStopTargetInput & {
@@ -140,9 +123,6 @@ export function threadStartWait(
       kind: "agents-stopped",
       label: `Waiting: agents are stopped on ${environment.name}. This starts when they’re resumed there.`,
     };
-  // Its computer runs as many Runs as it may: this one starts when one of them ends.
-  if (held("waiting-for-run"))
-    return { kind: "waiting-for-run", label: waitingForAnotherRun(environment?.name) };
   return threadAccountPreparing(input.environments, input.thread)
     ? { kind: "account-preparing", label: accountGettingReady(input.thread.harnessLabel) }
     : null;

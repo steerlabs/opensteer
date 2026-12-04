@@ -112,6 +112,7 @@ import {
   type TriggerId,
   type TriggerWatchActivationId,
   type UserId,
+  computerRemovedCancelReason,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { runExecuteInputsMax } from "@opensteer/protocol";
@@ -627,16 +628,18 @@ async function claimFollowUps(
     .execute();
   if (waiting.length === 0) return { claimed: 0 };
   let chatWaits = false;
+  // Its standing, with whether it still holds the computer the Run works on, in one statement.
   const connection = run.connectionId
-    ? await liveDelegatingConnection(transaction, run.requestedBy, run.connectionId).catch(
-        (error: unknown) => {
-          if (error instanceof OpensteerError && error.code === "forbidden") {
-            chatWaits = connectionIsWaiting(error);
-            return null;
-          }
-          throw error;
-        },
-      )
+    ? await liveDelegatingConnection(transaction, run.requestedBy, run.connectionId, {
+        computer: { environmentId: run.environmentId },
+      }).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.code === "not_found") return null;
+        if (error instanceof OpensteerError && error.code === "forbidden") {
+          chatWaits = connectionIsWaiting(error);
+          return null;
+        }
+        throw error;
+      })
     : null;
   // A paused chat's follow-ups wait for it, queued; they are not taken, and not cancelled.
   if (run.connectionId !== null && connection === null && chatWaits) return { claimed: 0 };
@@ -2196,6 +2199,8 @@ async function lockThreadInputPreconditions(
   },
 ): Promise<{
   readonly executionValid: boolean;
+  /** Not valid because the task's computer was removed: it can never run again. */
+  readonly computerRemoved?: boolean;
   readonly prelockedActiveRunId: RunId | null;
   /** The source may bring this Done task back without the person: see `sourceReopensDoneTask`. */
   readonly reopensDone: boolean;
@@ -2315,15 +2320,35 @@ async function lockThreadInputPreconditions(
     )
   )
     throw new OpensteerError({ code: "conflict", message: "This task is Done. Reopen it first." });
+  const executionValid =
+    input.policy === "report" ||
+    (thread.status !== "archived" &&
+      (await threadExecutionIsAvailableToUser(transaction, thread.id, input.requestedBy)));
   return {
     reopensDone,
     thread,
     prelockedActiveRunId: active?.id ?? null,
-    executionValid:
-      input.policy === "report" ||
-      (thread.status !== "archived" &&
-        (await threadExecutionIsAvailableToUser(transaction, thread.id, input.requestedBy))),
+    executionValid,
+    ...(!executionValid &&
+    thread.status !== "archived" &&
+    (await computerRemoved(transaction, thread))
+      ? { computerRemoved: true }
+      : {}),
   };
+}
+
+/** Whether the task's computer was removed (its Runner revoked): it can never run again. */
+async function computerRemoved(
+  transaction: Transaction<DatabaseSchema>,
+  thread: Pick<ThreadRow, "environmentId">,
+): Promise<boolean> {
+  const row = await transaction
+    .selectFrom("executionEnvironments")
+    .leftJoin("runners", "runners.id", "executionEnvironments.runnerId")
+    .select(sql<boolean>`runners.id is null or runners.revoked_at is not null`.as("removed"))
+    .where("executionEnvironments.id", "=", thread.environmentId)
+    .executeTakeFirst();
+  return row?.removed !== false;
 }
 
 interface ResolvedThreadInputFacts {
@@ -3067,7 +3092,11 @@ export async function enqueueThreadInputInTransaction(
       assignmentId,
       actorPrincipalId: facts.actorPrincipalId,
       authoritySource: jsonValue(facts.authoritySource),
-      cancelReason: executionValid ? null : "execution-authority-unavailable",
+      cancelReason: executionValid
+        ? null
+        : preconditions.computerRemoved
+          ? computerRemovedCancelReason
+          : "execution-authority-unavailable",
       causalChainId,
       deliveredAt: null,
       idempotencyKey: request.idempotencyKey,
@@ -3242,12 +3271,16 @@ async function threadInputLineageId(
 async function assertInputLineage(
   transaction: Transaction<DatabaseSchema>,
   owner: UserId,
-  thread: { readonly originConnectionId: string | null },
+  thread: { readonly originConnectionId: string | null; readonly environmentId: string },
   inputConnectionId: string | null,
 ): Promise<void> {
   if (inputConnectionId === null)
     await assertPersonMayContinue(transaction, owner, thread.originConnectionId);
-  else await assertSendEligible(transaction, owner, thread.originConnectionId, inputConnectionId);
+  // A connection's input also needs the task's computer, read in its standing statement.
+  else
+    await assertSendEligible(transaction, owner, thread.originConnectionId, inputConnectionId, {
+      environmentId: thread.environmentId,
+    });
 }
 async function resolveThreadInputFacts(
   transaction: Transaction<DatabaseSchema>,
@@ -3937,7 +3970,10 @@ export async function ensureQueuedRun(
       )
         .then(() =>
           candidateConnectionId
-            ? liveDelegatingConnection(transaction, candidate.requestedBy, candidateConnectionId)
+            ? // Still holding the task's computer: a narrowing cancels the work, never runs it.
+              liveDelegatingConnection(transaction, candidate.requestedBy, candidateConnectionId, {
+                computer: { environmentId: thread.environmentId },
+              })
             : null,
         )
         .then(
@@ -5632,8 +5668,12 @@ export async function delegateThreadInTransaction(
         ? `trigger:${input.origin.occurrenceId}`
         : `watch:${input.origin.activationId}`,
   );
+  // The child's computer too, in the same standing statement: a lineage delegates only onto a
+  // computer it holds (`lineageHoldsComputer`); not held reads as not found.
   if (childConnectionId)
-    await liveDelegatingConnection(transaction, input.createdBy, childConnectionId);
+    await liveDelegatingConnection(transaction, input.createdBy, childConnectionId, {
+      computer: { environmentId: input.environmentId },
+    });
   if (!parentCausalChainId) {
     throw new OpensteerError({
       code: "internal",

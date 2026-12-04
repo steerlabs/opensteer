@@ -96,7 +96,7 @@ import {
 } from "@opensteer/harness";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { mkdir, readdir, rm, writeFile, copyFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { OpencodeHarnessConfigSchema, type OpencodeHarnessConfig } from "./config.js";
@@ -1197,7 +1197,7 @@ class OpencodeHarnessSession implements HarnessSession {
     }
     const openSteerToolIds = opencodeOpensteerToolIds(context.agentTools.tools);
     const configHome = opencodeSessionConfigHome(context);
-    const instructionsFile = join(context.threadStateDirectory, "opencode", "instructions.md");
+    const instructionsFile = opencodeInstructionsFile(context);
     const skillsDirectory = await materializeOpencodeSkills(context);
     await writeOpencodeInstructionsFile(instructionsFile, context, openSteerToolIds);
     await writeOpencodeConfigurationFile(
@@ -2383,6 +2383,8 @@ class OpencodeHarnessSession implements HarnessSession {
     try {
       await this.#server?.stop();
     } finally {
+      // The person's instructions do not outlive the session on this computer's disk.
+      await rm(opencodeInstructionsFile(this.#context), { force: true }).catch(() => undefined);
       this.#publisher.closeStream();
       if (notifyOwner && this.#sessionId) this.#onClose(this);
     }
@@ -2451,6 +2453,17 @@ function opencodeInspectionConfigHome(providerState: HarnessProviderState): stri
  */
 export function opencodeSessionConfigHome(context: HarnessSessionContext): string {
   return join(context.threadStateDirectory, "opencode", "config");
+}
+
+/** The session's instructions file: written at its start, removed when it stops or closes. */
+export function opencodeInstructionsFile(context: HarnessSessionContext): string {
+  if (context.runInstructionsDirectory) {
+    return join(
+      resolve(context.runInstructionsDirectory),
+      `opencode-${basename(resolve(context.threadStateDirectory))}.md`,
+    );
+  }
+  return join(context.threadStateDirectory, "opencode", "instructions.md");
 }
 
 export function opencodeAuthFile(providerState: HarnessProviderState) {

@@ -1,5 +1,9 @@
 import { projectMachines } from "../../runtime/machines.js";
-import { deviceAccessStates, grantedDeviceApprovals } from "@opensteer/database";
+import {
+  deviceAccessStates,
+  grantedDeviceApprovals,
+  type PersonalEnvironmentRecord,
+} from "@opensteer/database";
 import { lentNow } from "../lent-now.js";
 import type { z } from "zod";
 import {
@@ -10,7 +14,6 @@ import {
   hasReportedDeviceFacts,
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
-  type EnvironmentId,
 } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
@@ -18,6 +21,7 @@ import { RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
 import { callerLineage, type AgentCaller } from "../agent-caller.js";
 import { computerIds } from "../computer-ids.js";
+import { environmentsTakingTasks } from "../computers-taking-tasks.js";
 import type { ToolCall, AgentToolHandlers } from "./types.js";
 
 type AdministrationToolName = "computer_list" | "browser_profile_list";
@@ -25,13 +29,8 @@ export type AdministrationHandlers = Pick<AgentToolHandlers, AdministrationToolN
 
 export class AdministrationToolHandlers {
   readonly service: AdministrationService;
-  readonly canExecute: (environmentId: EnvironmentId) => boolean;
-  constructor(
-    service: AdministrationService,
-    canExecute: (environmentId: EnvironmentId) => boolean,
-  ) {
+  constructor(service: AdministrationService) {
     this.service = service;
-    this.canExecute = canExecute;
   }
   /** What the caller's connection lineage is lent now, read once for the call. */
   #lent(caller: AgentCaller) {
@@ -47,6 +46,27 @@ export class AdministrationToolHandlers {
       store.ownerProfile.read(),
     ]);
     return { ...defaultsView(preferences), ownerName: owner?.name ?? null };
+  }
+  /**
+   * Whether a new task can start on each of the person's computers for this caller, by its id:
+   * the rule `computerId` is answered by (`environmentsTakingTasks`).
+   */
+  async takesTasks(
+    caller: AgentCaller,
+    environments?: readonly PersonalEnvironmentRecord[],
+  ): Promise<(computerId: string) => boolean> {
+    const { store, runners } = this.service.dependencies;
+    const all = environments ?? (await store.listEnvironmentsForUser(caller.userId));
+    const taking = await environmentsTakingTasks(
+      store.database,
+      caller,
+      all,
+      ({ runnerId }) => runnerId !== null && runners.isRunnerConnected(runnerId),
+    );
+    const computers = new Set(
+      all.flatMap(({ id, runnerId }) => (runnerId && taking.has(id) ? [runnerId as string] : [])),
+    );
+    return (computerId) => computers.has(computerId);
   }
   async computer_list({ caller, input }: ToolCall<"computer_list">) {
     const { store, runners } = this.service.dependencies;
@@ -119,6 +139,7 @@ export class AdministrationToolHandlers {
     const pageRunners = runnerPages.flatMap((page) => page.runners);
     const byRunner = new Map(pageRunners.map((runner) => [runner.id, runner]));
     const hub = this.service.dependencies.computerApps;
+    const taking = await this.takesTasks(caller, computers.environments);
     const summaries = projectMachines({
       deploymentOwnsMainComputer: true,
       pendingRunners: [],
@@ -264,6 +285,7 @@ export class AdministrationToolHandlers {
                 browser: "unsupported" as const,
                 files: "unsupported" as const,
                 apps: device.accessPolicy.apps ? ("enabled" as const) : ("disabled" as const),
+                agents: "unsupported" as const,
               };
           // A selected grant learns only that a granted Device exists and whether it is
           // reachable: nothing of its other apps, drivers, switches, shells or capabilities.
@@ -283,6 +305,13 @@ export class AdministrationToolHandlers {
               display && !driverVisible
                 ? { ...display, driver: null, setup: { location: display.setup.location } }
                 : display;
+            const holdsDevice =
+              self !== undefined &&
+              selectedLent !== null &&
+              agentGrantAllows(selectedLent.grant, { kind: "shell", deviceId: device.id }, "read");
+            const live = holdsDevice ? runners.liveMachineFacts?.(self.runnerId) : undefined;
+            // Said only of a device the grant holds whole, where `computerId` may name it.
+            const canRunTasks = holdsDevice && taking(self.runnerId);
             return {
               computerId: device.id,
               name: device.name,
@@ -291,8 +320,9 @@ export class AdministrationToolHandlers {
               drivers: [],
               online: summary?.status === "online",
               asleep: Boolean(summary?.asleepSince),
+              ...(live ? { live } : {}),
               hosting: false,
-              canRunTasks: false,
+              canRunTasks,
               capabilities: [],
               ...(phoneDisplay ? { phoneDisplay } : {}),
               revoked: device.removedAt !== null,
@@ -304,6 +334,7 @@ export class AdministrationToolHandlers {
               sessions: [],
             };
           }
+          const live = self ? runners.liveMachineFacts?.(self.runnerId) : undefined;
           return {
             computerId: device.id,
             ...(self ? { link: formatReferenceLink(self.runnerId, device.name) } : {}),
@@ -323,8 +354,11 @@ export class AdministrationToolHandlers {
             asleep: Boolean(summary?.asleepSince),
             ...(summary?.asleepSince ? { asleepSince: summary.asleepSince } : {}),
             ...(hasReportedDeviceFacts(device.facts) ? { facts: device.facts } : {}),
+            ...(live ? { live } : {}),
             hosting: environmentId !== undefined,
-            canRunTasks: environmentId !== undefined && this.canExecute(environmentId),
+            canRunTasks: self !== undefined && taking(self.runnerId),
+            // Exists only while it is connected: the Home removes it once it has been gone a while.
+            ...(runner?.ephemeral ? { temporary: true as const } : {}),
             capabilities: runner?.capabilities ?? [],
             deviceCapabilities: summary?.capabilities,
             ...(summary?.phoneDisplay ? { phoneDisplay: summary.phoneDisplay } : {}),

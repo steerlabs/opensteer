@@ -11,7 +11,7 @@ import {
 import type { TriggerStore } from "@opensteer/database";
 import type { RunnerIdentity, RunnerRegistry } from "@opensteer/orchestration";
 import type { WatchReconcileActivation } from "@opensteer/protocol";
-import { attemptStopStateCapability } from "@opensteer/protocol";
+import { attemptStopStateCapability, runWorkspaceOn } from "@opensteer/protocol";
 import { WATCH_START_RETRY_MS } from "@opensteer/triggers";
 import type { BrowserService } from "../browser/browser-service.js";
 import type {
@@ -224,7 +224,7 @@ export class WatchService {
         executionGeneration: context.activation.executionGeneration,
         revisionId: context.activation.revisionId,
         triggerId: context.activation.triggerId,
-        agentHome: context.agentHome,
+        workspace: runWorkspaceOn(identity.runnerId, context.agentHome),
       });
     }
     if (snapshot.unavailable || snapshot.halted) this.#onChanged();

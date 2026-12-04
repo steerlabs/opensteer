@@ -828,7 +828,6 @@ export function desktopPreviewBridge(
           enrolled: true,
           sessionState: "ready",
         },
-        runAgents: false,
         runner: {
           detail: "This Mac is one of your devices.",
           enrolled: true,
@@ -1304,17 +1303,15 @@ function initialLocalExecutionStatus(
     available: true,
     computerName: "Preview MacBook",
     deploymentId,
-    mayRunAgents: true,
     platform: "macos",
-    runAgents: false,
     runner: {
-      detail: "Local agents are off.",
+      detail: "This Mac isn’t connected yet.",
       enrolled: false,
       environmentId: null,
       runnerId: null,
       state: "disabled",
     },
-    schemaVersion: 4,
+    schemaVersion: 5,
   });
 }
 

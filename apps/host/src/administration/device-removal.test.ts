@@ -22,7 +22,12 @@ function removal(failing?: "refreshDeviceDrivers") {
     hub.registerConnection({
       userId: ownerId,
       sessionId,
-      sync: { wake: () => undefined, close: () => undefined, observedThreadIds: () => [threadId] },
+      sync: {
+        attached: true,
+        wake: () => undefined,
+        close: () => undefined,
+        observedThreadIds: () => [threadId],
+      },
       sink: {
         id: crypto.randomUUID(),
         send: async (message: HostToClientMessage) => {
@@ -80,6 +85,7 @@ function removal(failing?: "refreshDeviceDrivers") {
       ),
     profilesRemoved,
     notice: { type: "host.browser-usage-changed", threadIds: [threadId] },
+    triggersNotice: { type: "host.triggers-changed" },
     removedLogin,
     survivingLogin,
   };
@@ -96,15 +102,15 @@ it("refreshes surviving logins' open browser usage after the removed logins' soc
   expect(device.survivingLogin).toEqual([]);
   for (const effect of effects) effect();
   expect(device.removedLogin).toEqual([]);
-  expect(device.survivingLogin).toEqual([device.notice]);
+  expect(device.survivingLogin).toEqual([device.notice, device.triggersNotice]);
 });
 
-it("still ends the removed logins and refreshes browser usage when a later cleanup step fails", async () => {
+it("still ends the removed logins, refreshes browser usage and publishes trigger changes when a later cleanup step fails", async () => {
   bumped.length = 0;
   const device = removal("refreshDeviceDrivers");
   await expect(device.finish()).rejects.toThrow("Driver refresh failed");
   expect(device.profilesRemoved).not.toHaveBeenCalled();
   expect(bumped).toEqual([]);
   expect(device.removedLogin).toEqual([]);
-  expect(device.survivingLogin).toEqual([device.notice]);
+  expect(device.survivingLogin).toEqual([device.notice, device.triggersNotice]);
 });

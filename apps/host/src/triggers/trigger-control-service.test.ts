@@ -14,8 +14,17 @@ import type { CommandService } from "@opensteer/orchestration";
 import type { TriggerControlInput } from "@opensteer/triggers";
 import { describe, expect, it, vi } from "vitest";
 import { type TriggerControlTokenService } from "./trigger-control-service.js";
+// The computer admission is SQL over the Home's database (its integration tests prove the rule);
+// here an automation of the person's own task is admitted on its task's computer.
 vi.mock("@opensteer/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/database")>()),
+  admitExecution: async (_database: unknown, input: { ownerUserId: string }) => ({
+    actor: "native" as const,
+    agentConnection: null,
+    ownerUserId: input.ownerUserId,
+  }),
+  admitExecutionComputer: async (_database: unknown, execution: { actor: string }) =>
+    execution.actor === "native",
   readAgentThreadRecent: async () => ({
     runs: [],
     places: [],
@@ -93,7 +102,8 @@ describe("TriggerControlService", () => {
       }),
     );
   });
-  it("places delegated work in the owner environment with the selected harness", async () => {
+  it("places delegated work on its task's computer, not the Home's, with the selected harness", async () => {
+    // The anchor task runs on `environmentId`; the Home's own computer is another one.
     const targetEnvironmentId = environmentId;
     const targetHarnessId = createId("harnessInstance");
     const selectedHarnessId = createId("harnessInstance");
@@ -104,9 +114,10 @@ describe("TriggerControlService", () => {
       commands: {
         delegateThread,
       } as unknown as CommandService,
+      homeEnvironmentId: createId("environment"),
       store: {
         environmentIsAvailableToUser: vi.fn(async () => true),
-        getEnvironment: vi.fn(async () => environment(targetEnvironmentId)),
+        getEnvironment: vi.fn(async (id: EnvironmentId) => environment(id)),
         getHarnessCatalog: vi.fn(async () => ({
           detail: "Ready",
           models: [
@@ -248,6 +259,8 @@ describe("TriggerControlService", () => {
 function makeService(options: {
   admitTriggerControlRequest?: () => Promise<TriggerControlAdmissionResult>;
   commands?: CommandService;
+  /** The Home's own environment; defaults to the anchor task's. */
+  homeEnvironmentId?: EnvironmentId;
   listEnvironmentsForUser?: (
     userId: typeof ownerId,
     limit: number,
@@ -374,8 +387,7 @@ function makeService(options: {
       store,
       tokens,
       execution: {
-        environmentFor: async () => environmentId,
-        canExecute: (id) => id === environmentId,
+        homeEnvironmentFor: async () => options.homeEnvironmentId ?? environmentId,
       },
       triggers: {
         manage:

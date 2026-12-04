@@ -110,6 +110,7 @@ export async function startPrivateMachineHost(
     | "onPersonalReaction"
     | "runCapabilityLifetimeSeconds"
     | "runCapabilityNow"
+    | "temporaryComputerGraceMs"
   > & {
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;
@@ -180,7 +181,6 @@ export async function startPrivateMachineHost(
           agents: {
             environmentIds: [config.personal!.environmentId],
             harnessDrivers: [],
-            maxConcurrentRuns: 1,
           },
         },
         name: "Hosting computer",
@@ -438,7 +438,6 @@ export async function connectCallerMachine(
     readonly integrations?: RunnerDescriptor["modules"]["integrations"];
     readonly browser?: RunnerDescriptor["modules"]["browser"];
     readonly name: string;
-    readonly maxConcurrentRuns?: number;
     readonly voice?: boolean;
     readonly loginFill?: boolean;
     /**
@@ -521,7 +520,6 @@ export async function connectCallerMachine(
             ],
           },
         ],
-        maxConcurrentRuns: input.maxConcurrentRuns ?? 4,
       },
     },
     name: input.name,

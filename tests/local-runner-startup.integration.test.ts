@@ -137,6 +137,8 @@ integration("local Runner startup with a real credentialed worker", () => {
           packaged: false,
         });
         await mkdir(path.join(root, "skills"));
+        const temporary = path.join(root, "tmp");
+        await mkdir(temporary);
         service = new LocalRunnerService(config, {
           browser: async ({ runtimeId }) => {
             const browser = await resource("browser", runtimeId);
@@ -209,23 +211,24 @@ integration("local Runner startup with a real credentialed worker", () => {
           },
           homeDirectory: root,
           runtimeRelease: async () => ({
-            agentSkillsDirectory: path.join(root, "skills"),
+            agentSkillsDirectory: path.resolve("apps/runner/agent-skills"),
             browserHarnessExecutable: process.execPath,
             harnessExecutables: shippedHarnessKindRecord(() => process.execPath),
             nodeExecutable: process.execPath,
           }),
           targets,
-          userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+          userEnvironment: {
+            resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+          },
         });
         const token = await enrollmentToken(host, {
-          allowedModules: ["browser", "integrations", "messaging", "shell"],
+          allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
           idempotencyKey: "startup-e2e",
           name: "Startup E2E Mac",
         });
         const input = {
           deploymentId: host.runtime.deployment.id,
           enrollmentToken: token,
-          runAgents: false,
           runnerName: "Startup E2E Mac",
         };
         const error = await service.start(input).then(
@@ -249,7 +252,7 @@ integration("local Runner startup with a real credentialed worker", () => {
         expect(diagnostics).toHaveLength(1);
         expect(events.indexOf("worker-exited")).toBeLessThan(events.indexOf("start-rejected"));
         inject = false;
-        const retry = await withTimeout(service.start({ ...input, runAgents: false }), 15_000, {
+        const retry = await withTimeout(service.start(input), 15_000, {
           timeoutError: () => new Error("The replacement Runner never connected."),
         });
         expect(retry.runner.state).toBe("running");

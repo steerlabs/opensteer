@@ -306,6 +306,11 @@ export interface HarnessSessionContext {
    * example). The path remains stable for a ProviderSession.
    */
   readonly threadStateDirectory: string;
+  /**
+   * Dedicated Runner-private directory for temporary per-session instructions files
+   * (swept on Runner startup so crashed boots leave none behind).
+   */
+  readonly runInstructionsDirectory?: string;
   /** See {@link HarnessProcessLaunchWrapper}. */
   readonly wrapProcessLaunch: HarnessProcessLaunchWrapper;
   readonly workspacePath: string;

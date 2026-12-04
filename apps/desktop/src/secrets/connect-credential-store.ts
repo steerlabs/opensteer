@@ -22,7 +22,7 @@ const maximumConnectFileBytes = 128 * 1_024;
 const maximumConnectPlaintextBytes = 96 * 1_024;
 
 export const DesktopConnectPendingOperationSchema = z.strictObject({
-  kind: z.enum(["provision", "rotate", "revoke"]),
+  kind: z.enum(["provision", "repair", "rotate", "revoke"]),
   operationId: ConnectOperationIdSchema,
 });
 
@@ -44,7 +44,7 @@ export const DesktopConnectCredentialStateSchema = z
       });
     }
     if (state.desiredState === "enabled" && state.credential === null) {
-      if (operation?.kind !== "provision") {
+      if (operation?.kind !== "provision" && operation?.kind !== "repair") {
         context.addIssue({
           code: "custom",
           message: "An enabled Connect record without a credential must be provisioning",
@@ -57,6 +57,13 @@ export const DesktopConnectCredentialStateSchema = z
         code: "custom",
         message: "A provisioning Connect record cannot contain an earlier credential",
         path: ["credential"],
+      });
+    }
+    if (operation?.kind === "repair" && state.desiredState !== "enabled") {
+      context.addIssue({
+        code: "custom",
+        message: "A Connect repair operation requires an enabled desired state",
+        path: ["desiredState"],
       });
     }
     if (operation?.kind === "rotate") {

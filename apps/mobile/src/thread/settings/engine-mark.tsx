@@ -1,4 +1,5 @@
 import { harnessCatalogEntry } from "@opensteer/core";
+import type { AgentLogo } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { Text } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -49,6 +50,27 @@ export function ProviderMark(props: {
   ) : (
     <Svg accessible={false} height={size} width={size} viewBox="0 0 24 24">
       <Path d={path} fill={tint} />
+    </Svg>
+  );
+}
+
+/** A Connect tile's mark (`agentLogos`), drawn in one colour: the same shapes the web draws. */
+export function AgentLogoMark(props: {
+  readonly logo: AgentLogo;
+  readonly size: number;
+  readonly tint: string;
+}): ReactNode {
+  return (
+    <Svg accessible={false} height={props.size} viewBox={props.logo.viewBox} width={props.size}>
+      {props.logo.paths.map((path) => (
+        <Path
+          {...(path.evenOdd ? { clipRule: "evenodd" as const, fillRule: "evenodd" as const } : {})}
+          d={path.d}
+          fill={props.tint}
+          key={path.d}
+          opacity={path.faint ? 0.4 : 1}
+        />
+      ))}
     </Svg>
   );
 }

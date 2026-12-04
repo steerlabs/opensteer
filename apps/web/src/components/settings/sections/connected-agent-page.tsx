@@ -18,7 +18,9 @@ import {
   createDedicatedProfile,
   chatDraftRefusal,
   draftFromGrant,
+  connectionAccessLabel,
   grantFromDraft,
+  grantSummary,
   sameGrant,
   type AgentGrantDraft,
   type ConnectedAgentDetail,
@@ -86,6 +88,8 @@ export function ConnectedAgentPage({
   const [saved, setSaved] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // What it can use and how freely read as one line each until the person asks to change them.
+  const [editingAccess, setEditingAccess] = useState(false);
   const back = (
     <Link className="settings-link connected-agent__back" to="..">
       <Icon name="chevron-left" />
@@ -190,6 +194,7 @@ export function ConnectedAgentPage({
     if (result.kind === "saved") {
       setEdit(null);
       setSaved(true);
+      setEditingAccess(false);
     } else if (result.kind === "conflict" || result.kind === "gone") setEdit(null);
   };
   const requestSave = () => {
@@ -255,7 +260,46 @@ export function ConnectedAgentPage({
         ) : null}
         <ConnectedAgentNowSection client={client} work={work} />
         <ConnectedAgentEarlierSection activeAgents={work.view.agents} history={history} />
-        {detail.editable ? (
+        {detail.editable && !(editingAccess || dirty || profileError !== null) ? (
+          <SettingsGroup heading={null} headingId="connected-agent-access">
+            <SettingsRow
+              title={agentWords("agent.canUse.title")}
+              detail={grantSummary(detail.grant, names)}
+              action={
+                <button
+                  aria-label={`${agentWords("agent.access.edit")} ${agentWords("agent.canUse.title")}`}
+                  className="btn btn--small"
+                  disabled={busy}
+                  onClick={() => setEditingAccess(true)}
+                  type="button"
+                >
+                  {agentWords("agent.access.edit")}
+                </button>
+              }
+            />
+            <SettingsRow
+              title={agentWords("agent.access.safety")}
+              detail={connectionAccessLabel(detail.accessMode)}
+              action={
+                <button
+                  aria-label={`${agentWords("agent.access.edit")} ${agentWords("agent.access.safety")}`}
+                  className="btn btn--small"
+                  disabled={busy}
+                  onClick={() => setEditingAccess(true)}
+                  type="button"
+                >
+                  {agentWords("agent.access.edit")}
+                </button>
+              }
+            />
+          </SettingsGroup>
+        ) : null}
+        {detail.editable && saved && !(editingAccess || dirty) ? (
+          <p className="settings-footnote" role="status">
+            <SentenceText parts={agentSentence("agent.saved", { agent: { name: agent } })} />
+          </p>
+        ) : null}
+        {detail.editable && (editingAccess || dirty || profileError !== null) ? (
           <>
             <AgentGrantEditor
               chat={chatShape}
@@ -276,27 +320,30 @@ export function ConnectedAgentPage({
               options={detail.modeOptions}
               showSettingsNote={draft.scope === "everything"}
             />
-            {dirty ? (
-              <div className="form-actions">
-                <button className="btn" disabled={busy} onClick={() => setEdit(null)} type="button">
-                  {agentWords("common.cancel")}
-                </button>
-                <button
-                  className="btn btn--primary"
-                  disabled={busy}
-                  onClick={requestSave}
-                  type="button"
-                >
-                  {pending === "update" || creating
-                    ? agentWords("common.saving")
-                    : agentWords("common.save")}
-                </button>
-              </div>
-            ) : saved ? (
-              <p className="settings-footnote" role="status">
-                <SentenceText parts={agentSentence("agent.saved", { agent: { name: agent } })} />
-              </p>
-            ) : null}
+            <div className="form-actions">
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => {
+                  setEdit(null);
+                  setProfileError(null);
+                  setEditingAccess(false);
+                }}
+                type="button"
+              >
+                {agentWords("common.cancel")}
+              </button>
+              <button
+                className="btn btn--primary"
+                disabled={busy || !dirty}
+                onClick={requestSave}
+                type="button"
+              >
+                {pending === "update" || creating
+                  ? agentWords("common.saving")
+                  : agentWords("common.save")}
+              </button>
+            </div>
             <SettingsError message={profileError} />
           </>
         ) : null}

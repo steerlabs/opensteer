@@ -1,4 +1,8 @@
-import { EnvironmentIdSchema, ToolOutputImageMediaTypeSchema } from "@opensteer/core";
+import {
+  EnvironmentIdSchema,
+  ToolOutputImageMediaTypeSchema,
+  utf8ByteLength,
+} from "@opensteer/core";
 import {
   LocalDirectoryListingSchema,
   LocalFileMetadataSchema,
@@ -19,6 +23,16 @@ export const homeFilesExportMaxFiles = 10_000;
 export const homeFilesExportManifestMaxBytes = 2 * 1_024 * 1_024;
 export const homeFilesOutputImageMaxBytes = homeFilesMaxBytes;
 export const homeFilesMaxFrameBytes = 960 * 1_024;
+
+/** The most bytes of Agent home's AGENTS.md a Run is given. */
+export const agentInstructionsMaxBytes = 100 * 1024;
+/** Agent home's AGENTS.md text: at most `agentInstructionsMaxBytes` bytes of UTF-8. */
+export const AgentInstructionsTextSchema = z
+  .string()
+  .max(agentInstructionsMaxBytes)
+  .refine((text) => utf8ByteLength(text) <= agentInstructionsMaxBytes, {
+    message: `Agent home instructions exceed ${agentInstructionsMaxBytes} bytes`,
+  });
 
 export const HomeDirectoryIdentitySchema = z.strictObject({
   fileId: z.string().regex(/^(?:0|[1-9][0-9]*|[a-f0-9]{32})$/u),
@@ -108,6 +122,14 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     transfer: RunFileTransferSchema,
     type: z.literal("host.home-files.write"),
   }),
+  /**
+   * Agent home's AGENTS.md, read by the Agent home computer's Runner with the same read a Run there
+   * makes, for a Run away from the Home and the memory passes.
+   */
+  z.strictObject({
+    ...base,
+    type: z.literal("host.home-files.instructions"),
+  }),
   z.strictObject({
     ...base,
     type: z.literal("host.home-files.cancel"),
@@ -151,6 +173,11 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     filesWritten: z.number().int().nonnegative().max(homeFilesExportMaxFiles),
     kind: z.literal("write"),
     rootScope: LocalFileRevisionSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("instructions"),
+    /** Null when Agent home has no AGENTS.md. */
+    text: AgentInstructionsTextSchema.nullable(),
   }),
   z.strictObject({
     kind: z.literal("cancel"),

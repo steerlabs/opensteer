@@ -12,12 +12,13 @@ import {
   agentConnectionConsentRefusals,
   agentConnectionMcpPath,
   type AgentConnection,
+  type AgentConnectionAttempt,
   type AgentConnectionConsent,
   type PersonalRemoteAccessMode,
   type PersonalRemoteAdministrationStatus,
 } from "@opensteer/protocol";
 import { accessModeOptions } from "./access-modes.js";
-import { externalAgentSetup, type ExternalAgentSetup } from "./agent-setup.js";
+import { connectAgent, type ConnectAgent } from "./agent-setup.js";
 import { connectionStateEnded } from "./connected-agent-view.js";
 import type { HostClient } from "./client.js";
 import type { ChatScreenHost } from "./chat-screen-host.js";
@@ -340,152 +341,34 @@ export function externalAgentAddresses(input: {
 }
 
 /**
- * The agents Settings explains how to connect, in the order it lists them.
- * Each `step` is what to do in that agent; Opensteer supplies the address before
- * it and the approval after it. `reach: "internet"` marks cloud-hosted agents
- * that connect from the vendor's servers and cannot use a private-network or
- * loopback address; `reach: "any"` marks local apps, CLIs, and generic clients
- * that can also connect locally or over a private network.
- */
-export const externalAgentGuides = [
-  {
-    id: "chatgpt",
-    name: "ChatGPT",
-    providerId: "openai",
-    reach: "internet",
-    summary: "Use Opensteer from ChatGPT.",
-    step: "On Business or Enterprise plans, an admin must allow Create plugins with MCPs in Workspace settings → Permissions & roles. Open chatgpt.com/plugins, select +, then Add custom MCP server. Enter this address under Connection, choose OAuth, check I understand and want to continue, and select Create as a plugin.",
-  },
-  {
-    id: "claude",
-    name: "Claude",
-    providerId: "anthropic",
-    reach: "internet",
-    summary: "Use Opensteer from Claude on the web, desktop, or mobile.",
-    step: "Free plans allow one custom connector; on Team or Enterprise plans, an Owner must first add it in Organization settings → Connectors. In Claude, open Customize → Connectors, click + Add, then Add custom connector. Enter this address, click Continue, choose Register automatically if asked for OAuth client, and click Add.",
-    afterSetup:
-      "Free plans allow one custom connector; on Team or Enterprise plans, an Owner must first add it in Organization settings → Connectors. In Claude, click Add, and choose Register automatically if asked for OAuth client.",
-  },
-  {
-    id: "grok",
-    name: "Grok",
-    providerId: "xai",
-    reach: "internet",
-    summary: "Use Opensteer from Grok.",
-    step: "On Grok Business or Enterprise plans, a team admin must first add it in console.x.ai under Grok Business → Connectors. Open grok.com/connectors, click New Connector, select Custom, enter this address, and complete sign-in.",
-  },
-  {
-    id: "perplexity",
-    name: "Perplexity",
-    providerId: null,
-    reach: "internet",
-    summary: "Use Opensteer from Perplexity.",
-    step: "In an Enterprise organization, an admin must turn on Allow members to add custom connectors in Organization settings → Connectors. Open Plugins in the sidebar, select Add custom → Add MCP connector, choose Remote, enter this address, set Authentication to OAuth under Advanced, check the acknowledgement, select Add, then open the card to sign in.",
-  },
-  {
-    id: "mistral",
-    name: "Mistral Le Chat",
-    providerId: "mistral",
-    reach: "internet",
-    summary: "Use Opensteer from Mistral Le Chat.",
-    step: "Requires an administrator (you are one by default on Free, Pro, and Student plans). Open Connectors, click + Add Connector, switch to Custom MCP Connector, enter a name with no spaces and this address as Server URL, click Connect, and sign in.",
-  },
-  {
-    id: "claude-code",
-    name: "Claude Code",
-    providerId: "anthropic",
-    reach: "any",
-    summary: "Use Opensteer from Claude Code in your terminal.",
-    step: "In your terminal, run claude mcp add --transport http opensteer <address> --scope user, then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
-    afterSetup: "Then run claude mcp login opensteer (or open /mcp in Claude Code) to sign in.",
-  },
-  {
-    id: "codex",
-    name: "Codex",
-    providerId: "openai",
-    reach: "any",
-    summary: "Use Opensteer from Codex CLI, the ChatGPT desktop app, or the IDE extension.",
-    step: "In your terminal, run codex mcp add opensteer --url <address>, then run codex mcp login opensteer. Or in the ChatGPT desktop app, open Settings → MCP servers → Add server, choose Streamable HTTP, save, select Restart, and select Authenticate.",
-    afterSetup:
-      "Then run codex mcp login opensteer to sign in. In the ChatGPT desktop app, add it under Settings → MCP servers instead.",
-  },
-  {
-    id: "cursor",
-    name: "Cursor",
-    providerId: "cursor",
-    reach: "any",
-    summary: "Use Opensteer from Cursor.",
-    step: "Add an entry under mcpServers with this address as url (and no Authorization header) in ~/.cursor/mcp.json, save, then open Customize → MCPs and sign in when prompted.",
-    afterSetup:
-      "Cursor asks to install Opensteer. Install it, then open Customize → MCPs and sign in when prompted.",
-  },
-  {
-    id: "vscode",
-    name: "VS Code",
-    providerId: null,
-    reach: "any",
-    summary: "Use Opensteer from GitHub Copilot in VS Code.",
-    step: "Enable AI features and select Copilot in Chat. Run MCP: Add Server from the Command Palette (or Chat: Open Customizations → MCP Servers → Add Server), choose HTTP (HTTP or Server-Sent Events), enter this address, pick Global → Copilot Global, and sign in when prompted.",
-  },
-  {
-    id: "gemini-cli",
-    name: "Gemini CLI",
-    providerId: "google",
-    reach: "any",
-    summary: "Use Opensteer from Gemini CLI.",
-    step: "In your terminal, run gemini mcp add --transport http --scope user opensteer <address>, then start Gemini CLI and run /mcp auth opensteer to sign in.",
-  },
-  {
-    id: "zed",
-    name: "Zed",
-    providerId: null,
-    reach: "any",
-    summary: "Use Opensteer from Zed.",
-    step: "In Zed, open Settings → AI → MCP Servers, click Add Server, choose Add Remote Server, enter this address with no Authorization header, and sign in when prompted.",
-  },
-  {
-    id: "devin-local",
-    name: "Devin Local (Windsurf)",
-    providerId: null,
-    reach: "any",
-    summary: "Use Opensteer from Devin Desktop (formerly Windsurf) or Devin CLI.",
-    step: "In your terminal, run devin mcp add -s user opensteer <address>, then run devin mcp login opensteer. You can also manage it under Customize → MCPs in Devin Desktop.",
-  },
-  {
-    id: "other",
-    name: "Another agent",
-    providerId: null,
-    reach: "any",
-    summary: "Any agent that supports MCP with OAuth sign-in.",
-    step: "Add a remote MCP server with this address, and choose OAuth when it asks how to sign in.",
-  },
-] as const satisfies readonly {
-  readonly id: string;
-  readonly name: string;
-  readonly providerId: string | null;
-  readonly reach: "internet" | "any";
-  readonly summary: string;
-  readonly step: string;
-  /** What is left to do in the agent after its `externalAgentSetup` link or command. */
-  readonly afterSetup?: string;
-}[];
-export type ExternalAgentGuide = (typeof externalAgentGuides)[number];
-
-/**
- * Where agents in the cloud reach this Deployment, as Settings shows it.
- * `loading` holds until a Personal Host's Remote access is known, so the
- * page never asks a person to turn on something that is already on.
+ * Where agents reach this Deployment, as Settings shows it. `loading` holds until a Personal
+ * Host's Remote access is known, so the page never asks a person to turn on something that is
+ * already on. `connecting` covers every moment Remote access is on but its route isn't live
+ * (turning on, healing after sleep, a moved domain): no address is offered then, since a dead
+ * one would only fail later. `thisComputer` is the loopback address, set only when this app
+ * runs on the computer the Home does.
  */
 export type ExternalAgentsReach =
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly detail: string }
-  | { readonly kind: "needs-remote" }
+  | { readonly kind: "off"; readonly thisComputer: string | null }
+  | {
+      readonly kind: "connecting";
+      readonly since: string | null;
+      /** It has not come back for a while, or it was refused: offer Try again. */
+      readonly stalled: boolean;
+      readonly thisComputer: string | null;
+    }
   | {
       readonly kind: "ready";
       readonly personal: boolean;
       readonly reach: "internet" | "private-network";
       readonly url: string;
+      readonly thisComputer: string | null;
     };
+
+/** How long Remote access may stay unreachable before the person is offered Try again. */
+export const reachStallMs = 2 * 60_000;
 
 export function externalAgentsReach(input: {
   readonly identity: Pick<IdentityConfig, "exposure" | "publicOrigin"> | null;
@@ -493,6 +376,9 @@ export function externalAgentsReach(input: {
     readonly status: PersonalRemoteAdministrationStatus | null;
     readonly error: string | null;
   };
+  /** This app runs on the computer the Home does, so its loopback address works here. */
+  readonly local?: boolean;
+  readonly now?: Date;
 }): ExternalAgentsReach {
   if (input.identity === null) return { kind: "loading" };
   const personal = input.identity.exposure !== "networked";
@@ -501,54 +387,209 @@ export function externalAgentsReach(input: {
     return input.remote.error === null
       ? { kind: "loading" }
       : { kind: "unavailable", detail: input.remote.error };
-  const { remote } = externalAgentAddresses({
+  const { remote, thisComputer: loopback } = externalAgentAddresses({
     identity: input.identity,
     remoteAccess:
       status === null
         ? null
         : { mode: status.access.mode, origin: status.access.route?.document.route.origin ?? null },
   });
-  return remote === null ? { kind: "needs-remote" } : { kind: "ready", personal, ...remote };
-}
-
-/**
- * What one guide offers as its first step: the address, with the link or command that adds it
- * where the agent has one (`externalAgentSetup`), or why that agent can't use it.
- */
-export function guideAddress(
-  guide: Pick<ExternalAgentGuide, "id" | "name" | "reach">,
-  reach: Extract<ExternalAgentsReach, { kind: "ready" }>,
-):
-  | { readonly kind: "address"; readonly url: string; readonly setup?: ExternalAgentSetup }
-  | { readonly kind: "blocked"; readonly detail: string } {
-  // Cloud agents connect from the vendor's servers, so a private network address can't work.
-  if (reach.reach === "private-network" && guide.reach === "internet")
+  const thisComputer = personal && input.local === true ? loopback : null;
+  if (!personal && remote) return { kind: "ready", personal, ...remote, thisComputer: null };
+  const mode = status?.access.mode ?? "off";
+  if (mode === "off") return { kind: "off", thisComputer };
+  // A Home that says nothing of reach, or Private network mode, reads as reachable.
+  const reach = status?.reach ?? null;
+  if (mode === "connect" && (remote === null || (reach !== null && reach.state !== "live"))) {
+    const since = reach?.since ?? null;
+    const now = (input.now ?? new Date()).getTime();
     return {
-      kind: "blocked",
-      detail: `${guide.name} can’t reach a private network address. Switch Remote access to your Opensteer account, under Advanced.`,
+      kind: "connecting",
+      since,
+      stalled:
+        reach?.state === "down" || (since !== null && now - Date.parse(since) >= reachStallMs),
+      thisComputer,
     };
-  const setup = externalAgentSetup(guide.id, reach.url);
-  return { kind: "address", url: reach.url, ...(setup ? { setup } : {}) };
-}
-
-/** What is left to do in the agent: after its link or command, or its whole written step. */
-export function guideStep(
-  guide: ExternalAgentGuide,
-  setup: ExternalAgentSetup | null | undefined,
-): string {
-  return setup && "afterSetup" in guide ? guide.afterSetup : guide.step;
+  }
+  return remote === null
+    ? { kind: "connecting", since: null, stalled: false, thisComputer }
+    : { kind: "ready", personal, ...remote, thisComputer };
 }
 
 /**
- * Whether pressing a guide's first action tells the Home its sign-in is expected: every guide
- * names one agent in the directory, except "Another agent".
+ * Why an agent can't use the address Remote access gives, or null when it can. An agent that
+ * connects from its maker's servers can't reach a private network address, nor anything at all
+ * while Remote access is off.
  */
-export function guideExpectsSignIn(guide: Pick<ExternalAgentGuide, "id">): boolean {
-  return guide.id !== "other";
+export function connectBlocked(
+  agent: Pick<ConnectAgent, "reach">,
+  reach: ExternalAgentsReach,
+): "private-network" | "remote-off" | null {
+  if (agent.reach !== "internet") return null;
+  if (reach.kind === "off") return "remote-off";
+  return reach.kind === "ready" && reach.reach === "private-network" ? "private-network" : null;
 }
 
-export const externalAgentsLead =
-  "Connect Opensteer to ChatGPT, Claude and other agents, so they can get things done for you. You approve each one.";
+/**
+ * The address a setup card gives: Remote access's, else on this computer its loopback one for
+ * an agent that runs here (while Remote access is off or reconnecting). Null while there is none
+ * to give: an agent in the cloud is never handed an address it can't reach.
+ */
+export function connectAddress(
+  agent: Pick<ConnectAgent, "reach">,
+  reach: ExternalAgentsReach,
+): string | null {
+  if (reach.kind === "ready") return connectBlocked(agent, reach) ? null : reach.url;
+  if ((reach.kind === "off" || reach.kind === "connecting") && agent.reach === "any")
+    return reach.thisComputer;
+  return null;
+}
+
+/**
+ * The address Prompt, Command and URL give a client Opensteer can't name: Remote access's, else
+ * on this computer the loopback one while Remote access is off. Never one while it reconnects,
+ * since a generic client may be anywhere and the route it would be given is not live.
+ */
+export function genericConnectAddress(reach: ExternalAgentsReach): string | null {
+  if (reach.kind === "ready") return reach.url;
+  return reach.kind === "off" ? reach.thisComputer : null;
+}
+
+/**
+ * The address an access token is shown with: Remote access's, else on this computer the
+ * loopback one while Remote access is off or reconnecting.
+ */
+export function tokenConnectAddress(reach: ExternalAgentsReach): string | null {
+  if (reach.kind === "ready") return reach.url;
+  return reach.kind === "off" || reach.kind === "connecting" ? reach.thisComputer : null;
+}
+
+/** When a reconnecting Remote access will have been unreachable long enough to offer Try again. */
+export function reachStallsAt(reach: ExternalAgentsReach): number | null {
+  if (reach.kind !== "connecting" || reach.stalled || reach.since === null) return null;
+  const since = Date.parse(reach.since);
+  return Number.isNaN(since) ? null : since + reachStallMs;
+}
+
+/**
+ * The person's Try again is still being carried out: the Home admitted a repair and the desktop
+ * has not finished it. Another press would only be refused as a change already in progress.
+ */
+export function remoteRepairRunning(
+  status: Pick<PersonalRemoteAdministrationStatus, "operation"> | null,
+): boolean {
+  const operation = status?.operation;
+  return (
+    operation?.intent.action === "repair" &&
+    (operation.state === "pending" || operation.state === "running")
+  );
+}
+
+/** How long an app may sit without signing in before it is said to have stopped there. */
+export const quietAttemptMs = 15_000;
+/**
+ * The same, for an agent whose sign-in is a second step the person takes after adding it (a
+ * terminal agent probes Opensteer on `mcp add`, then signs in on its own login command).
+ */
+export const quietAttemptTwoStepMs = 45_000;
+const twoStepAgents: ReadonlySet<string> = new Set([
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "opencode",
+  "devin-local",
+]);
+const twoStep = (agent: string | null | undefined) => agent != null && twoStepAgents.has(agent);
+
+/**
+ * An app that reached Opensteer while Connect was open but didn't sign in: the newest attempt
+ * since `openedAt` with no credential, no sign-in started after it, and old enough
+ * (`quietAttemptMs`, or `quietAttemptTwoStepMs` for an agent that signs in as a second step),
+ * while nothing has arrived. Null otherwise: nothing is said at all.
+ */
+export function quietAttempt(input: {
+  readonly attempts: readonly AgentConnectionAttempt[] | null;
+  readonly openedAt: Date;
+  /** A sign-in or a connection arrived since Connect opened. */
+  readonly arrived: boolean;
+  readonly now: Date;
+  /** The agent whose setup card Connect shows, when one is chosen. */
+  readonly selectedAgent?: string | null;
+}): AgentConnectionAttempt | null {
+  if (input.arrived || !input.attempts) return null;
+  const opened = input.openedAt.getTime(),
+    now = input.now.getTime();
+  let found: AgentConnectionAttempt | null = null;
+  for (const attempt of input.attempts) {
+    const at = Date.parse(attempt.at);
+    const wait =
+      twoStep(attempt.agent) || twoStep(input.selectedAgent)
+        ? quietAttemptTwoStepMs
+        : quietAttemptMs;
+    if (
+      attempt.reason === "no-credential" &&
+      attempt.signInStartedAt === null &&
+      at > opened &&
+      now - at >= wait &&
+      (found === null || at > Date.parse(found.at))
+    )
+      found = attempt;
+  }
+  return found;
+}
+
+/** The name an attempt's agent goes by, when Opensteer recognised it; null for "An app". */
+export function attemptAgentName(attempt: Pick<AgentConnectionAttempt, "agent">): string | null {
+  return attempt.agent === null ? null : (connectAgent(attempt.agent)?.name ?? null);
+}
+
+/**
+ * Creates an access token for an agent that can't sign in. Only the person can: the door shows
+ * it to no agent. `idempotencyKey` is kept by the caller, so a retry returns the same token
+ * rather than a second connection.
+ */
+export async function createAccessToken(
+  client: Pick<HostClient, "dispatch">,
+  input: {
+    readonly idempotencyKey: string;
+    readonly label: string;
+    readonly accessMode: ThreadAccessMode;
+    readonly grant: AgentGrant;
+  },
+): Promise<{ readonly connection: AgentConnection; readonly token: string }> {
+  const result = await client.dispatch({
+    type: "connection.token.create",
+    idempotencyKey: input.idempotencyKey,
+    label: input.label.trim().slice(0, 120),
+    accessMode: input.accessMode,
+    grant: input.grant,
+  });
+  if (result.type !== "connection.token.create") throw new Error("Unexpected token result.");
+  return { connection: result.connection, token: result.token };
+}
+
+/** A fresh key for one token the person is creating; reused by every retry of it. */
+export function accessTokenIdempotencyKey(): string {
+  return mutationIdempotencyKey("connection-token");
+}
+
+/**
+ * Failed MCP attempts since `since`, as the Home kept them for Connect: an empty list where it
+ * keeps none.
+ */
+export async function readConnectionAttempts(
+  client: Pick<HostClient, "rpc">,
+  since: Date,
+  signal?: AbortSignal,
+): Promise<readonly AgentConnectionAttempt[]> {
+  const { attempts } = unwrapRpcResult(
+    await client.rpc["connections.attempts.list"](
+      { since: since.toISOString() },
+      signal ? { signal } : undefined,
+    ),
+  );
+  return attempts;
+}
 
 /** How a connection reads in a list: its ceiling, its reach, and when it last acted. */
 export function connectionDetail(connection: AgentConnection, now = new Date()): string {

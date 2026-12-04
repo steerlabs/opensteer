@@ -37,6 +37,15 @@ const defaultShutdownTimeoutMs = 10_000;
 const defaultRestartBackoffBaseMs = 1_000;
 const defaultRestartBackoffMaximumMs = 60_000;
 const defaultRestartResetAfterMs = 5 * 60_000;
+const defaultQuickExitWindowMs = 20_000;
+const defaultQuickExitRejectionThreshold = 3;
+
+const rejectedConnectorLinePattern =
+  /unauthorized:\s*tunnel not found|provided tunnel token is not valid|failed to parse tunnel token|tunnel has been deleted/iu;
+
+export function classifyConnectorLine(line: string): "rejected" | null {
+  return rejectedConnectorLinePattern.test(line) ? "rejected" : null;
+}
 
 const TunnelTokenSchema = z
   .string()
@@ -58,7 +67,14 @@ export type CloudflaredConnectorConfiguration = z.infer<
 >;
 
 export type CloudflaredConnectorState =
-  "stopped" | "starting" | "healthy" | "degraded" | "restarting" | "fenced" | "stopping";
+  | "stopped"
+  | "starting"
+  | "healthy"
+  | "degraded"
+  | "restarting"
+  | "rejected"
+  | "fenced"
+  | "stopping";
 
 export interface CloudflaredConnectorStatus {
   readonly deploymentId: string | null;
@@ -120,8 +136,10 @@ interface RunningConnector {
   readonly exit: Promise<ConnectorExit>;
   readonly logCollectors: readonly ConnectorLogCollector[];
   readonly metricsPort: number;
+  readonly startedAt: number;
   readonly tokenFilePath: string;
   expectedExit: boolean;
+  rejected: boolean;
 }
 
 /**
@@ -151,6 +169,7 @@ export class CloudflaredConnectorSupervisor {
   #attemptAbort: AbortController | undefined;
   #child: RunningConnector | undefined;
   #consecutiveHealthFailures = 0;
+  #consecutiveQuickExits = 0;
   #healthTimer: NodeJS.Timeout | undefined;
   #lastError: string | null = null;
   #lastHealthyAt: string | null = null;
@@ -241,14 +260,22 @@ export class CloudflaredConnectorSupervisor {
       this.#active = activeConfiguration(parsed);
       this.#restartPolicy.reset();
       this.#consecutiveHealthFailures = 0;
+      this.#consecutiveQuickExits = 0;
       this.#lastError = null;
       this.#setState("starting");
       try {
         await this.#launch(this.#active);
       } catch (error) {
         const safeError = safeConnectorError(error, [parsed.tunnelToken]);
-        this.#setState("stopped", safeError);
-        this.#active = undefined;
+        if (isCredentialRejected(error)) {
+          this.#cancelScheduledWork();
+          this.#setState("rejected", safeError);
+        } else if (isConnectorStartupFailure(error) && !this.#stopping && !isRuntimeFence(error)) {
+          this.#scheduleRestart(safeError);
+        } else {
+          this.#setState("stopped", safeError);
+          this.#active = undefined;
+        }
         throw safeError;
       }
     });
@@ -277,12 +304,18 @@ export class CloudflaredConnectorSupervisor {
       await this.#stopRunningConnector();
       this.#active = candidate;
       this.#consecutiveHealthFailures = 0;
+      this.#consecutiveQuickExits = 0;
       this.#restartPolicy.reset();
       this.#setState("starting");
       try {
         await this.#launch(candidate);
       } catch (error) {
-        this.#scheduleRestart(error);
+        if (isCredentialRejected(error)) {
+          this.#cancelScheduledWork();
+          this.#setState("rejected", error);
+        } else {
+          this.#scheduleRestart(error);
+        }
         throw safeConnectorError(error, [parsed.tunnelToken]);
       }
     });
@@ -305,6 +338,7 @@ export class CloudflaredConnectorSupervisor {
         this.#log = undefined;
         this.#restartPolicy.reset();
         this.#consecutiveHealthFailures = 0;
+        this.#consecutiveQuickExits = 0;
         this.#lastError = null;
         this.#lastHealthyAt = null;
         this.#setState("stopped");
@@ -386,16 +420,28 @@ export class CloudflaredConnectorSupervisor {
       throw error;
     }
     const exit = childExit(child);
+    let running!: RunningConnector;
+    const onLine = (line: string) => {
+      if (classifyConnectorLine(line) !== "rejected") return;
+      running.rejected = true;
+      if (this.#attemptAbort === attemptAbort) {
+        attemptAbort.abort(credentialRejectedError());
+        return;
+      }
+      void this.#rejectRunningConnector(running);
+    };
     const logCollectors = [
-      collectConnectorLogs(child.stdout, this.#log),
-      collectConnectorLogs(child.stderr, this.#log),
+      collectConnectorLogs(child.stdout, this.#log, onLine),
+      collectConnectorLogs(child.stderr, this.#log, onLine),
     ];
-    const running: RunningConnector = {
+    running = {
       child,
       exit,
       expectedExit: false,
       logCollectors,
       metricsPort,
+      rejected: false,
+      startedAt: this.#now().getTime(),
       tokenFilePath,
     };
     this.#child = running;
@@ -408,6 +454,7 @@ export class CloudflaredConnectorSupervisor {
       }
       this.#attemptAbort = undefined;
       this.#consecutiveHealthFailures = 0;
+      this.#consecutiveQuickExits = 0;
       this.#lastError = null;
       this.#lastHealthyAt = this.#now().toISOString();
       this.#setState("healthy");
@@ -416,7 +463,19 @@ export class CloudflaredConnectorSupervisor {
       this.#attemptAbort = undefined;
       await this.#stopConnector(running);
       if (this.#child === running) this.#child = undefined;
-      throw error;
+      if (running.rejected || isCredentialRejected(error)) {
+        throw credentialRejectedError();
+      }
+      if (
+        isNonZeroExitError(error) &&
+        this.#now().getTime() - running.startedAt <= defaultQuickExitWindowMs
+      ) {
+        this.#consecutiveQuickExits += 1;
+        if (this.#consecutiveQuickExits >= defaultQuickExitRejectionThreshold) {
+          throw credentialRejectedError();
+        }
+      }
+      throw connectorStartupFailure(error);
     }
   }
 
@@ -480,7 +539,14 @@ export class CloudflaredConnectorSupervisor {
   async #checkHealth(): Promise<void> {
     const active = this.#active;
     const running = this.#child;
-    if (!active || !running || this.#state === "stopping" || this.#state === "fenced") return;
+    if (
+      !active ||
+      !running ||
+      this.#state === "stopping" ||
+      this.#state === "fenced" ||
+      this.#state === "rejected"
+    )
+      return;
     try {
       await this.#assertRuntimeIdentity(active.parsed);
     } catch (error) {
@@ -511,6 +577,17 @@ export class CloudflaredConnectorSupervisor {
     this.#scheduleRestart(new Error("cloudflared remained unhealthy."));
   }
 
+  async #rejectRunningConnector(running: RunningConnector): Promise<void> {
+    await this.#mutations.run(async () => {
+      if (this.#stopping || this.#child !== running || !this.#active || this.#state === "rejected")
+        return;
+      this.#cancelScheduledWork();
+      await this.#stopConnector(running);
+      if (this.#child === running) this.#child = undefined;
+      this.#setState("rejected", credentialRejectedError());
+    });
+  }
+
   async #unexpectedExit(running: RunningConnector, result: ConnectorExit): Promise<void> {
     if (running.expectedExit) return;
     await this.#mutations.run(async () => {
@@ -524,12 +601,35 @@ export class CloudflaredConnectorSupervisor {
         return;
       }
       await this.#log?.flush().catch(() => undefined);
+      if (running.rejected) {
+        this.#cancelScheduledWork();
+        this.#setState("rejected", credentialRejectedError());
+        return;
+      }
+      if (
+        result.code !== null &&
+        result.code !== 0 &&
+        this.#now().getTime() - running.startedAt <= defaultQuickExitWindowMs
+      ) {
+        this.#consecutiveQuickExits += 1;
+        if (this.#consecutiveQuickExits >= defaultQuickExitRejectionThreshold) {
+          this.#cancelScheduledWork();
+          this.#setState("rejected", credentialRejectedError());
+          return;
+        }
+      }
       this.#scheduleRestart(unexpectedExitError(result));
     });
   }
 
   #scheduleRestart(error: unknown): void {
-    if (this.#stopping || !this.#active || this.#state === "stopping" || this.#state === "fenced")
+    if (
+      this.#stopping ||
+      !this.#active ||
+      this.#state === "stopping" ||
+      this.#state === "fenced" ||
+      this.#state === "rejected"
+    )
       return;
     this.#recordError(error);
     const delayMs = this.#restartPolicy.nextDelayMs();
@@ -550,13 +650,24 @@ export class CloudflaredConnectorSupervisor {
 
   async #restart(): Promise<void> {
     const active = this.#active;
-    if (!active || this.#state === "stopping" || this.#state === "fenced") return;
+    if (
+      !active ||
+      this.#state === "stopping" ||
+      this.#state === "fenced" ||
+      this.#state === "rejected"
+    )
+      return;
     try {
       await this.#assertRuntimeIdentity(active.parsed);
       await this.#launch(active);
     } catch (error) {
       if (isRuntimeFence(error)) {
         this.#setState("fenced", error);
+        return;
+      }
+      if (isCredentialRejected(error)) {
+        this.#cancelScheduledWork();
+        this.#setState("rejected", error);
         return;
       }
       this.#scheduleRestart(error);
@@ -667,13 +778,19 @@ class BoundedConnectorLog {
 class ConnectorLogCollector {
   readonly #decoder = new StringDecoder("utf8");
   readonly #log: BoundedConnectorLog;
+  readonly #onLine: ((line: string) => void) | undefined;
   readonly #stream: NodeJS.ReadableStream | null;
   readonly #onData = (chunk: Buffer | string) => this.#append(chunk);
   #ended = false;
   #pending = "";
 
-  constructor(stream: NodeJS.ReadableStream | null, log: BoundedConnectorLog) {
+  constructor(
+    stream: NodeJS.ReadableStream | null,
+    log: BoundedConnectorLog,
+    onLine?: (line: string) => void,
+  ) {
     this.#log = log;
+    this.#onLine = onLine;
     this.#stream = stream;
     stream?.on("data", this.#onData);
   }
@@ -683,7 +800,7 @@ class ConnectorLogCollector {
     this.#ended = true;
     this.#stream?.removeListener("data", this.#onData);
     this.#pending += this.#decoder.end();
-    if (this.#pending) this.#log.append(this.#pending);
+    if (this.#pending) this.#recordLine(this.#pending);
     this.#pending = "";
   }
 
@@ -691,19 +808,25 @@ class ConnectorLogCollector {
     this.#pending += typeof chunk === "string" ? chunk : this.#decoder.write(chunk);
     const lines = this.#pending.split(/\r?\n/u);
     this.#pending = lines.pop() ?? "";
-    for (const line of lines) this.#log.append(line);
+    for (const line of lines) this.#recordLine(line);
     if (Buffer.byteLength(this.#pending) >= maximumPendingLogBytes) {
-      this.#log.append(this.#pending);
+      this.#recordLine(this.#pending);
       this.#pending = "";
     }
+  }
+
+  #recordLine(line: string): void {
+    this.#log.append(line);
+    if (line) this.#onLine?.(line);
   }
 }
 
 function collectConnectorLogs(
   stream: NodeJS.ReadableStream | null,
   log: BoundedConnectorLog,
+  onLine?: (line: string) => void,
 ): ConnectorLogCollector {
-  return new ConnectorLogCollector(stream, log);
+  return new ConnectorLogCollector(stream, log, onLine);
 }
 
 function activeConfiguration(parsed: CloudflaredConnectorConfiguration): ActiveConfiguration {
@@ -790,8 +913,54 @@ function childExit(child: CloudflaredChildProcess): Promise<ConnectorExit> {
 
 function unexpectedExitError(exit: ConnectorExit): Error {
   if (exit.error) return new Error("cloudflared failed to start.");
-  return new Error(
+  const error = new Error(
     `cloudflared stopped unexpectedly (${exit.signal ?? `exit ${exit.code ?? "unknown"}`}).`,
+  );
+  if (exit.code !== null && exit.code !== 0) {
+    return Object.assign(error, { nonZeroExit: true });
+  }
+  return error;
+}
+
+function isNonZeroExitError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "nonZeroExit" in error &&
+    error.nonZeroExit === true
+  );
+}
+
+function credentialRejectedError(): Error {
+  return Object.assign(new Error("Opensteer Connect tunnel credential was rejected."), {
+    code: "connector_credential_rejected",
+  });
+}
+
+function isCredentialRejected(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "connector_credential_rejected"
+  );
+}
+
+function connectorStartupFailure(error: unknown): Error {
+  if (error instanceof Error) {
+    return Object.assign(error, { connectorStartupFailure: true });
+  }
+  return Object.assign(new Error("Opensteer Connect failed to start."), {
+    connectorStartupFailure: true,
+  });
+}
+
+function isConnectorStartupFailure(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "connectorStartupFailure" in error &&
+    error.connectorStartupFailure === true
   );
 }
 

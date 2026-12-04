@@ -106,7 +106,6 @@ async function mcp(
   };
   const administration = new AdministrationToolHandlers(
     new AdministrationService(dependencies, vi.fn()),
-    () => true,
   );
   // The administration tools A5 removed are Home commands sent with opensteer_command now.
   const handlers = agentToolHandlers({
@@ -774,7 +773,7 @@ describeStore("MCP administration", (it) => {
       environmentId: run.environmentId,
       runnerId: targetRunnerId,
       runnerKind: "local",
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       modules: { browser: { runtimeId: "browser", wireVersion: 2 } },
       name: "Removed computer",
       tokenSuffix: targetRunnerId,

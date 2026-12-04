@@ -10,6 +10,11 @@ import type { DatabaseSchema } from "@opensteer/database";
 import { deviceAccess } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 
+/**
+ * The switches a tool or a Run's target is refused by here. The Agents switch is not one of them:
+ * the Home reads it where a task is placed (`environmentAgentsOff`: a new task there is refused, a
+ * queued Run there is held).
+ */
 export type DeviceCapability = "browser" | "apps" | "files";
 export class DeviceAccessRefusal extends OpensteerError {
   override readonly reason:

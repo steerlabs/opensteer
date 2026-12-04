@@ -1,7 +1,11 @@
 import type { RunnerConfig } from "@opensteer/config";
 import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { spawnSupervised, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
-import type { MachineAccessRunContext, MachineAccessRunMachine } from "@opensteer/protocol";
+import type {
+  LiveMachineFacts,
+  MachineAccessRunContext,
+  MachineAccessRunMachine,
+} from "@opensteer/protocol";
 import {
   setFileMode,
   setPrivateDirectoryMode,
@@ -365,13 +369,84 @@ export function renderShim(realBinary: string, configPath: string): string {
   return `#!/bin/sh\nexec ${doubleQuotedShell(realBinary)} -F ${doubleQuotedShell(configPath)} "$@"\n`;
 }
 
+const bytesPerGb = 1024 ** 3;
+
+function formatGb(bytes: number): string {
+  const gb = bytes / bytesPerGb;
+  if (gb < 10) {
+    const rounded = Math.round(gb * 10) / 10;
+    return rounded < 10 ? (Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1)) : "10";
+  }
+  return `${Math.round(gb)}`;
+}
+
+/** Terse live facts for one computer in the per-Run notice; unknown fields are omitted. */
+export function formatLiveMachineFacts(live: LiveMachineFacts): string {
+  const cpus = live.cpuCount === 1 ? "1 CPU" : `${live.cpuCount} CPUs`;
+  const parts = [
+    `${formatGb(live.memoryAvailableBytes)} of ${formatGb(live.memoryTotalBytes)} GB memory free`,
+    live.loadAverage1m === undefined
+      ? cpus
+      : `load ${Math.round(live.loadAverage1m * 10) / 10} on ${cpus}`,
+    live.runningTasks === 1 ? "1 task running" : `${live.runningTasks} tasks running`,
+  ];
+  if (live.power) {
+    if (live.power.source === "battery") {
+      parts.push(
+        live.power.batteryPercent !== undefined
+          ? `on battery ${live.power.batteryPercent}%`
+          : "on battery",
+      );
+    } else {
+      parts.push(
+        live.power.batteryPercent !== undefined
+          ? `plugged in ${live.power.batteryPercent}%`
+          : "plugged in",
+      );
+    }
+  }
+  return parts.join(", ");
+}
+
+function formatCallerSentence(callerMachineName: string, live?: LiveMachineFacts): string {
+  return live
+    ? `This Run is on ${callerMachineName} (${formatLiveMachineFacts(live)}).`
+    : `This Run is on ${callerMachineName}.`;
+}
+
+const awayAgentHome =
+  "This Run works in a working folder on this computer. The Agent home (AGENTS.md, memory/, skills/, the person's files, published apps) is";
+const awayAgentHomeUnreachableSentence = `${awayAgentHome} on the Home computer, which this Run cannot reach.`;
+
+/**
+ * Where the Agent home is, for a Run away from the Home computer: the Home's entry when it is
+ * listed, and otherwise that this Run cannot reach it (not granted, offline past the list, left
+ * off for space or with no ssh here: each means no address for it this Run).
+ */
+function renderAwayAgentHomeSentence(context: MachineAccessRunContext): string | undefined {
+  if (context.callerIsHome !== false) return undefined;
+  const home = context.machines.find((machine) => machine.home);
+  if (!home) return awayAgentHomeUnreachableSentence;
+  const location = home.agentHomePath
+    ? `${home.agentHomePath} on ${home.alias}`
+    : `on ${home.alias}`;
+  return `${awayAgentHome} ${location}: read and write it there over ssh.`;
+}
+
 /**
  * What the model reads when no computer is reachable. It is stated rather than
  * omitted because a resumed conversation may still hold an earlier Run's list,
  * and only an explicit replacement can retire it.
  */
-export function noReachableComputersNotice(callerMachineName: string): string {
-  return `This Run is on ${callerMachineName}. ${machineAccessUnavailableSentence("none-reachable")}`;
+export function noReachableComputersNotice(
+  callerMachineName: string,
+  options?: {
+    readonly callerIsHome?: boolean;
+    readonly live?: LiveMachineFacts;
+  },
+): string {
+  const line = `${formatCallerSentence(callerMachineName, options?.live)} ${machineAccessUnavailableSentence("none-reachable")}`;
+  return options?.callerIsHome === false ? `${line}\n${awayAgentHomeUnreachableSentence}` : line;
 }
 
 /**
@@ -428,24 +503,73 @@ function renderMachineNoticeFullAccess(machine: MachineAccessRunMachine): string
     : `; macOS Full Disk Access off (some protected data may be unavailable; computerId ${machine.runnerId})`;
 }
 
+function findLastDropIndex(machines: readonly MachineAccessRunMachine[]): number {
+  for (let index = machines.length - 1; index >= 0; index -= 1) {
+    if (!machines[index]?.home) return index;
+  }
+  return machines.length - 1;
+}
+
+/**
+ * Live facts as wide as a large computer's, measured in place of the real ones when choosing
+ * which computers fit, so the choice depends on which computers report facts, never on their
+ * numbers.
+ */
+const liveFactsRoom: LiveMachineFacts = {
+  cpuCount: 128,
+  loadAverage1m: 100.5,
+  memoryAvailableBytes: 1000.5 * bytesPerGb,
+  memoryTotalBytes: 1024 * bytesPerGb,
+  power: { batteryPercent: 100, source: "battery" },
+  runningTasks: 100,
+};
+
+/**
+ * Fits the note under its cap. Which computers are kept is decided with room for live facts
+ * (`liveFactsRoom`) rather than the facts themselves, so the routes (and the warm-engine key,
+ * `machineAccessLaunchIdentity`) never change because a number did: computers are dropped whole
+ * from the end, the Home computer last. Facts wider than that room are then left off (other
+ * computers' from the end, the Home's, then this Run's own) only while the note would not fit.
+ */
 export function fitMachineAccessNotice(context: MachineAccessRunContext): MachineAccessRunContext {
+  const fits = (candidate: MachineAccessRunContext) =>
+    Buffer.byteLength(renderMachineAccessNotice(candidate), "utf8") <= machineAccessNoticeMaxBytes;
+  const withoutLive = ({ live: _live, ...machine }: MachineAccessRunMachine) => machine;
+  const withRoom = (machine: MachineAccessRunMachine) =>
+    machine.live ? { ...machine, live: liveFactsRoom } : machine;
   const machines = [...context.machines];
   let omittedMachines = context.omittedMachines;
+  const snapshot = (
+    listed: readonly MachineAccessRunMachine[],
+    live: LiveMachineFacts | undefined,
+  ): MachineAccessRunContext => ({
+    ...(context.callerIsHome !== undefined ? { callerIsHome: context.callerIsHome } : {}),
+    callerMachineName: context.callerMachineName,
+    ...(live !== undefined ? { live } : {}),
+    machines: [...listed],
+    omittedMachines,
+  });
   while (
     machines.length > 0 &&
-    Buffer.byteLength(
-      renderMachineAccessNotice({
-        callerMachineName: context.callerMachineName,
-        machines,
-        omittedMachines,
-      }),
-      "utf8",
-    ) > machineAccessNoticeMaxBytes
+    !fits(snapshot(machines.map(withRoom), context.live && liveFactsRoom))
   ) {
-    machines.pop();
+    // Drop non-Home machines from the end first so an away Run keeps the Home computer
+    // and its Agent home path as long as anything fits.
+    machines.splice(findLastDropIndex(machines), 1);
     omittedMachines += 1;
   }
-  return { callerMachineName: context.callerMachineName, machines, omittedMachines };
+  let callerLive = context.live;
+  const listed = [...machines];
+  const order = [
+    ...listed.flatMap((machine, index) => (machine.home ? [] : [index])).reverse(),
+    ...listed.flatMap((machine, index) => (machine.home ? [index] : [])),
+  ];
+  for (const index of order) {
+    if (fits(snapshot(listed, callerLive))) return snapshot(listed, callerLive);
+    if (listed[index]?.live) listed[index] = withoutLive(listed[index]);
+  }
+  if (!fits(snapshot(listed, callerLive))) callerLive = undefined;
+  return snapshot(listed, callerLive);
 }
 
 /**
@@ -472,23 +596,39 @@ export function renderMachineAccessNotice(
   context: MachineAccessRunContext,
   unavailable?: MachineAccessUnavailableReason,
 ): string {
-  if (context.machines.length === 0 && context.omittedMachines === 0)
-    return noReachableComputersNotice(context.callerMachineName);
+  if (context.machines.length === 0 && context.omittedMachines === 0) {
+    return noReachableComputersNotice(context.callerMachineName, {
+      ...(context.callerIsHome !== undefined ? { callerIsHome: context.callerIsHome } : {}),
+      ...(context.live !== undefined ? { live: context.live } : {}),
+    });
+  }
+  const away = renderAwayAgentHomeSentence(context);
   const lines = [
-    `This Run is on ${context.callerMachineName}.`,
+    formatCallerSentence(context.callerMachineName, context.live),
+    ...(away ? [away] : []),
     context.machines.length === 0
       ? `No computers are listed for access from this Run.${
           unavailable ? ` ${machineAccessUnavailableSentence(unavailable)}` : ""
         }`
       : "Other computers you can reach over SSH (ssh, scp, sftp, rsync, git as usual; no interactive terminal, so run non-interactive commands):",
     ...context.machines
-      .toSorted((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0))
+      .toSorted(
+        (a, b) =>
+          (a.home ? 0 : 1) - (b.home ? 0 : 1) ||
+          (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0),
+      )
       .map((machine) => {
         const platform = machine.platform === "darwin" ? "macOS" : "Linux";
         const status =
           machine.status === "online" ? "online" : machine.lastSeenAt ? "offline" : "never seen";
+        const details = [
+          platform,
+          status,
+          ...(machine.home ? ["Home computer"] : []),
+          ...(machine.live ? [formatLiveMachineFacts(machine.live)] : []),
+        ].join(", ");
         const shares = renderMachineNoticeShares(machine.shares);
-        return `- ${machine.alias} (${platform}, ${status}): ${shares}; commands ${machine.commands ? "allowed" : "off"}; port forwarding ${machine.forwarding ? "allowed" : "off"}${renderMachineNoticeFullAccess(machine)}.`;
+        return `- ${machine.alias} (${details}): ${shares}; commands ${machine.commands ? "allowed" : "off"}; port forwarding ${machine.forwarding ? "allowed" : "off"}${renderMachineNoticeFullAccess(machine)}.`;
       }),
   ];
   if (context.omittedMachines > 0) {

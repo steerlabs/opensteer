@@ -53,6 +53,8 @@ export const chatScreenHooks = {
   useAgentPluginOptions: "Reads which plugins a grant may name; sends nothing.",
   useAgentSignIns:
     "Reads the sign-ins waiting for an answer (connections.authorizations.list), again when connections change; sends nothing.",
+  useConnectionAttempts:
+    "Reads which apps reached the Home without signing in (connections.attempts.list) while Connect an agent waits for one; sends nothing.",
   usePersonalRemoteAccess:
     "Remote access to this Home, shown on the Connected agents list: its own page and its own tests, no chat or account.",
   useScreenAction:

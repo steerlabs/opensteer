@@ -7,6 +7,7 @@ import {
   RunnerAgentHomeReportSchema,
   RunnerHomeFileResultSchema,
   RunnerOutputImagePublishSchema,
+  agentInstructionsMaxBytes,
   decodeHomeFileExportBundle,
   encodeHomeFileExportBundle,
 } from "./home-files.js";
@@ -78,6 +79,11 @@ describe("home-files protocol", () => {
       {
         ...fence,
         requestId: randomUUID(),
+        type: "host.home-files.instructions",
+      },
+      {
+        ...fence,
+        requestId: randomUUID(),
         type: "host.home-files.cancel",
       },
     ] as const;
@@ -114,6 +120,22 @@ describe("home-files protocol", () => {
 
   it("enforces result invariants and bounds on home-files and output-image frames", () => {
     const requestId = randomUUID();
+    // Agent home's instructions: text or null, at most `agentInstructionsMaxBytes` UTF-8 bytes.
+    for (const [text, valid] of [
+      [null, true],
+      ["Home rules", true],
+      ["é".repeat(agentInstructionsMaxBytes / 2), true],
+      ["é".repeat(agentInstructionsMaxBytes / 2 + 1), false],
+    ] as const)
+      expect(
+        RunnerOperationalMessageSchema.safeParse({
+          ...fence,
+          data: { kind: "instructions", text },
+          ok: true,
+          requestId,
+          type: "runner.home-files.result",
+        }).success,
+      ).toBe(valid);
     expect(
       RunnerHomeFileResultSchema.safeParse({
         ...fence,

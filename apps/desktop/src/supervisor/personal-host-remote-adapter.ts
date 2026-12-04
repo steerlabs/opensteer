@@ -52,7 +52,11 @@ export class DesktopPersonalHostRemoteAdapter
   async configureConnect(routeOrigin: string): Promise<PersonalHostAccessRouteEnvelope> {
     const runtime = await this.#requireRuntime();
     const status = PersonalRemoteAccessStatusSchema.parse(
-      await this.#host.configure(runtime, { mode: "connect", routeOrigin, schemaVersion: 1 }),
+      await this.#host.configure(runtime, {
+        mode: "connect",
+        routeOrigin,
+        schemaVersion: 1,
+      }),
     );
     if (status.mode !== "connect" || !status.route) {
       throw new Error("Personal Host did not commit the signed Connect route.");
@@ -95,6 +99,7 @@ export class DesktopPersonalHostRemoteAdapter
     const runtime = await this.#requireRuntime();
     assertSamePersonalHostAuthority(projection.authority, runtime);
     await this.#host.publishConnectProjection(runtime, {
+      ...(projection.connector ? { connector: projection.connector } : {}),
       expectedAccessRoute: projection.accessRoute,
       schemaVersion: 2,
       state: projection.state,

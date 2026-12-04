@@ -596,7 +596,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         environmentId: createId("environment"),
         runnerId,
         runnerKind: "local",
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         modules: { browser: { runtimeId: "browser", wireVersion: 2 } },
         name,
         tokenSuffix: runnerId,
@@ -730,7 +730,6 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         } as unknown as AdministrationDependencies,
         () => {},
       ),
-      () => true,
     );
     const caller = selectedCaller(f.userId, "listing", grant);
     const computers = await handler.computer_list({ caller, input: {}, operationKey: "list" });

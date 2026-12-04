@@ -339,7 +339,7 @@ while kill -0 "$pid" 2>/dev/null; do
 
 Trial ready ($(date +%H:%M:%S))
   Home              http://127.0.0.1:$host_port  (PostgreSQL on 127.0.0.1:$postgres_port)
-  Connected agents  http://127.0.0.1:$host_port/internal/v1/mcp
+  Connected agents  http://127.0.0.1:$host_port/mcp
                     On the sign-in page, copy the "Open in Opensteer" link and run:
                     bash scripts/desktop-trial.sh$root_argument open-link '<that link>'
                     Clicking it instead gives it to the installed Opensteer.

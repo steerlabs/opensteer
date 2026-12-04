@@ -4,6 +4,7 @@ import {
   type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
+import type { AgentConnectionRoute } from "@opensteer/protocol";
 import type { AgentConnectionStore } from "@opensteer/database";
 import { createHash } from "node:crypto";
 
@@ -35,7 +36,10 @@ export class ConnectionAuthenticator {
     this.store = store;
   }
 
-  async authenticate(bearer: string, resource?: string): Promise<AuthenticatedConnection> {
+  async authenticate(
+    bearer: string,
+    resource?: AgentConnectionRoute | string,
+  ): Promise<AuthenticatedConnection> {
     if (!/^ost_mcp_[A-Za-z0-9_-]{43}$/.test(bearer)) throw invalidConnection();
     const connection = await this.store.authenticate(credentialHash(bearer), resource);
     // Only an MCP connection signs in, and every one of them expires.

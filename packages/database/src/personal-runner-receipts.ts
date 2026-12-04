@@ -10,6 +10,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Selectable } from "kysely";
 import type { ExecutionBindingFacts } from "./execution-authority.js";
+import { threadExecutionAdmitted } from "./resource-access.js";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
 import type { RunAttemptTable, RunRow } from "./schema.js";
@@ -244,28 +245,12 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       "sessionRunner.id as sessionRunnerRowId",
       "sessionRunner.revokedAt as sessionRunnerRevokedAt",
       eb
-        .selectFrom("personalSettings")
-        .select("agentHomeComputerId")
-        .where("ownerId", "=", run.requestedBy)
-        .as("agentHomeComputerId"),
-      eb
         .exists(
           eb
             .selectFrom("threads")
-            .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
-            .innerJoin(
-              "personalSettings",
-              "personalSettings.agentHomeComputerId",
-              "executionEnvironments.runnerId",
-            )
-            .innerJoin("users", "users.id", "personalSettings.ownerId")
-            .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
             .select(sql.lit(1).as("admitted"))
             .where("threads.id", "=", run.threadId)
-            .where("personalSettings.singletonKey", "=", "personal")
-            .where("personalSettings.ownerId", "=", run.requestedBy)
-            .where("users.disabledAt", "is", null)
-            .where("runners.revokedAt", "is", null),
+            .where(threadExecutionAdmitted(run.requestedBy)),
         )
         .as("threadAdmitted"),
     ])
@@ -314,7 +299,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     sessionStatus,
     sessionRunnerRowId,
     sessionRunnerRevokedAt,
-    agentHomeComputerId,
     threadAdmitted,
     ...attempt
   } = bound;
@@ -322,7 +306,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     run,
     attempt,
     binding:
-      sessionActive && agentHomeComputerId && sessionRunnerRowId
+      sessionActive && sessionRunnerRowId
         ? {
             environmentId: run.environmentId,
             finishIntent: run.finishIntent,
@@ -331,7 +315,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
             runStatus: run.status,
             runBindingGeneration: run.bindingGeneration,
             threadId: run.threadId,
-            agentHomeComputerId,
             bindingGeneration: sessionBindingGeneration,
             providerSessionHarnessInstanceId: sessionHarnessInstanceId!,
             leaseExpiresAt: sessionLeaseExpiresAt,

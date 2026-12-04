@@ -1,5 +1,6 @@
 import { DeviceFactsSchema, DeviceIdSchema, requestReasonMaxLength } from "@opensteer/core";
 import { IntegrationAccessSchema } from "@opensteer/integration-core/access";
+import { LiveMachineFactsSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { CursorSchema, OperationKeySchema } from "./inputs.js";
@@ -30,7 +31,7 @@ export const computer_list = defineAgentTool({
   name: "computer_list",
   title: "List computers",
   description:
-    "List the computers and phones you can see, including whether each is online, what it can do and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Only computers that host work can run tasks or open shells. Listing a computer does not grant access.",
+    "List the computers and phones you can see, including whether each is online, whether it can run tasks, its live memory, running tasks and power, and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Listing a computer does not grant access.",
   input: z.strictObject({
     cursor: CursorSchema.optional().describe("nextCursor from the previous page."),
   }),
@@ -44,11 +45,18 @@ export const computer_list = defineAgentTool({
         online: z.boolean(),
         asleep: z.boolean().optional(),
         facts: DeviceFactsSchema.nullable().optional(),
+        live: LiveMachineFactsSchema.optional(),
         hosting: z.boolean(),
         canRunTasks: z.boolean(),
+        temporary: z.literal(true).optional(),
         capabilities: z.array(z.string()),
         revoked: z.boolean(),
-        access: z.object({ browser: accessState, apps: accessState, files: accessState }),
+        access: z.object({
+          browser: accessState,
+          apps: accessState,
+          files: accessState,
+          agents: accessState.optional(),
+        }),
         sessions: z.array(z.object({ id: z.string() })),
         phoneDisplay: PhoneDisplaySchema.optional(),
       }),

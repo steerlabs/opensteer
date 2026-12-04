@@ -55,9 +55,15 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * it ran engines, which its drivers already say. No app speaking 66 was
  * released before that, so it is one number, not two: CI admits exactly this
  * cutover (`.github/scripts/ci-stable-api.mjs`).
+ *
+ * 67 runs tasks on every computer: a Run's start is no longer held waiting for
+ * another Run, a device says whether it is temporary and its live facts, a
+ * device's capabilities and access policy carry its Run tasks switch, and a
+ * Runner can be enrolled as temporary. No app speaking 66 was released, so this
+ * too is one number, and CI admits it as its own cutover.
  */
-export const hostApiVersion = 66;
-export const minimumHostApiVersion = 66;
+export const hostApiVersion = 67;
+export const minimumHostApiVersion = 67;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

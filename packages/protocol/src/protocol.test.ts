@@ -16,6 +16,7 @@ import {
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
   RunnerCommandSchema,
+  agentInstructionsMaxBytes,
   RunnerDescriptorSchema,
   RunnerHarnessDriverSchema,
   RunnerHarnessDriverViewSchema,
@@ -302,8 +303,6 @@ describe("wire protocol", () => {
           sources: harnessSources("openai", "OpenAI"),
         },
       ],
-
-      maxConcurrentRuns: 2,
     } as const;
     const descriptor = {
       bootId: `rbt_${randomUUID()}`,
@@ -579,7 +578,10 @@ describe("wire protocol", () => {
       desired: [
         {
           activationId,
-          agentHome: { computerId: createId("runner"), path: "/tmp/home" },
+          workspace: {
+            kind: "agent-home",
+            folder: { computerId: createId("runner"), path: "/tmp/home" },
+          },
           anchorThreadId: createId("thread"),
           capabilities: {
             browserCdp: null,
@@ -723,13 +725,47 @@ describe("wire protocol", () => {
       ],
       reports: { messages: [], omittedCount: 0, throughSequence: null },
       type: "run.execute" as const,
-      agentHome: { computerId: createId("runner"), path: "/tmp/agent-home" },
+      workspace: {
+        kind: "agent-home" as const,
+        folder: { computerId: createId("runner"), path: "/tmp/agent-home" },
+      },
     };
 
     const parsed = RunnerCommandSchema.safeParse(base);
     expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(
       true,
     );
+    // Away from the Agent home computer, the Home's AGENTS.md text travels with the Run, bounded.
+    for (const instructions of [null, "Home rules", "x".repeat(agentInstructionsMaxBytes)])
+      expect(
+        RunnerCommandSchema.safeParse({ ...base, workspace: { kind: "away", instructions } })
+          .success,
+      ).toBe(true);
+    expect(
+      RunnerCommandSchema.safeParse({
+        ...base,
+        workspace: { kind: "away", instructions: "x".repeat(agentInstructionsMaxBytes + 1) },
+      }).success,
+    ).toBe(false);
+    // The bound is UTF-8 bytes, not UTF-16 code units: "é" is one unit and two bytes.
+    expect(
+      RunnerCommandSchema.safeParse({
+        ...base,
+        workspace: { kind: "away", instructions: "é".repeat(agentInstructionsMaxBytes / 2) },
+      }).success,
+    ).toBe(true);
+    expect(
+      RunnerCommandSchema.safeParse({
+        ...base,
+        workspace: { kind: "away", instructions: "é".repeat(agentInstructionsMaxBytes / 2 + 1) },
+      }).success,
+    ).toBe(false);
+    expect(
+      RunnerCommandSchema.safeParse({
+        ...base,
+        workspace: { kind: "away", instructions: null, folder: base.workspace.folder },
+      }).success,
+    ).toBe(false);
     expect(RunnerCommandSchema.safeParse({ ...base, inputs: [] }).success).toBe(false);
     // The Run has one Host credential, the tool plan's.
     expect(
@@ -869,8 +905,6 @@ describe("wire protocol", () => {
         modules: {
           agents: {
             environmentIds: [createId("environment")],
-
-            maxConcurrentRuns: 1,
           },
         },
         name: "Main runner",

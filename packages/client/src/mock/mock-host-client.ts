@@ -691,6 +691,8 @@ const mockPiHarnessInstanceId = "hin_00000000-0000-4000-8000-000000000006";
 const mockCursorHarnessInstanceId = "hin_00000000-0000-4000-8000-000000000007";
 /** The Cursor account on the work location whose computer has no Cursor CLI. */
 const mockAwaySiteCursorHarnessInstanceId = "hin_00000000-0000-4000-8000-000000000008";
+/** The Claude Code account on the connected MacBook Pro. */
+const mockMacBookClaudeHarnessInstanceId = "hin_00000000-0000-4000-8000-000000000009";
 /** What an engine that translates every mode declares — Codex and Claude Code do. */
 const mockEveryAccessMode = ThreadAccessModeSchema.options;
 /**
@@ -700,6 +702,8 @@ const mockEveryAccessMode = ThreadAccessModeSchema.options;
 const mockThreeAccessModes = ThreadAccessModeSchema.options.filter((mode) => mode !== "auto");
 /** The work location whose computer has no Cursor CLI on it. */
 const mockAwaySiteEnvironmentId = "env_00000000-0000-4000-8000-000000000002";
+/** The connected MacBook Pro that can also run tasks alongside the Home. */
+const mockMacBookEnvironmentId = "env_00000000-0000-4000-8000-000000000003";
 /** Exactly what the Cursor driver reports when the CLI is not installed. */
 const mockCursorNotInstalledReason =
   "Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install";
@@ -1726,9 +1730,7 @@ const mockMachines: readonly MachineSummary[] = [
       },
       revision: 3,
     },
-    // A Personal Deployment admits another computer only to be reached, so its
-    // grant is exactly `shell` and it never advertises `agents`.
-    allowedModules: ["integrations", "shell"],
+    allowedModules: ["agents", "integrations", "shell"],
     detail: null,
     device: { form: "laptop", platform: "macos" },
     enrollmentId: "ren_runner_laptop",
@@ -1749,6 +1751,7 @@ const mockMachines: readonly MachineSummary[] = [
     lastSeenAt: "2026-09-13T08:12:00.000Z",
 
     modules: {
+      agents: { checkedAt: null, detail: null, readiness: "ready" },
       integrations: { checkedAt: null, detail: null, readiness: "ready" },
       shell: { checkedAt: null, detail: null, readiness: "ready" },
     },
@@ -2256,6 +2259,12 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return mockRefusal(error);
       }
     },
+    "connections.attempts.list": async ({ since }) =>
+      rpcSuccess({
+        attempts: client.connectionAttempts.filter(
+          (attempt) => since === undefined || Date.parse(attempt.at) > Date.parse(since),
+        ),
+      }),
     "personal.remoteAccess.get": async () => rpcSuccess(client.remoteAdministration),
     "personal.accountLink.get": async () =>
       rpcSuccess({
@@ -3612,6 +3621,11 @@ async function executeMockCommand(
       return rpcSuccess({ type: command.type });
     case "connection.intent.create":
       return rpcSuccess({ type: command.type, expiresAt: client.expectConnection(command.agent) });
+    case "connection.token.create": {
+      const created = client.createTokenConnection(command);
+      for (const listener of client.connectionsListeners) listener();
+      return rpcSuccess({ type: command.type, ...created });
+    }
     case "session.revoke":
       await client.revokeSession(command.sessionId);
       return rpcSuccess({ type: command.type });
@@ -3621,6 +3635,7 @@ async function executeMockCommand(
           command.name,
           command.access,
           command.preparedIdentity,
+          command.ephemeral,
         )),
         type: command.type,
       });
@@ -5457,6 +5472,30 @@ export class MockHostClient implements HostClient {
   arriveSignIn(signIn: MockPendingSignIn): void {
     this.#state.arriveSignIn(signIn);
   }
+  /** An app reached the Home's MCP address and failed to sign in, as the Home records it. */
+  recordConnectionAttempt(attempt: import("@opensteer/protocol").AgentConnectionAttempt): void {
+    this.#state.connectionAttempts.push(attempt);
+  }
+  /** The desktop moves the latest Remote access change on, as the Home then reports it. */
+  setPersonalRemoteOperationState(state: "running" | "succeeded" | "failed"): void {
+    const operation = this.#state.remoteAdministration.operation;
+    if (!operation) throw new Error("No Remote access change to move on.");
+    this.#state.remoteAdministration = {
+      ...this.#state.remoteAdministration,
+      operation: { ...operation, state },
+      revision: this.#state.remoteAdministration.revision + 1,
+    };
+    for (const listener of this.#state.remoteAdministrationListeners) listener();
+  }
+  /** How reachable Connect is now, as the Home reports it; null reads as reachable. */
+  setPersonalRemoteReach(reach: import("@opensteer/protocol").PersonalRemoteReach | null): void {
+    this.#state.remoteAdministration = {
+      ...this.#state.remoteAdministration,
+      reach,
+      revision: this.#state.remoteAdministration.revision + 1,
+    };
+    for (const listener of this.#state.remoteAdministrationListeners) listener();
+  }
   /** What the page that started a sign-in reads at `/oauth/mcp/status`. */
   signInStatus(requestId: string): import("@opensteer/protocol").AgentConnectionSignInStatus {
     return this.#state.signInStatus(requestId);
@@ -6654,6 +6693,48 @@ class MockHostState {
     }
   >();
   readonly #intents = new Map<string, { readonly createdAt: string; readonly expiresAt: string }>();
+  /** Failed MCP attempts the Home kept for Connect (`connections.attempts.list`). */
+  connectionAttempts: import("@opensteer/protocol").AgentConnectionAttempt[] = [];
+  readonly #tokens = new Map<
+    string,
+    { readonly connection: import("@opensteer/protocol").AgentConnection; readonly token: string }
+  >();
+  /**
+   * An access token, as the Home makes one: an ordinary connection that signs in with a token.
+   * The same idempotency key returns the same connection and token.
+   */
+  createTokenConnection(command: Extract<HostApiCommand, { type: "connection.token.create" }>) {
+    const earlier = this.#tokens.get(command.idempotencyKey);
+    if (earlier) return earlier;
+    throwModeRefusal(connectionModeRefusal("agent", command.accessMode));
+    const now = this.now();
+    const connection: import("@opensteer/protocol").AgentConnection = {
+      id: `mcn_${crypto.randomUUID()}`,
+      userId: this.snapshot.user!.id,
+      label: outsideName(command.label, 120) || "Access token",
+      clientName: outsideName(command.label, 120) || "Access token",
+      accessMode: command.accessMode,
+      grant: command.grant,
+      grantRevision: 1,
+      consentVersion: 2,
+      client: { fingerprint: null, redirectOrigin: null },
+      credential: "token",
+      state: "active",
+      lastActionUncertain: false,
+      revokedAt: null,
+      createdAt: now.toISOString(),
+      connectedAt: now.toISOString(),
+      lastUsedAt: null,
+      expiresAt: new Date(now.getTime() + 90 * 24 * 60 * 60_000).toISOString(),
+    };
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const bytes = crypto.getRandomValues(new Uint8Array(43));
+    const token = `ost_mcp_${Array.from(bytes, (byte) => alphabet[byte % 64]).join("")}`;
+    this.connections.push(connection);
+    const created = { connection, token };
+    this.#tokens.set(command.idempotencyKey, created);
+    return created;
+  }
   /** Another sign-in arrives, as an agent starting one does: every app's list reads it. */
   arriveSignIn(signIn: MockPendingSignIn): void {
     this.#signIns.set(signIn.consent.requestId, {
@@ -8157,7 +8238,7 @@ class MockHostState {
                 }
               : {}),
             ...(options.memoryPasses === "waiting-for-model"
-              ? { waitingReason: "Waiting for an eligible AI account on the hosting computer." }
+              ? { waitingReason: "Waiting for an eligible AI account on this task’s computer." }
               : {}),
           },
         });
@@ -12298,6 +12379,7 @@ class MockHostState {
     name: string,
     access?: import("@opensteer/protocol").DeviceInitialAccess,
     preparedIdentity?: import("@opensteer/protocol").DevicePreparedIdentity,
+    ephemeral?: boolean,
   ) {
     const cleanedName = outsideName(name, 120) || "Computer";
     const expiresAt = new Date(this.now().getTime() + 10 * 60_000).toISOString();
@@ -12349,6 +12431,7 @@ class MockHostState {
           revocable: false,
           status: "pending",
           runtimeVersion: null,
+          ...(ephemeral ? { lifecycle: "temporary" as const } : {}),
         },
       ],
     });
@@ -12396,23 +12479,65 @@ class MockHostState {
     if (!machine?.access || machine.access.revision !== expectedRevision) return null;
     if (machine.kind === "home" && !deviceAccess(policy).browser)
       throw new Error("Home's browser is always available to your agent.");
+    if (machine.kind === "home" && !deviceAccess(policy).agents)
+      throw new Error("Tasks can always run on your Home.");
     const revision = machine.access.revision + 1;
+    const mergedPolicy: MachineAccessPolicy = {
+      ...machine.access.policy,
+      ...policy,
+      browser: policy.browser ?? deviceAccess(machine.access.policy).browser,
+      apps: policy.apps ?? deviceAccess(machine.access.policy).apps,
+      ...(policy.agents !== undefined
+        ? { agents: policy.agents }
+        : machine.access.policy.agents !== undefined
+          ? { agents: machine.access.policy.agents }
+          : {}),
+    };
+    const nextAgents = machine.kind === "home" || deviceAccess(mergedPolicy).agents;
     this.update({
       ...this.snapshot,
+      environments: this.snapshot.environments.map((environment) =>
+        environment.runnerId === machineId
+          ? {
+              ...environment,
+              can: { ...environment.can, executeTasks: environment.connected && nextAgents },
+            }
+          : environment,
+      ),
       machines: this.snapshot.machines.map((entry) =>
         entry.id === machineId && entry.access
           ? {
               ...entry,
               access: {
                 ...entry.access,
-                policy: {
-                  ...entry.access.policy,
-                  ...policy,
-                  browser: policy.browser ?? deviceAccess(entry.access.policy).browser,
-                  apps: policy.apps ?? deviceAccess(entry.access.policy).apps,
-                },
+                policy: mergedPolicy,
                 revision,
               },
+              ...(entry.capabilities?.agents
+                ? {
+                    capabilities: {
+                      ...entry.capabilities,
+                      agents: {
+                        ...entry.capabilities.agents,
+                        enabled: entry.capabilities.agents.supported && nextAgents,
+                        state: !entry.capabilities.agents.supported
+                          ? "unsupported"
+                          : !nextAgents
+                            ? "disabled"
+                            : entry.status === "online"
+                              ? "ready"
+                              : "unavailable",
+                        reason: !entry.capabilities.agents.supported
+                          ? { kind: "unsupported" }
+                          : !nextAgents
+                            ? { kind: "access-off" }
+                            : entry.status === "online"
+                              ? null
+                              : { kind: "driver-offline" },
+                      },
+                    },
+                  }
+                : {}),
             }
           : entry,
       ),
@@ -16267,9 +16392,36 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           },
         ],
         id: mockAwaySiteEnvironmentId,
-        kind: "main",
+        kind: "local",
         name: "Studio iMac",
         runnerId: "rnr_44444444-4444-4444-8444-444444444444",
+        status: "connected",
+      },
+      // A connected Mac that can run tasks alongside the Home, so the computer
+      // picker is reachable in mock mode.
+      {
+        can: { executeTasks: true },
+        capabilities: ["filesystem"],
+        connected: true,
+        harnessAuthenticationAllowed: true,
+        harnessCatalogs: [
+          {
+            ...mockClaudeCatalog,
+            harnessInstanceId: HarnessInstanceIdSchema.parse(mockMacBookClaudeHarnessInstanceId),
+          },
+        ],
+        harnessDrivers: [
+          {
+            accessModes: [...mockEveryAccessMode],
+            driverKind: "claude",
+            readiness: "runtime-check",
+            sources: [...mockClaudeSources],
+          },
+        ],
+        id: mockMacBookEnvironmentId,
+        kind: "local",
+        name: "Alex's MacBook Pro",
+        runnerId: "rnr_33333333-3333-4333-8333-333333333333",
         status: "connected",
       },
     ],
@@ -16364,6 +16516,17 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
         name: "Cursor",
         runtimeRevision: 1,
         sourceId: "cursor",
+        stateKind: "ambient",
+      },
+      {
+        driverKind: "claude",
+        enabled: true,
+        environmentId: mockMacBookEnvironmentId,
+        id: mockMacBookClaudeHarnessInstanceId,
+        isDefault: true,
+        name: "Claude Code",
+        runtimeRevision: 1,
+        sourceId: "anthropic",
         stateKind: "ambient",
       },
     ],

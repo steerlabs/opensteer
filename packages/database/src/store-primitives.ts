@@ -11,10 +11,8 @@ import { durableWindowCursorMaxCharacters } from "@opensteer/protocol";
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kysely";
 import { refreshExecuteClaimProof } from "./personal-run-state.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
-import {
-  admitThreadExecution,
-  executionEnvironmentIsAvailableToUser,
-} from "./execution-authority.js";
+import { admitThreadExecution } from "./execution-authority.js";
+import { executionEnvironmentIsAvailableToUser } from "./resource-access.js";
 import { databaseOperationOptions } from "./operation-budget.js";
 import type { DatabaseSchema } from "./schema.js";
 import { type CommandRow, type RunRow } from "./schema.js";
@@ -151,28 +149,6 @@ export async function principalIdForUser(
     });
   }
   return principal.id;
-}
-/**
- * Holds a queued Run as waiting for another Run on its computer to finish: the Home's own
- * capacity decision (its Runner has no free slot) or that Runner's refusal for capacity
- * (returnRunToQueue with the same reason). Writes nothing when the Run already has a hold.
- */
-export async function holdRunForAnotherRun(
-  transaction: Transaction<DatabaseSchema>,
-  runId: import("@opensteer/core").RunId,
-): Promise<boolean> {
-  const held = await transaction
-    .updateTable("runs")
-    .set({ startHoldReason: "waiting-for-run" })
-    .where("id", "=", runId)
-    .where("status", "=", "queued")
-    .where("startHoldReason", "is", null)
-    .returning(["threadId"])
-    .executeTakeFirst(databaseOperationOptions());
-  if (!held) return false;
-  await publishRunQueue(transaction, held.threadId, runId);
-  await projectThreadState(transaction, held.threadId);
-  return true;
 }
 export async function returnRunToQueue(
   transaction: Transaction<DatabaseSchema>,

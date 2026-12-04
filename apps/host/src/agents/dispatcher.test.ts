@@ -10,6 +10,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { sealRequestResponse } from "../identity/request-response-vault.js";
 import { HostCommandDispatcher } from "./dispatcher.js";
+import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 describe("HostCommandDispatcher Request responses", () => {
   it("decrypts the sealed response only at Runner dispatch", async () => {
     const vault = new AesGcmSecretVault(
@@ -53,6 +54,7 @@ describe("HostCommandDispatcher Request responses", () => {
       },
     );
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
       attachmentRunTokens: {
         issue: () => "attachment-token",
@@ -160,6 +162,7 @@ describe("HostCommandDispatcher Request responses", () => {
       provenNotStarted: true,
     });
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
       attachmentRunTokens: { issue: () => "attachment-token" } as never,
       attachments: { listForRun: async () => [] },
@@ -213,6 +216,7 @@ describe("HostCommandDispatcher Request responses", () => {
     const runId = createId("run");
     const threadId = createId("thread");
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
       attachmentRunTokens: {
         issue: () => "attachment-token",
@@ -833,6 +837,139 @@ describe("HostCommandDispatcher model selection", () => {
       expect(command.context.personLineage).toBe(personLineage);
     },
   );
+  describe("where the Run works", () => {
+    const plan = {
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+    };
+    const sent = (dispatch: ReturnType<typeof dispatchRun>["dispatch"]) => {
+      const command = dispatch.mock.calls[0]![0];
+      if (command.type !== "run.execute") throw new Error("Expected run.execute");
+      return command;
+    };
+
+    it("works in Agent home on the Agent home computer, which reads AGENTS.md itself", async () => {
+      const readAgentInstructions = vi.fn(async () => "never read");
+      const { agentHome, dispatch, run } = dispatchRun({ ...plan, readAgentInstructions });
+      await run();
+      expect(sent(dispatch).workspace).toEqual({ kind: "agent-home", folder: agentHome });
+      // No Runner round trip on the Home.
+      expect(readAgentInstructions).not.toHaveBeenCalled();
+    });
+
+    it("sends the Home's AGENTS.md, read live, to a Run on another computer", async () => {
+      let text = "First version";
+      const readAgentInstructions = vi.fn(async () => text);
+      const first = dispatchRun({ ...plan, away: true, readAgentInstructions });
+      await first.run();
+      expect(sent(first.dispatch).workspace).toEqual({
+        kind: "away",
+        instructions: "First version",
+      });
+      expect(readAgentInstructions).toHaveBeenCalledWith(first.agentHome, expect.any(AbortSignal));
+      text = "Second version";
+      const second = dispatchRun({ ...plan, away: true, readAgentInstructions });
+      await second.run();
+      expect(sent(second.dispatch).workspace).toEqual({
+        kind: "away",
+        instructions: "Second version",
+      });
+    });
+
+    it("sends no instructions when the Home has no AGENTS.md", async () => {
+      const { dispatch, run } = dispatchRun({
+        ...plan,
+        away: true,
+        readAgentInstructions: async () => null,
+      });
+      await run();
+      expect(sent(dispatch).workspace).toEqual({ kind: "away", instructions: null });
+    });
+
+    it("reads nothing for a Run without personal context", async () => {
+      const readAgentInstructions = vi.fn(async () => "personal");
+      const { dispatch, run } = dispatchRun({
+        ...plan,
+        away: true,
+        personalContext: false,
+        readAgentInstructions,
+      });
+      await run();
+      expect(sent(dispatch).workspace).toEqual({ kind: "away", instructions: null });
+      expect(readAgentInstructions).not.toHaveBeenCalled();
+    });
+
+    it("short-circuits an away personal Run before catalog inspection when Home Runner is disconnected", async () => {
+      const readAgentInstructions = vi.fn(async () => "should not be read");
+      const { acquireExecutionBinding, dispatch, inspectHarnesses, run } = dispatchRun({
+        ...plan,
+        away: true,
+        homeConnected: false,
+        readAgentInstructions,
+      });
+      const failure = await run().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(CommandDispatchError);
+      expect(failure).toMatchObject({ disposition: "retry" });
+      expect((failure as Error).message).toContain("could not be read from the Home");
+      expect(inspectHarnesses).not.toHaveBeenCalled();
+      expect(readAgentInstructions).not.toHaveBeenCalled();
+      expect(acquireExecutionBinding).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("holds the Run for retry when the Home cannot answer, never starting it without", async () => {
+      const { acquireExecutionBinding, dispatch, run } = dispatchRun({
+        ...plan,
+        away: true,
+        readAgentInstructions: async () => {
+          throw new OpensteerError({
+            code: "runner_offline",
+            message: "The Home computer is offline",
+          });
+        },
+      });
+      const failure = await run().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(CommandDispatchError);
+      expect(failure).toMatchObject({ disposition: "retry" });
+      expect(dispatch).not.toHaveBeenCalled();
+      // Nothing was bound for a Run that did not start.
+      expect(acquireExecutionBinding).not.toHaveBeenCalled();
+    });
+
+    it("fails the Run, as the Runner's own read would, for an AGENTS.md that cannot be used", async () => {
+      const { dispatch, run } = dispatchRun({
+        ...plan,
+        away: true,
+        readAgentInstructions: async () => {
+          throw new OpensteerError({
+            code: "bad_request",
+            reason: agentInstructionsUnusable,
+            message: "Agent home instructions file is too large",
+          });
+        },
+      });
+      const failure = await run().catch((error: unknown) => error);
+      expect(failure).toMatchObject({ disposition: "failed" });
+      // The Home Run's own words.
+      expect((failure as Error).message).toBe("Agent home instructions file is too large");
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("retries only a Home that cannot answer now, whatever its error's code", async () => {
+      for (const code of ["conflict", "bad_request", "resource_exhausted", "timeout"] as const) {
+        const { dispatch, run } = dispatchRun({
+          ...plan,
+          away: true,
+          readAgentInstructions: async () => {
+            throw new OpensteerError({ code, message: "The Home did not answer" });
+          },
+        });
+        const failure = await run().catch((error: unknown) => error);
+        expect(failure).toMatchObject({ disposition: "retry" });
+        expect(dispatch).not.toHaveBeenCalled();
+      }
+    });
+  });
   const readerCapabilities = [
     "native-session-continuation-v1",
     "assignments-v1",
@@ -856,15 +993,39 @@ describe("HostCommandDispatcher model selection", () => {
       readonly runConnectionId: string | null;
       readonly taskOriginConnectionId: string | null;
     };
+    /** The Run's computer is not the Agent home computer. */
+    readonly away?: boolean;
+    readonly homeConnected?: boolean;
+    readonly personalContext?: boolean;
+    readonly readAgentInstructions?: ConstructorParameters<
+      typeof HostCommandDispatcher
+    >[0]["readAgentInstructions"];
   }) {
     const models = input.models.map((model) => HarnessModelDescriptorSchema.parse(model));
     const modelSelection = ModelSelectionSchema.parse(input.modelSelection);
     const environmentId = createId("environment");
     const computerId = createId("runner");
+    const agentHome = {
+      computerId: input.away ? createId("runner") : computerId,
+      path: "/tmp/dispatcher",
+    };
+    const acquireExecutionBinding = vi.fn(async () => ({
+      bindingGeneration: 1,
+      continuationEvent: null,
+      providerSessionId: createId("providerSession"),
+      providerSessionReference: null,
+    }));
     const harnessInstanceId = createId("harnessInstance");
     const requestedBy = createId("user");
     const runId = createId("run");
     const threadId = createId("thread");
+    const inspectHarnesses = vi.fn(async () => [
+      {
+        continuationIdentity: "continuation-test",
+        models,
+        status: "ready",
+      },
+    ]);
     const dispatch = vi.fn(
       async (
         _command: RunnerCommand,
@@ -875,6 +1036,7 @@ describe("HostCommandDispatcher model selection", () => {
       },
     );
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: input.readAgentInstructions ?? (async () => null),
       executionLeaseMs: 90_000,
       attachmentRunTokens: {
         issue: () => "attachment-token",
@@ -907,6 +1069,8 @@ describe("HostCommandDispatcher model selection", () => {
         canRunHarness: () => true,
         dispatch,
         connectionGenerationFor: () => 7,
+        isRunnerConnected: (id: string) =>
+          id === agentHome.computerId ? (input.homeConnected ?? true) : true,
         identityForEnvironment: () => ({
           bootId: "boot-run",
           connectionGeneration: 7,
@@ -915,13 +1079,7 @@ describe("HostCommandDispatcher model selection", () => {
           runnerId: computerId,
           modules: { agents: {} },
         }),
-        inspectHarnesses: async () => [
-          {
-            continuationIdentity: "continuation-test",
-            models,
-            status: "ready",
-          },
-        ],
+        inspectHarnesses,
       } as never,
       store: {
         admitExecution: async () => {
@@ -940,12 +1098,7 @@ describe("HostCommandDispatcher model selection", () => {
           if (input.lineage?.runConnectionId) return;
           throw new Error("Native Runs skip the connection witness");
         },
-        acquireExecutionBinding: async () => ({
-          bindingGeneration: 1,
-          continuationEvent: null,
-          providerSessionId: createId("providerSession"),
-          providerSessionReference: null,
-        }),
+        acquireExecutionBinding,
         assertActiveGrant: async () => undefined,
         renewActiveExecutionBindings: async () => [],
         listReachableMachines: async () => [],
@@ -973,8 +1126,8 @@ describe("HostCommandDispatcher model selection", () => {
             taskOriginConnectionId: null,
           },
           providerSessionStateLayout: "session",
-          personalContext: true,
-          agentHome: { computerId, path: "/tmp/dispatcher" },
+          personalContext: input.personalContext ?? true,
+          agentHome,
           history: [],
           historyWindow: {
             byteCount: 0,
@@ -1020,7 +1173,10 @@ describe("HostCommandDispatcher model selection", () => {
       type: "run.execute" as const,
     };
     return {
+      acquireExecutionBinding,
+      agentHome,
       dispatch,
+      inspectHarnesses,
       requestedBy,
       run: () => dispatcher.dispatch(command as CommandRow, new AbortController().signal),
     };
@@ -1064,6 +1220,7 @@ describe("HostCommandDispatcher run planning", () => {
         type: "run.execute" as const,
       };
       const dispatcher = new HostCommandDispatcher({
+        readAgentInstructions: async () => null,
         executionLeaseMs: 90_000,
         attachmentRunTokens: {
           issue: () => "attachment-token",
@@ -1232,7 +1389,7 @@ describe("HostCommandDispatcher run planning", () => {
             },
           }),
           type: "run.execute",
-          agentHome,
+          workspace: { kind: "agent-home", folder: agentHome },
         }),
         expect.any(AbortSignal),
         expect.objectContaining({
@@ -1306,6 +1463,7 @@ describe("HostCommandDispatcher run planning", () => {
         modules: { agents: {} },
       };
       const dispatcher = new HostCommandDispatcher({
+        readAgentInstructions: async () => null,
         executionLeaseMs: 90_000,
         attachmentRunTokens: { issue: () => "attachment-token" } as never,
         attachments: { listForRun: async () => [] },
@@ -1434,6 +1592,7 @@ describe("HostCommandDispatcher run planning", () => {
       pluginVersions: async () => [],
       pluginsTokens: {} as never,
       publicUrl: new URL("https://host.example"),
+      readAgentInstructions: async () => null,
       runners: {
         identityForEnvironment: () => ({
           bootId: "boot-old",
@@ -1506,6 +1665,7 @@ function steerDispatcher(input: {
   readonly succeedCommand: OpensteerStore["succeedCommand"];
 }): HostCommandDispatcher {
   return new HostCommandDispatcher({
+    readAgentInstructions: async () => null,
     executionLeaseMs: 90_000,
     attachmentRunTokens: {
       issue: () => "attachment-token",

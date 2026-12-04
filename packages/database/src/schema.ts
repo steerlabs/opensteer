@@ -247,6 +247,9 @@ interface PersonalRemoteAccessTable {
   generation: ColumnType<string, number | string, number | string>;
   mode: "off" | "connect" | "private";
   routeOrigin: string | null;
+  legacyRouteOrigins: ColumnType<readonly string[], string | undefined, string>;
+  legacyRouteOriginsExpiresAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  pendingRehomeOrigin: ColumnType<string | null, string | null | undefined, string | null>;
   updatedAt: Timestamp;
 }
 
@@ -558,6 +561,8 @@ interface RunnerTable {
   name: string;
   updateRequired: Generated<"agent-phone-outdated" | "runner-outdated" | null>;
   kind: "main" | "local" | "managed";
+  /** A temporary computer: removed once its Runner has been gone past a grace. From its enrollment. */
+  ephemeral: Generated<boolean>;
   publicKeyPem: string;
   publicKeyFingerprint: string;
   enrollmentTokenHash: string;
@@ -571,8 +576,6 @@ interface RunnerTable {
   /** Stable OS boot identity from the Runner's last signed hello; null until reported. */
   machineBootId: Generated<string | null>;
   connectionGeneration: ColumnType<string, number | string, number | string>;
-  /** Null for a Runner with no agents module, which executes nothing. */
-  maxConcurrentRuns: number | null;
   enrolledAt: Timestamp;
   lastSeenAt: NullableTimestamp;
   revokedAt: NullableTimestamp;
@@ -655,6 +658,8 @@ interface RunnerEnrollmentTable {
   idempotencyKey: string;
   requestFingerprint: string;
   runnerKind: "main" | "local" | "managed";
+  /** The computer redeeming it is temporary: it exists only while it is connected. */
+  ephemeral: Generated<boolean>;
   expiresAt: Timestamp;
   consumedAt: NullableTimestamp;
   runnerId: RunnerId | null;
@@ -1926,6 +1931,8 @@ export interface AgentConnectionTable {
   clientName: string;
   accessMode: ThreadAccessMode;
 
+  /** How this connected agent authenticates over MCP; null for a messaging bridge. */
+  credential: Generated<"oauth" | "token" | null>;
   resource: string;
   createdAt: Timestamp;
   /** When its sign-in finished (the first token exchange); null for a bridge or an unfinished one. */
@@ -1973,13 +1980,13 @@ export interface AgentConnectionTable {
   bridgeEndedBy: Generated<BridgeEndedBy | null>;
 }
 
-/** A connected agent's access and refresh tokens, by hash. */
+/** A connected agent's access, refresh, and direct tokens, by hash. */
 export interface AgentConnectionTokenTable {
   tokenHash: string;
   connectionId: string;
-  kind: "access" | "refresh";
+  kind: "access" | "refresh" | "direct";
   createdAt: Timestamp;
-  /** An access token's end; null for a refresh token, which lasts until it is used. */
+  /** An access token's end; null for refresh and direct tokens. */
   expiresAt: NullableTimestamp;
   /** A refresh token that was exchanged: kept so that its reuse is recognised. */
   retiredAt: NullableTimestamp;
@@ -2509,11 +2516,6 @@ export type CommandRow = Omit<Selectable<CommandTable>, "frameSentAt">;
 /** A command awaiting dispatch, with the AI account of the Run it names. */
 export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
-  /**
-   * Why the Run it names is held back, as this listing read it. A dispatcher that holds the Run
-   * marks it here too, until the next listing reads the row again.
-   */
-  runStartHoldReason: RunStartHoldReason | null;
 };
 
 export interface PersonalSettingsTable {

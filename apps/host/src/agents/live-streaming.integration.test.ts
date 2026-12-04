@@ -93,7 +93,7 @@ integration("live streaming across the deployment", () => {
         recursive: true,
       });
   }, 60_000);
-  async function start(releaseFile: string, maxConcurrentRuns = 1): Promise<VerticalStack> {
+  async function start(releaseFile: string): Promise<VerticalStack> {
     const harnesses = new HarnessRegistry();
     harnesses.registerDriver(
       new CodexHarnessDriver({
@@ -118,7 +118,6 @@ integration("live streaming across the deployment", () => {
         stateKind: "isolated",
       },
       harnesses,
-      maxConcurrentRuns,
       runTimeoutMs: 60_000,
     });
     return stack;
@@ -377,7 +376,7 @@ integration("live streaming across the deployment", () => {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-live-"));
     temporary.push(scratch);
     const releaseFile = join(scratch, "release");
-    const active = await start(releaseFile, 2);
+    const active = await start(releaseFile);
     const refusedThread = await active.createThread({
       modelSelection,
       title: "Refused",

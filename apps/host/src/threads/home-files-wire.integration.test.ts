@@ -334,7 +334,6 @@ it("serves Agent home files, published output images, folder plugins, static app
       OPENSTEER_RUNNER_DATA_DIR: runnerDataDir,
       OPENSTEER_RUNNER_ENROLLMENT_TOKEN: enrollmentToken,
       OPENSTEER_RUNNER_MODULES: "agents",
-      OPENSTEER_MAX_CONCURRENT_RUNS: "1",
     });
     const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
     const keys = await loadOrCreateHostKeys({ dataDirectory: hostDataDir });
@@ -344,7 +343,7 @@ it("serves Agent home files, published output images, folder plugins, static app
     const earlierBoots = await containment.reapEarlierBoots();
     const helperBinary = resolve("apps/runner/native-fs-helper/opensteer-native-fs-test");
     runner = new RunnerRuntime({
-      agentHome: new AgentHomeManager(runnerId),
+      agentHome: new AgentHomeManager(runnerId, runnerDataDir),
       agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
       attachmentCache: new AttachmentCache({
         root: join(root, "attachments"),
@@ -357,7 +356,6 @@ it("serves Agent home files, published output images, folder plugins, static app
       deploymentShape: { kind: "personal" },
       environmentId,
       harnesses,
-      maxConcurrentRuns: 1,
       maxConcurrentTriggerPrograms: 1,
       mode: "development",
       nativeFsHelperBinary: helperBinary,
@@ -768,7 +766,6 @@ it("serves Agent home files, published output images, folder plugins, static app
           agents: {
             environmentIds: [environmentId],
             harnessDrivers: [],
-            maxConcurrentRuns: 1,
           },
         },
       }),
@@ -777,7 +774,7 @@ it("serves Agent home files, published output images, folder plugins, static app
     try {
       const update = {
         ok: false,
-        error: { message: expect.stringContaining("Update the hosting computer") },
+        error: { message: expect.stringContaining("Update the Home computer") },
       };
       await expect(
         api["file.open"]({

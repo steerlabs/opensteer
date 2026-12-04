@@ -2,31 +2,33 @@
 
 This guide explains how to connect an AI agent to a person's Opensteer Home over the Model Context Protocol (MCP), act inside what the person shared, and handle approval, refusal, and stop cleanly.
 
-A Home runs on the person's own Mac, on a Linux server, or on an Opensteer Cloud Computer, holding their browser profiles, apps, phones, plugins, and tasks. A connected agent signs in over OAuth, receives a grant and safety mode, and can be watched or stopped at any time from the person's phone.
+A Home runs on the person's own Mac, on a Linux server, or on an Opensteer Cloud Computer, holding their browser profiles, apps, phones, plugins, and tasks. A connected agent signs in over OAuth (or with a person-created access token), receives a grant and safety mode, and can be watched or stopped at any time from the person's phone.
 
 ---
 
 ## 1. Connecting
 
-A Home serves MCP over Streamable HTTP at one endpoint:
+A Home serves MCP for connected agents over Streamable HTTP at:
 
 ```text
-<home-origin>/internal/v1/mcp
+<home-origin>/mcp
 ```
+
+(`/internal/v1/mcp` remains accepted as a legacy alias.)
 
 For a Mac Home on loopback, `<home-origin>` is `http://127.0.0.1:<port>` (or `http://localhost:<port>`). For a remote Home or an Opensteer Cloud Computer, `<home-origin>` is its `https://` origin.
 
 ### Discovery and OAuth
 
-Send an unauthenticated `POST` to `<home-origin>/internal/v1/mcp`. The Home replies with HTTP `401` and:
+Send an unauthenticated `POST` to `<home-origin>/mcp`. The Home replies with HTTP `401` and:
 
 ```http
-WWW-Authenticate: Bearer resource_metadata="<home-origin>/.well-known/oauth-protected-resource/internal/v1/mcp"
+WWW-Authenticate: Bearer resource_metadata="<home-origin>/.well-known/oauth-protected-resource/mcp"
 ```
 
 Metadata endpoints (served with `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`):
 
-- **Protected-resource metadata:** `GET /.well-known/oauth-protected-resource/internal/v1/mcp` (and `/.well-known/oauth-protected-resource`) — returns `resource` (`<home-origin>/internal/v1/mcp`), `authorization_servers` (`["<home-origin>/oauth/mcp"]`), `bearer_methods_supported` (`["header"]`), and `scopes_supported` (`["opensteer", "offline_access"]`).
+- **Protected-resource metadata:** `GET /.well-known/oauth-protected-resource/mcp` (and `/.well-known/oauth-protected-resource`; `/internal/v1/mcp` also has its matching metadata path) — returns `resource` (`<home-origin>/mcp`), `authorization_servers` (`["<home-origin>/oauth/mcp"]`), `bearer_methods_supported` (`["header"]`), and `scopes_supported` (`["opensteer", "offline_access"]`).
 - **Authorization-server metadata:** `GET /.well-known/oauth-authorization-server/oauth/mcp` (and `/.well-known/oauth-authorization-server`) — `issuer` `<home-origin>/oauth/mcp`, endpoints `/authorize`, `/token`, `/register`, `response_types_supported: ["code"]`, `grant_types_supported: ["authorization_code", "refresh_token"]`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `scopes_supported: ["opensteer", "offline_access"]`, `authorization_response_iss_parameter_supported: true`.
 
 #### Registration (`POST <home-origin>/oauth/mcp/register`)
@@ -40,7 +42,7 @@ Returns `201 Created` with a signed, stateless `client_id` (up to **16 KiB** —
 
 #### Authorization (`GET <home-origin>/oauth/mcp/authorize`)
 
-Required query parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match for `https://`; for loopback `http://`, port may differ), `code_challenge` (43-character base64url SHA-256), `code_challenge_method=S256`. Optional: `state` (up to 2,048 chars), `scope` (any well-formed value, or none; every connection is granted `"opensteer offline_access"` and may refresh), `resource` (must equal `<home-origin>/internal/v1/mcp` or with one trailing `/`). Consent requests expire in **10 minutes**.
+Required query parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match for `https://`; for loopback `http://`, port may differ), `code_challenge` (43-character base64url SHA-256), `code_challenge_method=S256`. Optional: `state` (up to 2,048 chars), `scope` (any well-formed value, or none; every connection is granted `"opensteer offline_access"` and may refresh), `resource` (must equal `<home-origin>/mcp` or `<home-origin>/internal/v1/mcp`, with an optional trailing `/`). Consent requests expire in **10 minutes**.
 
 `/authorize`, `/register` and `/token` are each limited per client address (20, 20 and 60 requests a minute; over it, HTTP `429` with `{"error":"temporarily_unavailable"}`). One client address holds at most **3** waiting sign-ins (a fourth from that address replaces its oldest; a sign-in is never replaced by one from another address, whatever client id it presents) and a Home at most 1,000. The client address is the one the edge saw (`CF-Connecting-IP`) only on the Opensteer account route (Remote access); on the Home's own address it is the connection's own.
 
@@ -73,7 +75,11 @@ Send `application/x-www-form-urlencoded` or `application/json` (up to 24 KiB) wi
 }
 ```
 
-Send `Authorization: Bearer <access_token>` on every request to `<home-origin>/internal/v1/mcp`. Access tokens expire after **1 hour**; an access token's expiry never ends the connection or a call already admitted.
+Send `Authorization: Bearer <access_token>` on every request to `<home-origin>/mcp`. Access tokens expire after **1 hour**; an access token's expiry never ends the connection or a call already admitted.
+
+### Direct access tokens (clients without OAuth)
+
+For MCP clients, scripts, or editors that do not implement OAuth, the person can create a direct access token in **Settings → Connected agents → Connect an agent → Token**. It creates a normal connected-agent connection with the chosen grant and safety mode, returns an `ost_mcp_...` bearer token once, works on both local and remote routes, expires after **90 days unused**, and is ended through the same **Disconnect** action. Send it as `Authorization: Bearer ost_mcp_...` to `<home-origin>/mcp`.
 
 #### Refresh (`POST <home-origin>/oauth/mcp/token`)
 
@@ -106,7 +112,7 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-const endpoint = new URL("/internal/v1/mcp", "http://127.0.0.1:4310");
+const endpoint = new URL("/mcp", "http://127.0.0.1:4310");
 const redirectUri = "http://127.0.0.1:49317/callback";
 
 class OpensteerOAuth implements OAuthClientProvider {
@@ -170,7 +176,7 @@ A grant defines what a connected agent may reach on the person's Home:
   2. **Shared Chrome tabs** (`chrome-tabs`, read-write): tabs shared one at a time from Chrome via the **Opensteer tab sharing** extension ("Share this tab with Opensteer").
   3. **Mac app or phone screen** (`computer-app`, read-write): one approved Mac app (pinned to device, approval record, bundle ID, and signing team) or one Android Agent Phone or iPhone screen. If an app's signer or approval changes, it falls out of the grant.
   4. **Plugin** (`plugin`, `read` or `read-write`): an installed plugin, local MCP server, or device data account (Calendar, Contacts, Reminders, Messages, iPhone Photos, or Location).
-  5. **Everything on a device** (`device`): on a computer, the browser profiles whose home it is, its Guest browser, every app approved there (now or later), its device data accounts and local servers, and a shell to it for tasks at Full access; on a phone, its screen and its device data. On the computer the Home runs on, it holds the same things there but never a shell to it: a shell there would reach the Home's own database and keys, so only `everything` opens one. Tasks you start (with `tasks: true`) still run on that computer, in the Agent home, as they do under any grant.
+  5. **Everything on a device** (`device`): on a computer, the browser profiles whose home it is, its Guest browser, every app approved there (now or later), its device data accounts and local servers, and a shell to it for tasks at Full access; on a phone, its screen and its device data. With `tasks: true` it also lets tasks you start run on that computer (pass its `computerId` to `opensteer_task_create`): a task there runs commands there, so it needs the same as a shell. On the computer the Home runs on, it holds the same things there but never a shell to it: a shell there would reach the Home's own database and keys, so only `everything` opens one. Tasks you start (with `tasks: true`) run on the Home's computer under any grant, and that is where they run when you pass no `computerId`.
   6. **All apps on a computer** (`device-apps`): every Mac app approved there, including apps approved later.
   7. **Guest browser on a computer** (`guest-browser`): its Guest pages, for the tasks it starts.
 
@@ -579,7 +585,7 @@ if (loginStatus === "ready" && loginRef) {
 
 Available when the grant includes `tasks: true` or `everything`:
 
-- **`opensteer_task_create`**: starts a task for one of the person's own agents using the person's default account and model (`title?`, `message`, `mode?: "async" | "wait"`, `timeoutMs?`, `operationKey?`).
+- **`opensteer_task_create`**: starts a task for one of the person's own agents using the person's default account and model (`title?`, `message`, `mode?: "async" | "wait"`, `timeoutMs?`, `computerId?`, `operationKey?`). `computerId` names the computer the task runs on; omitted, it is the Home's computer. A task stays on its computer. A computer other than the Home's needs `everything` or **Everything on a device** for that computer; otherwise it reads as not found. A computer whose **Run tasks** switch is off refuses new tasks, and so does a temporary computer while it is disconnected. Read the ids in `opensteer_state` (area `devices`): a device's `id` is its `computerId`, and `canRunTasks` says whether a task can start there now.
 - **`opensteer_task_send`**: sends to a task (`taskId`, `message`, `delivery: "report" | "queue" | "steer"`, optional `freshContext` for `queue`, `operationKey?`). `report` leaves context, `queue` requests a turn and waits if the queue is paused, and `steer` speaks to an active turn.
 - **`opensteer_task_read`**: reads a task's messages (`view: "messages"`) or activity (`view: "activity"`), with optional `limit`, `runLimit`, `maxCharsPerItem`, `itemId`, `textOffset`, `cursor`, `query`, `aroundMessageId`.
 - **`opensteer_task_wait`**: waits up to `timeoutMs` (max `100000`) for a task to settle or ask a question, or returns messages after `afterMessageId`. Pass a child `taskId` from `discover({ id: parentTaskId })` to wait for a delegated task's result.

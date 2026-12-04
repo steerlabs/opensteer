@@ -623,6 +623,7 @@ describe("Slack on bridges, end to end", () => {
       runnerId: personal.runnerId,
     };
     await new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       store,
       triggers: new TriggerStore(store.database),
       executionLeaseMs: 90_000,

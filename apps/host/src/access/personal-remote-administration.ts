@@ -15,6 +15,7 @@ import {
   type PersonalRemoteAdministrationOperation,
   type PersonalRemoteAdministrationStatus,
   type PersonalRemoteExecutorProgressSchema,
+  type PersonalRemoteReach,
 } from "@opensteer/protocol";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import type { Kysely } from "kysely";
@@ -45,6 +46,8 @@ export class PersonalRemoteAdministration {
   readonly #database: Kysely<DatabaseSchema>;
   readonly #resumeAccountOperation: (intent: PersonalRemoteAdministrationIntent) => Promise<void>;
   readonly #readAccess: () => Promise<PersonalRemoteAccessStatus>;
+  readonly #readReach: (mode: PersonalRemoteAccessStatus["mode"]) => PersonalRemoteReach | null;
+  readonly #onClose: () => void;
   readonly #accountIssuer: string | null;
   readonly #authorityEnvelope: import("@opensteer/deployment-authority").HostDiscoveryEnvelope;
   readonly #listeners = new Set<() => void>();
@@ -56,6 +59,8 @@ export class PersonalRemoteAdministration {
   constructor(options: {
     database: Kysely<DatabaseSchema>;
     readAccess: () => Promise<PersonalRemoteAccessStatus>;
+    readReach?: (mode: PersonalRemoteAccessStatus["mode"]) => PersonalRemoteReach | null;
+    onClose?: () => void;
     resumeAccountOperation: (intent: PersonalRemoteAdministrationIntent) => Promise<void>;
     accountIssuer: string | null;
     authorityEnvelope: import("@opensteer/deployment-authority").HostDiscoveryEnvelope;
@@ -63,6 +68,8 @@ export class PersonalRemoteAdministration {
     this.#database = options.database;
     this.#resumeAccountOperation = options.resumeAccountOperation;
     this.#readAccess = options.readAccess;
+    this.#readReach = options.readReach ?? (() => null);
+    this.#onClose = options.onClose ?? (() => undefined);
     this.#accountIssuer = options.accountIssuer;
     this.#authorityEnvelope = options.authorityEnvelope;
   }
@@ -75,6 +82,7 @@ export class PersonalRemoteAdministration {
   close(): void {
     this.#closed = true;
     this.#executor = null;
+    this.#onClose();
     this.changed();
     this.#listeners.clear();
   }
@@ -103,6 +111,7 @@ export class PersonalRemoteAdministration {
       accountIssuer: this.#accountIssuer,
       executorConnected: this.#executor !== null,
       operation,
+      reach: this.#readReach(access.mode),
       revision,
     };
   }
@@ -117,6 +126,7 @@ export class PersonalRemoteAdministration {
     if (intent.action === "unlink") await refuseManagedAccountUnlink(this.#database);
     if (
       (intent.action === "rotate" ||
+        intent.action === "repair" ||
         (intent.action === "configure" && intent.mode === "connect")) &&
       !this.#accountIssuer
     ) {
@@ -129,9 +139,9 @@ export class PersonalRemoteAdministration {
     this.#held.add(id);
     try {
       const operation = await this.#database.transaction().execute(async (transaction) => {
-        await transaction
+        const accessRow = await transaction
           .selectFrom("personalRemoteAccess")
-          .select("singletonKey")
+          .select(["singletonKey", "mode"])
           .where("singletonKey", "=", "personal")
           .forNoKeyUpdate()
           .executeTakeFirstOrThrow();
@@ -189,8 +199,14 @@ export class PersonalRemoteAdministration {
           });
         const previous = intent.action === "recover" ? latest : undefined;
         const effective = previous ? previous.intent : intent;
+        if (effective.action === "repair" && accessRow.mode !== "connect")
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Remote access is off. Turn it on first.",
+          });
         if (
           effective.action === "rotate" ||
+          effective.action === "repair" ||
           (effective.action === "configure" && effective.mode === "connect")
         ) {
           // The same rule PersonalRemoteAccessService.configure applies, under its

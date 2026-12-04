@@ -811,7 +811,7 @@ describe("Managed memory passes", () => {
     const screen = detailScreen(light.id);
     await shown(
       screen,
-      "Waiting for an eligible AI account on the hosting computer.",
+      "Waiting for an eligible AI account on this task’s computer.",
       "waiting reason missing",
     );
     expect(screen.textContent).not.toContain("Run now");
@@ -825,7 +825,7 @@ describe("Managed memory passes", () => {
       timeout: 2000,
     });
     expect(screen.textContent).not.toContain(
-      "Waiting for an eligible AI account on the hosting computer.",
+      "Waiting for an eligible AI account on this task’s computer.",
     );
     press(button(screen, "Resume"));
     await vi.waitFor(() => expect(button(screen, "Pause").disabled).toBe(false), { timeout: 2000 });

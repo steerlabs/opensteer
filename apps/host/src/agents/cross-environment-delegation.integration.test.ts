@@ -133,8 +133,7 @@ integration("personal task delegation lifecycle", () => {
       },
     } as unknown as RunToolTokenService,
     execution: {
-      environmentFor: (ownerId) => execution.environmentFor(ownerId),
-      canExecute: (id) => execution.canExecute(id),
+      homeEnvironmentFor: (ownerId) => execution.homeEnvironmentFor(ownerId),
     },
   });
   beforeAll(async () => {
@@ -2940,6 +2939,7 @@ integration("personal task delegation lifecycle", () => {
   ): HostCommandDispatcher {
     const issue = () => "test-token";
     return new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
       attachmentRunTokens: {
         issue,

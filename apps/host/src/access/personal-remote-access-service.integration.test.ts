@@ -1,6 +1,10 @@
 import { generateKeyPairSync } from "node:crypto";
-import { PersonalHostAccountLinkProofEnvelopeSchema } from "@opensteer/control-plane-protocol";
+import {
+  ConnectOperationIdSchema,
+  PersonalHostAccountLinkProofEnvelopeSchema,
+} from "@opensteer/control-plane-protocol";
 import { createId, HostInstanceIdSchema } from "@opensteer/core";
+import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import type { IdentityService } from "@opensteer/identity";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PersonalRemoteAccessService } from "./personal-remote-access-service.js";
@@ -251,6 +255,132 @@ describe("PersonalRemoteAccessService", () => {
         state: "ready",
       }),
     ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+  });
+
+  it("self-heals an already-committed Connect route without a fresh operation, tracks live reach, and exposes legacy route aliases", async () => {
+    const issuer = "https://accounts.opensteer.test";
+    const keys = generateKeyPairSync("ed25519");
+    let now = new Date("2026-12-04T12:00:00.000Z");
+    const route = signPersonalHostAccessRoute(keys, {
+      authority,
+      documentVersion: 2,
+      purpose: "opensteer-personal-access-route",
+      route: { generation: 1, kind: "connect", origin: "https://connect.test" },
+    });
+    const database = projectionDatabase(
+      issuer,
+      `osc_${"h".repeat(43)}`,
+      { generation: 1, mode: "connect", routeOrigin: "https://connect.test" },
+      { intent: { action: "configure", mode: "connect" }, state: "succeeded" },
+    );
+    const credentialResponse = {
+      canonicalOrigin: authority.canonicalOrigin,
+      connectorCredentialGeneration: 2,
+      deploymentId: authority.deploymentId,
+      hostInstanceId: authority.hostInstanceId,
+      hostKeyFingerprint: hostKeyFingerprint(
+        keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+      ),
+      legacyRouteOrigins: ["https://legacy.opensteerapp.test"],
+      legacyRouteOriginsExpiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60_000).toISOString(),
+      routeOrigin: "https://connect.test",
+      tunnelToken: "t".repeat(48),
+    };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/connect/provision")) return Response.json(credentialResponse);
+      const body = init?.body ? (JSON.parse(String(init.body)) as { state?: string }) : {};
+      return Response.json({
+        accessRoute: route,
+        generation: 1,
+        lastSeenAt: now.toISOString(),
+        origin: "https://connect.test",
+        state: body.state ?? "ready",
+      });
+    });
+    const service = new PersonalRemoteAccessService({
+      authority,
+      database: ownerAuthority(database) as never,
+      fetch,
+      grantVerifier: { issuer } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => now,
+    });
+
+    // Before any connector report, Connect reach is "connecting", and off/private are null.
+    expect(service.reach("off")).toBeNull();
+    expect(service.reach("private")).toBeNull();
+    expect(service.reach("connect")).toEqual({
+      state: "connecting",
+      since: now.toISOString(),
+    });
+
+    // Self-heal provision (rotate=false) is admitted for an already-committed Connect route and
+    // records an activity audit entry + legacy route aliases.
+    const repaired = await service.connectCredentialForExecutor(
+      {
+        hostInstanceId: authority.hostInstanceId,
+        localOrigin: authority.canonicalOrigin,
+        operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+      },
+      false,
+    );
+    expect(repaired.routeOrigin).toBe("https://connect.test");
+    expect(await service.remoteOrigins()).toEqual([
+      "https://connect.test",
+      "https://legacy.opensteerapp.test",
+    ]);
+    expect(database.audits.map((row) => row.action)).toEqual(["remote-access.connect-repaired"]);
+    expect(JSON.parse(database.audits[0]!.metadata as string)).toMatchObject({
+      repair: true,
+      by: "app-reconnect",
+      rehomed: false,
+    });
+
+    // Rotate still requires an explicit rotate operation.
+    await expect(
+      service.connectCredentialForExecutor(
+        {
+          hostInstanceId: authority.hostInstanceId,
+          operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+        },
+        true,
+      ),
+    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+
+    // Publishing ready + healthy moves reach to "live" while fresh (<150s).
+    await service.publishConnectProjection(ownerSession(), {
+      connector: { observedAt: now.toISOString(), state: "healthy" },
+      expectedAccessRoute: route,
+      schemaVersion: 2,
+      state: "ready",
+    });
+    expect(service.reach("connect")).toEqual({ state: "live", since: now.toISOString() });
+
+    // Stale (>150s) drops out of "live" to "connecting".
+    now = new Date(now.getTime() + 151_000);
+    expect(service.reach("connect")?.state).toBe("connecting");
+
+    // Offline stays "connecting" up to 120s, then becomes "down".
+    await service.publishConnectProjection(ownerSession(), {
+      connector: { observedAt: now.toISOString(), state: "restarting" },
+      expectedAccessRoute: route,
+      schemaVersion: 2,
+      state: "offline",
+    });
+    expect(service.reach("connect")?.state).toBe("connecting");
+    now = new Date(now.getTime() + 121_000);
+    expect(service.reach("connect")?.state).toBe("down");
+
+    // Rejected connector immediately reports "down".
+    await service.publishConnectProjection(ownerSession(), {
+      connector: { observedAt: now.toISOString(), state: "rejected" },
+      expectedAccessRoute: route,
+      schemaVersion: 2,
+      state: "offline",
+    });
+    expect(service.reach("connect")?.state).toBe("down");
   });
 
   it("takes Remote access away with no operation behind it, on record for the person (AD10)", async () => {
@@ -853,6 +983,240 @@ describe("PersonalRemoteAccessService", () => {
     ).rejects.toMatchObject({ code: "conflict" });
     expect(fetch).toHaveBeenCalledOnce();
   });
+
+  it("constrains explicit repair to the committed origin or Account-approved rehome and clears omitted legacy aliases", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const pinnedAuthority = authority;
+    const hostCredential = `osc_${"h".repeat(43)}`;
+    const committedOrigin = "https://old.connect.opensteer.test";
+    const rehomedOrigin = "https://new.connect.opensteer.test";
+    const baseCredential = {
+      canonicalOrigin: pinnedAuthority.canonicalOrigin,
+      connectorCredentialGeneration: 3,
+      deploymentId: pinnedAuthority.deploymentId,
+      hostInstanceId: pinnedAuthority.hostInstanceId,
+      hostKeyFingerprint: hostKeyFingerprint(
+        keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+      ),
+      tunnelToken: "t".repeat(48),
+    };
+    let credentialReply: Record<string, unknown> = {
+      ...baseCredential,
+      routeOrigin: "https://unrelated.connect.opensteer.test",
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(credentialReply));
+    const db = projectionDatabase(
+      "https://accounts.opensteer.test",
+      hostCredential,
+      { generation: 2, mode: "connect", routeOrigin: committedOrigin },
+      { intent: { action: "repair" }, state: "running" },
+    );
+    const service = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(db) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+    });
+
+    // An explicit repair must refuse an unrelated origin from the Account.
+    await expect(
+      service.connectCredentialForExecutor(
+        {
+          hostInstanceId: pinnedAuthority.hostInstanceId,
+          localOrigin: "http://127.0.0.1:4310",
+          operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+        },
+        false,
+      ),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "Connect route changed unexpectedly while reconnecting.",
+    });
+
+    // An explicit repair must also refuse configure() switching to an unrelated origin.
+    const cfgFixture = configureDatabase(
+      { generation: 2, mode: "connect", routeOrigin: committedOrigin },
+      { intent: { action: "repair" }, state: "running" },
+      true,
+    );
+    const cfgService = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(cfgFixture.database) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+    });
+    await expect(
+      cfgService.configure(ownerSession(), {
+        mode: "connect",
+        routeOrigin: "https://unrelated.connect.opensteer.test",
+        schemaVersion: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+    });
+
+    // When the Account lists the committed origin as legacy, repair accepts the rehome and persists
+    // the legacy alias + expiry so committing the rehome via configure() survives a Host restart
+    // and stops accepting the alias once its expiry passes.
+    const expiresAt = new Date(Date.parse("2026-12-04T12:00:00.000Z") + 30 * 24 * 60 * 60_000);
+    let nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const timedService = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(db) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => new Date(nowMs),
+    });
+    credentialReply = {
+      ...baseCredential,
+      legacyRouteOrigins: [committedOrigin],
+      legacyRouteOriginsExpiresAt: expiresAt.toISOString(),
+      routeOrigin: rehomedOrigin,
+    };
+    await expect(
+      timedService.connectCredentialForExecutor(
+        {
+          hostInstanceId: pinnedAuthority.hostInstanceId,
+          localOrigin: "http://127.0.0.1:4310",
+          operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+        },
+        false,
+      ),
+    ).resolves.toMatchObject({ routeOrigin: rehomedOrigin });
+
+    // Even if the Host restarts between connectCredentialForExecutor and configure(), the
+    // Account-approved rehome target persisted in PostgreSQL lets configure() complete the move
+    // without a fresh operation while still refusing unrelated origins.
+    const restartedService = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(db) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => new Date(nowMs),
+    });
+    await expect(
+      restartedService.configure(ownerSession(), {
+        mode: "connect",
+        routeOrigin: "https://unrelated.connect.opensteer.test",
+        schemaVersion: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+    });
+    await expect(
+      restartedService.configure(ownerSession(), {
+        mode: "connect",
+        routeOrigin: rehomedOrigin,
+        schemaVersion: 1,
+      }),
+    ).resolves.toMatchObject({ mode: "connect" });
+
+    // A brand-new service instance after commit reads both committed and legacy origins from the
+    // database before expiry, then drops the legacy origin once expired.
+    const postCommitService = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(db) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => new Date(nowMs),
+    });
+    expect(await postCommitService.remoteOrigins()).toEqual([rehomedOrigin, committedOrigin]);
+    nowMs = expiresAt.getTime() + 1_000;
+    expect(await postCommitService.remoteOrigins()).toEqual([rehomedOrigin]);
+
+    // Fail closed: an Account response with legacy aliases but NO expiry persists no aliases.
+    nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    credentialReply = {
+      ...baseCredential,
+      legacyRouteOrigins: [committedOrigin],
+      routeOrigin: rehomedOrigin,
+    };
+    await expect(
+      timedService.connectCredentialForExecutor(
+        {
+          hostInstanceId: pinnedAuthority.hostInstanceId,
+          localOrigin: "http://127.0.0.1:4310",
+          operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+        },
+        false,
+      ),
+    ).resolves.toMatchObject({ routeOrigin: rehomedOrigin });
+    expect(await restartedService.remoteOrigins()).toEqual([rehomedOrigin]);
+  });
+
+  it("transitions stale-ready and never-published Connect reach to down", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const pinnedAuthority = authority;
+    const hostCredential = `osc_${"h".repeat(43)}`;
+    let nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const routeOrigin = "https://home.connect.opensteer.test";
+    const connectState = { generation: 2, mode: "connect" as const, routeOrigin };
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        readonly accessRoute?: unknown;
+        readonly generation?: number;
+        readonly origin?: string | null;
+        readonly state?: string;
+      };
+      return Response.json({
+        accessRoute: body.accessRoute ?? null,
+        generation: body.generation ?? 2,
+        lastSeenAt: new Date(nowMs).toISOString(),
+        origin: body.origin ?? routeOrigin,
+        state: body.state ?? "ready",
+      });
+    });
+    const service = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(
+        projectionDatabase("https://accounts.opensteer.test", hostCredential, connectState),
+      ) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => new Date(nowMs),
+    });
+
+    // Never-published Connect starts in connecting, then transitions to down after 2 minutes.
+    expect(service.reach("connect")?.state).toBe("connecting");
+    nowMs += 121_000;
+    expect(service.reach("connect")?.state).toBe("down");
+
+    // Publishing ready moves to live, refuses caller-supplied legacyRouteOrigins, and turns down
+    // if heartbeats stop arriving past the stale threshold (270s).
+    const status = await service.status();
+    await expect(
+      service.publishConnectProjection(ownerSession(), {
+        expectedAccessRoute: status.route,
+        legacyRouteOrigins: ["https://spoofed.example"],
+        schemaVersion: 2,
+        state: "ready",
+      }),
+    ).rejects.toMatchObject({ name: "ZodError" });
+    await service.publishConnectProjection(ownerSession(), {
+      expectedAccessRoute: status.route,
+      schemaVersion: 2,
+      state: "ready",
+    });
+    expect(await service.remoteOrigins()).toEqual([routeOrigin]);
+    expect(service.reach("connect")?.state).toBe("live");
+    nowMs += 271_000;
+    expect(service.reach("connect")?.state).toBe("down");
+    service.administration.close();
+  });
 });
 
 function ownerSession(
@@ -929,6 +1293,7 @@ function configureDatabase(
     intent: { action: "configure", mode: "private" },
     state: "running",
   },
+  accountLinkActive = false,
 ) {
   let state = { ...initial };
   const operationQuery = rowQuery(operation ?? undefined);
@@ -951,7 +1316,15 @@ function configureDatabase(
     },
   };
   const marker = rowQuery(undefined);
-  const absentAccountLink = rowQuery(undefined);
+  const accountLinkQuery = rowQuery(
+    accountLinkActive
+      ? {
+          singletonKey: "opensteer-account",
+          state: "active",
+          accountOperation: null,
+        }
+      : undefined,
+  );
   const written: { generation?: number; mode?: string; routeOrigin?: string | null } = {};
   const updated = vi.fn(async () => ({ numUpdatedRows: 1n }));
   const updateQuery = {
@@ -984,18 +1357,20 @@ function configureDatabase(
     selectFrom: vi.fn((table: string) =>
       table === "personalRemoteAccess"
         ? remoteAccessQuery
-        : table === "authSessions"
-          ? liveSessionQuery()
-          : table === "personalRemoteAdministration"
-            ? operationQuery
-            : marker,
+        : table === "personalRemoteAccountLink"
+          ? accountLinkQuery
+          : table === "authSessions"
+            ? liveSessionQuery()
+            : table === "personalRemoteAdministration"
+              ? operationQuery
+              : marker,
     ),
     updateTable: vi.fn(() => updateQuery),
   };
   return {
     database: {
       selectFrom: vi.fn((table: string) =>
-        table === "personalRemoteAccess" ? remoteAccessQuery : absentAccountLink,
+        table === "personalRemoteAccess" ? remoteAccessQuery : accountLinkQuery,
       ),
       transaction: () => ({ execute: (run: (value: unknown) => unknown) => run(transaction) }),
     },
@@ -1031,14 +1406,30 @@ function projectionDatabase(
     singletonKey: "opensteer-account",
     subject: `acct_${crypto.randomUUID()}`,
   };
+  const storedAccess: {
+    generation: number;
+    mode: "off" | "connect" | "private";
+    routeOrigin: string | null;
+    legacyRouteOrigins: readonly string[];
+    legacyRouteOriginsExpiresAt: Date | null;
+    pendingRehomeOrigin: string | null;
+  } = {
+    ...remoteAccessState,
+    legacyRouteOrigins: [],
+    legacyRouteOriginsExpiresAt: null,
+    pendingRehomeOrigin: null,
+  };
   const remoteAccessQuery = {
     executeTakeFirstOrThrow: vi.fn(async () => ({
-      ...remoteAccessState,
+      ...storedAccess,
       accountIssuer: link.issuer,
       accountGeneration: link.linkGeneration,
       accountState: link.state,
       accountSubject: link.subject,
     })),
+    forNoKeyUpdate() {
+      return this;
+    },
     leftJoin() {
       return this;
     },
@@ -1054,6 +1445,9 @@ function projectionDatabase(
   };
   const linkQuery = {
     forNoKeyUpdate() {
+      return this;
+    },
+    forShare() {
       return this;
     },
     forUpdate() {
@@ -1073,6 +1467,16 @@ function projectionDatabase(
       return this;
     },
   };
+  const emptyRowQuery = rowQuery(undefined);
+  const deleteQuery = {
+    execute: vi.fn(async () => []),
+    returning() {
+      return this;
+    },
+    where() {
+      return this;
+    },
+  };
   return {
     audits,
     selectFrom: vi.fn((table: string) =>
@@ -1080,11 +1484,14 @@ function projectionDatabase(
         ? remoteAccessQuery
         : table === "personalRemoteAdministration"
           ? operationQuery
-          : linkQuery,
+          : table === "personalRemoteAccountLink"
+            ? linkQuery
+            : emptyRowQuery,
     ),
     transaction: () => ({
       execute: (run: (value: unknown) => unknown) =>
         run({
+          deleteFrom: vi.fn(() => deleteQuery),
           getExecutor: () => ({
             compileQuery: () => ({}),
             executeQuery: vi.fn(async () => ({ rows: [] })),
@@ -1097,9 +1504,36 @@ function projectionDatabase(
             },
             execute: async () => [],
           }),
-          updateTable: () => ({
-            set(values: Partial<typeof link>) {
-              Object.assign(link, values);
+          updateTable: (table: string) => ({
+            set(values: Record<string, unknown>) {
+              if (table === "personalRemoteAccess") {
+                if (typeof values.generation === "number") {
+                  storedAccess.generation = values.generation;
+                }
+                if (typeof values.legacyRouteOrigins === "string") {
+                  storedAccess.legacyRouteOrigins = JSON.parse(
+                    values.legacyRouteOrigins,
+                  ) as readonly string[];
+                } else if (Array.isArray(values.legacyRouteOrigins)) {
+                  storedAccess.legacyRouteOrigins = values.legacyRouteOrigins as readonly string[];
+                }
+                if ("legacyRouteOriginsExpiresAt" in values) {
+                  storedAccess.legacyRouteOriginsExpiresAt =
+                    (values.legacyRouteOriginsExpiresAt as Date | null) ?? null;
+                }
+                if ("pendingRehomeOrigin" in values) {
+                  storedAccess.pendingRehomeOrigin =
+                    (values.pendingRehomeOrigin as string | null) ?? null;
+                }
+                if (typeof values.mode === "string") {
+                  storedAccess.mode = values.mode as typeof storedAccess.mode;
+                }
+                if ("routeOrigin" in values) {
+                  storedAccess.routeOrigin = (values.routeOrigin as string | null) ?? null;
+                }
+              } else {
+                Object.assign(link, values);
+              }
               return this;
             },
             where() {
@@ -1114,7 +1548,9 @@ function projectionDatabase(
                 ? remoteAccessQuery
                 : table === "personalRemoteAdministration"
                   ? operationQuery
-                  : linkQuery,
+                  : table === "personalRemoteAccountLink"
+                    ? linkQuery
+                    : emptyRowQuery,
           ),
         }),
     }),

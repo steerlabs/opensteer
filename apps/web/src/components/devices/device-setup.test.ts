@@ -123,7 +123,7 @@ describe("access switches", () => {
     return machine;
   };
 
-  it("fixes Home's browser and files, and marks a switch waiting on macOS", () => {
+  it("fixes Home's browser, files and agents, and marks a switch waiting on macOS", () => {
     const client = new MockHostClient({ latencyMs: 0 });
     const home = client.getSnapshot().machines.find((entry) => entry.kind === "home")!;
     client.dispose();
@@ -131,6 +131,7 @@ describe("access switches", () => {
       ["browser", "fixed"],
       ["apps", "switch"],
       ["files", "fixed"],
+      ["agents", "fixed"],
     ]);
     const mac = laptop();
     const waiting = deviceSwitches(
@@ -155,7 +156,7 @@ describe("access switches", () => {
     const server = mockDeviceMachine({
       ...mac,
       kind: "server",
-      allowedModules: ["integrations", "shell"],
+      allowedModules: ["agents", "integrations", "shell"],
       device: { form: "server", platform: "linux" },
       computerUse: null,
       fullDiskAccess: false,
@@ -165,15 +166,16 @@ describe("access switches", () => {
     expect(switches).toEqual([
       { capability: "apps", kind: "switch", needsMacos: false, on: true },
       { capability: "files", kind: "switch", needsMacos: false, on: true },
+      { capability: "agents", kind: "switch", needsMacos: false, on: true },
     ]);
     expect(deviceSwitchDetail(switches[0]!, server, false)).toBe("Apps and tools it hosts");
   });
 
-  it("shows an older Host's Browser and Apps as always on, keeping only Files a switch", () => {
+  it("shows an older Host's Browser, Apps and Agents as always on, keeping only Files a switch", () => {
     const { capabilities: _capabilities, ...laptopFacts } = laptop();
     const mac = mockDeviceMachine({
       ...laptopFacts,
-      allowedModules: ["browser", "integrations", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "shell"],
     });
     expect(
       deviceSwitches(mac, false).map((item) => [
@@ -184,6 +186,7 @@ describe("access switches", () => {
       ["browser", "older-host"],
       ["apps", "older-host"],
       ["files", "switch"],
+      ["agents", "older-host"],
     ]);
   });
 
@@ -197,10 +200,12 @@ describe("access switches", () => {
         policy: { reach: "nobody" as const, commands: false, forwarding: false, shares: [] },
       },
     };
+    // A policy with no Agents switch stored reads as on.
     expect(appliedSetupAccess({ machine: legacy, chosen, devicesAvailable: false })).toEqual({
       browser: true,
       apps: true,
       files: false,
+      agents: true,
     });
     expect(appliedSetupAccess({ machine: null, chosen, devicesAvailable: false })).toBeNull();
     expect(appliedSetupAccess({ machine: null, chosen, devicesAvailable: true })).toBe(chosen);

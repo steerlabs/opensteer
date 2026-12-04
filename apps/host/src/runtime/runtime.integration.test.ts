@@ -219,7 +219,6 @@ integration("Host vertical slice", () => {
         // What the computer says it is travels in the signed hello, so this
         // enrollment also proves a descriptor carrying it verifies.
         device: { form: "laptop", platform: "macos" },
-        maxConcurrentRuns: 2,
         name: "Local runner",
         runnerId,
         runnerKind: "main",
@@ -336,10 +335,14 @@ integration("Host vertical slice", () => {
             type: "runner.command-accepted",
           }),
         );
-        expect(command.agentHome).toEqual(
-          (await personalSettings(runtime!.store.database)).agentHome,
+        // A Run on the Agent home computer works in Agent home; its Runner reads AGENTS.md itself.
+        expect(command.workspace).toEqual({
+          kind: "agent-home",
+          folder: (await personalSettings(runtime!.store.database)).agentHome,
+        });
+        expect(runnerId).toBe(
+          (await personalSettings(runtime!.store.database)).agentHome.computerId,
         );
-        expect(command.agentHome.computerId).toBe(runnerId);
         runnerSocket?.send(
           JSON.stringify({
             ...fence,
@@ -793,7 +796,6 @@ integration("Host vertical slice", () => {
           sources: [openAiSource],
         },
       ],
-      maxConcurrentRuns: 1,
       name: "Local Runner",
       runnerId,
       runnerKind: "main",
@@ -1010,7 +1012,6 @@ integration("Host vertical slice", () => {
           sources: [openAiSource],
         },
       ],
-      maxConcurrentRuns: 1,
       name: "Unknown persisted Runner",
       runnerId: createId("runner"),
       runnerKind: "main",
@@ -1114,7 +1115,6 @@ integration("Host vertical slice", () => {
             sources: [anthropicSource],
           },
         ],
-        maxConcurrentRuns: 1,
         name: "Local work location",
         runnerId,
         runnerKind: "main",
@@ -1418,7 +1418,6 @@ integration("Host vertical slice", () => {
             sources: [openAiSource],
           },
         ],
-        maxConcurrentRuns: 1,
         name: "Laptop",
         runnerId: createId("runner"),
         runnerKind: "main",
@@ -1520,7 +1519,6 @@ integration("Host vertical slice", () => {
             sources: [openAiSource],
           },
         ],
-        maxConcurrentRuns: 1,
         name: "Rejecting runner",
         runnerId,
         runnerKind: "main",
@@ -1716,7 +1714,6 @@ integration("Host vertical slice", () => {
             sources: [openAiSource],
           },
         ],
-        maxConcurrentRuns: 1,
         name: "Disconnecting runner",
         runnerId,
         runnerKind: "main",
@@ -1918,7 +1915,6 @@ integration("Host vertical slice", () => {
             sources: [openAiSource],
           },
         ],
-        maxConcurrentRuns: 1,
         name: "Restarted runner",
         runnerId,
         runnerKind: "main",
@@ -2341,7 +2337,6 @@ integration("Host vertical slice", () => {
           agents: {
             environmentIds: [ownerEnvironmentId],
             harnessDrivers: [],
-            maxConcurrentRuns: 1,
           },
         },
       }),
@@ -3941,7 +3936,6 @@ function agentsRunnerDescriptor(input: {
   readonly environmentIds: readonly string[];
   readonly harnessDrivers: readonly unknown[];
   readonly localStorage?: unknown;
-  readonly maxConcurrentRuns?: number;
   readonly name: string;
   readonly runnerId: string;
   readonly runnerKind: string;
@@ -3970,7 +3964,6 @@ function agentsRunnerDescriptor(input: {
       agents: {
         environmentIds: input.environmentIds,
         harnessDrivers: input.harnessDrivers,
-        maxConcurrentRuns: input.maxConcurrentRuns ?? 1,
         workspaceBackings: input.workspaceBackings ?? ["local-directory"],
         workspaceMounts: input.workspaceMounts ?? [],
       },

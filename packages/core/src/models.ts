@@ -93,7 +93,8 @@ export type DeploymentShape = z.infer<typeof DeploymentShapeSchema>;
 
 /**
  * The Runner a Personal Deployment runs on is the Deployment, not an accessory
- * it can retire: revoking it would leave nothing to run agents on. The store
+ * it can retire: that computer is the Home itself, with its Host, its data and
+ * Agent home. The store
  * refuses the revocation and the Machines projection reports the same rule as
  * `revocable: false`, so the page and the command path cannot disagree.
  */
@@ -902,10 +903,9 @@ export type RunInterruptedCause = z.infer<typeof RunInterruptedCauseSchema>;
 /** Why a queued Run is being held back from starting on its device. */
 /**
  * Why a queued Run has not started: the previous Run's stop is unconfirmed (held until it is
- * proven), or its computer's Runner is running as many Runs as it may (the Run starts when one
- * of them ends; the Home keeps offering it).
+ * proven). There is no count of Runs, so a Run never waits for another to end.
  */
-export const RunStartHoldReasonSchema = z.enum(["previous-stop-unconfirmed", "waiting-for-run"]);
+export const RunStartHoldReasonSchema = z.enum(["previous-stop-unconfirmed"]);
 export type RunStartHoldReason = z.infer<typeof RunStartHoldReasonSchema>;
 
 /**
@@ -1328,6 +1328,14 @@ export type ThreadExecutionBinding = z.infer<typeof ThreadExecutionBindingSchema
 export const teamWorkEndedCancelReason = "team-work-ended";
 const teamWorkEndedSentence = "Not run: work asked for by a team ended with this update.";
 
+/**
+ * A message sent to a task whose computer was removed: a task stays on its computer, so it can
+ * never run again. The Host records it with this reason and every app says it in these words.
+ */
+export const computerRemovedCancelReason = "computer-removed";
+export const taskComputerRemovedSentence =
+  "This task’s computer was removed, so this task can’t run again.";
+
 export function threadInputDelivery(input: {
   readonly cancelReason: string | null;
   readonly policy: ThreadInputPolicy;
@@ -1353,6 +1361,8 @@ function cancellationReason(input: {
 }): string {
   if (input.cancelReason === "stopped") return "Not sent: you stopped the reply.";
   if (input.cancelReason === teamWorkEndedCancelReason) return teamWorkEndedSentence;
+  if (input.cancelReason === computerRemovedCancelReason)
+    return `Not sent: ${taskComputerRemovedSentence.charAt(0).toLowerCase()}${taskComputerRemovedSentence.slice(1)}`;
   const detail = input.cancelReason?.replaceAll("-", " ");
   const wasSteer = input.policy === "steer" || input.cancelReason === "run-ended-delivery-unknown";
   if (wasSteer) return detail ? `Steer was not delivered: ${detail}.` : "Steer was not delivered.";

@@ -94,7 +94,7 @@ async function deleteTokens(
   tx: Transaction<DatabaseSchema>,
   connectionId: string,
   drop: (token: {
-    readonly kind: "access" | "refresh";
+    readonly kind: "access" | "refresh" | "direct";
     readonly expiresAt: Date | null;
     readonly retiredAt: Date | null;
   }) => boolean,

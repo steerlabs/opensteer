@@ -4,9 +4,17 @@ import {
   claudeConnectorLink,
   codexAddCommand,
   cursorInstallLink,
-  externalAgentSetup,
+  accessTokenSetup,
+  addMcpCommand,
+  connectAgent,
+  connectTiles,
+  moreAgents,
+  openCodeAddCommand,
+  setupCard,
+  setupPrompt,
+  vscodeAddCommand,
+  type ConnectAgentId,
 } from "./agent-setup.js";
-import { externalAgentGuides } from "./connected-agents.js";
 
 const address = "https://mac.connect.example/internal/v1/mcp";
 
@@ -45,28 +53,73 @@ describe("the links and commands that add Opensteer to an agent", () => {
       expect(() => build("javascript:alert(1)")).toThrow("http or https");
   });
 
-  it("gives the agents that have one their setup, and every other guide none", () => {
-    expect(
-      Object.fromEntries(
-        externalAgentGuides.map((guide) => [
-          guide.id,
-          externalAgentSetup(guide.id, address)?.kind ?? null,
-        ]),
-      ),
-    ).toEqual({
-      chatgpt: null,
+  it("quotes every new command as one word, and refuses what is not http", () => {
+    const url = "https://home.example/a'b c/mcp";
+    expect(addMcpCommand(url)).toBe(
+      "npx add-mcp 'https://home.example/a%27b%20c/mcp' --name opensteer -g",
+    );
+    expect(openCodeAddCommand(address)).toBe(
+      "opencode mcp add opensteer --url 'https://mac.connect.example/internal/v1/mcp'",
+    );
+    expect(vscodeAddCommand(address)).toBe(
+      `code --add-mcp '{"name":"opensteer","type":"http","url":"https://mac.connect.example/internal/v1/mcp"}'`,
+    );
+    for (const build of [addMcpCommand, openCodeAddCommand, vscodeAddCommand, setupPrompt])
+      expect(() => build("javascript:alert(1)")).toThrow("http or https");
+  });
+
+  it("gives an access token as JSON, a command and the bare token, and refuses anything else", () => {
+    const token = `ost_mcp_${"A".repeat(43)}`;
+    const setup = accessTokenSetup(address, token);
+    expect(JSON.parse(setup.json)).toEqual({
+      mcpServers: {
+        opensteer: { url: address, headers: { Authorization: `Bearer ${token}` } },
+      },
+    });
+    expect(setup.command).toBe(
+      `npx add-mcp '${address}' --name opensteer --header 'Authorization: Bearer ${token}' -g`,
+    );
+    expect(setup.raw).toBe(token);
+    expect(() => accessTokenSetup(address, "ost_mcp_x'; rm -rf /")).toThrow("Not an access token");
+  });
+
+  it("gives every tile one action and one step, and only Any MCP client a token fallback", () => {
+    const ids = [...connectTiles.map(({ id }) => id), ...moreAgents.map(({ id }) => id)];
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(connectTiles).toHaveLength(12);
+    expect(connectTiles.at(-1)?.id).toBe("more");
+    expect(connectAgent("more")).toBeNull();
+    const kinds = Object.fromEntries(
+      ids
+        .filter((id) => id !== "more")
+        .map((id) => {
+          const card = setupCard(id as ConnectAgentId, address);
+          expect(card.step.length, id).toBeGreaterThan(0);
+          expect(card.expectsSignIn, id).toBe(id !== "other");
+          expect(card.tokenFallback, id).toBe(id === "other");
+          return [id, card.action.kind];
+        }),
+    );
+    expect(kinds).toEqual({
       claude: "link",
-      grok: null,
-      perplexity: null,
-      mistral: null,
+      chatgpt: "address",
       "claude-code": "command",
       codex: "command",
       cursor: "app-link",
-      vscode: null,
-      "gemini-cli": null,
-      zed: null,
-      "devin-local": null,
-      other: null,
+      vscode: "command",
+      "gemini-cli": "command",
+      grok: "address",
+      opencode: "command",
+      zed: "address",
+      "devin-local": "command",
+      perplexity: "address",
+      mistral: "address",
+      other: "address",
+    });
+    expect(setupCard("claude", address).action).toEqual({
+      kind: "link",
+      label: "Open Claude",
+      href: claudeConnectorLink(address),
     });
   });
 });

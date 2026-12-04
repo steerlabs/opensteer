@@ -369,7 +369,6 @@ async function run(): Promise<void> {
     },
     hostUrl: DesktopAccessOriginSchema.parse(origin),
     key: "isolated-quit-proof",
-    mayRunAgents: false,
   };
   const localRunners = new LocalRunnerService(config, {
     log,
@@ -414,13 +413,12 @@ async function run(): Promise<void> {
       type: "runner.enrollment.createLocal",
       idempotencyKey: randomUUID(),
       name: "Quit smoke local runner",
-      allowedModules: ["integrations", "shell"],
+      allowedModules: ["agents", "integrations", "shell"],
     }),
   );
   await localRunners.start({
     deploymentId: manifest.deploymentId,
     enrollmentToken: enrollment.token,
-    runAgents: false,
     runnerName: "Quit smoke local runner",
   });
   assert.equal((await localRunners.status(manifest.deploymentId)).runner.state, "running");

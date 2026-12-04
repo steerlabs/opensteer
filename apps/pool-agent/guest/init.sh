@@ -12,6 +12,10 @@ profile=/var/lib/opensteer/browser
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 grep -q " /dev devtmpfs " /proc/mounts || mount -t devtmpfs devtmpfs /dev
+# The console exists only on a guest booted with one (the agent's serialConsole): nothing below may
+# depend on it. What init says goes there, or nowhere.
+console=/dev/null
+if (: > /dev/console) 2>/dev/null; then console=/dev/console; fi
 mkdir -p /dev/shm
 mount -t tmpfs -o size=512m,mode=1777 tmpfs /dev/shm
 mount -t tmpfs tmpfs /run
@@ -28,6 +32,16 @@ param() {
     return 1
 }
 mode=$(param opensteer.mode || echo runtime)
+
+# The profile's ext4 commits a file's new size within 5 s, and the guest writes the file's data back
+# only after its dirty-expiry time. An append within a block the file already has (the browser's
+# databases append their logs without a sync) is ordered before that commit only if it was written
+# back: with the kernel's 30 s, a killed microVM leaves runs of zeros in those logs. Write data back
+# after 2 s, checked every 1 s. A kernel that refuses it does not stop the guest.
+echo 200 2>/dev/null > /proc/sys/vm/dirty_expire_centisecs ||
+    echo "opensteer-init: could not set vm.dirty_expire_centisecs" > "$console"
+echo 100 2>/dev/null > /proc/sys/vm/dirty_writeback_centisecs ||
+    echo "opensteer-init: could not set vm.dirty_writeback_centisecs" > "$console"
 
 mount -o noatime /dev/vdb "$profile"
 mkdir -p /tmp/home
@@ -55,16 +69,25 @@ export OPENSTEER_BROWSER_POOL_TICKET_KEY OPENSTEER_BROWSER_POOL_PROXY
 cd /app
 if [ "$mode" = bench ]; then
     # The measurement's workload: Chromium with CDP, the fixture pages and a status endpoint,
-    # reachable only from the slot's own network namespace on the host.
+    # reachable only from the slot's own network namespace on the host. Chromium is started with
+    # the browser runtime's own flags (playwright-launcher.ts, a native profile) where they change
+    # what is measured: the field-trial config off (with it, Chrome for Testing keeps local and
+    # session storage in SQLite; without it, as the product runs, in LevelDB), no
+    # --enable-automation, and no last session loaded. CDP on a port, the fixture past the proxy and
+    # no tab-lifecycle extension are the bench's own.
     install -d -m 0700 -o 10001 -g 10001 "$profile/chromium"
     node /opensteer/fixture.mjs &
     chromium=$(cat /opensteer/chromium-path)
+    # (As the runtime does: its tab-restore records are deleted before launch.)
+    for f in "$profile/chromium/Default/Sessions/"*; do
+        case "${f##*/}" in Session_*|Tabs_*|"Current Session"|"Last Session"|"Current Tabs"|"Last Tabs") rm -f "$f" ;; esac
+    done
     setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs \
         "$chromium" --user-data-dir="$profile/chromium" --remote-debugging-port=9222 \
         --disable-extensions --disable-component-extensions-with-background-pages \
         --disable-component-update --disable-background-networking --no-startup-window \
-        --restore-last-session --no-first-run --no-default-browser-check --enable-automation \
-        --disable-blink-features=WebAuth --headless=new --proxy-server="$OPENSTEER_BROWSER_PROXY_URL" \
+        --restore-last-session --no-first-run --no-default-browser-check --disable-field-trial-config \
+        --disable-blink-features=WebAuth,AutomationControlled --headless=new --proxy-server="$OPENSTEER_BROWSER_PROXY_URL" \
         --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
         --proxy-bypass-list=127.0.0.1 &
 else

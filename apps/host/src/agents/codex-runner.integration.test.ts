@@ -202,7 +202,9 @@ integration("Host, Runner, and Codex harness integration", () => {
     });
 
     expect(stack.agentHomePreparations).toEqual(
-      expect.arrayContaining([expect.objectContaining({ agentHome: stack.agentHome })]),
+      expect.arrayContaining([
+        expect.objectContaining({ workspace: { kind: "agent-home", folder: stack.agentHome } }),
+      ]),
     );
   });
   it("records what a Codex turn's own responses consumed, once each", async () => {

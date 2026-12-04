@@ -73,6 +73,7 @@ export const hostApiScopes = {
   "connections.list": "session",
   "connections.authorization.get": "session",
   "connections.authorizations.list": "session",
+  "connections.attempts.list": "session",
   "connections.activity": "session",
   "threads.activity": "session",
   "personal.remoteAccess.get": "session",

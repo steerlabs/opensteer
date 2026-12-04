@@ -59,6 +59,7 @@ beforeEach(async () => {
     outputImageStore: new HostOutputImageStore(path.join(root, "host")),
     admit: async ({ userId, threadId: id }) =>
       userId === owner && (id === null || (threadLive && id === threadId)),
+    relativeToAgentHome: async () => true,
     outputImages: async () => [],
     outputImage: async () => null,
   });

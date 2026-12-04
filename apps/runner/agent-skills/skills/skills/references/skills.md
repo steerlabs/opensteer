@@ -17,4 +17,4 @@ explicitly. Report changes that satisfy the user's criteria.
 ```
 
 Put detailed references and executable helpers alongside the skill when useful, and link them
-from `SKILL.md` with when and how to use them. Two plugins may export the same local name under their namespaces; the Runner loads each canonical source once. Owner-enabled plugin skills and Agent home skills are discovered at Run start. Resource grants do not enable skills. Read a newly written skill directly to use it in the current Run.
+from `SKILL.md` with when and how to use them. Two plugins may export the same local name under their namespaces; the Runner loads each canonical source once. Owner-enabled plugin skills are discovered at Run start, and so are Agent home skills when the Run works on the Home computer; a Run on another computer reads them in Agent home over `ssh`. Resource grants do not enable skills. Read a newly written skill directly to use it in the current Run.

@@ -292,7 +292,6 @@ run("Browser Sessions through a whole deployment", () => {
     const stack = await deployment(browser, {
       activityClock: clock,
       scenario: "notifications",
-      maxConcurrentRuns: 2,
     });
     await browserAvailable(stack);
     const site = createServer((request, response) => {

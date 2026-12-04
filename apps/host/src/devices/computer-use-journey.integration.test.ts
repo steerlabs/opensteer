@@ -5164,7 +5164,6 @@ async function createWorld(
         id: runnerId,
         kind: "local",
         lastSeenAt: null,
-        maxConcurrentRuns: null,
         moduleDescriptors:
           computer === "mac"
             ? sql`'{"integrations":{"platform":"darwin"}}'::jsonb`

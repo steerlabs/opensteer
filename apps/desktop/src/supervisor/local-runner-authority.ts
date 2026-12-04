@@ -24,8 +24,6 @@ export interface DesktopLocalRunnerTarget {
   readonly hostUrl: DesktopAccessOrigin;
   /** Signed Host identity, selected route, access mode, and route generation. */
   readonly key: string;
-  /** Whether this Deployment's grant lets this computer advertise `agents`. */
-  readonly mayRunAgents: boolean;
 }
 
 export interface DesktopLocalRunnerTargetAuthority {
@@ -77,7 +75,6 @@ export class DesktopLocalRunnerTargetResolver implements DesktopLocalRunnerTarge
       deploymentShape: { kind: "personal" },
       hostUrl: resolved.origin,
       key: resolved.key,
-      mayRunAgents: false,
     };
   }
 

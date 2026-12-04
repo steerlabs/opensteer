@@ -8,6 +8,7 @@ import {
   codexAddCommand,
   cursorInstallLink,
   externalAgentsReach,
+  HostClientRequestError,
 } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
@@ -22,144 +23,32 @@ afterEach(() => {
   act(() => root?.unmount());
   host?.dispose();
   document.body.replaceChildren();
+  document.removeEventListener("click", stayHere);
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const view = {
   administrator: true,
   facts: { desktop: true, onThisComputer: true, remote: false },
 } as unknown as SettingsView;
-
-async function mount(client: MockHostClient) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  const context = { hostClient: client, snapshot: client.getSnapshot() } as unknown as ShellContext;
-  await act(async () =>
-    root!.render(
-      <MemoryRouter>
-        <ShellContext value={context}>
-          <ExternalAgentsSection client={client} view={view} />
-        </ShellContext>
-      </MemoryRouter>,
-    ),
-  );
-  return container;
-}
-
-function copyIn(scope: Element) {
-  const found = [...scope.querySelectorAll("button")].find((b) => b.textContent === "Copy");
-  if (!found) throw new Error("No Copy button");
-  return found;
-}
-
-function button(label: string) {
-  const found = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-  if (!found) throw new Error(`No ${label} button`);
-  return found;
-}
-
-describe("Connected agents: adding an agent", () => {
-  it("keeps a failed first load visible and recovers on an explicit retry", async () => {
-    host = new MockHostClient({ latencyMs: 0 });
-    Object.defineProperty(host.rpc, "connections.list", {
-      value: vi.fn(host.rpc["connections.list"]).mockRejectedValueOnce(new Error("offline")),
-      configurable: true,
-    });
-    const page = await mount(host);
-    await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn't load your connected agents."),
-    );
-    expect(button("Add Another agent").disabled).toBe(true);
-    const retry = [...page.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
-    await act(async () => retry.click());
-    await vi.waitFor(() => expect(button("Add Another agent").disabled).toBe(false));
-    expect(page.textContent).not.toContain("Couldn't load your connected agents.");
-  });
-
-  it("waits for the initial connection list before taking the setup baseline", async () => {
-    host = new MockHostClient({ latencyMs: 0 });
-    let finish:
-      | ((value: Awaited<ReturnType<NonNullable<typeof host>["rpc"]["connections.list"]>>) => void)
-      | undefined;
-    Object.defineProperty(host.rpc, "connections.list", {
-      value: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      ),
-      configurable: true,
-    });
-    const page = await mount(host);
-    await vi.waitFor(() => expect(page.textContent).toContain("Turn on Remote access first"));
-    expect(button("Add Another agent").disabled).toBe(true);
-    await act(async () => finish!({ ok: true, data: { connections: [] } }));
-    expect(button("Add Another agent").disabled).toBe(false);
-    await act(async () => button("Add Another agent").click());
-    await act(async () => copyIn(document.querySelector('[role="dialog"]')!).click());
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Waiting for Another agent to ask…",
-    );
-  });
-
-  it("asks for Remote access before cloud agents, and shows a connection approved while setting up", async () => {
-    host = new MockHostClient({
-      latencyMs: 0,
-      connectionConsent: {
-        requestId: "r".repeat(43),
-        clientName: "Terminal agent",
-        redirectUri: "http://127.0.0.1:4999/cb",
-        resource: "http://127.0.0.1:4315/internal/v1/mcp",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      },
-    });
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mount(host);
-    await vi.waitFor(() => expect(page.textContent).toContain("Turn on Remote access first"));
-    expect(button("Add ChatGPT").disabled).toBe(true);
-    expect(button("Add Perplexity").disabled).toBe(true);
-    expect(button("Add Claude Code").disabled).toBe(false);
-    await act(async () => button("Add Another agent").click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    // A Personal Host reached on its own computer offers its loopback address.
-    expect(dialog.textContent).toContain("http://127.0.0.1:4315/internal/v1/mcp");
-    // Nothing is said to be waiting until the person copies the address.
-    expect(dialog.querySelector('[role="status"]')?.textContent).toBe("");
-    await act(async () => copyIn(dialog).click());
-    expect(dialog.textContent).toContain("Waiting for Another agent to ask…");
-    // "Another agent" names no agent in the directory: nothing is said to the Home.
-    expect(
-      dispatch.mock.calls.some(([command]) => command.type === "connection.intent.create"),
-    ).toBe(false);
-    await act(async () => {
-      await host!.dispatch({
-        type: "connection.authorize",
-        requestId: "r".repeat(43),
-        idempotencyKey: "consent",
-        decision: {
-          kind: "approve",
-          label: "Terminal agent",
-          accessMode: "approval-required",
-        },
-      });
-    });
-    await vi.waitFor(() => expect(dialog.textContent).toContain("“Terminal agent” is connected."));
-  });
-});
-
 const base = "/settings/external-agents";
 let path = "";
+let search = "";
 function Where() {
-  path = useLocation().pathname;
+  const location = useLocation();
+  path = location.pathname;
+  search = location.search;
   return null;
 }
-async function mountAt(client: MockHostClient) {
+
+async function mount(client: MockHostClient, at = base, settings: SettingsView = view) {
   const container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   const context = { hostClient: client, snapshot: client.getSnapshot() } as unknown as ShellContext;
   await act(async () =>
     root!.render(
-      <MemoryRouter initialEntries={[base]}>
+      <MemoryRouter initialEntries={[at]}>
         <ShellContext value={context}>
           <Routes>
             <Route
@@ -167,7 +56,7 @@ async function mountAt(client: MockHostClient) {
               element={
                 <>
                   <Where />
-                  <ExternalAgentsSection client={client} view={view} />
+                  <ExternalAgentsSection client={client} view={settings} />
                 </>
               }
             />
@@ -178,16 +67,31 @@ async function mountAt(client: MockHostClient) {
   );
   return container;
 }
-function rows(container: HTMLElement, heading: string) {
-  const section = [...container.querySelectorAll("section")].find(
-    (element) => element.querySelector("h2")?.textContent === heading,
+
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+function buttonIn(scope: ParentNode, text: string) {
+  const found = [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent === text || button.getAttribute("aria-label") === text,
   );
-  return [...(section?.querySelectorAll(".connected-agents__row") ?? [])].map((row) => [
-    row.querySelector(".card__row-title")?.textContent,
-    row.querySelector(".card__row-detail")?.textContent,
-  ]);
+  if (!found) throw new Error(`No ${text} button`);
+  return found;
 }
-/** Where a networked Home's guides point: the one address every link and command carries. */
+const copyIn = (scope: ParentNode) => buttonIn(scope, "Copy");
+const statusOf = () => dialog()?.querySelector(".connect-status")?.textContent ?? "";
+function tab(name: string) {
+  const found = [...(dialog()?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
+    (button) => button.textContent === name,
+  );
+  if (!found) throw new Error(`No ${name} tab`);
+  return found;
+}
+async function type(field: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+/** Where a networked Home's agents connect: the one address every link and command carries. */
 function addressOf(client: MockHostClient) {
   const reach = externalAgentsReach({
     identity: client.getSnapshot().identityConfig ?? null,
@@ -202,7 +106,7 @@ const verified = (requestId: string, clientName = "Claude"): AgentConnectionCons
     requestId,
     clientName,
     redirectUri: "https://claude.ai/api/mcp/auth_callback",
-    resource: "https://opensteer.example.com/internal/v1/mcp",
+    resource: "https://opensteer.example.com/mcp",
     expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     identity: claude.identity!,
     identityAtConsent: claude.identityAtConsent!,
@@ -212,7 +116,7 @@ const grok: AgentConnectionConsent = {
   requestId: "g".repeat(43),
   clientName: "Grok",
   redirectUri: "https://grok.com/oauth/callback",
-  resource: "https://opensteer.example.com/internal/v1/mcp",
+  resource: "https://opensteer.example.com/mcp",
   expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
 };
 const intents = (dispatch: { mock: { calls: readonly (readonly unknown[])[] } }) =>
@@ -220,100 +124,305 @@ const intents = (dispatch: { mock: { calls: readonly (readonly unknown[])[] } })
     .map(([command]) => command as { type: string; agent?: string })
     .filter(({ type }) => type === "connection.intent.create")
     .map(({ agent }) => agent);
-// A link the guide opens leaves for the agent's own site; the test stays on this page.
-const stayHere = (event: Event) => {
-  if ((event.target as Element | null)?.closest?.("a[target='_blank']")) event.preventDefault();
-};
+// A link the card opens leaves for the agent's own site or app; the test stays on this page.
+function stayHere(event: Event) {
+  const link = (event.target as Element | null)?.closest?.("a");
+  if (link?.target === "_blank" || link?.getAttribute("href")?.startsWith("cursor:"))
+    event.preventDefault();
+}
+async function openConnect(page: HTMLElement) {
+  await vi.waitFor(() => expect(buttonIn(page, "Connect an agent").disabled).toBe(false));
+  await act(async () => buttonIn(page, "Connect an agent").click());
+  expect(dialog()).not.toBeNull();
+}
+async function pick(name: string) {
+  await act(async () =>
+    [...dialog()!.querySelectorAll<HTMLButtonElement>(".connect-tile")]
+      .find((tile) => tile.textContent === name)!
+      .click(),
+  );
+}
 
-describe("Connected agents: sign-ins waiting to connect", () => {
-  afterEach(() => document.removeEventListener("click", stayHere));
-
-  it("lists each sign-in waiting for an answer, live, and opens its consent", async () => {
-    host = new MockHostClient({
-      latencyMs: 0,
-      exposure: "networked",
-      connectionConsent: grok,
-      connectionConsentCode: "482913",
+describe("Connected agents: the page", () => {
+  it("keeps a failed first load visible and recovers on an explicit retry", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    Object.defineProperty(host.rpc, "connections.list", {
+      value: vi.fn(host.rpc["connections.list"]).mockRejectedValueOnce(new Error("offline")),
+      configurable: true,
     });
-    const page = await mountAt(host);
-    await vi.waitFor(() => expect(rows(page, "Waiting to connect")).toHaveLength(1));
-    expect(rows(page, "Waiting to connect")).toEqual([
-      ["“Grok”", "https://grok.com · asked just now"],
-    ]);
-    // A sign-in arriving while the page is open is listed at once; one not expected never opens.
-    await act(async () =>
-      host!.arriveSignIn({ consent: verified("c".repeat(43)), code: "137904" }),
-    );
-    expect(rows(page, "Waiting to connect")).toEqual([
-      ["“Grok”", "https://grok.com · asked just now"],
-      ["Claude", "https://claude.ai · asked just now"],
-    ]);
-    expect(path).toBe(base);
-    await act(async () =>
-      page.querySelector<HTMLAnchorElement>(`a[href="${base}/waiting/${"g".repeat(43)}"]`)!.click(),
-    );
-    expect(path).toBe(`${base}/waiting/${"g".repeat(43)}`);
-    await vi.waitFor(() => expect(page.querySelector("#agent-consent-code")).not.toBeNull());
-    expect(page.querySelector("h1")?.textContent).toBe("An agent wants to connect");
-    expect(page.querySelector(".connected-agent__back")?.textContent).toBe("Connected agents");
-    const field = page.querySelector<HTMLInputElement>("#agent-consent-code")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        field,
-        "482913",
-      );
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      [...page.querySelectorAll("button")].find((b) => b.textContent === "Allow")!.click(),
-    );
-    // Approved here for a sign-in a browser started: its page is next once it has signed in.
-    const listed = await host.rpc["connections.list"]({});
-    const connection = (listed.ok ? listed.data.connections : []).find(
-      ({ clientName }) => clientName === "Grok",
-    )!;
-    await vi.waitFor(() => expect(path).toBe(`${base}/${connection.id}`));
-    // Answered, it is no longer waiting.
-    await act(async () => page.querySelector<HTMLAnchorElement>(".connected-agent__back")!.click());
+    const page = await mount(host);
     await vi.waitFor(() =>
-      expect(rows(page, "Waiting to connect")).toEqual([
-        ["Claude", "https://claude.ai · asked just now"],
-      ]),
+      expect(page.textContent).toContain("Couldn't load your connected agents."),
+    );
+    expect(page.querySelector(".connect-hero")).toBeNull();
+    const retry = [...page.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
+    await act(async () => retry.click());
+    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
+    expect(page.textContent).not.toContain("Couldn't load your connected agents.");
+  });
+
+  it("with nobody connected, offers the agents people start with and one way to connect", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const page = await mount(host);
+    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
+    const hero = page.querySelector(".connect-hero")!;
+    expect(hero.textContent).toContain("Use Opensteer from the AI you already use.");
+    expect(
+      [...hero.querySelectorAll(".connect-hero__tile")].map((tile) =>
+        tile.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Claude", "ChatGPT", "Claude Code", "Codex", "Cursor"]);
+    // A networked Home is always reachable: no strip, and no header button while it is empty.
+    expect(page.querySelector(".reach-strip")).toBeNull();
+    expect(page.querySelector(".settings-section__title-row button")).toBeNull();
+    // A tile opens Connect preset to its agent, as `?connect=` does.
+    await act(async () => buttonIn(hero, "Codex").click());
+    expect(search).toBe("?connect=codex");
+    expect(dialog()?.querySelector(".connect-setup__title")?.textContent).toBe("Codex");
+    await act(async () => buttonIn(dialog()!, "Close").click());
+    expect(dialog()).toBeNull();
+    expect(search).toBe("");
+  });
+
+  it("opens Connect from a link that names an agent", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    await mount(host, `${base}?connect=claude`);
+    await vi.waitFor(() =>
+      expect(dialog()?.querySelector(".connect-setup__title")?.textContent).toBe("Claude"),
     );
   });
 
-  it("opens Claude with Opensteer filled in, telling the Home first, then its sign-in's consent", async () => {
+  it("says Remote access is off away from the Home's computer, and turns it on without leaving Connect", async () => {
+    host = new MockHostClient({ latencyMs: 0 });
+    const away = {
+      ...view,
+      facts: { ...view.facts, onThisComputer: false, remote: true },
+    } as unknown as SettingsView;
+    const page = await mount(host, base, away);
+    await vi.waitFor(() => expect(page.querySelector(".reach-strip")).not.toBeNull());
+    expect(page.querySelector(".reach-strip")?.textContent).toContain("Remote access is off");
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    const panel = dialog()!.querySelector(".connect-turn-on")!;
+    expect(panel.textContent).toContain("Turn on Remote access");
+    // Nothing here could be given an address that works.
+    expect(dialog()!.querySelector('[role="tablist"]')).toBeNull();
+    expect(dialog()!.textContent).not.toContain("127.0.0.1");
+    // Once Connect is live, the panel gives way to the ways to connect, in place.
+    await act(async () => host!.connectRemoteAccess("https://mac.connect.example"));
+    await vi.waitFor(() => expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull());
+    expect(page.querySelector(".reach-strip")).toBeNull();
+    await act(async () => tab("URL").click());
+    expect(dialog()!.querySelector("code")?.textContent).toBe("https://mac.connect.example/mcp");
+  });
+
+  it("on the Home's own computer without Remote access, connects apps here and makes tokens", async () => {
+    host = new MockHostClient({ latencyMs: 0 });
+    const loopback = "http://127.0.0.1:4315/mcp";
+    // A Home that can turn on Remote access through an Opensteer account, still off.
+    const read = await host.rpc["personal.remoteAccess.get"]({});
+    if (!read.ok) throw new Error("No status");
+    const status = { ...read.data, accountIssuer: "https://account.opensteer.invalid" };
+    Object.defineProperty(host.rpc, "personal.remoteAccess.get", {
+      value: async () => ({ ok: true, data: status }),
+      configurable: true,
+    });
+    const page = await mount(host);
+    await vi.waitFor(() => expect(page.querySelector(".reach-strip")).not.toBeNull());
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    // One line above the tabs turns Remote access on; the tabs work with this computer's address.
+    expect(dialog()!.querySelector(".connect-turn-on")).toBeNull();
+    expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull();
+    const banner = dialog()!.querySelector(".connect-reach")!;
+    expect(banner.textContent).toContain(
+      "Remote access is off. Apps on this Mac can still connect.",
+    );
+    expect(buttonIn(banner, "Turn on").disabled).toBe(false);
+    // Agents that connect from the cloud are locked, with Turn on Remote access in their card.
+    const locked = [...dialog()!.querySelectorAll(".connect-tile")]
+      .filter((tile) => tile.querySelector(".connect-tile__lock"))
+      .map((tile) => tile.textContent);
+    expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
+    await pick("Claude");
+    expect(dialog()!.textContent).toContain(
+      "Claude connects from the cloud, so it needs Remote access.",
+    );
+    expect(
+      buttonIn(dialog()!.querySelector(".connect-setup")!, "Turn on Remote access"),
+    ).toBeTruthy();
+    expect(dialog()!.querySelector("code")).toBeNull();
+    await act(async () => buttonIn(dialog()!, "All agents").click());
+    // An agent that runs here gets this computer's address.
+    await pick("Claude Code");
+    expect(dialog()!.querySelector("code")?.textContent).toBe(claudeCodeAddCommand(loopback));
+    for (const [name, value] of [
+      ["Prompt", null],
+      ["Command", `npx add-mcp '${loopback}' --name opensteer -g`],
+      ["URL", loopback],
+    ] as const) {
+      await act(async () => tab(name).click());
+      const code = dialog()!.querySelector("code")?.textContent;
+      if (value === null) expect(code).toContain(loopback);
+      else expect(code).toBe(value);
+    }
+    // The address is the one on the URL tab: no second, collapsed copy of it.
+    expect(dialog()!.querySelector(".connect-note")).toBeNull();
+    await act(async () => tab("Token").click());
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "Local script");
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    await vi.waitFor(() => expect(dialog()!.querySelector(".connect-reveal")).not.toBeNull());
+    expect(JSON.parse(dialog()!.querySelector("code")!.textContent!).mcpServers.opensteer.url).toBe(
+      loopback,
+    );
+  });
+
+  it("never offers a dead address while Connect heals, and lets the person try again", async () => {
+    host = new MockHostClient({ latencyMs: 0 });
+    host.connectRemoteAccess("https://mac.connect.example");
+    host.setPersonalRemoteReach({ state: "connecting", since: new Date().toISOString() });
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host);
+    await vi.waitFor(() =>
+      expect(page.querySelector(".reach-strip")?.textContent).toContain("Reconnecting…"),
+    );
+    await openConnect(page);
+    await act(async () => tab("Command").click());
+    expect(dialog()!.querySelector("code")).toBeNull();
+    expect(dialog()!.querySelector(".connect-skeleton")).not.toBeNull();
+    await act(async () =>
+      host!.setPersonalRemoteReach({
+        state: "down",
+        since: new Date(Date.now() - 5 * 60_000).toISOString(),
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(dialog()!.querySelector(".connect-reach")?.textContent).toContain(
+        "Can’t reach Opensteer right now.",
+      ),
+    );
+    await act(async () =>
+      buttonIn(dialog()!.querySelector(".connect-reach")!, "Try again").click(),
+    );
+    const repairs = () =>
+      dispatch.mock.calls
+        .map(([command]) => command)
+        .filter(({ type }) => type === "personal.remoteAccess.request");
+    expect(repairs()).toEqual([expect.objectContaining({ intent: { action: "repair" } })]);
+    // Admitted is not done: Try again stays busy, here and on the page, until the repair settles.
+    const busy = () => buttonIn(dialog()!.querySelector(".connect-reach")!, "Reconnecting…");
+    await vi.waitFor(() => expect(busy().disabled).toBe(true));
+    await act(async () => host!.setPersonalRemoteOperationState("running"));
+    expect(busy().disabled).toBe(true);
+    expect(buttonIn(page.querySelector(".reach-strip")!, "Reconnecting…").disabled).toBe(true);
+    await act(async () => busy().click());
+    expect(repairs()).toHaveLength(1);
+    await act(async () => host!.setPersonalRemoteOperationState("failed"));
+    await vi.waitFor(() =>
+      expect(buttonIn(dialog()!.querySelector(".connect-reach")!, "Try again").disabled).toBe(
+        false,
+      ),
+    );
+    await act(async () =>
+      host!.setPersonalRemoteReach({ state: "live", since: new Date().toISOString() }),
+    );
+    await vi.waitFor(() =>
+      expect(dialog()!.querySelector("code")?.textContent).toBe(
+        "npx add-mcp 'https://mac.connect.example/mcp' --name opensteer -g",
+      ),
+    );
+  });
+
+  it("locks agents that connect from the cloud on a private network, and offers the account route", async () => {
+    host = new MockHostClient({ latencyMs: 0 });
+    const read = await host.rpc["personal.remoteAccess.get"]({});
+    if (!read.ok) throw new Error("No status");
+    const status = {
+      ...read.data,
+      access: {
+        ...read.data.access,
+        generation: 1,
+        mode: "private",
+        route: { document: { route: { origin: "https://mac.tailnet.example" } } },
+      },
+    };
+    Object.defineProperty(host.rpc, "personal.remoteAccess.get", {
+      value: async () => ({ ok: true, data: status }),
+      configurable: true,
+    });
+    const page = await mount(host);
+    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
+    expect(page.querySelector(".reach-strip")).toBeNull();
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    const locked = [...dialog()!.querySelectorAll(".connect-tile")]
+      .filter((tile) => tile.querySelector(".connect-tile__lock"))
+      .map((tile) => tile.textContent);
+    expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
+    await pick("ChatGPT");
+    expect(dialog()!.textContent).toContain(
+      "ChatGPT needs Remote access through your Opensteer account.",
+    );
+    expect(dialog()!.querySelector("code")).toBeNull();
+  });
+});
+
+describe("Connected agents: connecting one", () => {
+  it("opens Claude with Opensteer filled in, telling the Home first, then allows it right here", async () => {
     document.addEventListener("click", stayHere);
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountAt(host);
-    await vi.waitFor(() => expect(button("Add Claude").disabled).toBe(false));
-    await act(async () => button("Add Claude").click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    const open = [...dialog.querySelectorAll("a")].find((a) => a.textContent === "Open Claude")!;
+    const page = await mount(host);
+    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Claude").click());
+    const open = [...dialog()!.querySelectorAll("a")].find((a) => a.textContent === "Open Claude")!;
     expect(open.getAttribute("href")).toBe(claudeConnectorLink(addressOf(host)));
-    expect(dialog.textContent).toContain("Open Claude with Opensteer filled in.");
-    expect(dialog.textContent).toContain("In Claude, click Add");
+    expect(dialog()!.textContent).toContain("Click Add, then Connect.");
+    expect(dialog()!.querySelector(".connect-note summary")?.textContent).toBe(
+      "Team or Enterprise?",
+    );
+    // Nothing is said to be waiting until the person acts.
+    expect(statusOf()).toBe("");
     expect(intents(dispatch)).toEqual([]);
     await act(async () => open.click());
     expect(intents(dispatch)).toEqual(["claude"]);
-    expect(dialog.textContent).toContain("Waiting for Claude to ask…");
-    // Its sign-in arrives, as the one the person just chose: it opens straight into the consent.
+    expect(statusOf()).toBe("Waiting for Claude…");
+    // Its sign-in arrives as the one the person just chose: its consent opens in the dialog.
     await act(async () =>
       host!.arriveSignIn({ consent: verified("c".repeat(43)), code: "137904" }),
     );
-    await vi.waitFor(() => expect(path).toBe(`${base}/waiting/${"c".repeat(43)}`));
+    await vi.waitFor(() => expect(dialog()!.querySelector("#agent-consent-code")).not.toBeNull());
+    expect(path).toBe(base);
+    expect(dialog()!.querySelector("h2.agent-consent__title")?.textContent).toBe("Claude");
+    expect(dialog()!.querySelector(".agent-consent__expected")?.textContent).toBe(
+      "You started connecting Claude a moment ago.",
+    );
+    await type(dialog()!.querySelector<HTMLInputElement>("#agent-consent-code")!, "137904");
+    await act(async () => buttonIn(dialog()!, "Allow").click());
+    await vi.waitFor(() => expect(statusOf()).toBe("“Claude” is connected."));
+    expect(dialog()!.textContent).toContain(
+      "Use Opensteer: check what you can use, then suggest three things you could do for me.",
+    );
+    expect(buttonIn(dialog()!, "Done").className).toContain("btn--primary");
+    await act(async () => buttonIn(dialog()!, "Done").click());
+    expect(dialog()).toBeNull();
     await vi.waitFor(() =>
-      expect(page.querySelector(".agent-consent__expected")?.textContent).toBe(
-        "You started connecting Claude a moment ago.",
+      expect(page.querySelector(".connected-agents__row .card__row-title")?.textContent).toBe(
+        "“Claude”",
       ),
     );
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it.each([
-    ["Claude Code", "claude-code", claudeCodeAddCommand, "Then run claude mcp login opensteer"],
-    ["Codex", "codex", codexAddCommand, "Then run codex mcp login opensteer"],
+    [
+      "Claude Code",
+      "claude-code",
+      claudeCodeAddCommand,
+      "Then open /mcp in Claude Code to sign in.",
+    ],
+    ["Codex", "codex", codexAddCommand, "Then run codex mcp login opensteer."],
   ] as const)(
     "gives %s its exact command to copy, telling the Home before copying",
     async (name, id, command, after) => {
@@ -321,14 +430,14 @@ describe("Connected agents: sign-ins waiting to connect", () => {
       const dispatch = vi.spyOn(host, "dispatch");
       const writeText = vi.fn(async () => undefined);
       vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-      await mountAt(host);
-      await vi.waitFor(() => expect(button(`Add ${name}`).disabled).toBe(false));
-      await act(async () => button(`Add ${name}`).click());
-      const dialog = document.querySelector('[role="dialog"]')!;
-      expect(dialog.querySelector("code")?.textContent).toBe(command(addressOf(host)));
-      expect(dialog.textContent).toContain("Run this in your terminal.");
-      expect(dialog.textContent).toContain(after);
-      await act(async () => copyIn(dialog).click());
+      const page = await mount(host);
+      await act(async () =>
+        buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+      );
+      await pick(name);
+      expect(dialog()!.querySelector("code")?.textContent).toBe(command(addressOf(host)));
+      expect(dialog()!.textContent).toContain(after);
+      await act(async () => copyIn(dialog()!).click());
       expect(writeText).toHaveBeenCalledExactlyOnceWith(command(addressOf(host)));
       expect(intents(dispatch)).toEqual([id]);
       const intent = dispatch.mock.calls.findIndex(
@@ -337,52 +446,276 @@ describe("Connected agents: sign-ins waiting to connect", () => {
       expect(dispatch.mock.invocationCallOrder[intent]!).toBeLessThan(
         writeText.mock.invocationCallOrder[0]!,
       );
-      await vi.waitFor(() => expect(dialog.textContent).toContain("Copied"));
-      expect(dialog.textContent).toContain(`Waiting for ${name} to ask…`);
-      vi.unstubAllGlobals();
+      await vi.waitFor(() => expect(dialog()!.textContent).toContain("Copied"));
+      expect(statusOf()).toBe(`Waiting for ${name}…`);
     },
   );
 
-  it("gives Cursor its install link to copy, and opens nothing itself", async () => {
+  it("adds Cursor through its own link, telling the Home first", async () => {
+    document.addEventListener("click", stayHere);
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
-    const writeText = vi.fn(async () => undefined);
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    await mountAt(host);
-    await vi.waitFor(() => expect(button("Add Cursor").disabled).toBe(false));
-    await act(async () => button("Add Cursor").click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    const link = cursorInstallLink(addressOf(host));
-    expect(dialog.querySelector("code")?.textContent).toBe(link);
-    expect(dialog.querySelector('a[href^="cursor:"]')).toBeNull();
-    expect(dialog.textContent).toContain(
-      "Paste it into your browser’s address bar, then let it open Cursor.",
-    );
-    await act(async () => copyIn(dialog).click());
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(link);
+    const page = await mount(host);
+    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Cursor").click());
+    const link = [...dialog()!.querySelectorAll("a")].find(
+      (a) => a.textContent === "Add to Cursor",
+    )!;
+    expect(link.getAttribute("href")).toBe(cursorInstallLink(addressOf(host)));
+    await act(async () => link.click());
     expect(intents(dispatch)).toEqual(["cursor"]);
-    vi.unstubAllGlobals();
   });
 
-  it("offers a sign-in nobody chose for review while setting up, and never opens it by itself", async () => {
+  it("offers a sign-in nobody chose for review in the dialog, and never opens it by itself", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
-    await mountAt(host);
-    await vi.waitFor(() => expect(button("Add Another agent").disabled).toBe(false));
-    await act(async () => button("Add Another agent").click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    await act(async () => copyIn(dialog).click());
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await act(async () => tab("URL").click());
+    await act(async () => copyIn(dialog()!).click());
+    expect(statusOf()).toBe("Waiting for your agent…");
+    // The address alone names no agent: nothing is said to the Home.
+    expect(intents(dispatch)).toEqual([]);
     await act(async () =>
       host!.arriveSignIn({
         consent: { ...grok, clientName: "Terminal agent", redirectUri: "http://127.0.0.1:4999/cb" },
         code: "137904",
       }),
     );
-    const status = dialog.querySelector('[role="status"]')!;
-    expect(status.textContent).toBe("“Terminal agent” is asking to connect.Review");
+    await vi.waitFor(() => expect(statusOf()).toBe("“Terminal agent” is asking to connect.Review"));
+    expect(dialog()!.querySelector("#agent-consent-code")).toBeNull();
+    await act(async () => buttonIn(dialog()!.querySelector(".connect-status")!, "Review").click());
+    await vi.waitFor(() => expect(dialog()!.querySelector("#agent-consent-code")).not.toBeNull());
+    // One nobody started here says so before anything is allowed.
+    expect(dialog()!.querySelector(".agent-consent__warning")).not.toBeNull();
     expect(path).toBe(base);
+  });
+
+  it("tells the person an app reached Opensteer without signing in, and offers a token", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = new Date("2026-12-04T12:00:00.000Z");
+    vi.setSystemTime(start);
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const page = await mount(host);
     await act(async () =>
-      [...status.querySelectorAll("button")].find((b) => b.textContent === "Review")!.click(),
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
     );
-    expect(path).toBe(`${base}/waiting/${"g".repeat(43)}`);
+    await pick("Claude Code");
+    vi.setSystemTime(new Date(start.getTime() + 1_000));
+    host.recordConnectionAttempt({
+      id: "a1",
+      at: new Date().toISOString(),
+      route: "remote",
+      reason: "no-credential",
+      agent: "claude-code",
+      signInStartedAt: null,
+    });
+    // Said only once it has had time to sign in: a terminal agent signs in as a second step.
+    vi.setSystemTime(new Date(start.getTime() + 50_000));
+    await act(async () => copyIn(dialog()!).click());
+    await vi.waitFor(() =>
+      expect(statusOf()).toBe("Claude Code reached Opensteer, hasn’t signed in yet.Use a token"),
+    );
+    await act(async () =>
+      buttonIn(dialog()!.querySelector(".connect-status")!, "Use a token").click(),
+    );
+    expect(tab("Token").getAttribute("aria-selected")).toBe("true");
+    expect(dialog()!.querySelector<HTMLInputElement>(".connect-token input")?.value).toBe(
+      "Claude Code",
+    );
+  });
+
+  it("keeps the token it made through a tab switch and an arriving sign-in, until Done", async () => {
+    document.addEventListener("click", stayHere);
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const dispatch = host.dispatch.bind(host);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.token.create") await held;
+      return dispatch(command);
+    });
+    const page = await mount(host);
+    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Claude").click());
+    // Claude's sign-in is expected from here on.
+    await act(async () =>
+      [...dialog()!.querySelectorAll("a")].find((a) => a.textContent === "Open Claude")!.click(),
+    );
+    await act(async () => tab("Token").click());
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    // The person moves on before the Home answers: the token still comes to the dialog.
+    await act(async () => tab("Agent").click());
+    await act(async () => release());
+    await vi.waitFor(() => expect(dialog()!.querySelector(".connect-reveal")).not.toBeNull());
+    const token = JSON.parse(dialog()!.querySelector("code")!.textContent!).mcpServers.opensteer
+      .headers.Authorization as string;
+    // Nothing switches it away: no tabs, and the expected sign-in doesn't open over it.
+    expect(dialog()!.querySelector('[role="tablist"]')).toBeNull();
+    await act(async () =>
+      host!.arriveSignIn({ consent: verified("c".repeat(43)), code: "137904" }),
+    );
+    await act(async () => undefined);
+    expect(dialog()!.querySelector("#agent-consent-code")).toBeNull();
+    expect(dialog()!.querySelector("code")!.textContent).toContain(token);
+    expect(buttonIn(dialog()!, "Done").className).toContain("btn--primary");
+    await act(async () => buttonIn(dialog()!, "Done").click());
+    expect(dialog()).toBeNull();
+  });
+
+  it("keeps a token being made busy through a tab switch, and makes no second one", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const dispatch = host.dispatch.bind(host);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const sent = vi.fn();
+    vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.token.create") {
+        sent(command);
+        await held;
+      }
+      return dispatch(command);
+    });
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await act(async () => tab("Token").click());
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    expect(sent).toHaveBeenCalledOnce();
+    // Away and back before the Home answers: the same token is still being made.
+    await act(async () => tab("Agent").click());
+    await act(async () => tab("Token").click());
+    const input = dialog()!.querySelector<HTMLInputElement>(".connect-token input")!;
+    expect(input.value).toBe("CI script");
+    expect(input.disabled).toBe(true);
+    const creating = buttonIn(dialog()!, "Creating…");
+    expect(creating.disabled).toBe(true);
+    expect(
+      [...dialog()!.querySelectorAll<HTMLButtonElement>(".connect-safety [role='radio']")].every(
+        (button) => button.disabled,
+      ),
+    ).toBe(true);
+    // Neither an edit nor another press starts a second token.
+    await type(input, "Another script");
+    await act(async () => creating.click());
+    expect(sent).toHaveBeenCalledOnce();
+    await act(async () => release());
+    await vi.waitFor(() => expect(dialog()!.querySelector(".connect-reveal")).not.toBeNull());
+    await act(async () => undefined);
+    expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "CI script" }));
+    const token = JSON.parse(dialog()!.querySelector("code")!.textContent!).mcpServers.opensteer
+      .headers.Authorization as string;
+    expect(token).toMatch(/^Bearer ost_mcp_/u);
+    expect(dialog()!.querySelector("code")!.textContent).toContain(token);
+  });
+
+  it("keeps the token it made on screen and copyable when the list read after it fails, until Done", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    // The Home makes the token, then stops answering: every read of the list after it fails.
+    let offline = false;
+    const list = host.rpc["connections.list"];
+    const read = vi.fn(async (...args: Parameters<typeof list>) => {
+      if (offline)
+        throw new HostClientRequestError({ code: "internal", message: "down", status: 503 });
+      return list(...args);
+    });
+    Object.defineProperty(host.rpc, "connections.list", { value: read, configurable: true });
+    const dispatch = host.dispatch.bind(host);
+    vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.token.create") offline = true;
+      return dispatch(command);
+    });
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await act(async () => tab("Token").click());
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
+    const readsBefore = read.mock.calls.length;
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    await vi.waitFor(() => expect(dialog()?.querySelector(".connect-reveal")).not.toBeNull());
+    // The list read the token set off fails, and the page behind the dialog says so.
+    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(readsBefore));
+    await vi.waitFor(() =>
+      expect(page.textContent).toContain("Couldn’t read your connected agents."),
+    );
+    await act(async () => undefined);
+    // The token, shown once, is still there and still copies.
+    const reveal = dialog()!.querySelector(".connect-reveal")!;
+    const token = JSON.parse(reveal.querySelector("code")!.textContent!).mcpServers.opensteer
+      .headers.Authorization as string;
+    expect(token).toMatch(/^Bearer ost_mcp_/u);
+    expect(dialog()!.closest("fieldset:disabled")).toBeNull();
+    expect(copyIn(reveal).disabled).toBe(false);
+    await act(async () => copyIn(reveal).click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(token));
+    // Another format of it copies too, and only Done takes it away.
+    await act(async () =>
+      [...reveal.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+        .find((button) => button.textContent === "Command")!
+        .click(),
+    );
+    expect(dialog()!.querySelector(".connect-reveal code")!.textContent).toContain(token.slice(7));
+    expect(search).toContain("connect=");
+    await act(async () => buttonIn(dialog()!, "Done").click());
+    expect(dialog()).toBeNull();
+    expect(search).not.toContain("connect=");
+    expect(document.body.textContent).not.toContain(token.slice(7));
+  });
+
+  it("creates an access token, shows it once, and lists it as a connected agent", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await act(async () => tab("Token").click());
+    expect(tab("Token").getAttribute("aria-label")).toBe("Access token");
+    const create = buttonIn(dialog()!, "Create token");
+    expect(create.disabled).toBe(true);
+    expect(dialog()!.textContent).toContain("Nothing chosen");
+    // Supervised by default, as a consent is.
+    expect(dialog()!.querySelector('.connect-safety [aria-checked="true"]')?.textContent).toBe(
+      "Supervised",
+    );
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    await vi.waitFor(() =>
+      expect(dialog()!.querySelector(".connect-reveal"), dialog()!.textContent!).not.toBeNull(),
+    );
+    const sent = dispatch.mock.calls
+      .map(([command]) => command)
+      .filter(({ type }) => type === "connection.token.create");
+    expect(sent).toEqual([
+      expect.objectContaining({
+        label: "CI script",
+        accessMode: "approval-required",
+        grant: { scope: "selected", tasks: false, resources: [] },
+      }),
+    ]);
+    const json = JSON.parse(dialog()!.querySelector("code")!.textContent!);
+    const header: string = json.mcpServers.opensteer.headers.Authorization;
+    expect(header).toMatch(/^Bearer ost_mcp_[A-Za-z0-9_-]{43}$/u);
+    expect(json.mcpServers.opensteer.url).toBe(addressOf(host));
+    expect(dialog()!.textContent).toContain("Copy it now. It won’t be shown again.");
+    // A token isn't an agent arriving: the dialog stays on the token.
+    expect(dialog()!.textContent).not.toContain("is connected.");
+    await act(async () => buttonIn(dialog()!, "Done").click());
+    expect(dialog()).toBeNull();
+    expect(document.body.textContent).not.toContain(header.slice(7));
+    await vi.waitFor(() =>
+      expect(page.querySelector(".connected-agents__row .card__row-title")?.textContent).toBe(
+        "“CI script”",
+      ),
+    );
+    expect(page.querySelector(".connected-agents__row .agent-mark .icon")).not.toBeNull();
   });
 });
