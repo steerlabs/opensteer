@@ -266,6 +266,62 @@ export function AppControlsPanel({
   );
 }
 
+/** Whether this Home offers app settings and API access at all. */
+export function useAppControlsAvailable(hostClient: HostClient): boolean {
+  return useHostSelector(hostClient, (snapshot) => snapshot.programmableAppsAvailable === true);
+}
+
+/**
+ * The settings control's words for an app: what its API access is, or that a new version waits
+ * for approval (then it asks for attention).
+ */
+export function appControlsEntry(app: App): {
+  readonly label: string;
+  readonly icon: "shield" | "sliders";
+  readonly attention: boolean;
+} {
+  const stale = app.apiGrant?.stale === true;
+  const access = app.apiGrant?.access ?? "none";
+  return {
+    label: stale
+      ? "Approve API"
+      : access === "read-write"
+        ? "API: Read & work"
+        : access === "read"
+          ? "API: Read"
+          : "Customize",
+    icon: stale ? "shield" : "sliders",
+    attention: stale,
+  };
+}
+
+/** An app's settings and API access, opened by any control that names the app. */
+export function AppControlsDialog({
+  app,
+  hostClient,
+  onClose,
+  returnFocusTo,
+}: {
+  readonly app: App;
+  readonly hostClient: HostClient;
+  readonly onClose: () => void;
+  /** Where focus goes on close, when what opened it is gone by then (a menu row). */
+  readonly returnFocusTo?: HTMLElement | null;
+}) {
+  const titleId = useId();
+  return (
+    <Dialog
+      labelledBy={titleId}
+      narrow
+      onClose={onClose}
+      returnFocusTo={returnFocusTo ?? null}
+      title={app.name}
+    >
+      <AppControlsPanel app={app} hostClient={hostClient} />
+    </Dialog>
+  );
+}
+
 export function AppControlsButton({
   app,
   hostClient,
@@ -273,37 +329,23 @@ export function AppControlsButton({
   readonly app: App;
   readonly hostClient: HostClient;
 }) {
-  const available = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.programmableAppsAvailable === true,
-  );
+  const available = useAppControlsAvailable(hostClient);
   const [open, setOpen] = useState(false);
-  const titleId = useId();
   if (!available) return null;
-  const stale = app.apiGrant?.stale === true;
-  const activeAccess = app.apiGrant?.access ?? "none";
-  const label = stale
-    ? "Approve API"
-    : activeAccess === "read-write"
-      ? "API: Read & work"
-      : activeAccess === "read"
-        ? "API: Read"
-        : "Customize";
+  const entry = appControlsEntry(app);
   return (
     <>
       <button
         aria-label={`App settings and API access for ${app.name}`}
-        className={stale ? "btn btn--small" : "btn btn--ghost btn--small"}
+        className={entry.attention ? "btn btn--small" : "btn btn--ghost btn--small"}
         onClick={() => setOpen(true)}
         type="button"
       >
-        <Icon name={stale ? "shield" : "sliders"} />
-        {label}
+        <Icon name={entry.icon} />
+        {entry.label}
       </button>
       {open ? (
-        <Dialog labelledBy={titleId} narrow onClose={() => setOpen(false)} title={app.name}>
-          <AppControlsPanel app={app} hostClient={hostClient} />
-        </Dialog>
+        <AppControlsDialog app={app} hostClient={hostClient} onClose={() => setOpen(false)} />
       ) : null}
     </>
   );
@@ -316,10 +358,7 @@ export function AppControlsFor({
   readonly appId: string;
   readonly hostClient: HostClient;
 }) {
-  const available = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.programmableAppsAvailable === true,
-  );
+  const available = useAppControlsAvailable(hostClient);
   const parsed = AppIdSchema.safeParse(appId);
   const app = useApp(hostClient, available && parsed.success ? parsed.data : null);
   return app ? <AppControlsButton app={app} hostClient={hostClient} /> : null;

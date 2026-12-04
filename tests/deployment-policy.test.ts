@@ -33,15 +33,10 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { kind: 1 },
     reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
   },
-  "apps/mobile/src/screens/apps.tsx": {
+  "packages/client/src/host/app-presentation.ts": {
     counts: { "app.kind": 1 },
     reason:
-      "The app content kind selects HTML or server lifecycle controls, not Deployment policy.",
-  },
-  "apps/web/src/components/apps/apps-page.tsx": {
-    counts: { "deleting.kind": 1, "app.kind": 1 },
-    reason:
-      "The app content kind selects server deletion copy and lifecycle controls, not Deployment policy.",
+      "The app content kind (a page or a server) that every client's app list asks through appIsServer, not Deployment policy.",
   },
   "apps/web/src/components/apps/app-access-controls.tsx": {
     counts: { "item.kind": 1 },

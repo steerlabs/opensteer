@@ -3,6 +3,7 @@ export * from "./use-computer-use-stop.js";
 export * from "./use-thread-input-queue.js";
 export * from "./use-thread-transcript.js";
 export * from "./use-running-now.js";
+export * from "./use-minute-clock.js";
 export * from "./use-request-asker.js";
 export * from "./use-waiting-inputs.js";
 export * from "./use-worker-transcripts.js";

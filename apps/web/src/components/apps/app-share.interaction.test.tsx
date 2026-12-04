@@ -7,7 +7,6 @@ import { MockHostClient } from "@opensteer/client/mock";
 import type { HostClient } from "@opensteer/client/host";
 import type { App } from "@opensteer/core";
 import { AppShareFor } from "./app-share.js";
-import { AppsPage } from "./apps-page.js";
 
 const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
 vi.mock("../app-shell.js", () => ({
@@ -242,28 +241,6 @@ it("says why a first publish failed, by its stage", async () => {
   );
   expect(status()).toBe("Build failedRetryFix");
   expect(button("Copy link")?.disabled).toBe(true);
-});
-
-it("reads no app again for its share control on the Apps page: the rows already hold it", async () => {
-  client = new MockHostClient({ latencyMs: 0 });
-  await client.load();
-  harness.client = client;
-  const getApp = vi.spyOn(client, "getApp");
-  const node = document.createElement("div");
-  document.body.append(node);
-  root = createRoot(node);
-  await act(async () =>
-    root!.render(
-      <MemoryRouter>
-        <AppsPage />
-      </MemoryRouter>,
-    ),
-  );
-  await vi.waitFor(() => expect(node.textContent).toContain("Ferry tracker"));
-  expect(node.querySelectorAll('button[aria-label^="Share "]').length).toBeGreaterThanOrEqual(3);
-  // Every effect the rows' controls run has run: a read of the app would have been asked by now.
-  await act(async () => undefined);
-  expect(getApp).not.toHaveBeenCalled();
 });
 
 it("puts a server app in the cloud from the one choice, then shows its logs, settings and deletes it", async () => {

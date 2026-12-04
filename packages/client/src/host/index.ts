@@ -64,6 +64,7 @@ export * from "./tab-strip.js";
 export * from "./tab-store.js";
 export * from "./tabs-client.js";
 export * from "./apps.js";
+export * from "./app-presentation.js";
 export type { TabsClient, TabsReadModel, TabsHostSnapshot } from "./tabs-contract.js";
 export * from "./tab-list.js";
 

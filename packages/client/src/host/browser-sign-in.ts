@@ -12,7 +12,7 @@ import {
   type BrowserSourcesState,
   type BrowserSourceSummary,
 } from "@opensteer/protocol/browser-sources";
-import { formatRelativeTime } from "./thread-list-model.js";
+import { formatTimeAgo } from "./thread-list-model.js";
 
 /**
  * Words and small decisions every client shares for Chrome sign-ins, so the
@@ -170,10 +170,8 @@ export function browserSourceLastSeenText(
   now = new Date(),
 ): string | null {
   if (!lastSeenAt) return null;
-  const ago = formatRelativeTime(lastSeenAt, now);
-  if (!ago) return null;
-  if (ago === "now") return "last seen just now";
-  return /\d[mhd]$/u.test(ago) ? `last seen ${ago} ago` : `last seen ${ago}`;
+  const ago = formatTimeAgo(lastSeenAt, now);
+  return ago ? `last seen ${ago}` : null;
 }
 
 /** Plain explanation for why a paired browser must be reconnected. */

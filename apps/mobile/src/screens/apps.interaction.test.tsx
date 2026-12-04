@@ -42,6 +42,7 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).composerMenu,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));
 vi.mock("./confirm.js", () => ({
   confirmDestructive: (input: { readonly onConfirm: () => void }) => input.onConfirm(),
@@ -222,17 +223,16 @@ describe("the Apps page", () => {
       await held;
       return stop(id);
     });
-    await press(button(container, "Stop Ferry tracker"));
+    // A running server offers Stop behind its ⋯, and no Start beside it.
+    expect(() => button(container, "Start Ferry tracker")).toThrow();
+    await press(menuChoice(container, "Ferry tracker actions", "Stop server"));
     expect(button(container, "Open Ferry tracker").disabled).toBe(true);
     expect(button(container, "Open Trip budget").disabled).toBe(false);
     await act(async () => release());
-    await waitFor(
-      () => rowText(container, "Ferry tracker").includes("Server · Stopped"),
-      "the app stopped",
-    );
+    await waitFor(() => rowText(container, "Ferry tracker").includes("Stopped"), "the app stopped");
     // The Host's change notice for the stop rereads the list; the stopped state stands.
     await waitFor(() => reads() === 2, "the reread");
-    expect(rowText(container, "Ferry tracker")).toContain("Server · Stopped");
+    expect(rowText(container, "Ferry tracker")).toContain("Stopped");
     vi.spyOn(host, "startApp").mockRejectedValueOnce(
       new Error("Port 51034 is in use by another program."),
     );
@@ -245,7 +245,7 @@ describe("the Apps page", () => {
       "the failure was shown",
     );
     expect(container.textContent).not.toContain("Port 51034");
-    expect(rowText(container, "Ferry tracker")).toContain("Server · Stopped");
+    expect(rowText(container, "Ferry tracker")).toContain("Stopped");
   });
 
   it("renames and deletes an app, and says when a delete fails", async () => {

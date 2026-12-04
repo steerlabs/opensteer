@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { HostClient } from "@opensteer/client/host";
+import { appIsServer, appIsShared, type HostClient } from "@opensteer/client/host";
 import { useApp } from "@opensteer/client/react";
 import {
   AppHostedEnvKeySchema,
@@ -17,15 +17,9 @@ import { useStartTaskFor } from "../start-task-draft.js";
 import { SurfaceMenu } from "../surface-menu.js";
 import { act, failureWords } from "../use-action.js";
 
-/** A server app has its server's record; a page has none. */
-const isServer = (app: App) => app.server !== null;
-
-/** A server app can only be shared once a copy is hosted in Opensteer's cloud. */
-const canBeShared = (app: App) => !isServer(app) || app.hosted != null;
-
 /** Why an app cannot be shared now, in the person's words; null when it can. */
 export function appShareUnavailable(app: App): string | null {
-  if (isServer(app)) {
+  if (appIsServer(app)) {
     if (app.hosted) return null;
     if (app.access?.hostedAvailable) return null;
     return "Only page apps can be shared for now: this app runs a server on your computer.";
@@ -33,13 +27,6 @@ export function appShareUnavailable(app: App): string | null {
   if (app.access && !app.access.available)
     return "Other people can't reach this Home, so its apps can't be shared.";
   return null;
-}
-
-/** The small mark wherever apps are listed: said only when someone other than you may open it. */
-export function AppSharedMark({ app }: { readonly app: App }) {
-  return app.shared && canBeShared(app) ? (
-    <span className="chip chip--accent">Anyone with the link</span>
-  ) : null;
 }
 
 const failedWords: Record<AppHostedStage, string> = {
@@ -87,11 +74,11 @@ type ShareActions = ReturnType<typeof useShareActions>;
 function useShareActions(app: App, hostClient: HostClient) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const server = isServer(app);
+  const server = appIsServer(app);
   const hosted = app.hosted ?? null;
   const unavailable = appShareUnavailable(app);
   // A server app is never shown as open to anyone unless it has a cloud copy.
-  const shared = app.shared === true && canBeShared(app);
+  const shared = appIsShared(app);
   const entry = shared ? app.access?.entries[0] : undefined;
 
   const run = async (
@@ -602,17 +589,20 @@ function CloudLogs({ app, hostClient }: { readonly app: App; readonly hostClient
   );
 }
 
-function AppShareDialog({
+/** Who may open an app, and its cloud copy: opened by any control that names the app. */
+export function AppShareDialog({
   app,
   hostClient,
   onClose,
-  titleId,
+  returnFocusTo,
 }: {
   readonly app: App;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
-  readonly titleId: string;
+  /** Where focus goes on close, when what opened it is gone by then (a menu row). */
+  readonly returnFocusTo?: HTMLElement | null;
 }) {
+  const titleId = useId();
   const [view, setView] = useState<"share" | "settings" | "delete" | "logs">("share");
   const share = useShareActions(app, hostClient);
   const hosted = share.hosted;
@@ -651,6 +641,7 @@ function AppShareDialog({
       labelledBy={titleId}
       narrow
       onClose={onClose}
+      returnFocusTo={returnFocusTo ?? null}
       title={
         shown === "settings" || shown === "delete"
           ? back("Settings")
@@ -685,8 +676,7 @@ export function AppShareButton({
   readonly hostClient: HostClient;
 }) {
   const [open, setOpen] = useState(false);
-  const titleId = useId();
-  const shared = app.shared === true && canBeShared(app);
+  const shared = appIsShared(app);
   return (
     <>
       <button
@@ -699,12 +689,7 @@ export function AppShareButton({
         {shared ? "Shared" : "Share"}
       </button>
       {open ? (
-        <AppShareDialog
-          app={app}
-          hostClient={hostClient}
-          onClose={() => setOpen(false)}
-          titleId={titleId}
-        />
+        <AppShareDialog app={app} hostClient={hostClient} onClose={() => setOpen(false)} />
       ) : null}
     </>
   );

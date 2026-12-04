@@ -16,13 +16,18 @@ export interface AppActionNotice {
   readonly action: AppAction;
   readonly message: string | null;
 }
+/** An action on an app that failed, in words `homeFailureText` made safe to show. */
+export interface AppActionFailure {
+  readonly action: AppAction;
+  readonly message: string;
+}
 export interface AppsListState {
   /** Null until the first read lands. */
   readonly apps: readonly App[] | null;
   readonly loading: boolean;
   readonly error: string | null;
   readonly pending: ReadonlyMap<AppId, AppAction>;
-  readonly failures: ReadonlyMap<AppId, { readonly action: AppAction; readonly message: string }>;
+  readonly failures: ReadonlyMap<AppId, AppActionFailure>;
   /** Pending and failed actions whose app is not in `apps`, shown apart from any row. */
   readonly notices: readonly AppActionNotice[];
 }

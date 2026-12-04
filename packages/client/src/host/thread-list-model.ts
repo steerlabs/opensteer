@@ -44,17 +44,35 @@ export function threadSearchFields(
 }
 
 export function formatRelativeTime(isoTimestamp: string, now = new Date()): string {
+  return relativeTime(isoTimestamp, now)?.text ?? "";
+}
+
+/** A past moment as a phrase: "just now", "5m ago", "3d ago", then its date ("Nov 7"). */
+export function formatTimeAgo(isoTimestamp: string, now = new Date()): string {
+  const time = relativeTime(isoTimestamp, now);
+  if (time === null) return "";
+  if (time.kind === "now") return "just now";
+  return time.kind === "elapsed" ? `${time.text} ago` : time.text;
+}
+
+function relativeTime(
+  isoTimestamp: string,
+  now: Date,
+): { readonly kind: "now" | "elapsed" | "date"; readonly text: string } | null {
   const timestamp = new Date(isoTimestamp).getTime();
-  if (!Number.isFinite(timestamp)) return "";
+  if (!Number.isFinite(timestamp)) return null;
   const elapsed = Math.max(0, now.getTime() - timestamp);
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  if (elapsed < minute) return "now";
-  if (elapsed < hour) return `${Math.floor(elapsed / minute)}m`;
-  if (elapsed < day) return `${Math.floor(elapsed / hour)}h`;
-  if (elapsed < 7 * day) return `${Math.floor(elapsed / day)}d`;
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(timestamp);
+  if (elapsed < minute) return { kind: "now", text: "now" };
+  if (elapsed < hour) return { kind: "elapsed", text: `${Math.floor(elapsed / minute)}m` };
+  if (elapsed < day) return { kind: "elapsed", text: `${Math.floor(elapsed / hour)}h` };
+  if (elapsed < 7 * day) return { kind: "elapsed", text: `${Math.floor(elapsed / day)}d` };
+  return {
+    kind: "date",
+    text: new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(timestamp),
+  };
 }
 
 /** No Intl, no locale: HH:MM in the viewer's local timezone. Tests must assert
