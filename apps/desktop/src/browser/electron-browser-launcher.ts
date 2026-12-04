@@ -2137,9 +2137,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       const raster = image.getSize(scale);
       const pixels = (dips: number) => Math.round(Math.fround(dips * Math.fround(scale)));
       const bounds = this.#desiredPlacement.bounds;
+      const width = pixels(bounds.width);
+      const height = pixels(bounds.height);
+      const fits = (by: number) =>
+        Math.abs(raster.width - Math.round(width * by)) <= 1 &&
+        Math.abs(raster.height - Math.round(height * by)) <= 1;
+      // Tab capture renders a page above its own scale for a sharper picture (Chromium's
+      // capture scale override), so while the media plane captures it every frame is this
+      // size, uniformly larger: still this geometry's paint.
+      const captureScale = width > 0 ? raster.width / width : 1;
       if (
-        Math.abs(raster.width - pixels(bounds.width)) > 1 ||
-        Math.abs(raster.height - pixels(bounds.height)) > 1
+        !fits(1) &&
+        !(captureScale > 1 && this.#webContents.isBeingCaptured() && fits(captureScale))
       ) {
         this.#paintFramesOtherSize++;
         this.#paintLastOtherSize = {

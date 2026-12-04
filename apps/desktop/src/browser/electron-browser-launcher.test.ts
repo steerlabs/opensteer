@@ -26,6 +26,7 @@ type MockViewWebContents = {
   >;
   getURL: ReturnType<typeof vi.fn<() => string>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
+  isBeingCaptured: ReturnType<typeof vi.fn<() => boolean>>;
   beginFrameSubscription: ReturnType<typeof vi.fn>;
   endFrameSubscription: ReturnType<typeof vi.fn>;
   focus: ReturnType<typeof vi.fn>;
@@ -4378,6 +4379,47 @@ describe("Electron geometry lifecycle", () => {
       await failure;
       expect(contents.endFrameSubscription).toHaveBeenCalledTimes(1);
       expect(contents.backgroundThrottling).toBe(true);
+    } finally {
+      unbind();
+      await browser.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a captured page's frame at the capture's larger scale as its paint", async () => {
+    const { browser, native, page, view, serialize, releaseInput } = await launch(false);
+    const contents = view.webContents;
+    // The media plane's tab capture renders the page at 1.25x its own scale.
+    contents.isBeingCaptured.mockReturnValue(true);
+    contents.beginFrameSubscription.mockImplementation((callback) => {
+      setImmediate(() => callback({ getSize: () => ({ width: 1_000, height: 750 }) }));
+    });
+    const unbind = page.bindGeometry!(serialize, releaseInput);
+    try {
+      await page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+      await expect(native.waitForPaint()).resolves.toBeUndefined();
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("never counts a captured frame of another shape as the page's paint", async () => {
+    const { browser, native, page, view, serialize, releaseInput } = await launch(false);
+    const contents = view.webContents;
+    contents.isBeingCaptured.mockReturnValue(true);
+    // The size before a resize, scaled up: not this geometry's picture.
+    contents.beginFrameSubscription.mockImplementation((callback) => {
+      callback({ getSize: () => ({ width: 1_125, height: 750 }) });
+    });
+    const unbind = page.bindGeometry!(serialize, releaseInput);
+    vi.useFakeTimers();
+    try {
+      await page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+      const waiting = native.waitForPaint();
+      const failure = expect(waiting).rejects.toThrow("paint wait timed out");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failure;
     } finally {
       unbind();
       await browser.close();
