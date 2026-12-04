@@ -48,6 +48,18 @@ const sessionStorageByteLimit = 262_144;
 
 let editingOwner: EditingOwner | null = null;
 let faviconOwner: FaviconOwner | null = null;
+let remoteCopyObserved = false;
+
+const onRemoteCopy = (): void => {
+  ipcRenderer.send("opensteer:clipboard-copy");
+};
+
+function setRemoteCopyObservation(enabled: boolean): void {
+  if (enabled === remoteCopyObserved) return;
+  remoteCopyObserved = enabled;
+  if (enabled) document.addEventListener("copy", onRemoteCopy, { passive: true });
+  else document.removeEventListener("copy", onRemoteCopy);
+}
 
 function collectFrameElements(root: Document | ShadowRoot, out: HTMLElement[]): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
@@ -114,6 +126,7 @@ ipcRenderer.on(
     },
   ) => {
     if (config.contextId !== undefined && config.contextId !== contextId) return;
+    setRemoteCopyObservation(config.initialRemote);
     if (editingOwner) {
       editingOwner.setRemote(config.initialRemote);
       editingOwner.publish();
@@ -198,6 +211,7 @@ ipcRenderer.on(
           value = editingOwner?.armClose(args[0] as string) ?? null;
           break;
         case "setRemote":
+          setRemoteCopyObservation(args[0] === true);
           editingOwner?.setRemote(args[0] as boolean);
           value = true;
           break;
@@ -206,6 +220,7 @@ ipcRenderer.on(
           value = true;
           break;
         case "stop":
+          setRemoteCopyObservation(false);
           editingOwner?.stop();
           editingOwner = null;
           value = true;

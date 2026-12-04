@@ -1696,6 +1696,7 @@ export class BrowserRuntime implements NativePresentationSource {
         : (ticket) => this.ticketVerifier.verify(ticket, { runtimeId: this.runtimeId }),
       cdpRouter: host.router,
       clipboard: hostBrowser.clipboard,
+      clipboardWrites: hostBrowser.clipboardWrites,
       claims,
       files,
       ledger,

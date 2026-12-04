@@ -247,8 +247,10 @@ to viewers, never values or surrounding text. A replacement first verifies the e
 the caret, else refuses. Rebuilding the hidden caret mirror between keystrokes would split Blink's
 Undo grouping, so the observer updates its nodes in place. Headless Chromium has an isolated
 in-memory clipboard behind a helper context; Electron shares the machine clipboard, so copy
-publishes plain text to the controlling viewer and paste inserts the copy's plain text without
-touching that clipboard.
+publishes plain text to the controlling viewer, paste inserts the copy's plain text without
+touching that clipboard, and page-initiated sanitized clipboard writes (such as website Copy
+buttons) are observed read-only for the controlling viewer without clearing or leaking pre-existing
+machine clipboard data.
 Sensitive fields never publish. Clipboard data goes only to the consumer the Host assigns, never to
 Watch, and any agent command ends a person's page-write attribution. Diagnostics never hold text or
 clipboard bytes. Client adapters, the native proxies and their evidence follow the
@@ -260,7 +262,9 @@ Locality is never authority: desktop main mounts a native page only after the fi
 that window's admitted control socket, under `browser-target-control-v1`; an unknown capability list
 leaves it pending, never silently streaming. Overlays are acknowledged before covering a native page
 ([renderer contract](../apps/desktop/src/computer-use/RENDERER-CONTRACT.md)). Session pages may go
-fullscreen and get no other permission.
+fullscreen and, when controlled by a person rather than a connected agent, perform user-gesture
+sanitized clipboard writes (`clipboard-sanitized-write`); clipboard reads and other permissions
+stay denied.
 A phone's own page follows the same rule; its tabs sleep until shown, so only its own control socket
 is admitted to a sleeping tab, and the screen wakes the tab after that snapshot.
 A mobile page keeps its admitted viewer for as long as its screen is on the stack in the foreground:

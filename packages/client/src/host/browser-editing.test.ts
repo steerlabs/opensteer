@@ -249,6 +249,32 @@ describe("browser editing transport", () => {
     expect(written).toHaveLength(1);
     store.dispose();
   });
+  it("delivers page writes on v2 sessions without an isolated engine clipboard (Electron)", async () => {
+    const store = new BrowserEditingStore(
+      () => undefined,
+      () => "mac",
+    );
+    store.negotiate(sessionId, 2, undefined, false);
+    const target = store.target(sessionId, surfaceId);
+    expect(target.get().input).toBe("editing");
+    expect(target.get().abilities.clipboard).toBe("text");
+    const written: unknown[] = [];
+    target.activate((items) => written.push(items));
+    const operationId = crypto.randomUUID();
+    store.receive(sessionId, {
+      type: "clipboard.written",
+      surfaceId,
+      operationId,
+      items: [{ type: "text/plain", size: 4 }],
+    });
+    store.receive(sessionId, {
+      type: "clipboard.part",
+      part: { operationId, index: 0, data: "Y29weQ==" },
+    });
+    await Promise.resolve();
+    expect(written).toEqual([[{ type: "text/plain", bytes: encoder.encode("copy") }]]);
+    store.dispose();
+  });
   it("projects only exactly representable operations on baseline sessions", async () => {
     const { store, target, commands } = setup(false);
     await target.send({

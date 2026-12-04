@@ -85,6 +85,7 @@ interface PageBridgeSlot {
  */
 export class ElectronPageBridge {
   readonly #ipcMain: IpcMain;
+  readonly #onClipboardCopyCallback: ((webContentsId: number) => void) | undefined;
   readonly #slots = new Map<number, PageBridgeSlot>();
   #nextRpcId = 1;
   #closed = false;
@@ -222,8 +223,18 @@ export class ElectronPageBridge {
     }
   };
 
-  constructor(ipc: IpcMain) {
+  readonly #onClipboardCopy = (event: IpcMainEvent): void => {
+    const id = event.sender.id;
+    if (!this.#slots.has(id)) return;
+    this.#onClipboardCopyCallback?.(id);
+  };
+
+  constructor(
+    ipc: IpcMain,
+    options?: { readonly onClipboardCopy?: (webContentsId: number) => void },
+  ) {
     this.#ipcMain = ipc;
+    this.#onClipboardCopyCallback = options?.onClipboardCopy;
     ipc.on("opensteer:frame-ready", this.#onFrameReady);
     ipc.on("opensteer:rpc-result", this.#onRpcResult);
     ipc.on("opensteer:editing-event", this.#onEditingEvent);
@@ -231,6 +242,7 @@ export class ElectronPageBridge {
     ipc.on("opensteer:script-target", this.#onScriptTarget);
     ipc.on("opensteer:favicon-event", this.#onFaviconEvent);
     ipc.on("opensteer:page-scale", this.#onPageScale);
+    ipc.on("opensteer:clipboard-copy", this.#onClipboardCopy);
   }
 
   close(): void {
@@ -243,6 +255,7 @@ export class ElectronPageBridge {
     this.#ipcMain.off("opensteer:script-target", this.#onScriptTarget);
     this.#ipcMain.off("opensteer:favicon-event", this.#onFaviconEvent);
     this.#ipcMain.off("opensteer:page-scale", this.#onPageScale);
+    this.#ipcMain.off("opensteer:clipboard-copy", this.#onClipboardCopy);
     for (const slot of this.#slots.values()) this.#disposeSlot(slot);
     this.#slots.clear();
   }

@@ -5,8 +5,9 @@ import {
   editingClipboardMaxBytes,
   editingClipboardPartMaxBytes,
 } from "@opensteer/protocol/editing";
-import { expect, it } from "vitest";
-import { ClipboardParts } from "./editing-clipboard.js";
+import { expect, it, vi } from "vitest";
+import type { BrowserPage, EngineClipboardItem, PageClipboardWriter } from "./backend.js";
+import { ClipboardParts, pageClipboardWriteCoordinator } from "./editing-clipboard.js";
 
 type Paste = Extract<BrowserClientMessage, { type: "clipboard.paste-data" }>;
 
@@ -131,4 +132,87 @@ it("accepts a paste of exactly the cap and refuses one byte more", async () => {
   });
   await expect(over.take(declared.message)).resolves.toBeNull();
   expect(outcomes).toEqual(["too-large"]);
+});
+
+it("coordinates read-only page clipboard writes across owners and invalidates on agent or rival input", async () => {
+  let latestPublish: ((items: readonly EngineClipboardItem[]) => Promise<void>) | null = null;
+  let invalidated = 0;
+  let finished = 0;
+  const writer: PageClipboardWriter = {
+    begin: async (_page, publish) => {
+      latestPublish = publish;
+      return {
+        invalidate: () => {
+          invalidated++;
+        },
+        finish: async () => {
+          finished++;
+        },
+      };
+    },
+  };
+  const page = { isClosed: () => false } as unknown as BrowserPage;
+  const coordinator = pageClipboardWriteCoordinator(writer);
+  const delivered: string[] = [];
+  const item = (text: string): readonly EngineClipboardItem[] => [
+    { type: "text/plain", bytes: new TextEncoder().encode(text) },
+  ];
+
+  // Happy path: owner A triggers write and receives items.
+  await coordinator.begin(page, "viewer-a", async (items) => {
+    delivered.push(new TextDecoder().decode(items[0]!.bytes));
+  });
+  await latestPublish!(item("first-copy"));
+  expect(delivered).toEqual(["first-copy"]);
+
+  // Rival input invalidates owner A's scope; late callback is ignored.
+  coordinator.invalidateOther("viewer-b");
+  expect(invalidated).toBe(1);
+  await latestPublish!(item("leaked-after-rival"));
+  expect(delivered).toEqual(["first-copy"]);
+
+  // Agent command invalidates and blocks new scopes while running.
+  const endAgent = coordinator.agentStarted();
+  await coordinator.begin(page, "viewer-a", async (items) => {
+    delivered.push(new TextDecoder().decode(items[0]!.bytes));
+  });
+  expect(finished).toBe(1);
+  endAgent();
+
+  // After agent finishes, new scope works again and same-owner invalidateOther is a no-op.
+  await coordinator.begin(page, "viewer-a", async (items) => {
+    delivered.push(new TextDecoder().decode(items[0]!.bytes));
+  });
+  coordinator.invalidateOther("viewer-a");
+  await latestPublish!(item("after-agent"));
+  expect(delivered).toEqual(["first-copy", "after-agent"]);
+
+  // Invalidation while writer.begin() is still awaiting discards the scope immediately.
+  let resolveBegin!: () => void;
+  const slowWriter: PageClipboardWriter = {
+    begin: vi.fn(async (_page, publish) => {
+      await new Promise<void>((resolve) => {
+        resolveBegin = resolve;
+      });
+      latestPublish = publish;
+      return {
+        invalidate: () => {
+          invalidated++;
+        },
+        finish: async () => {
+          finished++;
+        },
+      };
+    }),
+  };
+  const slowCoordinator = pageClipboardWriteCoordinator(slowWriter);
+  const pendingBegin = slowCoordinator.begin(page, "viewer-a", async (items) => {
+    delivered.push(new TextDecoder().decode(items[0]!.bytes));
+  });
+  await vi.waitFor(() => expect(resolveBegin).toBeTypeOf("function"));
+  slowCoordinator.invalidateOther("viewer-b");
+  resolveBegin();
+  await pendingBegin;
+  await latestPublish!(item("in-flight-invalidated"));
+  expect(delivered).toEqual(["first-copy", "after-agent"]);
 });

@@ -13116,12 +13116,17 @@ export class HostedBrowserBroker {
       ) {
         continue;
       }
+      const allowPageWriteOnly =
+        !consumer.clipboard &&
+        !consumer.basicInput &&
+        consumer.editing === 2 &&
+        consumer.mode === "control";
       if (
         !consumer.clipboard &&
         !consumer.basicInput &&
         (message.type === "clipboard.result" ||
-          message.type === "clipboard.written" ||
-          message.type === "clipboard.part")
+          (!allowPageWriteOnly &&
+            (message.type === "clipboard.written" || message.type === "clipboard.part")))
       )
         continue;
       if (!consumer.editing && !consumer.basicInput && editingServerKinds.has(message.type))
@@ -13140,6 +13145,23 @@ export class HostedBrowserBroker {
         (consumer.subscription === null || message.surfaceId !== consumer.surfaceId)
       )
         continue;
+      if (allowPageWriteOnly) {
+        if (message.type === "clipboard.written") {
+          const total = editingClipboardPartCount(message.items);
+          if (total > 0) {
+            if (consumer.writtenClipboardParts.size >= 32)
+              consumer.writtenClipboardParts.delete(
+                consumer.writtenClipboardParts.keys().next().value!,
+              );
+            consumer.writtenClipboardParts.set(message.operationId, { next: 0, total });
+          }
+        } else if (message.type === "clipboard.part") {
+          const permit = consumer.writtenClipboardParts.get(message.part.operationId);
+          if (!permit || message.part.index !== permit.next) continue;
+          if (++permit.next === permit.total)
+            consumer.writtenClipboardParts.delete(message.part.operationId);
+        }
+      }
       if (consumer.basicInput) {
         if (message.type === "clipboard.written") continue;
         if (message.type === "clipboard.result") {
@@ -14631,6 +14653,7 @@ export class BrowserConsumerOutlet {
   basicInput = false;
   surfaceState = false;
   readonly basicClipboardResults = new Map<string, { next: number; readonly total: number }>();
+  readonly writtenClipboardParts = new Map<string, { next: number; readonly total: number }>();
   editing: 1 | 2 | undefined;
   clipboard = false;
   #captureRefusal: number | null = null;

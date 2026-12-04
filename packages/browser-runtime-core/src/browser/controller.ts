@@ -66,6 +66,7 @@ import {
   type BrowserPage,
   type CdpSession,
   type EngineClipboard,
+  type PageClipboardWriter,
   type PageGeometry,
 } from "./backend.js";
 import type { ViewportCapture } from "./viewport-capture.js";
@@ -73,6 +74,7 @@ import {
   ClipboardParts,
   engineClipboardCoordinator,
   pageClipboardWrite,
+  pageClipboardWriteCoordinator,
   publishClipboardItems,
 } from "./editing-clipboard.js";
 import {
@@ -119,6 +121,7 @@ interface BrowserControllerOptions {
   cdpRouter: SessionCdpRouter;
   claims: BrowserAttachTicketClaims;
   clipboard?: EngineClipboard | undefined;
+  clipboardWrites?: PageClipboardWriter | undefined;
   /** This session's folder for files its pages may receive. */
   files: SessionFiles;
   ledger: SurfaceLedger;
@@ -337,6 +340,7 @@ export class BrowserController {
   private readonly verifyOpenAuthority: BrowserControllerOptions["verifyOpenAuthority"];
   private readonly editing: boolean;
   private readonly clipboard: ReturnType<typeof engineClipboardCoordinator> | undefined;
+  private readonly clipboardWrites: ReturnType<typeof pageClipboardWriteCoordinator> | undefined;
   private readonly observers = new Map<
     BrowserSurfaceId,
     { observer: PageEditingObserver; ready: Promise<void>; unsubscribeCapture: () => void }
@@ -522,6 +526,10 @@ export class BrowserController {
       (options.claims.editingVersion === 1 || options.claims.clipboard === true)
         ? engineClipboardCoordinator(options.clipboard)
         : undefined;
+    this.clipboardWrites =
+      !this.clipboard && this.editing && options.clipboardWrites
+        ? pageClipboardWriteCoordinator(options.clipboardWrites)
+        : undefined;
     this.files = options.files;
     this.ledger = options.ledger;
     this.platform = options.platform ?? process.platform;
@@ -647,6 +655,7 @@ export class BrowserController {
       void this.send({ event, type: "cdp.event" }).catch(() => undefined);
     });
     this.unsubscribeAgentCommand = this.ledger.onAgentCommand((surfaceId) => {
+      this.clipboardWrites?.invalidate();
       this.withdrawPersonOffer(surfaceId);
       this.agentActedOnSave(surfaceId);
     });
@@ -723,11 +732,16 @@ export class BrowserController {
       send: async (command) => {
         const targetId = command.sessionId ? client.attachedTargetId(command.sessionId) : null;
         if (targetId) this.ledger.recordAgentCommand(targetId);
+        const finishWrites = this.clipboardWrites?.agentStarted();
         const send = () => client.send(command, (id) => this.#passkeys?.record(id, "agent"));
         // As every command the Home relays: the tab is held for the command's whole duration,
         // so it is never put to sleep under it (TS12). A sleep already under way is called off.
         const surfaceId = targetId ? this.ledger.surfaceIdForTarget(targetId) : undefined;
-        return surfaceId ? this.ledger.use(surfaceId, send) : send();
+        try {
+          return await (surfaceId ? this.ledger.use(surfaceId, send) : send());
+        } finally {
+          finishWrites?.();
+        }
       },
     };
   }
@@ -940,6 +954,8 @@ export class BrowserController {
     this.clipboardParts.cancel();
     this.clipboard?.invalidate();
     await this.clipboard?.finish().catch(() => undefined);
+    this.clipboardWrites?.invalidate();
+    await this.clipboardWrites?.finish().catch(() => undefined);
     await Promise.all(
       [...this.observers.values()].map((entry) => {
         entry.unsubscribeCapture();
@@ -1141,13 +1157,18 @@ export class BrowserController {
       }
       return Promise.resolve();
     }
-    if (message.type.startsWith("input."))
+    if (message.type.startsWith("input.")) {
+      this.clipboardWrites?.invalidateOther(inputProducer(message));
       for (const entry of this.cursorHints.values())
         entry.hints.invalidateOther(inputProducer(message));
-    if (message.type === "input.cancel")
+    }
+    if (message.type === "input.cancel") {
+      this.clipboardWrites?.invalidate(message.producerId);
       for (const entry of this.cursorHints.values()) entry.hints.invalidate(message.producerId);
+    }
     if (message.type === "cdp.command") {
       this.clipboard?.invalidate();
+      this.clipboardWrites?.invalidate();
       for (const entry of this.cursorHints.values()) entry.hints.invalidate();
     }
 
@@ -2246,14 +2267,34 @@ export class BrowserController {
       ((message.type === "input.key" && message.action === "down") ||
         (message.type === "input.pointer" && message.action === "up"))
     ) {
-      if (message.consumerToken && !this.scriptRuns.has(active.surface.id))
-        await this.clipboard?.begin(active.page, (items) =>
-          publishClipboardItems(
-            pageClipboardWrite(active.surface.id, message.consumerToken!),
-            items,
-            (m) => this.send(m),
-          ),
-        );
+      if (message.consumerToken && !this.scriptRuns.has(active.surface.id)) {
+        const consumerToken = message.consumerToken;
+        if (this.clipboard) {
+          await this.clipboard.begin(active.page, (items) =>
+            publishClipboardItems(
+              pageClipboardWrite(active.surface.id, consumerToken),
+              items,
+              (m) => this.send(m),
+            ),
+          );
+        } else if (
+          this.clipboardWrites &&
+          ((message.type === "input.pointer" && message.button === "left") ||
+            (message.type === "input.key" &&
+              message.repeat !== true &&
+              (message.key === "Enter" || message.key === " ")))
+        ) {
+          await this.clipboardWrites.begin(active.page, inputProducer(message), async (items) => {
+            const observer = this.observers.get(active.surface.id)?.observer;
+            if (observer && (await observer.sensitive())) return;
+            await publishClipboardItems(
+              pageClipboardWrite(active.surface.id, consumerToken),
+              items,
+              (m) => this.send(m),
+            );
+          });
+        }
+      }
     }
     if (this.editing && contextMenuTrigger(message, this.platform) && message.consumerToken)
       this.menuConsumers.set(active.surface.id, {
@@ -3641,10 +3682,12 @@ export class BrowserController {
     this.cursorAgentCommands++;
     for (const entry of this.cursorHints.values()) entry.hints.invalidate();
     const finish = this.clipboard?.agentStarted();
+    const finishWrites = this.clipboardWrites?.agentStarted();
     try {
       await this.dispatchAgentCommandInScope(message);
     } finally {
       finish?.();
+      finishWrites?.();
       this.cursorAgentCommands--;
     }
   }
