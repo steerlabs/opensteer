@@ -3425,7 +3425,7 @@ describe("BrowserController", () => {
   });
 
   it.each(["input.pointer", "input.wheel"] as const)(
-    "maps %s through the page's geometry now, with no picture running",
+    "maps %s through the page's capture region now, with no picture running",
     async (type) => {
       let capture: { width: number; height: number; rasterScale: number; revision: number } | null =
         null;
@@ -3447,27 +3447,34 @@ describe("BrowserController", () => {
       const dispatched = () =>
         commandsNamed("Input.dispatchMouseEvent", page).map((entry) => entry.parameters);
       const refusals = () => sink.messages.filter((message) => message.type === "browser.error");
-      // Before the engine has a capture region, a point spans the page's viewport.
+      const stale = expect.objectContaining({
+        error: expect.objectContaining({ reason: "browser-input-stale-geometry" }),
+      });
+      // While the engine's capture region is moving (a resize, mount or park), no picture shows
+      // where the point lands: it is refused, never mapped through the layout viewport.
       await controller.handle({ ...input, geometryRevision: revision() });
-      expect(dispatched().at(-1)).toMatchObject({ x: 640, y: 360 });
-      // With one, it spans the region the picture shows; its capture revision is not asked.
+      expect(refusals()).toEqual([stale]);
+      expect(dispatched()).toHaveLength(0);
+      // A picture of another capture region names another spot, though the geometry is the same.
       capture = { width: 800, height: 600, rasterScale: 1, revision: 2 };
       await controller.handle({ ...input, captureRevision: 1, geometryRevision: revision() });
+      await controller.handle({ ...input, geometryRevision: revision() });
+      expect(refusals()).toEqual([stale, stale, stale]);
+      expect(dispatched()).toHaveLength(0);
+      // A picture of the region now spans it.
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
       expect(dispatched().at(-1)).toMatchObject({ x: 400, y: 300 });
       // A zoomed page takes the point through its zoom.
       ledger.recordPageScale(surfaceId, 2);
-      await controller.handle({ ...input, geometryRevision: revision() });
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
       expect(dispatched().at(-1)).toMatchObject({ x: 200, y: 150 });
       // A picture of an earlier geometry is refused, and the next input is taken.
       const before = dispatched().length;
-      await controller.handle({ ...input, geometryRevision: revision() - 1 });
-      expect(refusals()).toEqual([
-        expect.objectContaining({
-          error: expect.objectContaining({ reason: "browser-input-stale-geometry" }),
-        }),
-      ]);
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() - 1 });
+      expect(refusals()).toHaveLength(4);
+      expect(refusals().at(-1)).toEqual(stale);
       expect(dispatched()).toHaveLength(before);
-      await controller.handle({ ...input, geometryRevision: revision() });
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
       expect(dispatched()).toHaveLength(before + 1);
       expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
       await controller.close();

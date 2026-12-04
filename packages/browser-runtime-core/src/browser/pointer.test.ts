@@ -49,14 +49,33 @@ describe("picture points", () => {
     });
   });
 
-  it("spans the engine's capture region, and the viewport while it has none", () => {
+  it("spans the engine's capture region, for a picture of that region", () => {
     const cropped = readPictureGeometry(
       ledgerOf({ capture: { width: 800, height: 600 } }),
       surfaceId,
     );
-    expect(resolvePicturePoint(cropped!, { x: 0.5, y: 0.5 })).toEqual({ x: 400, y: 300 });
-    const pending = readPictureGeometry(ledgerOf({ capture: null }), surfaceId);
-    expect(resolvePicturePoint(pending!, { x: 0.5, y: 0.5 })).toEqual({ x: 640, y: 360 });
+    expect(cropped?.captureRevision).toBe(9);
+    expect(resolvePicturePoint(cropped!, { x: 0.5, y: 0.5, captureRevision: 9 })).toEqual({
+      x: 400,
+      y: 300,
+    });
+  });
+
+  it("refuses a picture of another capture region, or none, while the engine captures one", () => {
+    const cropped = readPictureGeometry(
+      ledgerOf({ capture: { width: 800, height: 600 } }),
+      surfaceId,
+    )!;
+    // A resize, mount or park moves the region without a geometry change.
+    expect(
+      resolvePicturePoint(cropped, { x: 0.5, y: 0.5, geometryRevision: 3, captureRevision: 8 }),
+    ).toBeNull();
+    expect(resolvePicturePoint(cropped, { x: 0.5, y: 0.5, geometryRevision: 3 })).toBeNull();
+  });
+
+  it("has no geometry while the engine's capture region is moving", () => {
+    // Never the layout viewport instead: the picture shows the region, not the viewport.
+    expect(readPictureGeometry(ledgerOf({ capture: null }), surfaceId)).toBeNull();
   });
 
   it("takes the point through the page's zoom, the engine's reading first", () => {
