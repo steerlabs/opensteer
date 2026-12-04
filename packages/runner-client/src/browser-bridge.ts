@@ -1,3 +1,4 @@
+import { MEDIA_MAX_MESSAGE_BYTES } from "@opensteer/media";
 import {
   standardCdpBufferedMaxBytes,
   standardCdpDetachFrame,
@@ -542,6 +543,61 @@ export class LocalBrowserRuntimeBridge {
     if (!socket) return;
     this.#channels.delete(channelId);
     socket.close(code, reason);
+  }
+
+  /**
+   * Opens the loopback `/v1/media` binary pipe to this Browser Runtime (used by
+   * Linux / Cloud Computer Playwright CDP JPEG streams to push 40-byte media-wire
+   * records into the Runner's `MediaUplink`).
+   */
+  async openMediaPipe(callbacks: {
+    readonly onRecord: (record: Uint8Array) => void;
+    readonly onClose?: () => void;
+  }): Promise<{ readonly send: (record: Uint8Array) => void; readonly close: () => void }> {
+    const url = new URL("/v1/media", this.#url);
+    url.protocol = "ws:";
+    const tunnel = this.#transport ? await this.#transport.open() : undefined;
+    const socket = new WebSocket(url, {
+      followRedirects: false,
+      headers: {
+        "x-opensteer-browser-bridge-token": tunnel?.bridgeToken ?? this.#bridgeToken,
+      },
+      maxPayload: MEDIA_MAX_MESSAGE_BYTES,
+      perMessageDeflate: false,
+      ...(tunnel ? { createConnection: () => tunnel.socket as never } : {}),
+    });
+    tunnel?.socket.resume();
+    try {
+      await waitForOpen(socket, 5_000);
+    } catch (error) {
+      socket.terminate();
+      throw error;
+    }
+    let closed = false;
+    socket.on("message", (raw, isBinary) => {
+      if (closed || !isBinary) return;
+      callbacks.onRecord(normalizeRawData(raw));
+    });
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      callbacks.onClose?.();
+    };
+    socket.once("close", finish);
+    socket.once("error", finish);
+    return {
+      send: (record) => {
+        if (closed || socket.readyState !== WebSocket.OPEN) return;
+        socket.send(record, { binary: true });
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          socket.close(1000, "Media pipe closed");
+        }
+      },
+    };
   }
 
   closeAll(code = 1001, reason = "browser stream closed"): void {

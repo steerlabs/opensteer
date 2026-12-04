@@ -145,11 +145,13 @@ export function rememberBrowserLastPicture(
   frame: BrowserFrameView,
 ): void {
   // LastPicture renders bytes as `data:image/...` URIs; raw H.264 access units
-  // cannot be rendered by <img> and are skipped so initial/settle JPEG stills stay intact.
+  // and metadata-only empty buffers (e.g. native `/v1/media` state) cannot be
+  // rendered by <img> and are skipped so valid cached stills stay intact.
   if (
     !frames.invalidationKey ||
     frame.header.surfaceId !== tabId ||
-    frame.header.encoding === "h264"
+    frame.header.encoding === "h264" ||
+    frame.data.byteLength === 0
   )
     return;
   const cache = cacheFor(frames);

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@opensteer/core": "workspace:*",
+    "@opensteer/media": "workspace:*",
     "@opensteer/protocol": "workspace:*",
     "@opensteer/runner-auth": "workspace:*",
     "@opensteer/shared": "workspace:*",

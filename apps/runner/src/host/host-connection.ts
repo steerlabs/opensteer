@@ -37,6 +37,7 @@ import {
   computerAppMaxTimeoutMs,
   type HostDeviceAsk,
 } from "@opensteer/protocol";
+import { MediaUplink, type MediaMessagePort } from "../media/media-uplink.js";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
 import type { AppServerState } from "../apps/app-server-manager.js";
@@ -485,6 +486,17 @@ export class ReconnectingHostConnection {
     if (this.#config.maxConcurrentRuns > 1_000) {
       throw new Error("OPENSTEER_MAX_CONCURRENT_RUNS cannot exceed 1000");
     }
+    this.#mediaUplink = new MediaUplink({
+      transport: {
+        hostOrigin: this.#config.hostUrl,
+        mode: this.#config.mode,
+        ...(this.#config.controlCaPath ? { controlCaPath: this.#config.controlCaPath } : {}),
+      },
+      requestTicket: async () => {
+        await this.#activeBrowserRelay?.requestMediaUplinkTicket();
+      },
+      onLog: (event, fields) => this.#logger.info(event, fields),
+    });
   }
 
   idleForUpdate(): boolean {
@@ -586,7 +598,15 @@ export class ReconnectingHostConnection {
     return this.#identity.lastConnectionGeneration === 0 || this.#reenroll;
   }
 
+  #activeBrowserRelay: BrowserModuleRelay | null = null;
+  readonly #mediaUplink: MediaUplink;
+
+  attachMediaStreamPort(stream: number, port: MediaMessagePort): void {
+    this.#mediaUplink.attachStreamPort(stream, port);
+  }
+
   close(): void {
+    this.#mediaUplink.deactivate();
     const socket = this.#socket;
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1001, "Runner shutting down");
   }
@@ -1000,6 +1020,7 @@ export class ReconnectingHostConnection {
                 actorClaim: 1,
                 captureRegion: 1,
                 rasterDemand: 1,
+                mediaPlane: 1,
                 editing: 2,
                 clipboard: false,
                 ...(bridge.signIn ? { signIn: { version: 3 }, cardFill: 1 } : {}),
@@ -1431,18 +1452,79 @@ export class ReconnectingHostConnection {
   #browserModuleHandler(): RunnerModuleHandler | undefined {
     const bridge = this.#browserBridge;
     if (!bridge) return undefined;
-    const relay = new BrowserModuleRelay(
-      new LocalBrowserRuntimeBridge({
-        bridgeToken: bridge.bridgeToken,
-        runtimeId: bridge.runtimeId,
-        url: bridge.url,
-      }),
-      this.#agentsStoppedSince != null,
-    );
+    const runtimeBridge = new LocalBrowserRuntimeBridge({
+      bridgeToken: bridge.bridgeToken,
+      runtimeId: bridge.runtimeId,
+      url: bridge.url,
+    });
+    const relay = new BrowserModuleRelay(runtimeBridge, this.#agentsStoppedSince != null, {
+      onMediaUplinkTicket: (ticket) => {
+        void this.#mediaUplink.connectWithTicket(ticket);
+      },
+    });
+    let pipeActive = false;
+    let pipeRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    const stopPipe = () => {
+      pipeActive = false;
+      if (pipeRetryTimer) {
+        clearTimeout(pipeRetryTimer);
+        pipeRetryTimer = null;
+      }
+      this.#mediaUplink.setRuntimeMediaPipe(null);
+    };
+    const connectRuntimePipe = () => {
+      if (!pipeActive) return;
+      void runtimeBridge
+        .openMediaPipe({
+          onRecord: (record) => {
+            this.#mediaUplink.sendRecord(record);
+          },
+          onClose: () => {
+            if (!pipeActive) return;
+            this.#mediaUplink.setRuntimeMediaPipe(null);
+            if (!pipeRetryTimer) {
+              pipeRetryTimer = setTimeout(() => {
+                pipeRetryTimer = null;
+                connectRuntimePipe();
+              }, 500);
+              pipeRetryTimer.unref();
+            }
+          },
+        })
+        .then((pipe) => {
+          if (!pipeActive) {
+            pipe.close();
+            return;
+          }
+          this.#mediaUplink.setRuntimeMediaPipe(pipe);
+        })
+        .catch(() => {
+          if (!pipeActive || pipeRetryTimer) return;
+          pipeRetryTimer = setTimeout(() => {
+            pipeRetryTimer = null;
+            connectRuntimePipe();
+          }, 1_000);
+          pipeRetryTimer.unref();
+        });
+    };
     return {
       busy: () => relay.busy,
-      attach: (stream) => relay.attach(stream),
-      detach: () => relay.detach(),
+      attach: async (stream) => {
+        this.#activeBrowserRelay = relay;
+        this.#mediaUplink.activate();
+        await relay.attach(stream);
+        if (this.#activeBrowserRelay !== relay) return;
+        pipeActive = true;
+        connectRuntimePipe();
+      },
+      detach: () => {
+        stopPipe();
+        if (this.#activeBrowserRelay === relay) {
+          this.#activeBrowserRelay = null;
+          this.#mediaUplink.deactivate();
+        }
+        relay.detach();
+      },
       handleFrame: (frame, isBinary) => relay.handleFrame(frame, isBinary),
       maxPayloadBytes: maxBrowserRelayEnvelopeBytes,
     };

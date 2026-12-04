@@ -21,6 +21,7 @@
     "@opensteer/control-plane-protocol": "workspace:*",
     "@opensteer/core": "workspace:*",
     "@opensteer/deployment-authority": "workspace:*",
+    "@opensteer/media": "workspace:*",
     "@opensteer/protocol": "workspace:*",
     "@opensteer/shared": "workspace:*",
     "@react-navigation/elements": "2.9.40",

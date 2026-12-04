@@ -1,5 +1,9 @@
 import { networkCredentialSecrets, safeMessage } from "@opensteer/shared/safeMessage";
-import { runRunnerDaemon, type RunnerShutdownProof } from "@opensteer/runner";
+import {
+  runRunnerDaemon,
+  type MediaMessagePort,
+  type RunnerShutdownProof,
+} from "@opensteer/runner";
 import { refuseInspectorSignal } from "./supervisor/inspector-signal.js";
 import {
   RunnerWorkerEnginesRecheckMessageSchema,
@@ -29,8 +33,17 @@ let recheckEngines: () => void = () => undefined;
 let notifySleeping: () => void = () => undefined;
 let notifyAwake: () => void = () => undefined;
 let wakeConnection: () => void = () => undefined;
+const pendingMediaPorts: Array<{ readonly stream: number; readonly port: MediaMessagePort }> = [];
+let attachMediaStreamPort: (stream: number, port: MediaMessagePort) => void = (stream, port) => {
+  pendingMediaPorts.push({ stream, port });
+};
 parent.on("message", (event) => {
-  const value = event.data as { type?: unknown; restart?: unknown };
+  const value = event.data as { type?: unknown; restart?: unknown; stream?: unknown };
+  if (value?.type === "runner.worker.media-port" && typeof value.stream === "number") {
+    const port = event.ports?.[0] as MediaMessagePort | undefined;
+    if (port) attachMediaStreamPort(value.stream, port);
+    return;
+  }
   if (value?.type === "runner.worker.stop") {
     shutdown.abort(new Error(value.restart === true ? "device-restarting" : "Runner stopping"));
     deliverSecrets(null);
@@ -66,6 +79,10 @@ void delivered
         notifyAwake = control.notifyAwake;
         recheckEngines = control.recheckEngines;
         wakeConnection = control.wake;
+        attachMediaStreamPort = control.attachMediaStreamPort;
+        for (const pending of pendingMediaPorts.splice(0)) {
+          attachMediaStreamPort(pending.stream, pending.port);
+        }
       },
       onStarted: (control) => parent.postMessage({ type: "runner.worker.ready", control }),
       onShutdown: (result) => {

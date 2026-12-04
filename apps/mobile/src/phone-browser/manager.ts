@@ -625,6 +625,9 @@ export class PhoneBrowserManager {
           type: "capability.accepted",
           capability: capabilityReference(lease),
         });
+      } else if (message.type === "browser.media.uplink") {
+        // Phone Browser delivers frames over its own native bridge rather than the desktop media uplink.
+        return;
       } else {
         this.#assertCapability(message.capability);
         if (message.type === "capability.revoke") {

@@ -1,0 +1,24 @@
+{
+  "name": "@opensteer/media",
+  "license": "MIT",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./wire": "./src/wire.ts",
+    "./credit": "./src/credit.ts",
+    "./rate": "./src/rate.ts",
+    "./ring": "./src/ring.ts",
+    "./pacing": "./src/pacing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

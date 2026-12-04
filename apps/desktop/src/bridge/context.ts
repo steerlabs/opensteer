@@ -192,6 +192,7 @@ export interface DesktopBridgeOptions {
     | "current"
     | "integrationAuthorizationOrigin"
     | "openWebSocket"
+    | "openMediaPort"
     | "sendWebSocket"
   >;
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;

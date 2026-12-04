@@ -371,6 +371,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.appLink,
       desktopBridgeChannels.deploymentAccessSnapshotChanged,
       desktopBridgeChannels.hostWebSocketEvent,
+      desktopBridgeChannels.hostMediaPort,
       desktopBridgeChannels.localExecutionStatusChanged,
       desktopBridgeChannels.passwordsStatusChanged,
       desktopBridgeChannels.notificationActivated,
@@ -955,6 +956,7 @@ function hostTransport(deploymentId = createId("deployment")) {
         >,
     ),
     integrationAuthorizationOrigin: vi.fn(async () => "https://host.example.test"),
+    openMediaPort: vi.fn(async () => undefined),
     openWebSocket: vi.fn(),
     sendWebSocket: vi.fn(),
   };

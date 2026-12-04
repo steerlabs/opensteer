@@ -21,6 +21,7 @@ export const smokeConfig = {
     "scripts/electron-browser-focus-smoke.ts",
     "scripts/electron-browser-passkey-smoke.ts",
     "scripts/electron-browser-smoke.ts",
+    "scripts/electron-media-plane-smoke.ts",
     "scripts/electron-browser-stealth-smoke.ts",
     "scripts/electron-cdp-boundary-smoke.ts",
     "scripts/electron-extensions-smoke.ts",
@@ -72,7 +73,25 @@ export const smokeConfig = {
       config: false,
       esbuildPlugins: [signingBuildPlugin()],
       entry: {
+        "browser-media-encoder-page": "src/browser/capture/encoder-page.ts",
+        "browser-media-encoder-worker": "src/browser/capture/encoder-worker.ts",
+      },
+      format: ["iife"],
+      noExternal: [/.*/],
+      outDir: smokeOutDir,
+      outExtension: () => ({ js: ".js" }),
+      platform: "browser",
+      silent: true,
+      splitting: false,
+      target: "es2024",
+    });
+    await build({
+      clean: false,
+      config: false,
+      esbuildPlugins: [signingBuildPlugin()],
+      entry: {
         "browser-page-preload": "src/browser/browser-page-preload.ts",
+        "browser-media-encoder-preload": "src/browser/capture/encoder-preload.ts",
         "chrome-extension-api-preload": "src/browser/extensions/chrome-extension-api-preload.ts",
         "chrome-web-store-preload": "src/browser/extensions/chrome-web-store-preload.ts",
         // The desktop's own panel preload, for the passwords smoke's toolbars.

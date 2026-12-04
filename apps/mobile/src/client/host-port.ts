@@ -38,6 +38,7 @@ import {
 } from "./deployment-credentials.js";
 import type { HostVerification } from "./deployment-rows.js";
 import { personalSessionFrom, type PersonalSessionStore } from "./personal-session-store.js";
+import { registerMobileMediaHost } from "../browser/media-host-registry.js";
 import { registerPhoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
 
 /**
@@ -186,6 +187,7 @@ export function createNetworkHostPort(options: {
         hostInstanceId: connection.authority.document.hostInstanceId,
         origin,
       });
+      registerMobileMediaHost(client, { origin, authorization });
       return client;
     },
 

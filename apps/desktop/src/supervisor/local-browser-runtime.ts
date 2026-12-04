@@ -9,12 +9,14 @@ import {
   type BrowserLoginAuthority,
   type NativePresentationSource,
 } from "@opensteer/browser-runtime-core";
+import { encodeControlRecord, MediaRecordType, peekMediaRecord } from "@opensteer/media";
 import { securePrivateDirectory } from "@opensteer/shared/atomicPrivateFile";
 import { randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBrowserGate } from "../browser/agent-browser-gate.js";
 import { BrowserAttachKeyRegistry } from "../browser/browser-attach-key-registry.js";
+import type { MediaPortAttachSink } from "../browser/capture/tab-capture-host.js";
 import { ElectronBrowserLauncher } from "../browser/electron-browser-launcher.js";
 import { profileFailureDiagnostic } from "../browser/profile-failure-diagnostic.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
@@ -38,6 +40,8 @@ export interface LocalBrowserRuntimeOptions {
   readonly loginAuthority?: BrowserLoginAuthority;
   /** Activity tracking for the menu bar. */
   readonly agentGate?: AgentBrowserGate;
+  /** Direct MessagePort sink piping Encoder Web Workers straight into the Runner utilityProcess. */
+  readonly mediaPortSink?: MediaPortAttachSink;
 }
 
 class GatedBrowserRuntime extends BrowserRuntime {
@@ -85,10 +89,90 @@ export async function startLocalBrowserRuntime(
     replayLedgerPath: defaultAttachTicketReplayLedgerPath(profileRoot),
     resolvePublicKey: (keyId) => attachKeys.resolve(keyId),
   });
+  // Bridge Encoder Worker MessagePorts either directly to the exact Runner utilityProcess
+  // (Team deployments via `options.mediaPortSink`) or exclusively to this runtime's own
+  // token-authenticated loopback `/v1/media` transport (Personal deployment).
+  let runtimeRef: BrowserRuntime | null = null;
+  const activeMediaPorts = new Map<number, () => void>();
+  const closeAllMediaPorts = () => {
+    const disposers = Array.from(activeMediaPorts.values());
+    activeMediaPorts.clear();
+    for (const dispose of disposers) dispose();
+  };
+  const effectiveMediaPortSink: MediaPortAttachSink = {
+    attachMediaStreamPort: (stream, port) => {
+      if (options.mediaPortSink) {
+        return options.mediaPortSink.attachMediaStreamPort(stream, port);
+      }
+      const rt = runtimeRef;
+      if (!rt) return false;
+      activeMediaPorts.get(stream)?.();
+      const transport = rt.mediaTransport;
+      let closed = false;
+      const unregister = transport.registerControl?.(stream, (record) => {
+        if (closed) return;
+        const exact = new Uint8Array(record.byteLength);
+        exact.set(record);
+        try {
+          port.postMessage(exact);
+        } catch {
+          cleanup();
+        }
+      });
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (activeMediaPorts.get(stream) === cleanup) {
+          activeMediaPorts.delete(stream);
+        }
+        unregister?.();
+        try {
+          port.postMessage(
+            encodeControlRecord({
+              type: MediaRecordType.CLOSE,
+              stream,
+              body: { reason: "uplink-closed" },
+            }),
+          );
+        } catch {
+          // Port already closed.
+        }
+        try {
+          port.close();
+        } catch {
+          // Port already closed.
+        }
+      };
+      activeMediaPorts.set(stream, cleanup);
+      port.on("message", (event) => {
+        if (closed) return;
+        const data = event.data;
+        const raw =
+          data instanceof Uint8Array
+            ? data
+            : data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                : null;
+        if (!raw) return;
+        try {
+          if (peekMediaRecord(raw).stream !== stream) return;
+        } catch {
+          return;
+        }
+        transport.sendRecord(raw);
+      });
+      port.on("close", cleanup);
+      port.start();
+      return true;
+    },
+  };
   const launcher = new ElectronBrowserLauncher({
     downloads: options.downloads,
     localProfileRoot: profileRoot,
     pagePolicyPreloadPath: options.pagePolicyPreloadPath,
+    mediaPortSink: effectiveMediaPortSink,
     onPageCleanupFailure: () => diagnostics.append('{"event":"browser.page.cdp-cleanup.failed"}\n'),
     // A reason code only: never the frame, the script or what the agent was told.
     onProfileRefused: (reason) =>
@@ -134,6 +218,7 @@ export async function startLocalBrowserRuntime(
   const runtime = options.agentGate
     ? new GatedBrowserRuntime(runtimeOptions, options.agentGate)
     : new BrowserRuntime(runtimeOptions);
+  runtimeRef = runtime;
   const server = new BrowserRuntimeServer({
     host: "127.0.0.1",
     port: 0,
@@ -157,6 +242,7 @@ export async function startLocalBrowserRuntime(
       ),
       stop: async (signal) => {
         unregisterPresentation?.();
+        closeAllMediaPorts();
         const cancel = () => launcher.close();
         signal?.addEventListener("abort", cancel, { once: true });
         if (signal?.aborted) cancel();
@@ -171,6 +257,7 @@ export async function startLocalBrowserRuntime(
       url: new URL(`http://${address.host}:${address.port}/`),
     };
   } catch (error) {
+    closeAllMediaPorts();
     await server.close().catch(() => undefined);
     launcher.close();
     log?.close();

@@ -38,6 +38,18 @@ export const BrowserChannelIdSchema = z
   .brand<"BrowserChannelId">();
 export type BrowserChannelId = z.infer<typeof BrowserChannelIdSchema>;
 
+export const mediaUplinkTicketTtlMs = 60_000;
+
+export const MediaUplinkTicketClaimsSchema = z.strictObject({
+  ...RunnerAuxiliaryFrameFenceSchema.shape,
+  audience: z.literal("opensteer-media-uplink"),
+  type: z.literal("opensteer.media.uplink-ticket"),
+  issuedAt: IsoDateTimeSchema,
+  expiresAt: IsoDateTimeSchema,
+  nonce: z.string().min(16).max(128),
+});
+export type MediaUplinkTicketClaims = z.infer<typeof MediaUplinkTicketClaimsSchema>;
+
 export const BrowserCapabilityLeaseIdSchema = z
   .string()
   .regex(new RegExp(`^bcl_${uuid}$`, "i"))
@@ -157,6 +169,15 @@ const HostToBrowserRelayWireSchema = z.discriminatedUnion("type", [
     message: z.union([BrowserClientMessageSchema, StandardCdpChunkSchema]),
     type: z.literal("browser.client-message"),
   }),
+  /** Host → Runner: single-use ticket to open the persistent `/internal/v1/media` binary uplink. */
+  z.strictObject({
+    ...relayEventBase,
+    ticket: z
+      .string()
+      .max(16_384)
+      .regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/),
+    type: z.literal("browser.media.uplink"),
+  }),
 ]);
 export function createHostToBrowserRelayMessageSchema(_negotiation: BrowserRelayNegotiation = {}) {
   return HostToBrowserRelayWireSchema;
@@ -230,6 +251,11 @@ const BrowserRelayToHostWireSchema = z.discriminatedUnion("type", [
     channelId: BrowserChannelIdSchema.nullable(),
     error: ProtocolErrorSchema,
     type: z.literal("browser.command-error"),
+  }),
+  /** Runner → Host: request a fresh single-use `/internal/v1/media` uplink ticket after reconnect. */
+  z.strictObject({
+    ...relayEventBase,
+    type: z.literal("browser.media.uplink.request"),
   }),
 ]);
 export function createBrowserRelayToHostMessageSchema(_negotiation: BrowserRelayNegotiation = {}) {

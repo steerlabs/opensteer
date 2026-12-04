@@ -94,6 +94,40 @@ export type NativeBrowserVideoView = ComponentType<
   }
 >;
 
+export interface NativeMediaStatePayload {
+  readonly status: string;
+  readonly reason?: string;
+  readonly epoch?: number;
+  readonly configEpoch?: number;
+  readonly geometryRevision?: number;
+  readonly captureRevision?: number;
+  readonly codec?: number;
+  readonly viewportWidth?: number;
+  readonly viewportHeight?: number;
+  readonly captureWidth?: number;
+  readonly captureHeight?: number;
+  readonly cropWidth?: number;
+  readonly cropHeight?: number;
+  readonly hasLiveFrame: boolean;
+  readonly stale: boolean;
+}
+
+export type NativeMediaSurfaceView = ComponentType<
+  ViewProps & {
+    readonly endpointUrl: string;
+    readonly authHeader: string;
+    readonly apiVersion: string;
+    readonly sessionId: string;
+    readonly surfaceId: string;
+    readonly mode: "control" | "watch";
+    readonly active: boolean;
+    readonly preserve?: boolean;
+    readonly upscale: boolean;
+    readonly cornerRadius: number;
+    readonly onMediaState?: (event: { nativeEvent: NativeMediaStatePayload }) => void;
+  }
+>;
+
 /**
  * Whether the installed binary takes bytes rather than base64 and has the
  * picture view. A JavaScript update can run on an older binary, so this reads
@@ -114,6 +148,14 @@ export function browserVideoBinary(): boolean {
   return version >= 1;
 }
 
+/** Whether the installed binary includes the unified native `/v1/media` surface. */
+export function mediaPlaneBinary(): boolean {
+  const version =
+    requireOptionalNativeModule<{ readonly mediaPlaneVersion?: number }>("PhoneDisplay")
+      ?.mediaPlaneVersion ?? 0;
+  return version >= 1;
+}
+
 let pictureView: NativePictureView | null = null;
 /** The browser picture surface, or null on a binary without one. */
 export function nativePictureView(): NativePictureView | null {
@@ -128,6 +170,14 @@ export function nativeBrowserVideoView(): NativeBrowserVideoView | null {
   if (!browserVideoBinary()) return null;
   browserVideoView ??= requireNativeView("PhoneDisplay", "PhoneBrowserVideo");
   return browserVideoView;
+}
+
+let mediaSurfaceView: NativeMediaSurfaceView | null = null;
+/** The unified native `/v1/media` browser surface (zero frames across JS bridge). */
+export function nativeMediaSurfaceView(): NativeMediaSurfaceView | null {
+  if (!mediaPlaneBinary()) return null;
+  mediaSurfaceView ??= requireNativeView("PhoneDisplay", "PhoneMediaSurface");
+  return mediaSurfaceView;
 }
 
 /** An OTA update cannot enable Mac video on an iOS decoder without recovery. */

@@ -33,6 +33,7 @@
     "@opensteer/identity": "workspace:*",
     "@opensteer/integration-catalog": "workspace:*",
     "@opensteer/integration-core": "workspace:*",
+    "@opensteer/media": "workspace:*",
     "@opensteer/orchestration": "workspace:*",
     "@opensteer/protocol": "workspace:*",
     "@opensteer/runner-auth": "workspace:*",

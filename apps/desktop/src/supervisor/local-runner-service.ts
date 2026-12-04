@@ -183,7 +183,7 @@ export interface UtilityProcessLike {
   on(event: "exit", listener: (code: number) => void): this;
   on(event: "message", listener: (message: unknown) => void): this;
   once(event: "spawn", listener: () => void): this;
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Electron.MessagePortMain[]): void;
 }
 
 export interface LocalRunnerServiceDependencies {
@@ -885,6 +885,33 @@ export class LocalRunnerService {
         // A worker can exit before the supervisor sees its exit event.
       }
     }
+  }
+
+  /**
+   * Hands one direct `MessagePortMain` (from an Electron Encoder Web Worker)
+   * straight to the running Runner `utilityProcess` serving `runtimeId`.
+   *
+   * Strictly enforces exact Deployment matching (`desktop-browser:${deploymentId}`)
+   * so one Deployment's browser pixels can NEVER be routed to another Deployment's Runner.
+   */
+  attachMediaStreamPort(
+    runtimeId: string,
+    stream: number,
+    port: Electron.MessagePortMain,
+  ): boolean {
+    if (this.#shuttingDown) return false;
+    for (const [deploymentId, slot] of this.#runners) {
+      if (!slot.child) continue;
+      if (runtimeId === `desktop-browser:${deploymentId}`) {
+        try {
+          slot.child.postMessage({ type: "runner.worker.media-port", stream }, [port]);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
 
   async startIfEnabled(): Promise<void> {

@@ -9,7 +9,7 @@ import type { LocalProfileBinding } from "@opensteer/protocol";
 import { BrowserSessionIdSchema } from "@opensteer/protocol";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { app, BaseWindow, session, webContents } from "electron";
+import { app, BaseWindow, ipcMain, session, webContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
@@ -4155,6 +4155,21 @@ describe("native placement", () => {
     });
   });
 
+  it("ignores stage clamping and CDP emulation when parked for a connecting device", () => {
+    expect(nativePlacement({ stage, followsPerson: false }, { person, agent: null }, true)).toEqual(
+      {
+        bounds: { x: 0, y: 0, width: person.width, height: person.height },
+        crop: { right: false, bottom: false },
+        emulation: null,
+      },
+    );
+    expect(nativePlacement({ stage, followsPerson: true }, { person, agent: null }, true)).toEqual({
+      bounds: { x: 0, y: 0, width: person.width, height: person.height },
+      crop: { right: false, bottom: false },
+      emulation: null,
+    });
+  });
+
   it("gives the agent's complete override precedence and centres each smaller width", () => {
     const agent = { width: 400, height: 900, deviceScaleFactor: 0, mobile: false, scale: 1.5 };
     expect(nativePlacement({ stage, followsPerson: true }, { person, agent })).toEqual({
@@ -4660,10 +4675,11 @@ describe("Electron geometry lifecycle", () => {
     });
 
     it("settles a resize while parked instead of placing it again forever", async () => {
-      const { browser, drain, host, native, operations, view, window } = await mounted();
+      const { browser, drain, host, native, operations, page, view, window } = await mounted();
       try {
         native.setParked(true);
         native.setStage({ ...stage, width: 820 });
+        await page.applyGeometry!({ person: { width: 1000, height: 600 }, agent: null });
         await drain();
         const settled = operations.length;
         const writes = view.setBounds.mock.calls.length;
@@ -4671,7 +4687,7 @@ describe("Electron geometry lifecycle", () => {
         expect(operations.length).toBe(settled);
         expect(view.setBounds.mock.calls.length).toBe(writes);
         expect(parentOf(view, [host, window])).toBe(host);
-        expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 820, height: 600 });
+        expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 1000, height: 600 });
         native.setParked(false);
         await drain();
         expect(parentOf(view, [host, window])).toBe(window);
@@ -5021,8 +5037,7 @@ describe("Electron geometry lifecycle", () => {
       const signal = new AbortController();
       vi.useFakeTimers();
       try {
-        for (const [event, listener] of contents.on.mock.calls)
-          if (event === "did-navigate") listener();
+        void native.invalidateSurface().catch(() => undefined);
         const placement = drain().catch((error: unknown) => error);
         await vi.advanceTimersByTimeAsync(0);
         expect(started).toHaveBeenCalledOnce();
@@ -5048,6 +5063,241 @@ describe("Electron geometry lifecycle", () => {
       }
     },
   );
+
+  it("invalidates surface behind a layout fence on did-navigate and restores capture once settled", async () => {
+    const { browser, drain, page, view, unbind } = await launch();
+    const contents = view.webContents;
+    try {
+      const beforeCapture = page.capture?.read();
+      expect(beforeCapture).not.toBeNull();
+      contents.executeJavaScriptInIsolatedWorld.mockClear();
+
+      for (const [event, listener] of contents.on.mock.calls) {
+        if (event === "did-navigate") listener({}, "https://example.test/next");
+      }
+      // Capture is synchronously fenced during navigation so stale document input is blocked.
+      expect(page.capture?.read()).toBeNull();
+      await drain();
+
+      expect(contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalled();
+      expect(page.capture?.read()).toEqual(beforeCapture);
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("retries preload layoutFence on Frame navigated without falling back to DidFinishLoad-blocked isolated world", async () => {
+    const { browser, drain, page, view, unbind } = await launch();
+    const contents = view.webContents;
+    try {
+      const beforeCapture = page.capture?.read();
+      expect(beforeCapture).not.toBeNull();
+      const send = vi.fn();
+      const mainFrame = {
+        frameTreeNodeId: 1,
+        processId: 10,
+        routingId: 1,
+        isDestroyed: () => false,
+        send,
+      };
+      Object.assign(contents, { mainFrame, isLoadingMainFrame: () => true });
+      const frameReadyHandlers = vi
+        .mocked(ipcMain.on)
+        .mock.calls.filter(([channel]) => channel === "opensteer:frame-ready")
+        .map(([, listener]) => listener as (event: unknown, payload: unknown) => void);
+      const rpcResultHandlers = vi
+        .mocked(ipcMain.on)
+        .mock.calls.filter(([channel]) => channel === "opensteer:rpc-result")
+        .map(([, listener]) => listener as (event: unknown, payload: unknown) => void);
+      // Register contextId 1 as the active main frame.
+      for (const handler of frameReadyHandlers) {
+        handler({ sender: contents, senderFrame: mainFrame }, { contextId: 1, isMainFrame: true });
+      }
+      // First layoutFence RPC is rejected by new document's contextId 2 frame-ready ("Frame navigated.");
+      // second layoutFence RPC succeeds immediately on contextId 2 without invoking executeJavaScriptInIsolatedWorld.
+      send
+        .mockImplementationOnce(() => {
+          queueMicrotask(() => {
+            for (const handler of frameReadyHandlers) {
+              handler(
+                { sender: contents, senderFrame: mainFrame },
+                { contextId: 2, isMainFrame: true },
+              );
+            }
+          });
+        })
+        .mockImplementationOnce((_channel: string, req: { requestId: number }) => {
+          queueMicrotask(() => {
+            for (const handler of rpcResultHandlers) {
+              handler(
+                { sender: contents, senderFrame: mainFrame },
+                { requestId: req.requestId, ok: true, value: true },
+              );
+            }
+          });
+        });
+      contents.executeJavaScriptInIsolatedWorld.mockClear();
+
+      for (const [event, listener] of contents.on.mock.calls) {
+        if (event === "did-navigate") listener({}, "https://example.test/slow-load");
+      }
+      expect(page.capture?.read()).toBeNull();
+      await drain();
+
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(contents.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
+      expect(page.capture?.read()).toEqual(beforeCapture);
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("defers Page.disable across screencast and open CDP dialog and flushes once both end", async () => {
+    const { browser, page, view, unbind } = await launch();
+    const platform = await page.cdp();
+    const agent = await page.agentCdp();
+    try {
+      view.webContents.debugger.sendCommand.mockClear();
+      await platform.send("Page.startScreencast", { format: "jpeg", quality: 80 });
+      await agent.send("Page.enable");
+      await agent.send("Page.disable");
+
+      // Page.disable must NOT be sent while screencasting on the page's own session.
+      const sentBeforeStop = view.webContents.debugger.sendCommand.mock.calls.map(
+        ([method]) => method,
+      );
+      expect(sentBeforeStop).toContain("Page.startScreencast");
+      expect(sentBeforeStop).toContain("Page.enable");
+      expect(sentBeforeStop).not.toContain("Page.disable");
+
+      // Open a CDP dialog before stopping screencast: Page.disable must stay deferred
+      // until the dialog closes so Chromium still handles Page.handleJavaScriptDialog.
+      for (const [event, listener] of view.webContents.debugger.on.mock.calls) {
+        if (event === "message") {
+          (listener as (e: unknown, method: string, params: unknown) => void)(
+            {},
+            "Page.javascriptDialogOpening",
+            { type: "confirm", message: "Delete?" },
+          );
+        }
+      }
+      await platform.send("Page.stopScreencast");
+      expect(
+        view.webContents.debugger.sendCommand.mock.calls.map(([method]) => method),
+      ).not.toContain("Page.disable");
+
+      // Closing the dialog flushes the deferred Page.disable cleanly.
+      for (const [event, listener] of view.webContents.debugger.on.mock.calls) {
+        if (event === "message") {
+          (listener as (e: unknown, method: string, params: unknown) => void)(
+            {},
+            "Page.javascriptDialogClosed",
+            { result: true },
+          );
+        }
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      const sentAfterDialogClosed = view.webContents.debugger.sendCommand.mock.calls.map(
+        ([method]) => method,
+      );
+      expect(sentAfterDialogClosed.indexOf("Page.disable")).toBeGreaterThan(
+        sentAfterDialogClosed.indexOf("Page.stopScreencast"),
+      );
+    } finally {
+      await agent.close();
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("keeps the debugger attached when the last Page owner closes while a CDP dialog is open, then detaches once closed", async () => {
+    const { browser, page, view, unbind } = await launch();
+    const agent = await page.agentCdp();
+    try {
+      await agent.send("Page.enable");
+      for (const [event, listener] of view.webContents.debugger.on.mock.calls) {
+        if (event === "message") {
+          (listener as (e: unknown, method: string, params: unknown) => void)(
+            {},
+            "Page.javascriptDialogOpening",
+            { type: "confirm", message: "Still open?" },
+          );
+        }
+      }
+      view.webContents.debugger.sendCommand.mockClear();
+      view.webContents.debugger.detach.mockClear();
+
+      // Closing the sole agent channel while a CDP dialog is open must defer Page.disable
+      // AND keep the debugger attached so the dialog is not dropped before it is answered.
+      await agent.close();
+      expect(
+        view.webContents.debugger.sendCommand.mock.calls.map(([method]) => method),
+      ).not.toContain("Page.disable");
+      expect(view.webContents.debugger.detach).not.toHaveBeenCalled();
+
+      // Once the dialog closes, deferred Page.disable flushes and the now-idle debugger detaches.
+      for (const [event, listener] of view.webContents.debugger.on.mock.calls) {
+        if (event === "message") {
+          (listener as (e: unknown, method: string, params: unknown) => void)(
+            {},
+            "Page.javascriptDialogClosed",
+            { result: true },
+          );
+        }
+      }
+      await vi.waitFor(() => {
+        expect(
+          view.webContents.debugger.sendCommand.mock.calls.map(([method]) => method),
+        ).toContain("Page.disable");
+        expect(view.webContents.debugger.detach).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("routes CDP Page.handleJavaScriptDialog to an open native -run-dialog when Page domain is disabled", async () => {
+    const { browser, page, view, unbind } = await launch();
+    const agent = await page.agentCdp();
+    try {
+      const dialogEvents: string[] = [];
+      const stop = page.nativeSurface?.onEvent((event) => {
+        if (event.type === "dialogOpening" || event.type === "dialogClosed") {
+          dialogEvents.push(event.type);
+        }
+      });
+      const nativeCallback = vi.fn();
+      for (const [event, listener] of view.webContents.on.mock.calls) {
+        if (event === "-run-dialog") {
+          (listener as (details: unknown, cb: (accept: boolean, input?: string) => void) => void)(
+            { dialogType: "confirm", messageText: "background journey" },
+            nativeCallback,
+          );
+        }
+      }
+      expect(dialogEvents).toEqual(["dialogOpening"]);
+
+      view.webContents.debugger.sendCommand.mockClear();
+      await agent.send("Page.handleJavaScriptDialog", { accept: false });
+
+      expect(nativeCallback).toHaveBeenCalledWith(false, "");
+      expect(dialogEvents).toEqual(["dialogOpening", "dialogClosed"]);
+      expect(
+        view.webContents.debugger.sendCommand.mock.calls.some(
+          ([method]) => method === "Page.handleJavaScriptDialog",
+        ),
+      ).toBe(false);
+      stop?.();
+    } finally {
+      await agent.close();
+      unbind();
+      await browser.close();
+    }
+  });
 
   it("ends capture when only different-size frames arrive", async () => {
     const { browser, native, page, view, serialize, releaseInput } = await launch(false);

@@ -308,6 +308,8 @@ import type { ComputerAppControlPeer, ComputerAppHub } from "./computer-apps/com
 import { registerComputerUseDisplayRoutes } from "./computer-use/computer-use-display-routes.js";
 import type { ComputerUseService } from "./computer-use/computer-use-service.js";
 import type { DisplayStreamHub } from "./computer-use/display-stream-hub.js";
+import type { MediaHub } from "./media/media-hub.js";
+import { registerMediaRoutes } from "./media/media-routes.js";
 import type { CredentialService } from "./identity/credential-service.js";
 import type { HarnessAuthenticationCoordinator } from "./identity/harness-authentication-coordinator.js";
 import { HarnessSignInBrowser } from "./identity/harness-sign-in-browser.js";
@@ -508,6 +510,7 @@ export interface HostServerDependencies {
   >;
   readonly computerViews?: ComputerViewService;
   readonly displayStreams?: DisplayStreamHub;
+  readonly mediaHub?: MediaHub;
   /** The Host's computer-use sessions, for the rows that show one. */
   readonly computerUse?: Pick<ComputerUseService, "sessionsForRunner"> &
     Partial<Pick<ComputerUseService, "deviceForSession">>;
@@ -3345,6 +3348,7 @@ export async function createHostServer(
         log: app.log,
         browserAttachPublicKeys: dependencies.browserAttachPublicKeys,
         browserRelay: dependencies.browserRelay,
+        ...(dependencies.mediaHub ? { mediaHub: dependencies.mediaHub } : {}),
         ...(dependencies.refuseLocalMainBrowserRelay ? { refuseLocalMainBrowserRelay: true } : {}),
         channels: dependencies.channels.service,
         computerApps: dependencies.computerApps,
@@ -3363,6 +3367,11 @@ export async function createHostServer(
   if (dependencies.displayStreams)
     registerComputerUseDisplayRoutes(app, {
       hub: dependencies.displayStreams,
+      authenticator: dependencies.authenticator,
+    });
+  if (dependencies.mediaHub)
+    registerMediaRoutes(app, {
+      hub: dependencies.mediaHub,
       authenticator: dependencies.authenticator,
     });
 
@@ -3550,6 +3559,7 @@ export function advertisedCapabilities(
     | "passkeys"
     | "notificationPreviews"
     | "deviceDrivers"
+    | "mediaHub"
   >,
 ): readonly HostCapability[] {
   return [
@@ -3582,6 +3592,7 @@ export function advertisedCapabilities(
     "browser-control-retarget-v1",
     "browser-capture-region-v1",
     "browser-search-suggestions-v1",
+    ...(dependencies.mediaHub ? ["browser-media-v1" as const] : []),
     "tab-reopen-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1"] as const) : []),
@@ -4006,6 +4017,7 @@ function attachRunnerAuxiliarySocket(options: {
     readonly publicKeyPem: string;
   }[];
   readonly browserRelay: RunnerBrowserHub;
+  readonly mediaHub?: MediaHub;
   readonly refuseLocalMainBrowserRelay?: boolean;
   readonly channels: ChannelService;
   readonly computerApps: ComputerAppHub;
@@ -4236,11 +4248,13 @@ type RunnerAuxiliaryModuleDispatch<Message extends RunnerAuxiliaryModuleFrame> =
     });
 
 function runnerAuxiliaryModuleDispatch(options: {
+  readonly authenticator: RunnerAuthenticator;
   readonly browserAttachPublicKeys: readonly {
     readonly keyId: string;
     readonly publicKeyPem: string;
   }[];
   readonly browserRelay: RunnerBrowserHub;
+  readonly mediaHub?: MediaHub;
   readonly refuseLocalMainBrowserRelay?: boolean;
   readonly channels: ChannelService;
   readonly computerApps: ComputerAppHub;
@@ -4260,6 +4274,19 @@ function runnerAuxiliaryModuleDispatch(options: {
   );
   const messagingPeer = messagingRelayPeer(socket, `runner-messaging-peer:${randomUUID()}`);
   const shellPeer = shellControlPeer(socket, `runner-shell-peer:${randomUUID()}`);
+  let browserRunnerId: RunnerId | undefined;
+  const issueBrowserMediaTicket = (stream: RunnerAuxiliaryStream) => {
+    if (!options.mediaHub || stream.identity.modules.browser?.mediaPlane !== 1) return;
+    const { ticket } = options.authenticator.issueMediaUplinkTicket(stream.fence);
+    void browserPeer
+      .send({
+        ...stream.fence,
+        type: "browser.media.uplink",
+        ticket,
+      })
+      .catch(() => undefined);
+  };
+  let browserAuxStreamId: string | undefined;
   return {
     browser: {
       allowsBinary: true,
@@ -4267,12 +4294,30 @@ function runnerAuxiliaryModuleDispatch(options: {
       leaseFields: () => ({ browserAttachPublicKeys: [...options.browserAttachPublicKeys] }),
       maxFrameBytes: maxBrowserRelayFrameBytes,
       maxQueuedBytes: maxBrowserRelayQueuedBytes,
-      onAttach: (stream) => options.browserRelay.attach(browserPeer, stream),
+      onAttach: (stream) => {
+        browserRunnerId = stream.identity.runnerId;
+        browserAuxStreamId = stream.fence.auxiliaryStreamId;
+        options.mediaHub?.notifyProducerAttached(browserRunnerId, browserAuxStreamId);
+        options.browserRelay.attach(browserPeer, stream);
+      },
       onBinary: (frame) => options.browserRelay.handleBinary(browserPeer, frame),
-      onDetach: (reason) => options.browserRelay.detach(browserPeer, reason),
-      onMessage: (_stream, message: BrowserRelayEvent) =>
-        options.browserRelay.handleMessage(browserPeer, message),
+      onDetach: (reason) => {
+        options.browserRelay.detach(browserPeer, reason);
+        if (browserRunnerId) {
+          options.mediaHub?.notifyProducerLost(browserRunnerId, reason, browserAuxStreamId);
+        }
+      },
+      onMessage: (stream, message: BrowserRelayEvent) => {
+        if (message.type === "browser.media.uplink.request") {
+          issueBrowserMediaTicket(stream);
+          return Promise.resolve();
+        }
+        return options.browserRelay.handleMessage(browserPeer, message);
+      },
       onRenew: (lease) => options.browserRelay.renew(browserPeer, lease),
+      onWelcomed: (stream) => {
+        issueBrowserMediaTicket(stream);
+      },
       parseMessage: (frame) => BrowserRuntimeRelayToHostMessageSchema.parse(frame),
       peer: browserPeer,
       send: (message) => browserPeer.send(message),

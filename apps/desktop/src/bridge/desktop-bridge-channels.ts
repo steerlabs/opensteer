@@ -113,6 +113,8 @@ export const desktopBridgeChannels = {
   closeFullDiskAccessPanel: "opensteer.desktop.full-disk-access.close",
   requestFullDiskAccess: "opensteer.desktop.full-disk-access.request",
   hostWebSocketEvent: "opensteer.desktop.host.websocket.event",
+  openHostMediaPort: "opensteer.desktop.host.media.open",
+  hostMediaPort: "opensteer.desktop.host.media.port",
   getLocalExecutionStatus: "opensteer.desktop.local-execution.status",
   localExecutionStatusChanged: "opensteer.desktop.local-execution.status-changed",
   issuePersonalAccountLinkChallenge: "opensteer.desktop.account-link.challenge",

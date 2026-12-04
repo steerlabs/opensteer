@@ -141,7 +141,9 @@ vi.mock("../computers/phone-display-native.js", () => ({
   browserVideoBinary: () => false,
   browserVideoFunctions: (instance: unknown) => instance,
   macWindowVideoSupported: () => true,
+  mediaPlaneBinary: () => false,
   nativeBrowserVideoView: () => null,
+  nativeMediaSurfaceView: () => null,
   nativePictureView: () => null,
 }));
 vi.mock("../client/mobile-client.js", () => ({

@@ -14574,4 +14574,249 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     });
     expect(Date.now() - startedRestore).toBeLessThan(2_000);
   });
+
+  it("P1-5: holds pool.gate.viewing() for /v1/media viewers, returns tryAgain for parked watch, and wakes parked control", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const ownerId = createId("user");
+    const runnerId = createId("runner");
+    const repository = new MemoryBrowserRepository(ownerId);
+    const surfaceId = BrowserSurfaceIdSchema.parse(`surface_${randomUUID()}`);
+    const target: BrowserRuntimeTargetResolver = {
+      placements: () => [
+        {
+          available: true,
+          agents: true,
+          environmentIds: [],
+          kind: "runner",
+          label: "Cloud Computer",
+          runnerId,
+          runtimeId: "browser-main",
+        },
+      ],
+      resolve: (placement) =>
+        placement.runnerId === runnerId
+          ? ({
+              connect: (ticket: string) => {
+                const claims = JSON.parse(
+                  Buffer.from(ticket.split(".")[1]!, "base64url").toString("utf8"),
+                ) as { sessionId: BrowserSessionId };
+                const socket = Object.assign(new EventEmitter(), {
+                  readyState: WebSocket.OPEN as number,
+                  OPEN: WebSocket.OPEN,
+                  CONNECTING: WebSocket.CONNECTING,
+                  initialPage: {
+                    operationKey: claims.sessionId,
+                    navigation: "blank" as const,
+                    surfaceId,
+                  },
+                  send: vi.fn((_raw: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+                    const cb =
+                      typeof maybeCb === "function"
+                        ? maybeCb
+                        : typeof optionsOrCb === "function"
+                          ? optionsOrCb
+                          : undefined;
+                    if (cb) (cb as (error?: Error) => void)();
+                  }),
+                  close: vi.fn(() => {
+                    if (socket.readyState === WebSocket.CLOSED) return;
+                    socket.readyState = WebSocket.CLOSED;
+                    socket.emit("close", 1000, Buffer.from("closed"));
+                  }),
+                  terminate: vi.fn(() => {
+                    if (socket.readyState === WebSocket.CLOSED) return;
+                    socket.readyState = WebSocket.CLOSED;
+                    socket.emit("close", 1006, Buffer.from("terminated"));
+                  }),
+                  ping: vi.fn(),
+                });
+                queueMicrotask(() => {
+                  socket.emit("open");
+                  socket.emit(
+                    "message",
+                    Buffer.from(
+                      JSON.stringify({
+                        type: "browser.snapshot",
+                        sessionId: claims.sessionId,
+                        access: "read-write",
+                        state: "ready",
+                        dialog: null,
+                        surfaceState: 1,
+                        targetedStreamingVersion: 1,
+                      }),
+                    ),
+                    false,
+                  );
+                  const rows = new Map([
+                    [
+                      surfaceId,
+                      BrowserTabRecordSchema.parse({
+                        id: surfaceId,
+                        order: 0,
+                        title: "Pooled Media Tab",
+                        url: "https://example.test/pooled-media",
+                        state: "live",
+                        icon: null,
+                        openerId: null,
+                        documentId: "doc-pooled",
+                        geometryRevision: 1,
+                        loading: false,
+                        navigationFailed: false,
+                        canGoBack: false,
+                        canGoForward: false,
+                        sizedByAgent: false,
+                      }),
+                    ],
+                  ]);
+                  const publisher = new KeyedStreamPublisher({
+                    ids: () => rows.keys(),
+                    read: (id) => rows.get(BrowserSurfaceIdSchema.parse(id)),
+                    meta: () => ({ activeId: surfaceId, inventoryRevision: 1 }),
+                    targetBytes: 64 * 1024,
+                    envelopeBytes: 256,
+                  });
+                  for (let frame = publisher.next(); frame; frame = publisher.next()) {
+                    socket.emit(
+                      "message",
+                      Buffer.from(JSON.stringify({ type: "browser.tabs", stream: frame })),
+                      false,
+                    );
+                    publisher.settled(frame, true);
+                  }
+                });
+                return socket as unknown as WebSocket;
+              },
+              main: true,
+              cdpBoundary: true,
+              surfaceState: 1,
+              sharedControl: true,
+              mediaPlane: true,
+              placementKey: `runner:${runnerId}:browser-main`,
+              runtimeId: "browser-main",
+            } as unknown as BrowserRuntimeTarget)
+          : undefined,
+    };
+    const gate = new BrowserPoolGate();
+    gate.set({ recovered: true, away: null, hold: null });
+    const slotId = `bps_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const coordinator = {
+      runtimeId: "browser-main",
+      gate,
+      unanswered: false,
+      over: undefined,
+      report: () => undefined,
+      identity: () => ({
+        runnerId,
+        runtimeId: "browser-main",
+        slotId,
+        term: 1,
+        instanceId,
+        epoch: 1,
+      }),
+      fence: () => ({ slot: slotId, term: 1, instance: instanceId, epoch: 1 }),
+      setAdopter: () => undefined,
+      recover: async () => undefined,
+      retire: async () => undefined,
+      close: () => undefined,
+      ensureRelayAttached: async () => undefined,
+    } as unknown as BrowserPoolCoordinator;
+    const signer = new BrowserAttachTicketSigner({
+      keyId: "browser-main",
+      privateKey: keys.privateKey,
+    });
+    const service = new BrowserService({
+      ...profileStateOptions,
+      repository,
+      signer,
+      poolSigner: signer,
+      personal: true,
+      pooledOnly: true,
+      targetResolver: target,
+      onSessionsChanged: () => undefined,
+      onError: () => undefined,
+    });
+    const originalList = repository.listEligibleBrowserRunners.bind(repository);
+    repository.listEligibleBrowserRunners = async () => [
+      ...(await originalList()),
+      {
+        id: runnerId,
+        kind: "main",
+        name: "Cloud Computer",
+        allowedModules: ["browser"],
+        ownerKind: "deployment",
+        ownerUserId: null,
+      },
+    ];
+    await service.adoptPool(runnerId, coordinator, {
+      label: "Cloud Computer",
+      environmentIds: [],
+    });
+    cleanups.push(() => service.close());
+
+    const started = await service.start({ ownerId, fresh: true });
+    const sessionId = started.session.id;
+    expect(gate.viewers).toBe(0);
+    expect(gate.held).toBe(0);
+
+    // 1. Open pool + watch viewer acquires gate.viewing() hold (vetoing idle park) and releases cleanly.
+    const watchAuth = await service.authorizeMediaViewer({
+      userId: ownerId,
+      sessionId,
+      surfaceId,
+      mode: "watch",
+    });
+    expect(watchAuth.allowed).toBe(true);
+    if (!watchAuth.allowed) throw new Error("expected watch auth");
+    expect(gate.viewers).toBe(1);
+    expect(gate.held).toBe(0);
+    expect(gate.beginPark(false)).toBe(false);
+
+    // Reauthorization does NOT acquire a second viewing hold.
+    const reauth = await service.authorizeMediaViewer({
+      userId: ownerId,
+      sessionId,
+      surfaceId,
+      mode: "watch",
+      reauthorize: true,
+    });
+    expect(reauth.allowed).toBe(true);
+    expect(gate.viewers).toBe(1);
+
+    watchAuth.onDetached?.();
+    expect(gate.viewers).toBe(0);
+
+    // 2. Parked pool: watch viewer returns tryAgain immediately without creating wake demand.
+    gate.set({ recovered: true, away: "parked", hold: null });
+    const parkedWatch = await service.authorizeMediaViewer({
+      userId: ownerId,
+      sessionId,
+      surfaceId,
+      mode: "watch",
+    });
+    expect(parkedWatch).toEqual({
+      allowed: false,
+      code: 1013,
+      reason: "Browser is waking",
+    });
+    expect(gate.demand).toBe(false);
+    expect(gate.viewers).toBe(0);
+
+    // 3. Parked pool: control viewer demands wake via #reservePool and acquires viewing() once awake!
+    const controlPromise = service.authorizeMediaViewer({
+      userId: ownerId,
+      sessionId,
+      surfaceId,
+      mode: "control",
+    });
+    await vi.waitFor(() => expect(gate.demand).toBe(true));
+    gate.set({ recovered: true, away: null, hold: null });
+    const controlAuth = await controlPromise;
+    expect(controlAuth.allowed).toBe(true);
+    if (!controlAuth.allowed) throw new Error("expected control auth");
+    expect(gate.viewers).toBe(1);
+    expect(gate.held).toBe(0);
+    controlAuth.onDetached?.();
+    expect(gate.viewers).toBe(0);
+  });
 });

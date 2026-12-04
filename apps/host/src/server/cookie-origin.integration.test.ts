@@ -30,10 +30,11 @@ type Answer = { status: number; body: string };
 
 /**
  * Where the Host opens sockets, each read once. The ones that take the person's cookie
- * (`/v1/realtime`, a browser session's connect, the two computer-use displays) authenticate it in
- * `HostAuthenticator.authenticateSession`, whose refusal `auth.origin.test.ts` walks; every other
- * takes a machine's token (a Runner, a bridge, an app tunnel, the shell, a connection drain, the
- * desktop supervisor's hello). A new file here is a socket to sort before this test passes again.
+ * (`/v1/realtime`, `/v1/media`, a browser session's connect, the two computer-use displays)
+ * authenticate it in `HostAuthenticator.authenticateSession`, whose refusal `auth.origin.test.ts`
+ * walks; every other takes a machine's token (a Runner, a bridge, `/internal/v1/media`, an app
+ * tunnel, the shell, a connection drain, the desktop supervisor's hello). A new file here is a
+ * socket to sort before this test passes again.
  * (A refused upgrade holds the Host's close in this harness, so sockets are not opened here.)
  */
 const socketSources = [
@@ -43,6 +44,7 @@ const socketSources = [
   "apps/host/src/browser/standard-cdp-route.ts",
   "apps/host/src/browser/trigger-cdp-bridge.ts",
   "apps/host/src/computer-use/computer-use-display-routes.ts",
+  "apps/host/src/media/media-routes.ts",
   "apps/host/src/server.ts",
   "apps/host/src/server/browser-source-registration.ts",
   "apps/host/src/server/connection-drain.ts",

@@ -254,10 +254,11 @@ async function sendStaticFile(
 /**
  * The page learns whether the Opensteer extension is installed by loading one
  * image the extension exposes; only that extension's origin is allowed. The
- * HEIC photo decoder runs in a worker it creates from its own code, so blob
- * workers are allowed; it needs neither eval nor WebAssembly.
+ * media viewer runs in a same-origin module worker and the HEIC photo decoder
+ * runs in a blob worker, so `'self'` and `blob:` workers are allowed; neither
+ * needs eval nor WebAssembly.
  */
-const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId} chrome-extension://${opensteerChromeLiveTabsExtensionId}; style-src 'self'; script-src 'self'; worker-src blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
+const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId} chrome-extension://${opensteerChromeLiveTabsExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
 function applyStaticSecurityHeaders(reply: FastifyReply): void {
   void reply

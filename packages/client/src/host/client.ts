@@ -814,6 +814,7 @@ export interface BrowserSessionSummary {
   /** W15: Stop never got its replaced browser's confirmation; kept closing honestly. */
   closeUnconfirmed?: true | undefined;
   navigationVersion?: 1 | undefined;
+  mediaPlaneVersion?: 1 | undefined;
   opener?: BrowserSessionOpener;
   access: "read" | "read-write";
   /**
@@ -1034,6 +1035,8 @@ export interface HostSnapshot {
   browserProfileManageAvailable?: boolean;
   /** The Host serves `programmable-apps-v1`: static bundles, API bridge grants, rollback, and UI surfaces. */
   programmableAppsAvailable?: boolean;
+  /** The Host serves `browser-media-v1`: dedicated `/v1/media` binary browser streaming plane. */
+  browserMediaAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   iphoneAppsAvailable: boolean;
   /** The Host serves `devices-v1`: device setup choices, session binding and the Browser and Apps switches. */
@@ -1485,6 +1488,8 @@ export interface HostClient extends TabsClient {
       readonly video?: boolean;
     },
   ) => () => void;
+  /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
+  readonly mediaWebSocketUrl?: () => string;
   /**
    * Opens the owner's live display socket for one phone session, under this
    * client's login as browser viewers are. The caller owns the socket; the

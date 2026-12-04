@@ -1,3 +1,4 @@
+import { MEDIA_MAX_MESSAGE_BYTES } from "@opensteer/media";
 import {
   standardCdpDetachFrame,
   standardCdpPath,
@@ -73,6 +74,8 @@ export class BrowserRuntimeServer {
   private readonly runtime: BrowserRuntime;
   private readonly websocketServer: WebSocketServer;
   private readonly cdpServer: WebSocketServer;
+  private readonly mediaServer: WebSocketServer;
+  private activeMediaSocket: WebSocket | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly relayAttachments = new Map<WebSocket, Promise<void>>();
   private relayTeardownFailed = false;
@@ -123,8 +126,30 @@ export class BrowserRuntimeServer {
       noServer: true,
       perMessageDeflate: false,
     });
+    this.mediaServer = new WebSocketServer({
+      maxPayload: MEDIA_MAX_MESSAGE_BYTES,
+      noServer: true,
+      perMessageDeflate: false,
+    });
     this.httpServer.on("upgrade", (request, socket, head) => {
       const pathname = safePathname(request);
+      if (pathname === "/v1/media") {
+        const bridge = this.relayBridge;
+        const token = request.headers["x-opensteer-browser-bridge-token"];
+        if (
+          !bridge ||
+          typeof token !== "string" ||
+          token.length > 4_096 ||
+          !safeTokenEqual(token, bridge.token)
+        ) {
+          refuseConnection(socket, 403, "Forbidden");
+          return;
+        }
+        this.mediaServer.handleUpgrade(request, socket, head, (websocket) => {
+          this.acceptMediaPipe(websocket);
+        });
+        return;
+      }
       if (pathname !== "/v1/browser" && pathname !== standardCdpPath) {
         refuseConnection(socket, 404, "Not Found");
         return;
@@ -645,16 +670,50 @@ export class BrowserRuntimeServer {
     });
   }
 
+  private acceptMediaPipe(websocket: WebSocket): void {
+    const previous = this.activeMediaSocket;
+    this.activeMediaSocket = websocket;
+    if (previous && previous !== websocket && previous.readyState === WebSocket.OPEN) {
+      previous.close(1000, "Replaced media pipe");
+    }
+    this.runtime.setMediaSink({
+      sendRecord: (record) => {
+        if (this.activeMediaSocket !== websocket || websocket.readyState !== WebSocket.OPEN) return;
+        if (websocket.bufferedAmount + record.byteLength > this.maxBufferedBytes) {
+          websocket.close(1013, "slow media consumer");
+          return;
+        }
+        websocket.send(record, { binary: true });
+      },
+    });
+    websocket.on("message", (raw: RawData, binary: boolean) => {
+      if (this.activeMediaSocket !== websocket || !binary) return;
+      this.runtime.handleMediaControl(normalizeRawData(raw));
+    });
+    const cleanup = () => {
+      if (this.activeMediaSocket === websocket) {
+        this.activeMediaSocket = null;
+        this.runtime.setMediaSink(undefined);
+      }
+    };
+    websocket.once("close", cleanup);
+    websocket.once("error", cleanup);
+  }
+
   private async closeOnce(): Promise<void> {
     // Admission/attempt abort is synchronous; sockets never wait for persistence.
     const persistence = this.runtime.shutdown();
     void persistence.catch(() => undefined);
     await this.listening?.catch(() => undefined);
-    const closed = [this.websocketServer, this.cdpServer].map(
+    const closed = [this.websocketServer, this.cdpServer, this.mediaServer].map(
       (server) => new Promise<void>((resolve) => server.close(() => resolve())),
     );
     if (this.httpServer.listening) closed.push(closeHttpServerNow(this.httpServer));
-    for (const websocket of [...this.websocketServer.clients, ...this.cdpServer.clients]) {
+    for (const websocket of [
+      ...this.websocketServer.clients,
+      ...this.cdpServer.clients,
+      ...this.mediaServer.clients,
+    ]) {
       // The reason goes first as best effort; nobody's answer is waited for.
       if (websocket.readyState === WebSocket.OPEN) {
         websocket.close(1001, "runtime shutting down");

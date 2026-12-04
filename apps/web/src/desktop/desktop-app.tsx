@@ -50,6 +50,7 @@ import {
 } from "./desktop-deployment-selection.js";
 import { ToastProvider } from "../components/toast.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
+import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
@@ -323,6 +324,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         selected.canonicalOrigin,
         selected.id,
       ),
+      ...(bridge.openHostMediaPort
+        ? {
+            openMediaPort: () =>
+              openDesktopHostMediaPort(
+                { openHostMediaPort: bridge.openHostMediaPort! },
+                selected.id,
+              ),
+          }
+        : {}),
     });
   }, [admittedIdentity, bridge, hostTransportIdentity, passkeyMode]);
 

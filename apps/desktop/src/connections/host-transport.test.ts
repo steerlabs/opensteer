@@ -3667,3 +3667,89 @@ it("refuses a pinned Personal socket if selection changes during the final crede
     transport.dispose();
   }
 });
+
+it("pipes /v1/media binary frames over MessagePort with deployment fencing and owner cleanup", async () => {
+  const first = deployment("Home A", "https://home-a.connect.opensteer.test");
+  const second = deployment("Home B", "https://home-b.connect.opensteer.test");
+  let events: HostNetworkSocketEvents | null = null;
+  const networkSocket = socket();
+  const openWebSocket = vi.fn((_input, value: HostNetworkSocketEvents) => {
+    events = value;
+    return networkSocket;
+  });
+  const transport = desktopHostTransport({
+    catalog: catalogStore([first, second], first.authority.document.deploymentId),
+    network: { request: async () => new Response("{}"), openWebSocket },
+  });
+
+  const makeFakePort = () => {
+    const handlers = new Map<string, ((ev: { data: unknown }) => void)[]>();
+    const posted: unknown[] = [];
+    let closed = false;
+    return {
+      posted,
+      get closed() {
+        return closed;
+      },
+      on(type: string, listener: (ev: { data: unknown }) => void) {
+        const list = handlers.get(type) ?? [];
+        list.push(listener);
+        handlers.set(type, list);
+      },
+      emit(type: string, ev: { data: unknown }) {
+        for (const l of handlers.get(type) ?? []) l(ev);
+      },
+      postMessage(data: unknown) {
+        posted.push(data);
+      },
+      start() {},
+      close() {
+        closed = true;
+      },
+    };
+  };
+
+  try {
+    // Mismatched deployment is refused before opening any socket.
+    const badPort = makeFakePort();
+    await expect(
+      transport.openMediaPort(
+        7,
+        { expectedDeploymentId: second.authority.document.deploymentId },
+        badPort as unknown as Electron.MessagePortMain,
+      ),
+    ).rejects.toMatchObject({ code: "deployment-changed" });
+    expect(openWebSocket).not.toHaveBeenCalled();
+
+    // Matching deployment opens /v1/media and pipes binary frames bidirectionally.
+    const port = makeFakePort();
+    await transport.openMediaPort(
+      7,
+      { expectedDeploymentId: first.authority.document.deploymentId },
+      port as unknown as Electron.MessagePortMain,
+    );
+    expect(openWebSocket).toHaveBeenCalledTimes(1);
+    expect(openWebSocket.mock.calls[0]?.[0]).toMatchObject({
+      url: expect.stringContaining("/v1/media"),
+    });
+
+    // Queue a binary message before WS open -> flushed on open.
+    const outbound = new Uint8Array([1, 2, 3, 4]);
+    port.emit("message", { data: outbound });
+    expect(networkSocket.send).not.toHaveBeenCalled();
+    events!.open();
+    expect(networkSocket.send).toHaveBeenCalledExactlyOnceWith(outbound);
+
+    // Inbound binary from Host -> delivered to port.
+    const inbound = new Uint8Array([9, 8, 7]);
+    events!.message(inbound);
+    expect(port.posted).toEqual([inbound]);
+
+    // Owner cleanup closes both network socket and port.
+    transport.closeSocketsForOwner(7);
+    expect(networkSocket.close).toHaveBeenCalledWith(1_000, "Client closed");
+    expect(port.closed).toBe(true);
+  } finally {
+    transport.dispose();
+  }
+});

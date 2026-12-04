@@ -1,0 +1,615 @@
+package com.opensteer.display
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Binary wire v1 codec matching `@opensteer/media` and `MediaWire.swift` byte-for-byte.
+ * Pure Kotlin + `ByteBuffer(LITTLE_ENDIAN)` with zero Android SDK dependencies so
+ * hot-path FRAME/ACK/KEYREQ/RATE never touch JSON and unit tests run on plain JVM.
+ */
+object MediaWireConstants {
+  const val VERSION: Int = 1
+  const val FRAME_HEADER_BYTES: Int = 40
+  const val ACK_RECORD_BYTES: Int = 16
+  const val KEY_REQ_RECORD_BYTES: Int = 12
+  const val RATE_RECORD_BYTES: Int = 16
+  const val POSTER_HEADER_BYTES: Int = 20
+  const val CONTROL_HEADER_BYTES: Int = 12
+  const val MAX_CONTROL_JSON_BYTES: Int = 16_384
+  const val MAX_POSTER_PAYLOAD_BYTES: Int = 512 * 1_024
+  const val MAX_FRAME_PAYLOAD_BYTES: Int = 8 * 1_024 * 1_024
+  const val UPDATE_REQUIRED_CLOSE_CODE: Int = 4010
+}
+
+object MediaRecordType {
+  const val FRAME: Int = 1
+  const val ACK: Int = 2
+  const val KEY_REQ: Int = 3
+  const val RATE: Int = 4
+  const val POSTER: Int = 5
+  const val OPEN: Int = 10
+  const val CONFIG: Int = 11
+  const val STATE: Int = 12
+  const val SUBSCRIBE: Int = 13
+  const val UNSUBSCRIBE: Int = 14
+  const val REPLAY_THROUGH: Int = 15
+  const val CLOSE: Int = 16
+}
+
+object MediaCodecId {
+  const val H264_ANNEX_B: Int = 1
+  const val JPEG: Int = 2
+}
+
+object MediaPosterMime {
+  const val JPEG: Int = 1
+  const val WEBP: Int = 2
+}
+
+object MediaFrameFlags {
+  const val KEY: Int = 1 shl 0
+  const val DISCARDABLE: Int = 1 shl 1
+  const val REFINE: Int = 1 shl 2
+}
+
+class MediaWireVersionException(val version: Int) : RuntimeException("Unsupported media wire version $version")
+class MediaWireFormatException(message: String) : RuntimeException(message)
+
+data class MediaFrameHeader(
+  val flags: Int,
+  val codec: Int,
+  val stream: Long,
+  val epoch: Long,
+  val sequence: Long,
+  val keySequence: Long,
+  val payloadLength: Int,
+  val ptsMicros: Long,
+  val width: Int,
+  val height: Int,
+) {
+  val isKey: Boolean get() = (flags and MediaFrameFlags.KEY) != 0
+}
+
+data class MediaPosterHeader(
+  val mime: Int,
+  val stream: Long,
+  val epoch: Long,
+  val width: Int,
+  val height: Int,
+  val payloadLength: Int,
+)
+
+data class MediaCropRect(val x: Double, val y: Double, val width: Double, val height: Double)
+
+data class MediaConfigBody(
+  val epoch: Long,
+  val codec: Int,
+  val viewportWidth: Double,
+  val viewportHeight: Double,
+  val captureWidth: Double,
+  val captureHeight: Double,
+  val deviceScaleFactor: Double,
+  val geometryRevision: Int,
+  val captureRevision: Int? = null,
+  val crop: MediaCropRect? = null,
+)
+
+data class MediaOpenBody(
+  val sessionId: String? = null,
+  val surfaceId: String? = null,
+  val codec: Int? = null,
+  val requestId: String? = null,
+  val instanceId: String? = null,
+)
+
+data class MediaStateBody(
+  val state: String,
+  val epoch: Long,
+  val reason: String? = null,
+  val caughtUp: Boolean? = null,
+)
+data class MediaReplayThroughBody(val epoch: Long, val sequence: Long)
+data class MediaCloseBody(
+  val reason: String? = null,
+  val code: Int? = null,
+  val requestId: String? = null,
+  val tryAgain: Boolean? = null,
+)
+data class MediaHaveCursor(val epoch: Long, val sequence: Long, val instanceId: String? = null)
+data class MediaSubscribeBody(
+  val requestId: String,
+  val sessionId: String,
+  val surfaceId: String,
+  val mode: String,
+  val have: MediaHaveCursor? = null,
+  val maxLongSide: Int? = null,
+)
+data class MediaUnsubscribeBody(
+  val stream: Long? = null,
+  val requestId: String? = null,
+)
+
+sealed class MediaWireRecord {
+  data class Frame(val header: MediaFrameHeader, val payload: ByteArray) : MediaWireRecord()
+  data class Ack(val stream: Long, val epoch: Long, val sequence: Long) : MediaWireRecord()
+  data class KeyReq(val stream: Long, val epoch: Long) : MediaWireRecord()
+  data class Rate(val stream: Long, val maxBitrateBps: Long, val maxFps: Long, val maxLongSide: Int) : MediaWireRecord()
+  data class Poster(val header: MediaPosterHeader, val payload: ByteArray) : MediaWireRecord()
+  data class Open(val stream: Long, val body: MediaOpenBody) : MediaWireRecord()
+  data class Config(val stream: Long, val body: MediaConfigBody) : MediaWireRecord()
+  data class State(val stream: Long, val body: MediaStateBody) : MediaWireRecord()
+  data class Subscribe(val stream: Long, val body: MediaSubscribeBody) : MediaWireRecord()
+  data class Unsubscribe(val stream: Long, val body: MediaUnsubscribeBody) : MediaWireRecord()
+  data class ReplayThrough(val stream: Long, val body: MediaReplayThroughBody) : MediaWireRecord()
+  data class Close(val stream: Long, val body: MediaCloseBody) : MediaWireRecord()
+}
+
+object MediaWire {
+  private fun buf(bytes: ByteArray): ByteBuffer =
+    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+  private fun alloc(size: Int): ByteBuffer =
+    ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+
+  private fun u16(b: ByteBuffer, offset: Int): Int = b.getShort(offset).toInt() and 0xffff
+  private fun u32(b: ByteBuffer, offset: Int): Long = b.getInt(offset).toLong() and 0xffff_ffffL
+
+  fun encodeAck(stream: Long, epoch: Long, sequence: Long): ByteArray {
+    val b = alloc(MediaWireConstants.ACK_RECORD_BYTES)
+    b.put(0, MediaWireConstants.VERSION.toByte())
+    b.put(1, MediaRecordType.ACK.toByte())
+    b.putShort(2, 0)
+    b.putInt(4, stream.toInt())
+    b.putInt(8, epoch.toInt())
+    b.putInt(12, sequence.toInt())
+    return b.array()
+  }
+
+  fun encodeKeyReq(stream: Long, epoch: Long): ByteArray {
+    val b = alloc(MediaWireConstants.KEY_REQ_RECORD_BYTES)
+    b.put(0, MediaWireConstants.VERSION.toByte())
+    b.put(1, MediaRecordType.KEY_REQ.toByte())
+    b.putShort(2, 0)
+    b.putInt(4, stream.toInt())
+    b.putInt(8, epoch.toInt())
+    return b.array()
+  }
+
+  fun encodeRate(stream: Long, maxBitrateBps: Long, maxFps: Long, maxLongSide: Int): ByteArray {
+    val b = alloc(MediaWireConstants.RATE_RECORD_BYTES)
+    b.put(0, MediaWireConstants.VERSION.toByte())
+    b.put(1, MediaRecordType.RATE.toByte())
+    b.putShort(2, maxLongSide.toShort())
+    b.putInt(4, stream.toInt())
+    b.putInt(8, maxBitrateBps.toInt())
+    b.putInt(12, maxFps.toInt())
+    return b.array()
+  }
+
+  fun encodeFrame(header: MediaFrameHeader, payload: ByteArray): ByteArray {
+    if (payload.size > MediaWireConstants.MAX_FRAME_PAYLOAD_BYTES) {
+      throw MediaWireFormatException("Frame payload exceeds maximum size")
+    }
+    val b = alloc(MediaWireConstants.FRAME_HEADER_BYTES + payload.size)
+    b.put(0, MediaWireConstants.VERSION.toByte())
+    b.put(1, MediaRecordType.FRAME.toByte())
+    b.put(2, header.flags.toByte())
+    b.put(3, header.codec.toByte())
+    b.putInt(4, header.stream.toInt())
+    b.putInt(8, header.epoch.toInt())
+    b.putInt(12, header.sequence.toInt())
+    b.putInt(16, header.keySequence.toInt())
+    b.putInt(20, payload.size)
+    b.putLong(24, header.ptsMicros)
+    b.putShort(32, header.width.toShort())
+    b.putShort(34, header.height.toShort())
+    b.putInt(36, 0)
+    System.arraycopy(payload, 0, b.array(), MediaWireConstants.FRAME_HEADER_BYTES, payload.size)
+    return b.array()
+  }
+
+  fun encodeSubscribe(
+    requestId: String,
+    sessionId: String,
+    surfaceId: String,
+    mode: String,
+    have: MediaHaveCursor?,
+    maxLongSide: Int?,
+  ): ByteArray {
+    val sb = StringBuilder(160)
+    sb.append('{')
+    sb.append("\"requestId\":\"").append(escapeJson(requestId)).append('"')
+    sb.append(",\"sessionId\":\"").append(escapeJson(sessionId)).append('"')
+    sb.append(",\"surfaceId\":\"").append(escapeJson(surfaceId)).append('"')
+    sb.append(",\"mode\":\"").append(escapeJson(mode)).append('"')
+    if (have != null) {
+      sb.append(",\"have\":{\"epoch\":").append(have.epoch).append(",\"sequence\":").append(have.sequence)
+      if (have.instanceId != null) {
+        sb.append(",\"instanceId\":\"").append(escapeJson(have.instanceId)).append('"')
+      }
+      sb.append('}')
+    }
+    if (maxLongSide != null) {
+      sb.append(",\"maxLongSide\":").append(maxLongSide)
+    }
+    sb.append('}')
+    return encodeControlJson(MediaRecordType.SUBSCRIBE, 0L, sb.toString())
+  }
+
+  fun encodeUnsubscribe(stream: Long?, requestId: String?): ByteArray {
+    val sb = StringBuilder(64)
+    sb.append('{')
+    var first = true
+    if (stream != null) {
+      sb.append("\"stream\":").append(stream)
+      first = false
+    }
+    if (requestId != null) {
+      if (!first) sb.append(',')
+      sb.append("\"requestId\":\"").append(escapeJson(requestId)).append('"')
+    }
+    sb.append('}')
+    return encodeControlJson(MediaRecordType.UNSUBSCRIBE, stream ?: 0L, sb.toString())
+  }
+
+  private fun encodeControlJson(type: Int, stream: Long, json: String): ByteArray {
+    val jsonBytes = json.toByteArray(StandardCharsets.UTF_8)
+    if (jsonBytes.size > MediaWireConstants.MAX_CONTROL_JSON_BYTES) {
+      throw MediaWireFormatException("Control JSON exceeds limit")
+    }
+    val b = alloc(MediaWireConstants.CONTROL_HEADER_BYTES + jsonBytes.size)
+    b.put(0, MediaWireConstants.VERSION.toByte())
+    b.put(1, type.toByte())
+    b.putShort(2, 0)
+    b.putInt(4, stream.toInt())
+    b.putInt(8, jsonBytes.size)
+    System.arraycopy(jsonBytes, 0, b.array(), MediaWireConstants.CONTROL_HEADER_BYTES, jsonBytes.size)
+    return b.array()
+  }
+
+  fun decode(data: ByteArray): MediaWireRecord {
+    if (data.size < 8) throw MediaWireFormatException("Truncated media record")
+    val b = buf(data)
+    val version = data[0].toInt() and 0xff
+    if (version != MediaWireConstants.VERSION) throw MediaWireVersionException(version)
+    val type = data[1].toInt() and 0xff
+    val stream = u32(b, 4)
+
+    return when (type) {
+      MediaRecordType.FRAME -> {
+        if (data.size < MediaWireConstants.FRAME_HEADER_BYTES) throw MediaWireFormatException("Truncated FRAME")
+        val flags = data[2].toInt() and 0xff
+        val codec = data[3].toInt() and 0xff
+        if (codec != MediaCodecId.H264_ANNEX_B && codec != MediaCodecId.JPEG) {
+          throw MediaWireFormatException("Invalid codec $codec")
+        }
+        val payloadLen = u32(b, 20).toInt()
+        if (payloadLen < 0 || payloadLen > MediaWireConstants.MAX_FRAME_PAYLOAD_BYTES ||
+          data.size != MediaWireConstants.FRAME_HEADER_BYTES + payloadLen
+        ) {
+          throw MediaWireFormatException("Invalid FRAME payload length")
+        }
+        val header = MediaFrameHeader(
+          flags = flags,
+          codec = codec,
+          stream = stream,
+          epoch = u32(b, 8),
+          sequence = u32(b, 12),
+          keySequence = u32(b, 16),
+          payloadLength = payloadLen,
+          ptsMicros = b.getLong(24),
+          width = u16(b, 32),
+          height = u16(b, 34),
+        )
+        MediaWireRecord.Frame(header, data.copyOfRange(MediaWireConstants.FRAME_HEADER_BYTES, data.size))
+      }
+
+      MediaRecordType.ACK -> {
+        if (data.size != MediaWireConstants.ACK_RECORD_BYTES) throw MediaWireFormatException("Invalid ACK size")
+        MediaWireRecord.Ack(stream, u32(b, 8), u32(b, 12))
+      }
+
+      MediaRecordType.KEY_REQ -> {
+        if (data.size != MediaWireConstants.KEY_REQ_RECORD_BYTES) throw MediaWireFormatException("Invalid KEYREQ size")
+        MediaWireRecord.KeyReq(stream, u32(b, 8))
+      }
+
+      MediaRecordType.RATE -> {
+        if (data.size != MediaWireConstants.RATE_RECORD_BYTES) throw MediaWireFormatException("Invalid RATE size")
+        MediaWireRecord.Rate(stream, u32(b, 8), u32(b, 12), u16(b, 2))
+      }
+
+      MediaRecordType.POSTER -> {
+        if (data.size < MediaWireConstants.POSTER_HEADER_BYTES) throw MediaWireFormatException("Truncated POSTER")
+        val mime = data[2].toInt() and 0xff
+        if (mime != MediaPosterMime.JPEG && mime != MediaPosterMime.WEBP) {
+          throw MediaWireFormatException("Invalid poster mime $mime")
+        }
+        val payloadLen = u32(b, 16).toInt()
+        if (payloadLen < 0 || payloadLen > MediaWireConstants.MAX_POSTER_PAYLOAD_BYTES ||
+          data.size != MediaWireConstants.POSTER_HEADER_BYTES + payloadLen
+        ) {
+          throw MediaWireFormatException("Invalid POSTER payload length")
+        }
+        val header = MediaPosterHeader(
+          mime = mime,
+          stream = stream,
+          epoch = u32(b, 8),
+          width = u16(b, 12),
+          height = u16(b, 14),
+          payloadLength = payloadLen,
+        )
+        MediaWireRecord.Poster(header, data.copyOfRange(MediaWireConstants.POSTER_HEADER_BYTES, data.size))
+      }
+
+      MediaRecordType.OPEN,
+      MediaRecordType.CONFIG,
+      MediaRecordType.STATE,
+      MediaRecordType.SUBSCRIBE,
+      MediaRecordType.UNSUBSCRIBE,
+      MediaRecordType.REPLAY_THROUGH,
+      MediaRecordType.CLOSE -> {
+        if (data.size < MediaWireConstants.CONTROL_HEADER_BYTES) throw MediaWireFormatException("Truncated control")
+        val jsonLen = u32(b, 8).toInt()
+        if (jsonLen < 0 || jsonLen > MediaWireConstants.MAX_CONTROL_JSON_BYTES ||
+          data.size != MediaWireConstants.CONTROL_HEADER_BYTES + jsonLen
+        ) {
+          throw MediaWireFormatException("Invalid control JSON length")
+        }
+        val text = String(data, MediaWireConstants.CONTROL_HEADER_BYTES, jsonLen, StandardCharsets.UTF_8)
+        val map = MiniJson.parseObject(text)
+        when (type) {
+          MediaRecordType.OPEN -> MediaWireRecord.Open(
+            stream = stream,
+            body = MediaOpenBody(
+              sessionId = map["sessionId"] as? String,
+              surfaceId = map["surfaceId"] as? String,
+              codec = (map["codec"] as? Number)?.toInt(),
+              requestId = map["requestId"] as? String,
+              instanceId = map["instanceId"] as? String,
+            ),
+          )
+          MediaRecordType.CONFIG -> {
+            @Suppress("UNCHECKED_CAST")
+            val cropMap = map["crop"] as? Map<String, Any?>
+            val crop = if (cropMap != null) {
+              MediaCropRect(
+                x = (cropMap["x"] as? Number)?.toDouble() ?: 0.0,
+                y = (cropMap["y"] as? Number)?.toDouble() ?: 0.0,
+                width = (cropMap["width"] as? Number)?.toDouble() ?: 0.0,
+                height = (cropMap["height"] as? Number)?.toDouble() ?: 0.0,
+              )
+            } else null
+            MediaWireRecord.Config(
+              stream = stream,
+              body = MediaConfigBody(
+                epoch = (map["epoch"] as Number).toLong(),
+                codec = (map["codec"] as Number).toInt(),
+                viewportWidth = (map["viewportWidth"] as Number).toDouble(),
+                viewportHeight = (map["viewportHeight"] as Number).toDouble(),
+                captureWidth = (map["captureWidth"] as Number).toDouble(),
+                captureHeight = (map["captureHeight"] as Number).toDouble(),
+                deviceScaleFactor = (map["deviceScaleFactor"] as Number).toDouble(),
+                geometryRevision = (map["geometryRevision"] as Number).toInt(),
+                captureRevision = (map["captureRevision"] as? Number)?.toInt(),
+                crop = crop,
+              ),
+            )
+          }
+          MediaRecordType.STATE -> MediaWireRecord.State(
+            stream = stream,
+            body = MediaStateBody(
+              state = map["state"] as String,
+              epoch = (map["epoch"] as? Number)?.toLong() ?: 0L,
+              reason = map["reason"] as? String,
+              caughtUp = map["caughtUp"] as? Boolean,
+            ),
+          )
+          MediaRecordType.SUBSCRIBE -> {
+            @Suppress("UNCHECKED_CAST")
+            val haveMap = map["have"] as? Map<String, Any?>
+            val have = if (haveMap != null) {
+              MediaHaveCursor(
+                epoch = (haveMap["epoch"] as Number).toLong(),
+                sequence = (haveMap["sequence"] as Number).toLong(),
+                instanceId = haveMap["instanceId"] as? String,
+              )
+            } else null
+            MediaWireRecord.Subscribe(
+              stream = stream,
+              body = MediaSubscribeBody(
+                requestId = map["requestId"] as String,
+                sessionId = map["sessionId"] as String,
+                surfaceId = map["surfaceId"] as String,
+                mode = map["mode"] as String,
+                have = have,
+                maxLongSide = (map["maxLongSide"] as? Number)?.toInt(),
+              ),
+            )
+          }
+          MediaRecordType.UNSUBSCRIBE -> MediaWireRecord.Unsubscribe(
+            stream = stream,
+            body = MediaUnsubscribeBody(
+              stream = (map["stream"] as? Number)?.toLong(),
+              requestId = map["requestId"] as? String,
+            ),
+          )
+          MediaRecordType.REPLAY_THROUGH -> MediaWireRecord.ReplayThrough(
+            stream = stream,
+            body = MediaReplayThroughBody(
+              epoch = (map["epoch"] as Number).toLong(),
+              sequence = (map["sequence"] as Number).toLong(),
+            ),
+          )
+          MediaRecordType.CLOSE -> MediaWireRecord.Close(
+            stream = stream,
+            body = MediaCloseBody(
+              reason = map["reason"] as? String,
+              code = (map["code"] as? Number)?.toInt(),
+              requestId = map["requestId"] as? String,
+              tryAgain = map["tryAgain"] as? Boolean,
+            ),
+          )
+          else -> throw MediaWireFormatException("Unexpected control record type $type")
+        }
+      }
+
+      else -> throw MediaWireFormatException("Unknown media record type $type")
+    }
+  }
+
+  private fun escapeJson(s: String): String {
+    val sb = StringBuilder(s.length)
+    for (ch in s) {
+      when (ch) {
+        '"' -> sb.append("\\\"")
+        '\\' -> sb.append("\\\\")
+        '\n' -> sb.append("\\n")
+        '\r' -> sb.append("\\r")
+        '\t' -> sb.append("\\t")
+        else -> sb.append(ch)
+      }
+    }
+    return sb.toString()
+  }
+}
+
+/** Tiny strict recursive-descent JSON parser for bounded <=16 KiB control records (plain JVM compatible). */
+internal object MiniJson {
+  fun parseObject(input: String): Map<String, Any?> {
+    val p = Parser(input)
+    p.skipWs()
+    val result = p.readObject()
+    p.skipWs()
+    if (p.pos != input.length) throw MediaWireFormatException("Trailing JSON content")
+    return result
+  }
+
+  private class Parser(val s: String) {
+    var pos = 0
+
+    fun skipWs() {
+      while (pos < s.length && s[pos].isWhitespace()) pos++
+    }
+
+    fun readValue(): Any? {
+      skipWs()
+      if (pos >= s.length) throw MediaWireFormatException("Unexpected end of JSON")
+      return when (s[pos]) {
+        '{' -> readObject()
+        '[' -> readArray()
+        '"' -> readString()
+        't' -> { expect("true"); true }
+        'f' -> { expect("false"); false }
+        'n' -> { expect("null"); null }
+        else -> readNumber()
+      }
+    }
+
+    fun readArray(): List<Any?> {
+      if (pos >= s.length || s[pos] != '[') throw MediaWireFormatException("Expected '['")
+      pos++
+      val list = ArrayList<Any?>()
+      skipWs()
+      if (pos < s.length && s[pos] == ']') {
+        pos++
+        return list
+      }
+      while (true) {
+        list.add(readValue())
+        skipWs()
+        if (pos >= s.length) throw MediaWireFormatException("Unterminated array")
+        when (s[pos]) {
+          ',' -> pos++
+          ']' -> { pos++; return list }
+          else -> throw MediaWireFormatException("Expected ',' or ']'")
+        }
+      }
+    }
+
+    fun readObject(): Map<String, Any?> {
+      if (pos >= s.length || s[pos] != '{') throw MediaWireFormatException("Expected '{'")
+      pos++
+      val map = LinkedHashMap<String, Any?>()
+      skipWs()
+      if (pos < s.length && s[pos] == '}') {
+        pos++
+        return map
+      }
+      while (true) {
+        skipWs()
+        val key = readString()
+        skipWs()
+        if (pos >= s.length || s[pos] != ':') throw MediaWireFormatException("Expected ':'")
+        pos++
+        map[key] = readValue()
+        skipWs()
+        if (pos >= s.length) throw MediaWireFormatException("Unterminated object")
+        when (s[pos]) {
+          ',' -> pos++
+          '}' -> { pos++; return map }
+          else -> throw MediaWireFormatException("Expected ',' or '}'")
+        }
+      }
+    }
+
+    fun readString(): String {
+      if (pos >= s.length || s[pos] != '"') throw MediaWireFormatException("Expected '\"'")
+      pos++
+      val sb = StringBuilder()
+      while (pos < s.length) {
+        val c = s[pos++]
+        when (c) {
+          '"' -> return sb.toString()
+          '\\' -> {
+            if (pos >= s.length) throw MediaWireFormatException("Invalid escape")
+            when (val e = s[pos++]) {
+              '"', '\\', '/' -> sb.append(e)
+              'b' -> sb.append('\b')
+              'f' -> sb.append('\u000C')
+              'n' -> sb.append('\n')
+              'r' -> sb.append('\r')
+              't' -> sb.append('\t')
+              'u' -> {
+                if (pos + 4 > s.length) throw MediaWireFormatException("Invalid unicode escape")
+                val code = s.substring(pos, pos + 4).toInt(16)
+                pos += 4
+                sb.append(code.toChar())
+              }
+              else -> throw MediaWireFormatException("Invalid escape \\$e")
+            }
+          }
+          else -> sb.append(c)
+        }
+      }
+      throw MediaWireFormatException("Unterminated string")
+    }
+
+    fun readNumber(): Number {
+      val start = pos
+      if (pos < s.length && s[pos] == '-') pos++
+      while (pos < s.length && s[pos].isDigit()) pos++
+      var isDouble = false
+      if (pos < s.length && s[pos] == '.') {
+        isDouble = true
+        pos++
+        while (pos < s.length && s[pos].isDigit()) pos++
+      }
+      if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
+        isDouble = true
+        pos++
+        if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos++
+        while (pos < s.length && s[pos].isDigit()) pos++
+      }
+      val token = s.substring(start, pos)
+      return if (isDouble) token.toDouble() else token.toLong()
+    }
+
+    fun expect(literal: String) {
+      if (!s.startsWith(literal, pos)) throw MediaWireFormatException("Expected $literal")
+      pos += literal.length
+    }
+  }
+}
