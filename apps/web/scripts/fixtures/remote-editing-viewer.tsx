@@ -272,10 +272,9 @@ const render = () =>
       activeSurfaceId={surfaceId}
       canInput
       frames={frames}
+      // As the app's browser view reads it: this view's control socket is admitted.
       live={
-        !query.has("baseline") ||
-        client.getSnapshot().browserSessions.find((item) => item.id === session.id)?.viewerState ===
-          "synchronized"
+        !query.has("baseline") || client.browserViewerState(session.id, surfaceId).status === "live"
       }
       occluded={false}
       pictureSource={pictureSource}
@@ -322,6 +321,10 @@ const render = () =>
     />,
   );
 const releaseSnapshot = query.has("baseline") ? client.subscribe(render) : () => {};
+const releaseViewer = query.has("baseline")
+  ? (client.subscribeBrowserViewer?.(session.id, surfaceId, render) ??
+    client.browserFrames.subscribe(session.id, render, surfaceId))
+  : () => {};
 render();
 let cdpSession: string | null = null;
 async function cdp(
@@ -435,6 +438,7 @@ const api: RemoteEditingJourneyApi = {
     }),
   close() {
     releaseSnapshot();
+    releaseViewer();
     release();
     client.dispose();
     if (mode === "mock") editing.dispose();
