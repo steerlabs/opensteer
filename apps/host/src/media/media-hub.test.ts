@@ -183,6 +183,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     }> = [];
     const stops: Array<{ stream: number; sessionId: string; surfaceId: string }> = [];
     const posters: Array<{ sessionId: string; surfaceId: string; bytes: number }> = [];
+    const posterDocuments: Array<string | null> = [];
     const producerOutbound: MediaRecord[] = [];
     let tabState: "live" | "asleep" | "starting" = options?.tabState ?? "starting";
 
@@ -227,6 +228,7 @@ describe("MediaHub + registerMediaRoutes", () => {
           surfaceId: p.surfaceId,
           bytes: p.payload.byteLength,
         });
+        posterDocuments.push(p.documentId);
       },
     });
 
@@ -267,6 +269,7 @@ describe("MediaHub + registerMediaRoutes", () => {
       starts,
       stops,
       posters,
+      posterDocuments,
       producer,
       producerOutbound,
       producerCloses,
@@ -600,6 +603,61 @@ describe("MediaHub + registerMediaRoutes", () => {
     h.advance(5_000);
     h.hub.sweep();
     expect(h.posters).toHaveLength(2);
+  });
+
+  it("never keeps a still of one document as a still of the next", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_document");
+    const jpeg = (sequence: number, bytes: number) =>
+      frame(stream, 1, sequence, { key: true, codec: MediaCodec.JPEG, bytes });
+
+    h.ingest(jpeg(1, 100));
+    h.advance(300);
+    // Held for the next second, then the tab moves on to another document.
+    h.ingest(jpeg(2, 200));
+    h.hub.setTargetDocument("bsn_1", "tab_document", "doc-2");
+    h.advance(5_000);
+    h.hub.sweep();
+    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_document", bytes: 100 }]);
+    expect(h.posterDocuments).toEqual(["doc-1"]);
+
+    // A keyframe of the new document is its still.
+    h.ingest(jpeg(3, 300));
+    expect(h.posters.at(-1)).toEqual({ sessionId: "bsn_1", surfaceId: "tab_document", bytes: 300 });
+    expect(h.posterDocuments).toEqual(["doc-1", "doc-2"]);
+  });
+
+  it("owes a viewer who returns to a warm stream a picture afresh, never the failure before", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_return");
+    h.advance(3_500);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 0, reason: "no-picture" },
+    });
+    // The viewer leaves: the stream lingers warm.
+    v1.ws.close();
+    await vi.waitFor(() => expect(h.hub.viewerCount).toBe(0));
+    h.advance(1_000);
+    h.hub.sweep();
+    expect(h.hub.streamCount).toBe(1);
+
+    // A viewer that comes back is starting, with a deadline of its own.
+    const v2 = await h.viewer();
+    expect(await openCold(v2, "tab_return")).toBe(stream);
+    h.advance(3_499);
+    h.hub.sweep();
+    h.advance(1);
+    h.hub.sweep();
+    expect(await v2.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 0, reason: "no-picture" },
+    });
   });
 
   it("never encodes above the smallest picture any viewer decodes, and never sends one larger", async () => {

@@ -539,7 +539,14 @@ export class MediaHub {
   /** Updates the tab's document ID (for `TabStills` poster correlation). */
   setTargetDocument(sessionId: string, surfaceId: string, documentId: string | null): void {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
-    if (stream) stream.documentId = documentId;
+    if (stream) this.#setDocument(stream, documentId);
+  }
+
+  /** A held still shows the document before, so it never becomes a still of the next. */
+  #setDocument(stream: MediaStreamEntry, documentId: string | null): void {
+    if (stream.documentId === documentId) return;
+    stream.documentId = documentId;
+    stream.still = null;
   }
 
   /** Transitions a tab to asleep: stops capture immediately and sends `STATE asleep` + cached poster. */
@@ -1080,7 +1087,7 @@ export class MediaHub {
     } else {
       // Cancel warm linger immediately on rejoin!
       stream.warmExpiresAtMs = null;
-      if (auth.documentId !== undefined) stream.documentId = auth.documentId;
+      if (auth.documentId !== undefined) this.#setDocument(stream, auth.documentId);
     }
 
     // Replace any prior subscription for this same stream on this viewer IN PLACE
@@ -1178,6 +1185,9 @@ export class MediaHub {
     stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
     stream.pictureOwedSinceMs = null;
     stream.keyRequestDueAtMs = null;
+    // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
+    // deadline, and never told `failed` for the one before.
+    if (stream.state === "failed") stream.state = "starting";
     const warm = Array.from(this.#streamsByHandle.values())
       .filter((s) => s.producerId === stream.producerId && s.warmExpiresAtMs !== null)
       .sort((a, b) => a.warmExpiresAtMs! - b.warmExpiresAtMs!);
