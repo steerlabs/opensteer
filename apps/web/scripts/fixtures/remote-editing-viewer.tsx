@@ -22,6 +22,7 @@ import {
   registerBrowserPictureSource,
 } from "../../src/components/browser/browser-picture.js";
 import { mockPictureSource } from "../../src/components/browser/mock-picture-source.js";
+import { openDesktopHostMediaPort } from "../../src/media/media-viewer-client.js";
 import { viewerEditingPlatform } from "../../src/components/remote-editing/remote-editing-proxy.js";
 import { desktopBridge } from "../../src/desktop/desktop-bridge.js";
 import {
@@ -73,6 +74,16 @@ if (mode === "host") {
   const host = createBrowserHostClient({
     baseUrl,
     ...(bridge ? { fetch: createDesktopHostFetch(bridge, baseUrl, deploymentId) } : {}),
+    // Pictures come over Desktop Main's `/v1/media` port, as in the desktop app.
+    ...(bridge?.openHostMediaPort
+      ? {
+          openMediaPort: () =>
+            openDesktopHostMediaPort(
+              { openHostMediaPort: bridge.openHostMediaPort! },
+              deploymentId,
+            ),
+        }
+      : {}),
     capabilities: query.has("baseline")
       ? []
       : async () =>

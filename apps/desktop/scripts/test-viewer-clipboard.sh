@@ -16,6 +16,8 @@ taskBundleDir=$(mktemp -d "${TMPDIR:-/tmp/}"opensteer-viewer-smoke.XXXXXX)
 trap 'rm -rf "$taskBundleDir"' EXIT
 cd ../..
 pnpm exec esbuild apps/web/scripts/fixtures/remote-editing-viewer.tsx --bundle --format=esm --jsx=automatic --target=es2024 --define:process.env.NODE_ENV='"production"' --outfile="$taskBundleDir/viewer.js"
+# The viewer's picture worker, which the viewer loads by its own URL; the baseline serves it.
+pnpm exec esbuild apps/web/src/media/media-viewer.worker.ts --bundle --format=esm --target=es2024 --outfile="$taskBundleDir/media-viewer.worker.js"
 if [[ "$taskViewerSuite" == all ]]; then
   pnpm exec esbuild apps/desktop/scripts/viewer-clipboard-smoke.ts --bundle --platform=node --format=cjs --external:electron --outfile="$taskBundleDir/main.cjs"
   cd apps/desktop
