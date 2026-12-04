@@ -137,6 +137,8 @@ integration("local Runner startup with a real credentialed worker", () => {
           packaged: false,
         });
         await mkdir(path.join(root, "skills"));
+        const temporary = path.join(root, "tmp");
+        await mkdir(temporary);
         service = new LocalRunnerService(config, {
           browser: async ({ runtimeId }) => {
             const browser = await resource("browser", runtimeId);
@@ -215,7 +217,9 @@ integration("local Runner startup with a real credentialed worker", () => {
             nodeExecutable: process.execPath,
           }),
           targets,
-          userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+          userEnvironment: {
+            resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+          },
         });
         const token = await enrollmentToken(host, {
           allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],

@@ -107,6 +107,8 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       },
     });
     await mkdir(path.join(root, "skills"));
+    const temporary = path.join(root, "tmp");
+    await mkdir(temporary);
     const revoked = Promise.withResolvers<void>();
     let sessionHeaders = home.ownerHeaders;
     let lifecycleSession: HostSession | undefined;
@@ -147,7 +149,9 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
           harnessExecutables: shippedHarnessKindRecord(() => process.execPath),
           nodeExecutable: process.execPath,
         }),
-        userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+        userEnvironment: {
+          resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+        },
         fork: (_module, _args, options) => {
           const child = fork(
             path.resolve("tests/runner-utility-process.test-support.ts"),
@@ -906,6 +910,8 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
       },
     });
     await mkdir(path.join(root, "skills"));
+    const temporary = path.join(root, "tmp");
+    await mkdir(temporary);
     service = new LocalRunnerService(config, {
       computerName: async () => "Owner's Mac",
       hostApi: (_id, origin) =>
@@ -925,7 +931,9 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
         harnessExecutables: shippedHarnessKindRecord(() => process.execPath),
         nodeExecutable: process.execPath,
       }),
-      userEnvironment: { resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin" }) },
+      userEnvironment: {
+        resolve: async () => ({ HOME: root, PATH: "/usr/bin:/bin", TMPDIR: temporary }),
+      },
       // This harness's Home is a Mac's (loopback); see step 6 below.
       fork: () => {
         throw new Error("This test stops before the Runner starts.");
