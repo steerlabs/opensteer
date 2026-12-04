@@ -253,6 +253,130 @@ it("keeps outstanding Shared Chrome and plugin handoffs outside D", async () => 
   }
 });
 
+it("lets an outstanding browser call veto D only when its profile is this computer's", async () => {
+  const fixture = await createStoreFixture();
+  try {
+    const task = await fixture.createRunFixture("park-handed-off-scope");
+    const { database } = fixture;
+    // Another computer of the same person.
+    const elsewhere = { runnerId: createId("runner") };
+    await database
+      .insertInto("runners")
+      .values({
+        id: elsewhere.runnerId,
+        ownerKind: "user",
+        ownerUserId: task.userId,
+        name: "Other computer",
+        kind: "managed",
+        publicKeyPem: "test",
+        publicKeyFingerprint: elsewhere.runnerId,
+        enrollmentTokenHash: elsewhere.runnerId,
+        capabilities: sql`'[]'::jsonb`,
+        allowedModules: sql`'["browser"]'::jsonb`,
+        moduleDescriptors: sql`'{}'::jsonb`,
+        connectionGeneration: 1,
+        maxConcurrentRuns: 1,
+      })
+      .execute();
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      userId: task.userId,
+      label: "Fixture connection",
+      clientName: "Fixture agent",
+      accessMode: "full-access",
+      grant: { scope: "everything" },
+      resource: "https://fixture.test/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
+    const { grantRevision } = await database
+      .selectFrom("agentConnections")
+      .select("grantRevision")
+      .where("id", "=", connection.id)
+      .executeTakeFirstOrThrow();
+    const lineage = { userId: task.userId, agentConnectionId: connection.id };
+    const { session } = await beginAgentSession(database, lineage);
+    const profile = async (homeRunnerId: typeof task.runnerId | null) => {
+      const id = createId("browserProfile");
+      await database
+        .insertInto("browserProfiles")
+        .values({
+          id,
+          ownerId: task.userId,
+          name: `Profile ${id}`,
+          homeRunnerId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .execute();
+      return id;
+    };
+    const handOff = async (profileId: string) => {
+      const grant = { kind: "browser-profile", profileId } as const;
+      const { operation } = await admitAgentOperation(database, {
+        ...lineage,
+        sessionId: session.id,
+        operationKey: profileId,
+        tool: "browser_use",
+        argumentDigest: randomUUID(),
+        target: { grant, name: profileId, device: null },
+        targetGeneration: null,
+        grantRevision,
+        mode: "full-access",
+        effect: "write",
+        calls: "browser_use",
+        agentReason: null,
+      });
+      const reviewed = await decideAgentOperation(database, operation, { by: "full-access" });
+      const handed = await handOffAgentOperation(database, { ...lineage, reviewed });
+      expect(handed).toMatchObject({ state: "handed-off", terminalEvidenceAt: null });
+      return handed!;
+    };
+    const target = {
+      runnerId: task.runnerId,
+      runtimeId: "pool-runtime",
+      slotId: "test-slot",
+      instanceId: randomUUID(),
+      term: 1,
+      epoch: 1,
+    };
+    await installBrowserPoolSlot(database, target);
+    const begin = () => beginBrowserPoolPark(database, target, randomUUID(), () => false);
+    // A call still running in a browser on another computer: not this guest's, no veto.
+    await handOff(await profile(elsewhere.runnerId));
+    expect(await begin()).toMatchObject({ phase: "preparing" });
+    await database
+      .updateTable("browserPoolSlots")
+      .set({ phase: "running", intentId: null })
+      .where("runnerId", "=", target.runnerId)
+      .execute();
+    // One in this computer's own profile vetoes, as does one whose profile has no home.
+    const own = await handOff(await profile(task.runnerId));
+    expect(await begin()).toBeUndefined();
+    await database.deleteFrom("agentOperations").where("id", "=", own.id).execute();
+    expect(await begin()).toMatchObject({ phase: "preparing" });
+    await database
+      .updateTable("browserPoolSlots")
+      .set({ phase: "running", intentId: null })
+      .where("runnerId", "=", target.runnerId)
+      .execute();
+    const homeless = await handOff(await profile(null));
+    expect(await begin()).toBeUndefined();
+    await database.deleteFrom("agentOperations").where("id", "=", homeless.id).execute();
+    expect(await begin()).toMatchObject({ phase: "preparing" });
+    await database
+      .updateTable("browserPoolSlots")
+      .set({ phase: "running", intentId: null })
+      .where("runnerId", "=", target.runnerId)
+      .execute();
+    // And one whose profile has no row at all (an id the Home never had, or one deleted): vetoes.
+    await handOff(createId("browserProfile"));
+    expect(await begin()).toBeUndefined();
+  } finally {
+    await fixture.close();
+  }
+});
+
 it("lets a lost relay reply veto only until the relay deadline, and prunes it then", async () => {
   const fixture = await createStoreFixture();
   try {
