@@ -60,6 +60,12 @@ export interface TabStreamOptions {
   readonly readBinding: () => SurfaceBinding | null;
   readonly readViewport: () => { readonly width: number; readonly height: number } | null;
   readonly subscribeLedger: (listener: () => void) => () => void;
+  /**
+   * Whether a JavaScript dialog is open on the page. Chromium holds the page's geometry under
+   * one, so no picture can be made to order: the escalation waits for the answer, which viewers
+   * give on the control socket, and starts again once the dialog closes.
+   */
+  readonly dialogOpen?: () => boolean;
   readonly sink?: TabStreamSink;
   readonly onPageScale?: (scale: number) => void;
   readonly onClosed?: () => void;
@@ -131,6 +137,7 @@ export class TabStream {
 
   readonly #readBinding: () => SurfaceBinding | null;
   readonly #readViewport: () => { readonly width: number; readonly height: number } | null;
+  readonly #dialogOpen: () => boolean;
   readonly #subscribeLedger: (listener: () => void) => () => void;
   readonly #sink: TabStreamSink | undefined;
   readonly #onPageScale: ((scale: number) => void) | undefined;
@@ -170,6 +177,7 @@ export class TabStream {
     this.surfaceId = options.surfaceId;
     this.#readBinding = options.readBinding;
     this.#readViewport = options.readViewport;
+    this.#dialogOpen = options.dialogOpen ?? (() => false);
     this.#subscribeLedger = options.subscribeLedger;
     this.#sink = options.sink;
     this.#onPageScale = options.onPageScale;
@@ -203,7 +211,11 @@ export class TabStream {
     if (this.#closed) return;
     this.#budget = budget;
     if (!this.#unsubLedger) {
-      this.#unsubLedger = this.#subscribeLedger(() => this.reconcile());
+      this.#unsubLedger = this.#subscribeLedger(() => {
+        // A dialog that opened holds the escalation; one that closed starts it afresh.
+        this.#syncPicture();
+        this.reconcile();
+      });
     }
     this.reconcile();
   }
@@ -459,9 +471,14 @@ export class TabStream {
     else this.#scheduleRetry(reason);
   }
 
-  /** Escalates while the active producer owes a picture, and stops once it does not. */
+  /**
+   * Escalates while the active producer owes a picture, and stops once it does not. It holds
+   * while a dialog is open on the page, and starts from the beginning once the dialog closes: a
+   * page under a dialog is not a page that has no picture.
+   */
   #syncPicture(): void {
-    const owed = this.#pictureOwed && (this.#nativeSession ?? this.#cdpDriver) !== null;
+    const owed =
+      this.#pictureOwed && (this.#nativeSession ?? this.#cdpDriver) !== null && !this.#dialogOpen();
     if (owed === (this.#owed !== null)) return;
     if (this.#ladderTimer !== null) clearTimeout(this.#ladderTimer);
     this.#ladderTimer = null;
@@ -473,6 +490,10 @@ export class TabStream {
   #escalate(owed: AbortController, step: number): void {
     const producer = this.#nativeSession ?? this.#cdpDriver;
     if (this.#owed !== owed || !producer) return;
+    if (this.#dialogOpen()) {
+      this.#syncPicture();
+      return;
+    }
     const [at, action] = pictureLadder[step]!;
     if (action === "give-up") {
       this.#endProducer("no-picture");

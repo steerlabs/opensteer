@@ -2113,6 +2113,7 @@ export class BrowserService {
         onViewerInput: (userId, surfaceId) => {
           this.media.markViewerInput(userId, sessionId, surfaceId);
         },
+        onTabDialog: (surfaceId, open) => this.media.notifyTargetDialog(sessionId, surfaceId, open),
         onTabsChanged: (structural) => {
           if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
           else this.#queueTabDescriptors(sessionId);
@@ -9974,6 +9975,8 @@ export class BrowserService {
             onViewerInput: (userId, surfaceId) => {
               this.media.markViewerInput(userId, sessionId, surfaceId);
             },
+            onTabDialog: (surfaceId, open) =>
+              this.media.notifyTargetDialog(sessionId, surfaceId, open),
             ...(this.#workspaceTabs
               ? {
                   personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
@@ -11342,6 +11345,8 @@ interface HostedBrowserBrokerOptions {
     state?: "live" | "asleep" | "removed",
   ) => void;
   readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
+  /** A JavaScript dialog opened or closed on a tab, for whoever owes its picture. */
+  readonly onTabDialog?: (surfaceId: string, open: boolean) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
   /** The active page's title or site changed; called at most once per `pageNoticeDelayMs`. */
   readonly onPageChanged: () => void;
@@ -11530,6 +11535,7 @@ export class HostedBrowserBroker {
   readonly #onPageChanged: () => void;
   readonly #onTabCapture: HostedBrowserBrokerOptions["onTabCapture"];
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
+  readonly #onTabDialog: HostedBrowserBrokerOptions["onTabDialog"];
   readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
@@ -11685,6 +11691,7 @@ export class HostedBrowserBroker {
     this.#onPageChanged = options.onPageChanged;
     this.#onTabCapture = options.onTabCapture;
     this.#onTabDocument = options.onTabDocument;
+    this.#onTabDialog = options.onTabDialog;
     this.#onViewerInput = options.onViewerInput;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
@@ -12148,6 +12155,14 @@ export class HostedBrowserBroker {
       : undefined;
   }
 
+  /** The dialog a tab shows now, or none; whoever owes its picture hears when that changes. */
+  #setDialog(surfaceId: string, dialog: BrowserDialog | null): void {
+    const was = this.#dialogs.has(surfaceId);
+    if (dialog) this.#dialogs.set(surfaceId, dialog);
+    else this.#dialogs.delete(surfaceId);
+    if (was !== (dialog !== null)) this.#onTabDialog?.(surfaceId, dialog !== null);
+  }
+
   #noticePage(): void {
     if (this.#pageNoticeTimer !== null) return;
     this.#pageNoticeTimer = setTimeout(() => {
@@ -12593,7 +12608,7 @@ export class HostedBrowserBroker {
     this.#lastSessionState = undefined;
     ++this.#runtimeConnectionGeneration;
     this.#snapshot = null;
-    this.#dialogs.clear();
+    for (const surfaceId of Array.from(this.#dialogs.keys())) this.#setDialog(surfaceId, null);
     this.#editingContexts.clear();
     for (const listener of this.#cdpTerminalListeners) {
       try {
@@ -13017,7 +13032,7 @@ export class HostedBrowserBroker {
       )
         throw new Error("Browser basic input or surface state was not negotiated.");
       this.#snapshot = message;
-      if (message.dialog) this.#dialogs.set(message.dialog.surfaceId, message.dialog);
+      if (message.dialog) this.#setDialog(message.dialog.surfaceId, message.dialog);
       return false;
     }
     if (message.type === "browser.tabs") {
@@ -13095,7 +13110,7 @@ export class HostedBrowserBroker {
         this.#pendingPersonUse.delete(tabId);
         this.#passkeys?.documentChanged(tabId);
         this.#editingContexts.delete(tabId);
-        this.#dialogs.delete(tabId);
+        this.#setDialog(tabId, null);
         this.#tabStateRevision++;
         if (this.#restoreTabs && stream.op === "change") {
           this.#dirtyTabs.delete(id);
@@ -13184,8 +13199,7 @@ export class HostedBrowserBroker {
       assertBrowserDialogSurface(message.dialog, this.#surfaces);
       const dialogSurface = message.dialog?.surfaceId ?? message.surfaceId;
       if (dialogSurface) {
-        if (message.dialog) this.#dialogs.set(dialogSurface, message.dialog);
-        else this.#dialogs.delete(dialogSurface);
+        this.#setDialog(dialogSurface, message.dialog);
       }
       if (
         !message.surfaceId ||

@@ -272,6 +272,8 @@ export class MediaHub {
   readonly #activeAuxStreams = new Map<string, string>();
   readonly #streamsByHandle = new Map<number, MediaStreamEntry>();
   readonly #streamsByTarget = new Map<string, MediaStreamEntry>();
+  /** The tabs, by browser session, that show a JavaScript dialog now. */
+  readonly #dialogs = new Map<string, Set<string>>();
   readonly #viewers = new Set<ViewerConnection>();
   readonly #viewersBySocket = new Map<WebSocket, ViewerConnection>();
   readonly #claimedNonces = new Set<string>();
@@ -599,8 +601,36 @@ export class MediaHub {
     this.#restartProducerStream(stream, this.#now());
   }
 
+  /**
+   * A JavaScript dialog opened or closed on a tab. Its geometry waits for the answer, which
+   * viewers give on the control socket, so no picture is owed meanwhile: the deadline holds
+   * (nothing is reported `failed`, nothing restarts) and starts again in full once it closes.
+   */
+  notifyTargetDialog(sessionId: string, surfaceId: string, open: boolean): void {
+    let surfaces = this.#dialogs.get(sessionId);
+    if (open) {
+      if (!surfaces) this.#dialogs.set(sessionId, (surfaces = new Set()));
+      surfaces.add(surfaceId);
+    } else {
+      surfaces?.delete(surfaceId);
+      if (surfaces?.size === 0) this.#dialogs.delete(sessionId);
+    }
+    const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
+    if (!stream || stream.state === "asleep") return;
+    if (open && stream.state === "failed") {
+      stream.state = "starting";
+      this.#broadcast(stream, this.#stateRecord(stream));
+    }
+    if (!open && stream.pictureOwedSinceMs !== null) stream.pictureOwedSinceMs = this.#now();
+  }
+
+  #dialogOpen(stream: MediaStreamEntry): boolean {
+    return this.#dialogs.get(stream.sessionId)?.has(stream.surfaceId) ?? false;
+  }
+
   /** Ends a single target stream (e.g. tab closed) and notifies subscribed viewers. */
   notifyTargetClosed(sessionId: string, surfaceId: string, reason = "tab-closed"): void {
+    this.notifyTargetDialog(sessionId, surfaceId, false);
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
     if (!stream) return;
     this.#teardownStream(stream, reason, true);
@@ -608,6 +638,7 @@ export class MediaHub {
 
   /** Ends all streams belonging to a browser session. */
   notifySessionEnded(sessionId: string, reason = "session-ended"): void {
+    this.#dialogs.delete(sessionId);
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.sessionId === sessionId) {
         this.#teardownStream(stream, reason, true);
@@ -715,7 +746,11 @@ export class MediaHub {
         this.#teardownStream(stream, "producer-lost", true);
         continue;
       }
-      if (stream.producerStarted && stream.pictureOwedSinceMs !== null) {
+      if (
+        stream.producerStarted &&
+        stream.pictureOwedSinceMs !== null &&
+        !this.#dialogOpen(stream)
+      ) {
         const owedMs = now - stream.pictureOwedSinceMs;
         if (owedMs >= pictureRestartMs) {
           this.#teardownStream(stream, "no-picture", true);

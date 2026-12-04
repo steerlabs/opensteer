@@ -628,6 +628,44 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(h.posterDocuments).toEqual(["doc-1", "doc-2"]);
   });
 
+  it("holds the picture deadline while a dialog is open on the tab, and restarts it in full after", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_dialog");
+    const failed = {
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 0, reason: "no-picture" },
+    };
+    h.advance(3_500);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual(failed);
+
+    // The page shows a dialog: no picture is owed until it is answered, and `failed` is taken back.
+    h.hub.notifyTargetDialog("bsn_1", "tab_dialog", true);
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: 0 },
+    });
+    h.advance(60_000);
+    h.hub.sweep();
+    expect(h.stops).toEqual([]);
+    expect(h.starts).toHaveLength(1);
+
+    // Answered: a full deadline from now.
+    h.hub.notifyTargetDialog("bsn_1", "tab_dialog", false);
+    h.advance(3_499);
+    h.hub.sweep();
+    // A viewer joining now still hears `starting`.
+    const v2 = await h.viewer();
+    expect(await openCold(v2, "tab_dialog")).toBe(stream);
+    h.advance(1);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual(failed);
+    expect(await v2.reader.nextRecord()).toEqual(failed);
+  });
+
   it("owes a viewer who returns to a warm stream a picture afresh, never the failure before", async () => {
     const h = await createHarness();
     const v1 = await h.viewer();

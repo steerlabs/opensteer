@@ -66,6 +66,10 @@ matches), and when a keyframe is requested and nothing usable is retained. While
 | 1 s, 2 s | Take the still again.                                                                                                                                                                                                     |
 | 3 s      | End the session with reason `no-picture`; the `TabStream` restarts it with backoff.                                                                                                                                       |
 
+While a JavaScript dialog is open on the page the escalation holds: Chromium keeps the page's
+geometry until the dialog is answered, and viewers answer it on the control socket. It starts again
+from 0 ms once the dialog closes, and a dialog never ends a session with `no-picture`.
+
 The producer emits a small poster (≤640 px JPEG) after it goes quiet, for tab stills and for a
 joining viewer to show while the first frame arrives.
 
@@ -95,7 +99,10 @@ and restarts its streams.
 - **Picture deadline.** If a stream owes its viewers a picture for 3.5 s, the Host sends every
   viewer STATE `failed` with reason `no-picture`; the next keyframe returns them to `live`. The
   producer's `TabStream` owns retries. Only a picture owed for 15 s ends the stream (a retryable
-  CLOSE), for a producer that is gone. A viewer's Retry subscribes again.
+  CLOSE), for a producer that is gone. A viewer's Retry subscribes again. The deadline holds while
+  the tab shows a JavaScript dialog (a `failed` already sent is taken back with `starting`) and
+  runs in full again once it closes. A stream that lingers warm owes nobody a picture, so a viewer
+  who returns gets `starting` and a deadline of its own.
 - **Picture size.** SUBSCRIBE carries the largest picture the device decodes (`maxLongSide`) and
   the size its view shows (`viewLongSide`). The producer encodes for the largest view, never above
   the smallest decode limit, and no viewer is sent a frame larger than it decodes.

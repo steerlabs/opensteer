@@ -580,6 +580,7 @@ describe("TabStream picture ladder", () => {
   /** A native producer that delivers nothing until the test says so. */
   function native(options: { capture?: () => unknown } = {}) {
     let viewport = { width: 1200, height: 900 };
+    let dialog = false;
     const ledgerListeners = new Set<() => void>();
     const starts: PageMediaStartRequest[] = [];
     const sessions: Array<{
@@ -622,6 +623,7 @@ describe("TabStream picture ladder", () => {
         ledgerListeners.add(listener);
         return () => ledgerListeners.delete(listener);
       },
+      dialogOpen: () => dialog,
       retryBaseMs: 100,
       retryMaxMs: 100,
     });
@@ -629,7 +631,11 @@ describe("TabStream picture ladder", () => {
       viewport = { width, height };
       for (const listener of ledgerListeners) listener();
     };
-    return { stream, starts, sessions, captureViewport, resize };
+    const setDialog = (open: boolean) => {
+      dialog = open;
+      for (const listener of ledgerListeners) listener();
+    };
+    return { stream, starts, sessions, captureViewport, resize, setDialog };
   }
 
   it("owes a picture at start and escalates: paint at 0 and 150 ms, stills from 400 ms, restart at 3 s", async () => {
@@ -769,6 +775,31 @@ describe("TabStream picture ladder", () => {
       layout: { width: 1000, height: 700 },
     });
     expect(session.pushStill).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("holds its escalation while a dialog is open on the page, and starts it afresh once it closes", async () => {
+    vi.useFakeTimers();
+    // Under a dialog Chromium holds the page's geometry, so it has no capture region to show.
+    const { stream, starts, sessions, setDialog } = native({ capture: () => null });
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(100);
+    const session = sessions[0]!;
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+    setDialog(true);
+    // Never ended for no picture, nor restarted, however long the person takes to answer.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(session.close).not.toHaveBeenCalled();
+    expect(starts).toHaveLength(1);
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+
+    // Answered: the picture is owed again from the start, with its full deadline.
+    setDialog(false);
+    expect(session.nudge).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(session.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(session.close).toHaveBeenCalledTimes(1);
     await stream.close();
   });
 

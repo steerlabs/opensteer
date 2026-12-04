@@ -3105,6 +3105,7 @@ describe("BrowserService", () => {
 
     const repository = new MemoryBrowserRepository(ownerId);
     const service = freshService({ keys, repository, runtime });
+    const dialogs = vi.spyOn(service.media, "notifyTargetDialog");
     const opened = await service.openAgentSession({
       agentBindingId: "run:native",
       ownerId,
@@ -3131,6 +3132,8 @@ describe("BrowserService", () => {
     await vi.waitFor(() =>
       expect(service.pageInventory(opened.session.id)?.records.has("page-2")).toBe(true),
     );
+    // Whoever owes the tab's picture holds its deadline while the dialog waits for an answer.
+    expect(dialogs.mock.calls).toEqual([[opened.session.id, "page-2", true]]);
     await send({ type: "stream.subscribe", surfaceId: "page-2" });
     expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-2" });
     expect(native.textFrames.map((frame) => JSON.parse(frame))).toContainEqual({
@@ -3158,6 +3161,10 @@ describe("BrowserService", () => {
     await waitFor(() => native.textFrames.length > before);
     expect(native.textFrames.slice(before).map((frame) => JSON.parse(frame))).toEqual([
       { type: "browser.dialog.changed", surfaceId: "page-2", dialog: null },
+    ]);
+    expect(dialogs.mock.calls).toEqual([
+      [opened.session.id, "page-2", true],
+      [opened.session.id, "page-2", false],
     ]);
 
     // Another viewer of the same tab shares its subscription; one leaving keeps it for the other.

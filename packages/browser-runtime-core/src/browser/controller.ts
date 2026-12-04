@@ -1945,6 +1945,7 @@ export class BrowserController {
         readBinding: () => this.ledger.binding(message.surfaceId) ?? null,
         readViewport: () => this.ledger.viewportOf(message.surfaceId),
         subscribeLedger: (listener) => this.ledger.subscribe(listener),
+        dialogOpen: () => this.ledger.dialogOpen(message.surfaceId),
         onPageScale: (scale) => this.ledger.recordPageScale(message.surfaceId, scale),
         onClosed: () => {
           if (this.mediaStreams.get(message.stream) === stream) {
