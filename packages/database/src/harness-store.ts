@@ -28,6 +28,7 @@ import {
 } from "@opensteer/protocol";
 import { type Kysely, type Transaction, sql } from "kysely";
 import { type DatabaseSchema } from "./schema.js";
+import { executionEnvironmentAdmitted } from "./resource-access.js";
 import {
   lockCommandIdempotency,
   findCommandByIdempotency,
@@ -337,19 +338,9 @@ export async function listAgentHarnessInstancesForUser(
 ): Promise<readonly HarnessInstanceRecord[]> {
   let query = database
     .selectFrom("harnessInstances")
-    .innerJoin(
-      "executionEnvironments",
-      "executionEnvironments.id",
-      "harnessInstances.environmentId",
-    )
-    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
     .selectAll("harnessInstances")
     .where("harnessInstances.removedAt", "is", null)
-    .where("runners.revokedAt", "is", null)
-    .innerJoin("personalSettings", "personalSettings.agentHomeComputerId", "runners.id")
-    .innerJoin("users", "users.id", "personalSettings.ownerId")
-    .where("personalSettings.ownerId", "=", userId)
-    .where("users.disabledAt", "is", null)
+    .where(executionEnvironmentAdmitted(sql.ref("harnessInstances.environmentId"), userId))
     .orderBy("harnessInstances.id", "asc")
     .limit(boundedLimit(options.limit ?? 65, 1_000));
   if (!options.includeDisabled) query = query.where("harnessInstances.enabled", "=", true);
@@ -1009,11 +1000,7 @@ export async function readHarnessCatalogModelPage(
             then ${model}::integer + 1 else 1 end as first,
           greatest(1, coalesce(jsonb_array_length(c.catalog->'models'), 0)) as last
         from harness_catalogs c
-        join execution_environments e on e.id = c.environment_id
-        join personal_settings s on s.agent_home_computer_id = e.runner_id
-        join runners r on r.id = e.runner_id and r.revoked_at is null
-        join users u on u.id = s.owner_id and u.disabled_at is null
-        where s.owner_id = ${ownerId}
+        where ${executionEnvironmentAdmitted(sql`c.environment_id`, ownerId)}
           and (c.environment_id, c.harness_instance_id) >= (${environment}, ${harness})
           ${input.environmentId ? sql`and c.environment_id = ${input.environmentId}` : sql``}
         order by c.environment_id, c.harness_instance_id

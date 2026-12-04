@@ -291,7 +291,6 @@ it("proves plugin agent work stopped on a fresh database with an idle plugin eng
           agents: {
             environmentIds: [home.ownerEnvironmentId],
             harnessDrivers: [],
-            maxConcurrentRuns: 1,
           },
           shell,
         },
@@ -337,7 +336,6 @@ it("proves plugin agent work stopped on a fresh database with an idle plugin eng
           agents: {
             environmentIds: [home.ownerEnvironmentId],
             harnessDrivers: [],
-            maxConcurrentRuns: 1,
           },
           shell,
         },

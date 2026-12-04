@@ -23,7 +23,7 @@ export const app_list = defineAgentTool({
   name: "app_list",
   title: "List apps",
   description:
-    "Find the person's published apps, including apps whose origin chat was deleted. Query matches name or folder. Server localUrl is on the app's hosting computer; call it there with curl or fetch, using the app's README for its API. app_start and app_stop control server lifetime; tab_close only removes a tab.",
+    "Find the person's published apps, including apps whose origin chat was deleted. Query matches name or folder. Server localUrl is on the Home computer; call it there with curl or fetch, using the app's README for its API. app_start and app_stop control server lifetime; tab_close only removes a tab.",
   input: z.strictObject({ query: z.string().trim().min(1).max(200).optional() }),
   output: AppListOutputSchema,
   access: "read",

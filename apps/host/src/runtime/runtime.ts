@@ -45,7 +45,8 @@ import { PluginService, PluginServiceError } from "../plugins/plugin-service.js"
 import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
-import { changeDeviceDrivers } from "../administration/device-removal.js";
+import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
+import { TemporaryComputers } from "./temporary-computers.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { TabStore, AgentToolActivityStore } from "@opensteer/database";
@@ -69,7 +70,10 @@ import {
   connectionCleanupEnding,
 } from "../agent-sessions/agent-session-service.js";
 import { createTranscriptFileServices } from "../threads/transcript-files.js";
-import { TranscriptFileAccess } from "../threads/transcript-file-access.js";
+import {
+  TranscriptFileAccess,
+  transcriptRelativeToAgentHome,
+} from "../threads/transcript-file-access.js";
 import {
   admitTranscriptFiles,
   resolveThreadOutputImages,
@@ -513,6 +517,8 @@ export interface HostRuntimeOptions {
   /** Explicit mount-facing endpoint, primarily for split-ingress deployments and tests. */
   /** How long Run capability tokens live; journeys shorten it to exercise refresh. */
   readonly runCapabilityLifetimeSeconds?: number;
+  /** How long a temporary computer may be gone before it is removed; tests shorten it. */
+  readonly temporaryComputerGraceMs?: number;
   /** Issue and verify Run capabilities in domain time; transport/session tokens stay real. */
   readonly runCapabilityNow?: () => number;
   /** Target polling and idle-park timings for a pooled Cloud Computer; tests shorten them. */
@@ -594,6 +600,7 @@ export async function createHostRuntime(
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let managedBrowserPool: ManagedBrowserPoolHome | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
+  let closeTemporaryComputers: (() => Promise<void>) | undefined;
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
@@ -631,6 +638,7 @@ export async function createHostRuntime(
       if (initializedPersonal) return initializedPersonal;
       initializingPersonal ??= initializePersonalState(database, {
         ...personalConfig,
+        temporaryComputers: (computers) => temporaryComputers.start(computers),
         ...(reportedAgentHome && !reportedAgentHome.signal.aborted
           ? { reportedAgentHome, signal: reportedAgentHome.signal }
           : {}),
@@ -650,15 +658,14 @@ export async function createHostRuntime(
       if (!execution)
         throw new OpensteerError({
           code: "folder_unavailable",
-          message: "The personal owner and hosting computer are still starting",
+          message: "The personal owner and Home computer are still starting",
         });
       return execution;
     };
     const execution = {
-      canExecute: (environmentId: EnvironmentId) => environmentId === personalConfig.environmentId,
       initialized: () => initializedPersonal !== null,
-      environmentFor: async (ownerId: UserId) =>
-        (await personalExecution()).environmentFor(ownerId),
+      homeEnvironmentFor: async (ownerId: UserId) =>
+        (await personalExecution()).homeEnvironmentFor(ownerId),
     };
     // Only the Host knows the origin its own web app answers on, so it is the
     // Host that teaches the store how to name a Thread in a channel message.
@@ -733,6 +740,7 @@ export async function createHostRuntime(
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
     let wakeExecutionCoordinator = (): void => undefined;
     let wakeEnvironmentDispatch = (_environmentId: EnvironmentId): void => undefined;
+    let retryBackedOffDispatches = (): void => undefined;
     let syncHead = "0";
     const reportMutationFailure = (error: unknown) =>
       console.warn("Personal mutation follow-up failed", {
@@ -938,6 +946,23 @@ export async function createHostRuntime(
     // flight, so those callers address it through this indirection rather than
     // forcing the whole composition order to change.
     let runnerRegistry: RunnerRegistry | undefined;
+    // A temporary computer is removed, as the person would remove it, once it has been gone past
+    // its grace. Removal is set below, once the device removal it uses exists.
+    let removeTemporaryComputer:
+      ((runnerId: RunnerId, connectionGeneration: number) => Promise<void>) | undefined;
+    const temporaryComputers = new TemporaryComputers({
+      ...(options.temporaryComputerGraceMs === undefined
+        ? {}
+        : { graceMs: options.temporaryComputerGraceMs }),
+      connected: (runnerId) => runnerRegistry?.isRunnerConnected(runnerId) ?? false,
+      remove: async (runnerId, connectionGeneration) => {
+        if (!removeTemporaryComputer) throw new Error("Device removal is not ready");
+        await removeTemporaryComputer(runnerId, connectionGeneration);
+      },
+      onError: (runnerId, error) =>
+        app.log.warn({ runnerId, err: error }, "Temporary computer removal failed"),
+    });
+    closeTemporaryComputers = () => temporaryComputers.close();
     const runFileRelay = new RunFileRelay(async (scope, payload, signature) => {
       const runner = await store.runnerForAuthentication(scope.runnerId);
       return (
@@ -2131,6 +2156,8 @@ export async function createHostRuntime(
           watchService?.changed(reaction.environmentId);
           break;
         case "runnerRevoked":
+          // Whoever removed it, and whether it was connected or not.
+          temporaryComputers.forget(reaction.runnerId);
           void runnerRegistry?.revoke(reaction.runnerId).catch(reportMutationFailure);
           break;
         case "authorityChanged":
@@ -2501,6 +2528,8 @@ export async function createHostRuntime(
     const runnerAuthenticator = new RunnerAuthenticator({
       issuancePrivateKey: keys.privateKey,
       store,
+      temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
+        temporaryComputers.admitted(runnerId, connectionGeneration),
     });
     displayStreams = new DisplayStreamHub({
       onState: (runnerId, streamId, state) =>
@@ -2772,7 +2801,7 @@ export async function createHostRuntime(
             (settings.agentHome.computerId !== identity.runnerId ||
               settings.agentHome.path !== report.path)
           ) {
-            app.log.warn("The hosting computer reported a different Agent home path");
+            app.log.warn("The Home computer reported a different Agent home path");
             return false;
           }
           reportedAgentHome = { computerId: identity.runnerId, path: report.path, signal };
@@ -2858,6 +2887,11 @@ export async function createHostRuntime(
             .catch((error) => app.log.warn({ err: error }, "App state report failed"));
         },
         onDisconnect: async (identity, scope) => {
+          temporaryComputers.disconnected(
+            identity.runnerId,
+            identity.connectionGeneration,
+            scope.reason,
+          );
           catalogResetCompleted.delete(identity.connectionId);
           if (scope.reason !== "superseded" && scope.reason !== "shutdown") {
             await store.markConnectionAttemptsContactLost({
@@ -2995,7 +3029,10 @@ export async function createHostRuntime(
         onRegistered: runnerRegistrationHook(
           (identity: RunnerIdentity) => {
             registeringRunners.delete(identity.connectionId);
-            wakeExecutionCoordinator();
+            // The Home's own Runner reads Agent home's AGENTS.md for Runs on other computers:
+            // those held while it could not answer start now, not at their backoff.
+            if (identity.runnerKind === "main") retryBackedOffDispatches();
+            else wakeExecutionCoordinator();
           },
           async (identity) => {
             registeringRunners.add(identity.connectionId);
@@ -3003,6 +3040,7 @@ export async function createHostRuntime(
             // remote-access fence. A computer sent away here was never online,
             // so there is nothing to announce and nothing to reconcile.
             if (!(await confirmRunnerRegistration(store, runners, identity))) return;
+            temporaryComputers.connected(identity.runnerId, identity.connectionGeneration);
             if (identity.runnerKind === "main" && managedBrowserPool)
               managedBrowserPool.bindRunner(identity.runnerId);
             pluginWorkMode(identity);
@@ -3510,6 +3548,8 @@ export async function createHostRuntime(
       store,
       triggerControlTokens,
       triggers: triggerStore,
+      readAgentInstructions: (agentHome, signal) =>
+        files.instructions(agentHome.computerId, signal),
     });
     inFlightTriggerOccurrenceIds = (runnerId, runnerBootId) =>
       dispatcher.inFlightTriggerOccurrenceIds(runnerId, runnerBootId);
@@ -3518,7 +3558,7 @@ export async function createHostRuntime(
     const coordinator = new ExecutionCoordinator({
       dispatcher,
       dispatcherId: `host:${process.pid}`,
-      maxConcurrentRuns: config.maxConcurrentDispatches,
+      maxConcurrentDispatches: config.maxConcurrentDispatches,
       maxConcurrentTriggerPrograms: config.maxConcurrentTriggerDispatches,
       maxQueuedBytes: 64 * 1_024 * 1_024,
       maxQueuedCommands: 10_000,
@@ -3529,6 +3569,7 @@ export async function createHostRuntime(
     // progress. The hook is profile-neutral and changes only dispatch latency.
     wakeExecutionCoordinator = () => coordinator.wake();
     wakeEnvironmentDispatch = (environmentId) => coordinator.wakeEnvironment(environmentId);
+    retryBackedOffDispatches = () => coordinator.retryBackedOffDispatches();
     dispatchingRunIds = () => coordinator.dispatchingRunIds();
     // Commands run concurrently across Threads, and a few at a time so the
     // database pool keeps room for Runner events, dispatch and reads.
@@ -3685,16 +3726,8 @@ export async function createHostRuntime(
     const memoryPasses = new MemoryPassService({
       store,
       runners,
-      readAgentInstructions: async (signal) => {
-        const key = Buffer.from("AGENTS.md").toString("base64url");
-        try {
-          const read = await files.preview(key, signal);
-          return new TextDecoder("utf-8", { fatal: true }).decode(read.bytes);
-        } catch (error) {
-          if (error instanceof OpensteerError && error.code === "not_found") return null;
-          throw error;
-        }
-      },
+      readAgentInstructions: async (signal) =>
+        files.instructions((await personalExecution()).options.agentHome.computerId, signal),
 
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) =>
@@ -3893,8 +3926,15 @@ export async function createHostRuntime(
         },
         (id) => administrationCatalogs?.schedule(id),
       ),
-      execution.canExecute,
     );
+    // Only taking authority away, so the Home's own removal needs no command (AGENTS.md rule 2).
+    removeTemporaryComputer = async (runnerId, connectionGeneration) =>
+      removeDevice(
+        administration.service.dependencies,
+        runnerId,
+        (await personalSettings(database)).ownerId,
+        { temporaryExpiry: { connectionGeneration } },
+      );
     const pluginPages = new PluginPages({
       service: pluginService,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
@@ -4111,6 +4151,7 @@ export async function createHostRuntime(
         outputImageStore,
         admit: ({ userId, threadId }) =>
           admitTranscriptFiles(database, { ownerId: userId, threadId }),
+        relativeToAgentHome: (context) => transcriptRelativeToAgentHome(database, context),
         outputImages: (input) => resolveThreadOutputImages(database, input),
         outputImage: (input) => readThreadOutputImage(database, input),
       }),
@@ -4310,6 +4351,7 @@ export async function createHostRuntime(
         channels: { relay: messagingRelay, service: channels },
         commands,
         computerApps,
+        wakeDispatch: () => wakeExecutionCoordinator(),
         deviceAsks: deviceAskReconciler,
         deviceDrivers: {
           screenDriver: (id) => computerApps.screenDriverConnection(id),
@@ -4638,6 +4680,8 @@ export async function createHostRuntime(
         const notificationsClosed = notificationDispatcher?.close().catch((error) => {
           failures.push(error);
         });
+        // First: a removal under way uses the hubs closed below.
+        await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
         await step("idle compaction", async () => {
@@ -4711,6 +4755,7 @@ export async function createHostRuntime(
       listen: () => app.listen({ host: config.bindAddress, port: config.port }),
     };
   } catch (error) {
+    await closeTemporaryComputers?.();
     await managedBrowserPool?.close();
     await pluginService?.close();
     await pluginExecutions?.close();

@@ -72,6 +72,7 @@ describe("Host-projected phone displays", () => {
         browser: unsupported,
         files: unsupported,
         apps: { ...ready, supported: true, enabled: true, configurable: true },
+        agents: unsupported,
       },
       phoneDisplay: {
         definitionId: "iphone-screen",
@@ -182,7 +183,7 @@ describe("Host-projected Macs", () => {
       revocable: true,
       selfRunnerId: mac,
       drivers: [],
-      capabilities: { browser: on, files: on, apps: on },
+      capabilities: { browser: on, files: on, apps: on, agents: on },
       phoneDisplay: null,
       computerUse: report("ready", { displayStreamSupported: true }),
     });

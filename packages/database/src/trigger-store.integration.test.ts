@@ -207,8 +207,6 @@ integration.sequential("Trigger failure auto-pause", () => {
                 ],
               },
             ],
-
-            maxConcurrentRuns: 4,
           },
         },
         name: "Trigger test Runner",

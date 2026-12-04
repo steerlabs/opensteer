@@ -162,7 +162,11 @@ async function lockLiveConnection(
   return row;
 }
 
-/** The Home's own environment and its reserved external-agent engine, created on first use. */
+/**
+ * The Home's own environment and its reserved external-agent engine, created on first use. A
+ * connected agent's direct session is recorded on the Home's computer on purpose: its tasks may
+ * run on any computer, its own session does not move.
+ */
 async function sessionPlacement(tx: Tx) {
   const settings = await tx
     .selectFrom("personalSettings")

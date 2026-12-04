@@ -2,6 +2,7 @@ import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import {
   ShellRelayResponseSchema,
+  type LiveMachineFacts,
   type MachineAccessRunContext,
   type MachineAccessRunMachine,
 } from "@opensteer/protocol";
@@ -28,11 +29,13 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
+  formatLiveMachineFacts,
   harnessLaunchValidationHook,
   isMachineAccessEligible,
   isMachineAccessRoutes,
   isMachineAccessSetup,
   fitMachineAccessNotice,
+  machineAccessLaunchIdentity,
   machineAccessNoticeMaxBytes,
   machineAccessUnavailableReason,
   machineAccessUnavailableSentence,
@@ -906,6 +909,292 @@ describe("machine access notice", () => {
       await setup.close();
     }
   });
+
+  it("formats live facts tersely on the caller line and each machine line, omitting unknowns", () => {
+    const gb = 1024 ** 3;
+    expect(
+      formatLiveMachineFacts({
+        cpuCount: 16,
+        memoryAvailableBytes: 41 * gb,
+        memoryTotalBytes: 64 * gb,
+        loadAverage1m: 2.14,
+        power: { batteryPercent: 38, source: "battery" },
+        runningTasks: 2,
+      }),
+    ).toBe("41 of 64 GB memory free, load 2.1 on 16 CPUs, 2 tasks running, on battery 38%");
+    expect(
+      formatLiveMachineFacts({
+        cpuCount: 8,
+        memoryAvailableBytes: Math.round(4.26 * gb),
+        memoryTotalBytes: 8 * gb,
+        runningTasks: 1,
+      }),
+    ).toBe("4.3 of 8 GB memory free, 8 CPUs, 1 task running");
+    expect(
+      formatLiveMachineFacts({
+        cpuCount: 8,
+        memoryAvailableBytes: 12 * gb,
+        memoryTotalBytes: 16 * gb,
+        power: { source: "ac" },
+        runningTasks: 0,
+      }),
+    ).toBe("12 of 16 GB memory free, 8 CPUs, 0 tasks running, plugged in");
+
+    const notice = renderMachineAccessNotice({
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      live: {
+        cpuCount: 10,
+        memoryAvailableBytes: 12 * gb,
+        memoryTotalBytes: 24 * gb,
+        power: { batteryPercent: 38, source: "battery" },
+        runningTasks: 1,
+      },
+      machines: [
+        {
+          ...machine("home-mac", "Home Mac"),
+          agentHomePath: "/Users/person/Opensteer",
+          home: true,
+          live: {
+            cpuCount: 16,
+            memoryAvailableBytes: 41 * gb,
+            memoryTotalBytes: 64 * gb,
+            power: { source: "ac" },
+            runningTasks: 2,
+          },
+        },
+      ],
+      omittedMachines: 0,
+    });
+    expect(notice).toContain(
+      "This Run is on Laptop (12 of 24 GB memory free, 10 CPUs, 1 task running, on battery 38%).",
+    );
+    expect(notice).toContain(
+      "This Run works in a working folder on this computer. The Agent home (AGENTS.md, memory/, skills/, the person's files, published apps) is /Users/person/Opensteer on home-mac: read and write it there over ssh.",
+    );
+    expect(notice).toContain(
+      "- home-mac (macOS, online, Home computer, 41 of 64 GB memory free, 16 CPUs, 2 tasks running, plugged in):",
+    );
+  });
+
+  it("explains when the Run is away and the Home computer is unreachable", () => {
+    const noticeEmpty = renderMachineAccessNotice({
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      machines: [],
+      omittedMachines: 0,
+    });
+    expect(noticeEmpty).toContain(
+      "This Run works in a working folder on this computer. The Agent home (AGENTS.md, memory/, skills/, the person's files, published apps) is on the Home computer, which this Run cannot reach.",
+    );
+
+    const noticeOther = renderMachineAccessNotice({
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      machines: [machine("build-box", "Build box")],
+      omittedMachines: 0,
+    });
+    expect(noticeOther).toContain(
+      "This Run works in a working folder on this computer. The Agent home (AGENTS.md, memory/, skills/, the person's files, published apps) is on the Home computer, which this Run cannot reach.",
+    );
+  });
+
+  it("keeps the Home computer and Agent home sentence last to drop under the 3 KiB cap", () => {
+    const gb = 1024 ** 3;
+    const homeMachine: MachineAccessRunMachine = {
+      ...machine("zulu-home", "Zulu Home"),
+      agentHomePath: "/Users/person/Opensteer",
+      home: true,
+      live: {
+        cpuCount: 16,
+        memoryAvailableBytes: 41 * gb,
+        memoryTotalBytes: 64 * gb,
+        power: { source: "ac" },
+        runningTasks: 2,
+      },
+    };
+    const others = Array.from({ length: 30 }, (_, index) => ({
+      ...machine(`computer-${index}`, `Computer ${index}`),
+      shares: Array.from({ length: 6 }, (_, share) => ({
+        mode: "read-write" as const,
+        path: `/Users/person/Projects/customer-${index}/service-${share}/deployments`,
+      })),
+    }));
+    const context: MachineAccessRunContext = {
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      machines: [...others, homeMachine],
+      omittedMachines: 0,
+    };
+    const fitted = fitMachineAccessNotice(context);
+    const notice = renderMachineAccessNotice(fitted);
+    expect(Buffer.byteLength(notice, "utf8")).toBeLessThanOrEqual(machineAccessNoticeMaxBytes);
+    expect(fitted.callerIsHome).toBe(false);
+    expect(fitted.machines.some((entry) => entry.home)).toBe(true);
+    expect(notice).toContain("/Users/person/Opensteer on zulu-home");
+    expect(fitted.omittedMachines).toBeGreaterThan(0);
+  });
+
+  it("fits 32 long-named computers with live facts under the cap, routes independent of the numbers", () => {
+    const gb = 1024 ** 3;
+    const facts = (seed: number): LiveMachineFacts => ({
+      cpuCount: 128 + seed,
+      loadAverage1m: 123.45 + seed,
+      memoryAvailableBytes: (512 + seed) * gb,
+      memoryTotalBytes: 1024 * gb,
+      power: { batteryPercent: 100, source: "battery" },
+      runningTasks: 1000 + seed,
+    });
+    const long = (index: number) => `${String(index).padStart(2, "0")}-${"x".repeat(60)}`;
+    const others = Array.from({ length: 31 }, (_, index) => ({
+      ...machine(long(index), `${"Computer ".repeat(17)}${index}`.slice(0, 160)),
+      shares: [
+        { mode: "read-write" as const, path: `/Users/${"person".repeat(20)}/Projects/${index}` },
+      ],
+    }));
+    const home: MachineAccessRunMachine = {
+      ...machine(`zz-${"h".repeat(60)}`, "H".repeat(160)),
+      agentHomePath: `/Users/${"person".repeat(20)}/Opensteer`,
+      home: true,
+    };
+    const context = (seed: number): MachineAccessRunContext => ({
+      callerIsHome: false,
+      callerMachineName: "C".repeat(160),
+      live: facts(seed),
+      machines: [...others, home].map((entry) => ({ ...entry, live: facts(seed) })),
+      omittedMachines: 0,
+    });
+    const first = fitMachineAccessNotice(context(0));
+    const notice = renderMachineAccessNotice(first);
+    expect(Buffer.byteLength(notice, "utf8")).toBeLessThanOrEqual(machineAccessNoticeMaxBytes);
+    expect(first.machines.some((entry) => entry.home)).toBe(true);
+    expect(notice).toContain(`/Users/${"person".repeat(20)}/Opensteer on zz-${"h".repeat(60)}`);
+    expect(first.omittedMachines + first.machines.length).toBe(32);
+    // Room was kept for the facts, so every computer kept shows them.
+    expect(first.live).toBeDefined();
+    expect(first.machines.every((entry) => entry.live !== undefined)).toBe(true);
+    // Other numbers keep exactly the same computers (and so the same warm-engine routes).
+    const routes = (fitted: MachineAccessRunContext) =>
+      fitted.machines.map((entry) => entry.runnerId);
+    expect(routes(fitMachineAccessNotice(context(7)))).toEqual(routes(first));
+    expect(routes(fitMachineAccessNotice(context(900)))).toEqual(routes(first));
+  });
+
+  it("leaves facts too wide for their room off other computers first, the Home's last", () => {
+    const wide: LiveMachineFacts = {
+      cpuCount: 65_536,
+      loadAverage1m: 999_999.9,
+      memoryAvailableBytes: 2 ** 50,
+      memoryTotalBytes: 2 ** 50,
+      power: { batteryPercent: 100, source: "battery" },
+      runningTasks: 1_000_000_000,
+    };
+    const others = Array.from({ length: 31 }, (_, index) => ({
+      ...machine(`${String(index).padStart(2, "0")}-${"x".repeat(60)}`, `Computer ${index}`),
+      live: wide,
+    }));
+    const home: MachineAccessRunMachine = {
+      ...machine(`zz-${"h".repeat(60)}`, "Home"),
+      agentHomePath: "/Users/person/Opensteer",
+      home: true,
+      live: wide,
+    };
+    const fitted = fitMachineAccessNotice({
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      live: wide,
+      machines: [...others, home],
+      omittedMachines: 0,
+    });
+    expect(Buffer.byteLength(renderMachineAccessNotice(fitted), "utf8")).toBeLessThanOrEqual(
+      machineAccessNoticeMaxBytes,
+    );
+    const homeEntry = fitted.machines.find((entry) => entry.home);
+    const othersKept = fitted.machines.filter((entry) => !entry.home);
+    expect(homeEntry).toBeDefined();
+    // Whatever was left off, it was another computer's facts before the Home's or this Run's.
+    if (homeEntry?.live === undefined) expect(othersKept.every((entry) => !entry.live)).toBe(true);
+    if (fitted.live === undefined) expect(homeEntry?.live).toBeUndefined();
+    expect(othersKept.some((entry) => entry.live === undefined)).toBe(true);
+  });
+
+  it("says the Home computer cannot be reached when an away Run's list leaves it off", () => {
+    const notice = renderMachineAccessNotice({
+      callerIsHome: false,
+      callerMachineName: "Laptop",
+      machines: [machine("build-box", "Build box")],
+      omittedMachines: 2,
+    });
+    expect(notice).toContain("is on the Home computer, which this Run cannot reach.");
+    expect(notice).not.toContain("over ssh.");
+  });
+
+  it.skipIf(!hasSsh())(
+    "leaves warm-engine launch identity unchanged when live facts move",
+    async () => {
+      const gb = 1024 ** 3;
+      const base = machineContext();
+      const first = await planMachineAccess({
+        accessMode: "full-access",
+        environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        helperBinary: nativeFsHelper,
+        machineAccess: {
+          ...base,
+          live: {
+            cpuCount: 8,
+            memoryAvailableBytes: 4 * gb,
+            memoryTotalBytes: 16 * gb,
+            power: { batteryPercent: 90, source: "battery" },
+            runningTasks: 1,
+          },
+          machines: [
+            {
+              ...base.machines[0]!,
+              live: {
+                cpuCount: 16,
+                memoryAvailableBytes: 40 * gb,
+                memoryTotalBytes: 64 * gb,
+                power: { source: "ac" },
+                runningTasks: 0,
+              },
+            },
+          ],
+        },
+        platform: process.platform === "linux" ? "linux" : "darwin",
+      });
+      const second = await planMachineAccess({
+        accessMode: "full-access",
+        environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        helperBinary: nativeFsHelper,
+        machineAccess: {
+          ...base,
+          live: {
+            cpuCount: 8,
+            memoryAvailableBytes: 11 * gb,
+            memoryTotalBytes: 16 * gb,
+            power: { batteryPercent: 25, source: "battery" },
+            runningTasks: 4,
+          },
+          machines: [
+            {
+              ...base.machines[0]!,
+              live: {
+                cpuCount: 16,
+                memoryAvailableBytes: 18 * gb,
+                memoryTotalBytes: 64 * gb,
+                power: { source: "ac" },
+                runningTasks: 5,
+              },
+            },
+          ],
+        },
+        platform: process.platform === "linux" ? "linux" : "darwin",
+      });
+      expect(isMachineAccessRoutes(first)).toBe(true);
+      expect(isMachineAccessRoutes(second)).toBe(true);
+      expect(machineAccessLaunchIdentity(first)).toBe(machineAccessLaunchIdentity(second));
+    },
+  );
 });
 
 function machine(alias: string, name: string): MachineAccessRunMachine {

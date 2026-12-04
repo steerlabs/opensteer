@@ -57,7 +57,6 @@ import {
   personTaskReader,
   setApprovedUiThemeCssRevision,
 } from "@opensteer/database";
-import type { PersonalExecution } from "./runtime/personal-execution.js";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -419,7 +418,7 @@ export interface HostServerDependencies {
   readonly deviceDrivers?: DeviceDriverManagementPort;
   readonly assets?: AssetService;
   readonly transcriptFiles?: TranscriptFiles;
-  readonly execution: Pick<PersonalExecution, "canExecute"> & {
+  readonly execution: {
     /**
      * The Home has its owner, hosting computer and Personal settings in place, so it can
      * answer the owner's reads. False while it waits for the hosting Runner's agent home.
@@ -505,6 +504,8 @@ export interface HostServerDependencies {
   readonly commands: CommandService;
   /** The Host's end of every `integrations` module stream. */
   readonly computerApps: ComputerAppHub;
+  /** Offers queued work to its computers again: a Run held by a switched-off computer may start. */
+  readonly wakeDispatch?: () => void;
   readonly deviceAsks?: Pick<
     import("./devices/device-ask-reconciler.js").DeviceAskReconciler,
     "reconcileDevice" | "pushDeviceAsk" | "clearDeviceAsk"
@@ -1339,6 +1340,7 @@ export async function createHostServer(
                 ...runner.accessPolicy,
                 browser: deviceAccess(runner.accessPolicy).browser,
                 apps: deviceAccess(runner.accessPolicy).apps,
+                agents: deviceAccess(runner.accessPolicy).agents,
               },
               revision: runner.accessPolicyRevision,
             },
@@ -1375,6 +1377,7 @@ export async function createHostServer(
           device: runner.device,
           facts: runner.facts ?? null,
           enrollmentId: runner.enrollmentId,
+          ephemeral: runner.ephemeral,
           id: runner.id,
           kind: runner.kind,
           lastSeenAt: runner.lastSeenAt,
@@ -1495,6 +1498,7 @@ export async function createHostServer(
               ...device.accessPolicy,
               browser: deviceAccess(device.accessPolicy).browser,
               apps: deviceAccess(device.accessPolicy).apps,
+              agents: deviceAccess(device.accessPolicy).agents,
             },
             revision: device.accessPolicyRevision,
           });
@@ -1781,9 +1785,15 @@ export async function createHostServer(
     },
     "machines.list": async (_input, context) => {
       const session = requireRpcSession(context);
+      const summaries = await machineSummaries(session);
       return rpcSuccess(
         hostApi["machines.list"].success.parse({
-          machines: await machineSummaries(session),
+          machines: summaries.map((machine) => {
+            const live = machine.selfRunnerId
+              ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
+              : undefined;
+            return live ? { ...machine, live } : machine;
+          }),
         }),
       );
     },
@@ -2798,6 +2808,8 @@ export async function createHostServer(
             if (result.changed.apps && !deviceAccess(command.policy).apps) {
               await dependencies.computerApps.disableAgentAccess(deviceId);
             }
+            // Runs held while the computer's Agents switch was off are offered again.
+            if (result.changed.agents) dependencies.wakeDispatch?.();
             await dependencies.deviceAsks?.reconcileDevice(deviceId);
           }
           return result;
@@ -2889,6 +2901,7 @@ export async function createHostServer(
         const enrollment = await dependencies.runnerAuthenticator.createEnrollment({
           ...(command.access ? { access: command.access } : {}),
           ...(command.preparedIdentity ? { preparedIdentity: command.preparedIdentity } : {}),
+          ...(command.ephemeral ? { ephemeral: true } : {}),
           allowedModules: command.allowedModules,
           createdBy: userId,
           idempotencyKey: command.idempotencyKey,

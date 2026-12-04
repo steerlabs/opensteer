@@ -4,6 +4,7 @@ import { assertRequestRevision, refreshRequestState } from "./request-persistenc
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { assertRequestOriginMayContinue } from "./resource-access.js";
+import { environmentAgentsOff } from "./device-store.js";
 import { failNodeStop } from "./node-control.js";
 import {
   assertThreadCaller,
@@ -75,7 +76,6 @@ import {
   lockCommandIdempotency,
   findCommandByIdempotency,
   idempotencyConflict,
-  holdRunForAnotherRun,
   principalIdForUser,
   returnRunToQueue,
   safeError,
@@ -393,16 +393,19 @@ async function claimObservedCommand(
       .executeTakeFirstOrThrow();
     let waiting = false;
     let chatEnded = false;
-    const connection = await liveAgentConnection(transaction, observed.requestedBy, lineage).catch(
-      (error: unknown) => {
-        if (error instanceof OpensteerError && error.code === "forbidden") {
-          waiting = connectionIsWaiting(error);
-          chatEnded = error.message === chatEndedMessage;
-          return null;
-        }
-        throw error;
-      },
-    );
+    // Its standing, with whether it still holds the computer the Run works on, in one statement:
+    // a Run or a steer of its lineage on a computer it no longer holds ends here.
+    const connection = await liveAgentConnection(transaction, observed.requestedBy, lineage, {
+      computer: { environmentId: run.environmentId },
+    }).catch((error: unknown) => {
+      if (error instanceof OpensteerError && error.code === "not_found") return null;
+      if (error instanceof OpensteerError && error.code === "forbidden") {
+        waiting = connectionIsWaiting(error);
+        chatEnded = error.message === chatEndedMessage;
+        return null;
+      }
+      throw error;
+    });
     // A chat paused after this command was listed: its Run, or a message steered into one, is
     // held, pending, with its message kept, and is listed again when the chat is back. Only an
     // end is terminal. The one read that found it not live said which.
@@ -1308,7 +1311,19 @@ export async function claimNextCommand(
       .where((expression) =>
         expression.or([
           expression("commands.type", "!=", "run.execute"),
-          expression("threads.inputQueuePaused", "=", false),
+          expression.and([
+            expression("threads.inputQueuePaused", "=", false),
+            // A Run on a computer whose Agents switch is off stays queued there.
+            sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
+          ]),
+        ]),
+      )
+      // An automation's program on a computer whose Agents switch is off is held there too,
+      // queued, not failed, until the person turns it on again.
+      .where((expression) =>
+        expression.or([
+          expression("commands.type", "!=", "trigger.execute"),
+          sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
         ]),
       )
       .where((expression) =>
@@ -1539,7 +1554,6 @@ export async function listPendingCommands(
       .leftJoin("runs", "runs.id", "commands.runId")
       .selectAll("commands")
       .select("runs.harnessInstanceId as runHarnessInstanceId")
-      .select("runs.startHoldReason as runStartHoldReason")
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
       .where((expression) =>
@@ -1549,11 +1563,11 @@ export async function listPendingCommands(
             expression("threads.inputQueuePaused", "=", false),
             expression("threads.unconfirmedStopRunId", "is", null),
             expression("runs.status", "=", "queued"),
-            // A Run waiting for another to end is offered again; an unconfirmed stop holds it.
-            expression.or([
-              expression("runs.startHoldReason", "is", null),
-              expression("runs.startHoldReason", "=", "waiting-for-run"),
-            ]),
+            // An unconfirmed stop holds the Run.
+            expression("runs.startHoldReason", "is", null),
+            // A Run on a computer whose Agents switch is off is held there, queued, until the
+            // person turns it on again.
+            sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
           ]),
         ]),
       )
@@ -1578,6 +1592,14 @@ export async function listPendingCommands(
               .whereRef("ended_occurrence.commandId", "=", "commands.id")
               .where(sql<boolean>`${connectionState()} = 'ended'`),
           ),
+        ]),
+      )
+      // An automation's program on a computer whose Agents switch is off is held there too,
+      // queued, not failed, until the person turns it on again.
+      .where((expression) =>
+        expression.or([
+          expression("commands.type", "!=", "trigger.execute"),
+          sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
         ]),
       )
       .where((expression) =>
@@ -1675,11 +1697,20 @@ export async function claimCommand(
         "commands.threadId",
         "commands.type",
         "runs.connectionId",
+        // The Agents switch of its computer, as it stands at the claim.
+        environmentAgentsOff(sql.ref("commands.environmentId")).as("agentsOff"),
       ])
       .where("commands.id", "=", commandId)
       .where("commands.status", "=", "pending")
       .executeTakeFirst();
     if (!observed) return null;
+    // Switched off since it was listed: the Run or automation program stays queued there, held,
+    // not failed.
+    if (
+      (observed.type === "run.execute" || observed.type === "trigger.execute") &&
+      observed.agentsOff
+    )
+      return null;
     const result = await claimObservedCommand(transaction, observed, dispatcherId);
     if (result?.blocked && !options?.includeBlocked) return null;
     return result;
@@ -1735,11 +1766,21 @@ export async function loadSteerDispatchInput(
               ])
               .where("runs.id", "=", runRow.id)
               .executeTakeFirst();
+            // Still holding the computer the Run works on, in the same standing statement.
             const connection = await liveAgentConnection(
               database,
               runRow.requestedBy,
               runRow.connectionId!,
-            );
+              { computer: { environmentId: runRow.environmentId } },
+            ).catch((error: unknown) => {
+              if (error instanceof OpensteerError && error.code === "not_found")
+                throw new OpensteerError({
+                  code: "forbidden",
+                  message:
+                    "The connected agent's access ended before this work could be delivered.",
+                });
+              throw error;
+            });
             if (
               !current ||
               current.bindingGeneration !== runRow.bindingGeneration ||
@@ -1785,15 +1826,6 @@ export async function markCommandFrameSent(
   });
 }
 
-/** Holds a queued Run as waiting for another Run on its computer (the Home's capacity decision). */
-export async function holdQueuedRunForAnotherRun(
-  database: Kysely<DatabaseSchema>,
-  runId: RunId,
-): Promise<boolean> {
-  return commitPersonalMutation(database, (transaction) =>
-    holdRunForAnotherRun(transaction, runId),
-  );
-}
 export async function retryCommand(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
@@ -1898,12 +1930,7 @@ export async function retryCommand(
       return returnRunToQueue(transaction, {
         run,
         startHoldReason:
-          causeReason === "previous-stop-unconfirmed"
-            ? "previous-stop-unconfirmed"
-            : // The Runner runs as many Runs as it may: this one waits for one of them to end.
-              causeReason === "run-concurrency-limit"
-              ? "waiting-for-run"
-              : null,
+          causeReason === "previous-stop-unconfirmed" ? "previous-stop-unconfirmed" : null,
       });
     } else if (command?.type === "trigger.execute") {
       await sql`

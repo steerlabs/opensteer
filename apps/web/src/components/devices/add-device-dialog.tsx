@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
 import {
   computerConnectionCommands,
+  deviceWords,
   runnerDistributionPrefix,
   runnerImageReference,
 } from "@opensteer/client/computers";
@@ -387,8 +388,10 @@ function PairingCode({ homeName }: { readonly homeName: string }) {
 function AddServer() {
   const { hostClient, snapshot } = useShell();
   const [name, setName] = useState("Server");
+  const [temporary, setTemporary] = useState(false);
   const [issued, setIssued] = useState<{
     readonly enrollmentId: string;
+    readonly ephemeral: boolean;
     readonly token: string;
     readonly hostOrigin: string;
   } | null>(null);
@@ -396,12 +399,14 @@ function AddServer() {
   const [error, setError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const nameId = useId();
+  const temporaryId = useId();
   const revision = import.meta.env.OPENSTEER_RUNNER_SOURCE_REVISION || undefined;
   const commands =
     issued && snapshot.deploymentShape && snapshot.identityConfig
       ? computerConnectionCommands({
           deploymentShape: snapshot.deploymentShape,
           enrollmentId: issued.enrollmentId,
+          ephemeral: issued.ephemeral,
           hostOrigin: issued.hostOrigin,
           name: name.trim(),
           token: issued.token,
@@ -412,31 +417,62 @@ function AddServer() {
           runnerImage: runnerImageReference(revision),
         })
       : null;
+  async function mint(ephemeral: boolean) {
+    const { target, result } = await act(
+      hostClient,
+      { label: "create this command", done: "created", happened: "this command was created" },
+      async () => ({
+        target: unwrapRpcResult(await hostClient.rpc["agentPhone.target.get"]({})),
+        result: await hostClient.dispatch({
+          allowedModules: [...localEnrollmentModules],
+          access: { browser: true, apps: false, files: true },
+          ...(ephemeral ? { ephemeral: true } : {}),
+          idempotencyKey: mutationIdempotencyKey("server-add"),
+          name: name.trim(),
+          type: "runner.enrollment.createLocal",
+        }),
+      }),
+    );
+    if (result.type !== "runner.enrollment.createLocal") {
+      setError("The command couldn’t be created.");
+      return;
+    }
+    setIssued({ ...result, ephemeral, hostOrigin: target.hostUrl });
+    setCancelled(false);
+  }
   async function create() {
     if (pending || !name.trim()) return;
     setPending(true);
     setError(null);
     try {
-      const { target, result } = await act(
+      await mint(temporary);
+    } catch (reason) {
+      setError(failureWords(reason));
+    } finally {
+      setPending(false);
+    }
+  }
+  async function toggleTemporary(next: boolean) {
+    if (pending) return;
+    if (!issued) {
+      setTemporary(next);
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      const outcome = await act(
         hostClient,
-        { label: "create this command", done: "created", happened: "this command was created" },
-        async () => ({
-          target: unwrapRpcResult(await hostClient.rpc["agentPhone.target.get"]({})),
-          result: await hostClient.dispatch({
-            allowedModules: [...localEnrollmentModules],
-            access: { browser: true, apps: false, files: true },
-            idempotencyKey: mutationIdempotencyKey("server-add"),
-            name: name.trim(),
-            type: "runner.enrollment.createLocal",
-          }),
-        }),
+        { label: "update this command", done: "updated", happened: "this command was updated" },
+        () => cancelDeviceSetup(hostClient, issued.enrollmentId),
       );
-      if (result.type !== "runner.enrollment.createLocal") {
-        setError("The command couldn’t be created.");
+      if (outcome === "joined") {
+        setError(`${name.trim()} already joined. Remove it from Devices instead.`);
         return;
       }
-      setIssued({ ...result, hostOrigin: target.hostUrl });
-      setCancelled(false);
+      setIssued(null);
+      setTemporary(next);
+      await mint(next);
     } catch (reason) {
       setError(failureWords(reason));
     } finally {
@@ -465,6 +501,25 @@ function AddServer() {
       setPending(false);
     }
   }
+  const temporaryChoice = (
+    <label className="add-device__checkbox" htmlFor={temporaryId}>
+      <input
+        checked={temporary}
+        disabled={pending}
+        id={temporaryId}
+        onChange={(event) => void toggleTemporary(event.currentTarget.checked)}
+        type="checkbox"
+      />
+      <span className="add-device__checkbox-body">
+        <span className="add-device__checkbox-title">
+          {deviceWords("devices.temporary.option")}
+        </span>
+        <span className="add-device__checkbox-detail">
+          {deviceWords("devices.temporary.optionDetail")}
+        </span>
+      </span>
+    </label>
+  );
   if (!commands)
     return (
       <div className="add-device__panel">
@@ -483,6 +538,7 @@ function AddServer() {
             value={name}
           />
         </label>
+        {temporaryChoice}
         <button
           className="btn btn--primary"
           disabled={pending || !name.trim()}
@@ -497,6 +553,7 @@ function AddServer() {
   return (
     <div className="add-device__panel">
       <p>Run one of these on {name.trim()}. It joins once, and the command then stops working.</p>
+      {temporaryChoice}
       <CommandBlock command={commands.container} label="With Docker" />
       {commands.bareHost ? (
         <CommandBlock command={commands.bareHost} label="Without Docker" />

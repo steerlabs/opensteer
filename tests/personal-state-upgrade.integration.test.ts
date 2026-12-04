@@ -301,6 +301,9 @@ test("carries a person's work from a database the released Home last migrated th
       "0140_thread_folders_and_ui_themes",
       "0141_app_hosted_operations_contract",
       "0142_agent_connection_credentials_contract",
+      "0143_tasks_on_every_computer",
+      "0144_runs_without_a_count_contract",
+      "0145_temporary_computers",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
@@ -453,6 +456,17 @@ test("carries a person's work from a database the released Home last migrated th
       names.filter((name) => !released.includes(name)).map((name) => [name, "Success"]),
     );
     expect(await applied()).toEqual(names);
+    // The released schema reaches this lineage's runner columns: temporary computers are named on
+    // enrollments and runners, and no Runner advertises a Run count any more.
+    expect(
+      (
+        await sql<{ column: string }>`select table_name || '.' || column_name as column
+          from information_schema.columns
+          where table_schema = 'public' and table_name in ('runners', 'runner_enrollments')
+            and column_name in ('ephemeral', 'max_concurrent_runs')
+          order by 1`.execute(database)
+      ).rows.map(({ column }) => column),
+    ).toEqual(["runner_enrollments.ephemeral", "runners.ephemeral"]);
 
     // A person's own task, Run and Request load through the current stores.
     const store = new OpensteerStore(database);

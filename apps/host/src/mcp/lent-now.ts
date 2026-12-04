@@ -80,11 +80,13 @@ export function lentRequester(lent: LentNow | null): { readonly lent?: Integrati
  * A device as a selected grant reads it: what the approvals it holds there need, and nothing of
  * the apps, data stores, permissions or capabilities it does not hold (rule 5). Its name, whether
  * it is online, its Apps switch, and the state of each app it holds; for a Mac app, whether
- * computer use is ready there; for a phone screen, the screen's own state.
+ * computer use is ready there; for a phone screen, the screen's own state; for a device it holds
+ * whole, its live facts and whether a task can start there.
  */
 export function lentMachineView(
   machine: { readonly id: string } & Record<string, unknown>,
   held: readonly Pick<GrantedDeviceApproval, "definitionId" | "target">[],
+  options?: { readonly holdsDevice?: boolean; readonly canRunTasks?: boolean },
 ): Record<string, unknown> {
   const definitions = new Set(held.flatMap(({ definitionId }) => definitionId ?? []));
   const app = (kind: "mac-app" | "phone-screen") =>
@@ -104,6 +106,9 @@ export function lentMachineView(
     status: machine.status,
     access: { policy: { apps: access?.policy?.apps ?? null } },
     apps,
+    ...(options?.holdsDevice && machine.live !== undefined ? { live: machine.live } : {}),
+    // Whether `computerId` may name it for a new task: said only of a device held whole.
+    ...(options?.holdsDevice ? { canRunTasks: options.canRunTasks === true } : {}),
     ...(app("mac-app") && computerUse
       ? { computerUse: { state: computerUse.state ?? null, detail: computerUse.detail ?? null } }
       : {}),

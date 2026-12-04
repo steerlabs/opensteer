@@ -1,8 +1,10 @@
 import { RunnerIdSchema, createId, type RunnerId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
+import { LiveMachineFactsSchema } from "./runner.js";
 import {
   MachineAccessPolicySchema,
   MachineAccessRunContextSchema,
+  MachineAccessRunMachineSchema,
   MachineAliasSchema,
   HostToShellModuleMessageSchema,
   RunnerShellModuleSchema,
@@ -514,6 +516,56 @@ describe("MachineAccessRunContextSchema", () => {
     expect(
       MachineAccessRunContextSchema.safeParse(budgetReachableMachines("cloud-1", machines)).success,
     ).toBe(true);
+  });
+
+  it("carries live facts, home marker and callerIsHome, and keeps Home last to drop", () => {
+    const live = LiveMachineFactsSchema.parse({
+      cpuCount: 12,
+      loadAverage1m: 1.5,
+      memoryAvailableBytes: 41 * 1024 ** 3,
+      memoryTotalBytes: 64 * 1024 ** 3,
+      power: { batteryPercent: 38, source: "battery" },
+      runningTasks: 2,
+    });
+    const baseMachine = (ordinal: number, name: string): MachineAccessRunMachine => ({
+      alias: `box-${ordinal}`,
+      commands: true,
+      forwarding: true,
+      fullDiskAccess: null,
+      hostPublicKey: canonicalHostKey,
+      lastSeenAt: null,
+      name,
+      platform: "darwin",
+      runnerId: runnerId(ordinal),
+      shares: [],
+      status: "online",
+    });
+    // Home sorts alphabetically last by name ("Zulu Home") yet stays first in the budget.
+    const home: MachineAccessRunMachine = {
+      ...baseMachine(99, "Zulu Home"),
+      agentHomePath: "/Users/person/Opensteer",
+      home: true,
+      live,
+    };
+    const others = Array.from({ length: machineAccessMaxMachines + 3 }, (_, index) =>
+      baseMachine(index + 1, `Alpha-${index.toString().padStart(2, "0")}`),
+    );
+    const budgeted = budgetReachableMachines("Laptop", [...others, home], {
+      callerIsHome: false,
+      live,
+    });
+    expect(budgeted.callerIsHome).toBe(false);
+    expect(budgeted.live).toEqual(live);
+    expect(budgeted.machines).toHaveLength(machineAccessMaxMachines);
+    expect(budgeted.omittedMachines).toBe(4);
+    expect(budgeted.machines[0]).toEqual(home);
+    expect(
+      MachineAccessRunMachineSchema.safeParse({ ...home, agentHomePath: "relative/path" }).success,
+    ).toBe(false);
+    expect(
+      MachineAccessRunMachineSchema.safeParse({ ...home, live: { ...live, runningTasks: -1 } })
+        .success,
+    ).toBe(false);
   });
 });
 

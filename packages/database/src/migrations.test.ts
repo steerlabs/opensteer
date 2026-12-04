@@ -5,6 +5,9 @@ import {
   multiMacScreenDriversMigrationName,
   appHostedDeploymentsMigrationName,
   personalCurrentStateMigrationName,
+  runsWithoutACountMigrationName,
+  tasksOnEveryComputerMigrationName,
+  temporaryComputersMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
   teamKnowledgeNotesMigrationName,
@@ -127,6 +130,9 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     threadFoldersAndUiThemesMigrationName,
     appHostedOperationsMigrationName,
     agentConnectionCredentialsMigrationName,
+    tasksOnEveryComputerMigrationName,
+    runsWithoutACountMigrationName,
+    temporaryComputersMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

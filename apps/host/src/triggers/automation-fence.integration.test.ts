@@ -186,7 +186,7 @@ describeStore(
           },
         },
         dispatcherId: "ab1-coordinator",
-        maxConcurrentRuns: 1,
+        maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 4,
         maxQueuedBytes: 100_000,
         maxQueuedCommands: 100,

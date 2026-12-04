@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
  */
 export function TasksHome({
   agentHome,
+  computer = null,
   composer,
   firstRun,
   header,
@@ -14,8 +15,10 @@ export function TasksHome({
   onConnectAccount,
   onSuggestion,
 }: {
-  /** Agent home's path on this computer, where every task works; null until the Host says. */
+  /** Agent home's path on the Home computer; null until the Host says. */
   readonly agentHome: string | null;
+  /** The selected execution computer, when chosen in the composer. */
+  readonly computer?: { readonly home: boolean; readonly name: string } | null;
   readonly composer: ReactNode;
   /** No task yet: a line about where the agent works, and a few asks to start from. */
   readonly firstRun: boolean;
@@ -25,6 +28,12 @@ export function TasksHome({
   readonly onConnectAccount?: (() => void) | undefined;
   readonly onSuggestion: (text: string) => void;
 }) {
+  const locationLine =
+    computer && !computer.home
+      ? `Tasks start on ${computer.name}.`
+      : agentHome === null
+        ? "Tasks start on your Home."
+        : `Tasks start on your Home, in ${agentHome}.`;
   return (
     <div
       className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}
@@ -37,9 +46,7 @@ export function TasksHome({
             <h1 className="hero__title">What do you want to get done?</h1>
             {firstRun ? (
               <p className="hero__subtitle">
-                {agentHome === null
-                  ? "Your agent works on this computer."
-                  : `Your agent works on this computer, in ${agentHome}.`}
+                {locationLine}
                 {needsAccount ? (
                   <>
                     {" "}

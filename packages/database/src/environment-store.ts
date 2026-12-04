@@ -6,10 +6,14 @@ import {
   type UserId,
   OpensteerError,
 } from "@opensteer/core";
-import { type Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { type DatabaseSchema } from "./schema.js";
 import { jsonValue, boundedLimit } from "./store-primitives.js";
-import { executionEnvironmentIsAvailableToUser } from "./execution-authority.js";
+import {
+  executionEnvironmentAdmitted,
+  executionEnvironmentIsAvailableToUser,
+} from "./resource-access.js";
+import { environmentAgentsOff } from "./device-store.js";
 
 export interface ExecutionEnvironmentRecord {
   readonly capabilities: readonly string[];
@@ -17,6 +21,13 @@ export interface ExecutionEnvironmentRecord {
   readonly kind: "main" | "local" | "managed";
   readonly name: string;
   readonly runnerId: RunnerId | null;
+}
+
+/** A place the person's tasks run, and whether its computer's Agents switch lets them start. */
+export interface PersonalEnvironmentRecord extends ExecutionEnvironmentRecord {
+  readonly agentsOn: boolean;
+  /** Its computer is temporary: the Home removes it once it has been disconnected a while. */
+  readonly temporary: boolean;
 }
 
 export async function createEnvironment(
@@ -64,23 +75,22 @@ export async function listEnvironmentsForUser(
     readonly id?: EnvironmentId;
     readonly ids?: readonly EnvironmentId[];
   },
-): Promise<readonly ExecutionEnvironmentRecord[]> {
+): Promise<readonly PersonalEnvironmentRecord[]> {
   if (page?.ids?.length === 0) return [];
   let query = database
     .selectFrom("executionEnvironments")
-    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
     .select([
       "executionEnvironments.capabilities",
       "executionEnvironments.id",
       "executionEnvironments.kind",
       "executionEnvironments.name",
       "executionEnvironments.runnerId",
+      sql<boolean>`not ${environmentAgentsOff(sql.ref("executionEnvironments.id"))}`.as("agentsOn"),
+      sql<boolean>`exists (select 1 from runners temporary_runner
+        where temporary_runner.id = execution_environments.runner_id
+          and temporary_runner.ephemeral)`.as("temporary"),
     ])
-    .innerJoin("personalSettings", "personalSettings.agentHomeComputerId", "runners.id")
-    .innerJoin("users", "users.id", "personalSettings.ownerId")
-    .where("personalSettings.ownerId", "=", userId)
-    .where("users.disabledAt", "is", null)
-    .where("runners.revokedAt", "is", null)
+    .where(executionEnvironmentAdmitted(sql.ref("executionEnvironments.id"), userId))
     .orderBy(page ? "executionEnvironments.id" : "executionEnvironments.createdAt", "asc")
     .limit(boundedLimit(limit, 1_000));
   if (page?.afterId) query = query.where("executionEnvironments.id", ">", page.afterId);

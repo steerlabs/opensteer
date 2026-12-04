@@ -5,9 +5,10 @@ account with one Opensteer opens it and the Mac becomes one of the person's devi
 choose one. A headless computer is added from Settings → Devices → **Add a device** → Linux
 server; a pairing code is under **Add a device** → Advanced.
 Let the owner-session Host choose the grant and target. Remote access (Settings → Account) must
-be on before a remote computer connects, and tasks execute only on the hosting computer; other
-devices are tool targets. Change what a device offers with its switches on its Devices page; never
-remove and re-add it for that: removal signs it out and deletes its identity and SSH host key.
+be on before a remote computer connects. A connected computer runs tasks unless its **Run tasks**
+switch is off; the Home's own computer always does. Change what a device offers with its switches
+on its Devices page; never remove and re-add it for that: removal signs it out and deletes its
+identity and SSH host key.
 
 **App access.** The computer's owner can approve new or broader app access from any signed-in
 device. Missing macOS permissions still require local action on the target Mac

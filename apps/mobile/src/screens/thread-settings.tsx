@@ -6,7 +6,6 @@ import {
   canContinueThreadOnPlacement,
   routeOnAccount,
   withSetting,
-  lastExecutionSelection,
   accessModeOptions,
   connectionModeDescriptions,
   accessModeUnavailableReason,
@@ -70,6 +69,7 @@ export type ThreadSettingsScreenProps = StaticScreenProps<{
 export type NewThreadScreenProps = StaticScreenProps<{
   readonly conversation?: boolean;
   readonly deploymentId: string;
+  readonly environmentId?: string;
   /** The Send whose choice this sheet answers, when Send opened it. */
   readonly pickerAttemptId?: string;
 }>;
@@ -1006,7 +1006,7 @@ function ModelPickerList(
  */
 export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
   const navigation = useNavigation();
-  const { deploymentId, pickerAttemptId, conversation } = props.route.params;
+  const { deploymentId, environmentId, pickerAttemptId, conversation } = props.route.params;
   const { selection } = useMobileState();
   const unavailable = selection.deploymentId !== deploymentId || selection.hostClient === null;
   useEffect(() => {
@@ -1023,6 +1023,7 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
     <SubscribedNewThread
       conversation={conversation ?? false}
       deploymentId={deploymentId}
+      {...(environmentId === undefined ? {} : { environmentId })}
       hostClient={selection.hostClient}
       key={deploymentId}
       {...(pickerAttemptId === undefined ? {} : { pickerAttemptId })}
@@ -1033,6 +1034,7 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
 function SubscribedNewThread(props: {
   readonly conversation: boolean;
   readonly deploymentId: string;
+  readonly environmentId?: string;
   readonly hostClient: HostClient;
   readonly pickerAttemptId?: string;
 }): ReactNode {
@@ -1052,7 +1054,10 @@ function SubscribedNewThread(props: {
   const acceptedChoice = useRef<ExecutionSelection | null>(null);
   const pendingChoice = useRef<Promise<ExecutionSelection | null> | null>(null);
   const preferences = snapshot.executionPreferences;
-  const execution = useMemo(() => firstMessageExecution(snapshot, chosen), [chosen, snapshot]);
+  const execution = useMemo(
+    () => firstMessageExecution(snapshot, chosen, props.environmentId ?? null),
+    [chosen, props.environmentId, snapshot],
+  );
   const placements = execution.placements;
   const pickerPreferences = useMemo(() => preferences, [preferences]);
   const displayed = execution.selection ?? execution.blocked;
@@ -1181,7 +1186,7 @@ function SubscribedNewThread(props: {
         return;
       }
       if (change.optionValues !== undefined && displayed !== null) {
-        const latest = lastExecutionSelection(live.executionPreferences);
+        const latest = firstMessageExecution(live, chosen, props.environmentId ?? null).selection;
         if (
           latest !== null &&
           (latest.environmentId !== displayed.environmentId ||
@@ -1261,7 +1266,11 @@ function SubscribedNewThread(props: {
         return;
       }
       const livePlacements = threadPlacementOptions(live.environments, live.harnesses);
-      const liveSelection = firstMessageExecution(live, chosen).selection;
+      const liveSelection = firstMessageExecution(
+        live,
+        chosen,
+        props.environmentId ?? null,
+      ).selection;
       const placement =
         liveSelection === null ? null : placementForSelection(livePlacements, liveSelection);
       const reason = accessModeUnavailableReason(
@@ -1297,7 +1306,7 @@ function SubscribedNewThread(props: {
         if (mounted.current) setApplyingKey(null);
       });
     },
-    [chosen, client, props.deploymentId, props.hostClient],
+    [chosen, client, props.deploymentId, props.environmentId, props.hostClient],
   );
 
   const chooseModel = useCallback(

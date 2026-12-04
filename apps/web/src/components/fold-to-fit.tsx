@@ -6,10 +6,11 @@ import { canvasFont, textWidth } from "./text-width.js";
 export const composerFold = {
   field: 0,
   assignee: 1,
-  access: 2,
-  reasoning: 3,
-  reasoningMeter: 4,
-  model: 5,
+  computer: 2,
+  access: 3,
+  reasoning: 4,
+  reasoningMeter: 5,
+  model: 6,
 } as const;
 
 /**

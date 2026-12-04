@@ -8,6 +8,7 @@ export async function computerIds(
 ) {
   const environments = await store.listEnvironmentsForUser(userId);
   return {
+    environments,
     computerId(environmentId: EnvironmentId): RunnerId {
       const runnerId = environments.find(({ id }) => id === environmentId)?.runnerId;
       if (!runnerId)

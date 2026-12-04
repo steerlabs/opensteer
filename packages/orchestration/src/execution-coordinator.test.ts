@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CommandDispatchError,
   ExecutionCoordinator,
+  maxStartsInFlightPerEnvironment,
   type ExecutionCoordinatorStore,
 } from "./execution-coordinator.js";
 describe("ExecutionCoordinator", () => {
@@ -28,7 +29,7 @@ describe("ExecutionCoordinator", () => {
         },
       },
       dispatcherId: "test",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -56,7 +57,7 @@ describe("ExecutionCoordinator", () => {
           isAvailable: () => true,
         },
         dispatcherId: "test-dispatcher",
-        maxConcurrentRuns: 1,
+        maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 1,
         maxQueuedBytes: 10_000,
         maxQueuedCommands: 10,
@@ -112,7 +113,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -147,7 +148,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -196,7 +197,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -248,7 +249,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 2,
+      maxConcurrentDispatches: 2,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -269,7 +270,56 @@ describe("ExecutionCoordinator", () => {
     await coordinator.stop();
     expect(dispatch.mock.calls.map(([command]) => command.id)).toEqual([first.id, second.id]);
   });
-  it("dispatches a Trigger program while the Run pool is fully occupied", async () => {
+  it("starts a Run on one computer while another computer's Runner is slow to accept its starts", async () => {
+    const laptop = createId("environment");
+    const home = createId("environment");
+    // Queued first: more Runs for a laptop that is falling asleep than the whole pool holds.
+    const stalled = Array.from({ length: maxStartsInFlightPerEnvironment + 2 }, () =>
+      pendingCommand({ environmentId: laptop }),
+    );
+    const homeRun = pendingCommand({ environmentId: home });
+    const pending = [...stalled, homeRun];
+    let wakeLaptop!: () => void;
+    const laptopAnswers = new Promise<void>((resolve) => {
+      wakeLaptop = resolve;
+    });
+    const dispatch = vi.fn(async (command: CommandRow) => {
+      if (command.environmentId === laptop) await laptopAnswers;
+    });
+    const coordinator = new ExecutionCoordinator({
+      dispatcher: {
+        dispatch,
+        isAvailable: () => true,
+      },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: maxStartsInFlightPerEnvironment + 1,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 100_000,
+      maxQueuedCommands: 100,
+      pollIntervalMs: 10_000,
+      store: {
+        claimCommand: vi.fn(async (commandId: CommandRow["id"]) => {
+          const command = pending.find((candidate) => candidate.id === commandId)!;
+          return { command: { ...command, status: "dispatched" as const }, events: [] };
+        }),
+        failCommand: vi.fn(async () => undefined),
+        listPendingCommands: vi.fn().mockResolvedValueOnce(pending).mockResolvedValue([]),
+        markSteerUnknown: vi.fn(async () => undefined),
+        retryCommand: vi.fn(async () => undefined),
+      },
+    });
+    coordinator.start();
+    // The Home's start goes out while the laptop still holds its starts; the laptop holds only
+    // its own share of the pool, and nothing bounds how many Runs either computer runs.
+    await waitFor(() => dispatch.mock.calls.some(([command]) => command.id === homeRun.id));
+    expect(
+      dispatch.mock.calls.filter(([command]) => command.environmentId === laptop),
+    ).toHaveLength(maxStartsInFlightPerEnvironment);
+    wakeLaptop();
+    await waitFor(() => dispatch.mock.calls.length === pending.length);
+    await coordinator.stop();
+  });
+  it("dispatches a Trigger program while every Run dispatch slot is taken", async () => {
     const run = pendingCommand();
     const triggerProgram = pendingCommand({
       type: "trigger.execute",
@@ -297,7 +347,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -357,7 +407,7 @@ describe("ExecutionCoordinator", () => {
         isAvailable: () => true,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 2,
+      maxConcurrentDispatches: 2,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -389,7 +439,7 @@ describe("ExecutionCoordinator", () => {
         dispatch,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -424,7 +474,7 @@ describe("ExecutionCoordinator", () => {
     const coordinator = new ExecutionCoordinator({
       dispatcher: { isAvailable: () => true, dispatch },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 2,
+      maxConcurrentDispatches: 2,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -443,6 +493,45 @@ describe("ExecutionCoordinator", () => {
     await waitFor(() => dispatched(command.id) === 2);
     await wakeRepeatedly(coordinator, () => store.listPendingCommands.mock.calls.length);
     expect(dispatched(other.id)).toBe(1);
+    await coordinator.stop();
+  });
+
+  it("retries every held command at once when what they waited for may be back", async () => {
+    const command = pendingCommand();
+    const other = pendingCommand();
+    const time = manualClock();
+    let pending = [command, other];
+    const store = backoffStore(() => pending);
+    let refusing = true;
+    const dispatch = vi.fn(async (sent: { id: string }) => {
+      if (refusing)
+        throw new CommandDispatchError("Agent home's AGENTS.md could not be read", "retry");
+      pending = pending.filter((candidate) => candidate.id !== sent.id);
+    });
+    const coordinator = new ExecutionCoordinator({
+      dispatcher: { isAvailable: () => true, dispatch },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: 2,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      clock: time.clock,
+      pollIntervalMs: 1,
+      store: store.value,
+    });
+    coordinator.start();
+    await waitFor(() => dispatch.mock.calls.length === 2);
+    await waitFor(() => time.timers().length > 0);
+    refusing = false;
+    const dispatched = (id: string) =>
+      dispatch.mock.calls.filter(([candidate]) => (candidate as { id: string }).id === id).length;
+    // A plain wake leaves both waiting out their backoff.
+    await wakeRepeatedly(coordinator, () => store.listPendingCommands.mock.calls.length);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    // Without the clock moving, both go again.
+    coordinator.retryBackedOffDispatches();
+    await waitFor(() => dispatched(command.id) === 2 && dispatched(other.id) === 2);
+    expect(pending).toEqual([]);
     await coordinator.stop();
   });
 
@@ -470,7 +559,7 @@ describe("ExecutionCoordinator", () => {
           dispatch,
         },
         dispatcherId: "test-dispatcher",
-        maxConcurrentRuns: 1,
+        maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 1,
         maxQueuedBytes: 10_000,
         maxQueuedCommands: 10,
@@ -520,7 +609,7 @@ describe("ExecutionCoordinator", () => {
         dispatch,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -597,7 +686,7 @@ describe("ExecutionCoordinator", () => {
         dispatch,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 2,
+      maxConcurrentDispatches: 2,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -662,7 +751,7 @@ describe("ExecutionCoordinator", () => {
         dispatch,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -736,7 +825,7 @@ describe("ExecutionCoordinator", () => {
       },
       dispatcherId: "test-dispatcher",
       maxConcurrentControls: 2,
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -782,7 +871,7 @@ describe("ExecutionCoordinator", () => {
         }),
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -812,7 +901,7 @@ describe("ExecutionCoordinator", () => {
         dispatch,
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -855,7 +944,7 @@ describe("ExecutionCoordinator", () => {
         },
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -893,7 +982,7 @@ describe("ExecutionCoordinator", () => {
         },
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -950,7 +1039,7 @@ describe("ExecutionCoordinator", () => {
         },
       },
       dispatcherId: "ab1-test",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 4,
       maxQueuedBytes: 100_000,
       maxQueuedCommands: 100,
@@ -999,7 +1088,7 @@ describe("ExecutionCoordinator", () => {
         },
       },
       dispatcherId: "test-dispatcher",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 10_000,
       maxQueuedCommands: 10,
@@ -1080,7 +1169,6 @@ function pendingCommand(overrides: Partial<PendingCommandRow> = {}): PendingComm
   const now = new Date();
   return {
     requestResponseKeyVersion: null,
-    runStartHoldReason: null,
     actorPrincipalId: "pri_00000000-0000-4000-8000-000000000099" as CommandRow["actorPrincipalId"],
     attempts: 0,
     authoritySource: {

@@ -60,8 +60,6 @@ function descriptor() {
         environmentIds: [createId("environment")],
         harnessDrivers: [driver],
 
-        maxConcurrentRuns: 1,
-
         future: true,
       },
       browser: {
@@ -276,10 +274,6 @@ describe("the owning Runner descriptor reader", () => {
     const invalid = [
       { ...wire, runnerKind: "future-kind" },
       { ...wire, device: { form: "future-form", platform: "linux" } },
-      {
-        ...wire,
-        modules: { ...wire.modules, agents: { ...wire.modules.agents, maxConcurrentRuns: 0 } },
-      },
       {
         ...wire,
         modules: { ...wire.modules, agents: { ...wire.modules.agents, environmentIds: [] } },

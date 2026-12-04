@@ -29,14 +29,14 @@ Use `opensteer_task_delegate` for independent work needing durable history or co
 - Keep reminders in the asking task. Give ongoing monitors a linked task with `opensteer_automation_create` `ownTask: true`; for a new listed task each run, have the program use `opensteer_task_create`.
 - A task works on one delegation at a time. Reuse a suitable task when its history helps.
 - Title a new task in two to five plain words naming the outcome, as the person would find it in their list, such as "Hyatt Seoul booking".
-- Send the concrete outcome and expected answer, not its standing role: a delegated task reads Agent home's AGENTS.md and skills.
+- Send the concrete outcome and expected answer, not its standing role: a delegated task receives Agent home's AGENTS.md wherever it runs, and Agent home's skills only on the Home computer; on another computer it reads them in Agent home over `ssh`.
 - Include confirmed access and observed blockers; resolve missing authority in a task that can request it.
 - Parallelize independent work and give shared file edits distinct ownership.
 - Reuse and messaging preserve the access ceiling and live resource grants.
 
 ## AI account and model
 
-Omit `aiAccountId` and `model` to inherit this task's choices. The Host places the task on the hosting computer. Continuing a task keeps its selection. Opensteer refuses unavailable or incompatible choices and never substitutes.
+Omit `computerId` to run on this task's computer, or pass `computerId` from `computer_list` to run on another computer that can run tasks. Omit `aiAccountId` and `model` to inherit this task's choices (on another computer, Opensteer uses that computer's account of the same engine and sign-in). Continuing a task keeps its computer and selection. Opensteer refuses unavailable or incompatible choices and never substitutes.
 
 For another AI account or model, search `opensteer_ai_account_list` with `query`, then use its `aiAccountId` and a model's `providerId`, `modelId` and offered `options` exactly; boolean options stay booleans. Pass `aiAccountId` to page through that account's models with `cursor` set to `nextCursor`, and start again if the list changes.
 

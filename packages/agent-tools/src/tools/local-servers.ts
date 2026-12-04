@@ -41,7 +41,7 @@ export const local_server_add = defineAgentTool({
       operationKey: OperationKeySchema.optional(),
       description: z.string().trim().max(500).optional(),
       computerId: DeviceIdSchema.optional().describe(
-        "Computer ID from computer_list. For a new server, omit to use the computer hosting tasks. An update keeps its existing computer while enrolled.",
+        "Computer ID from computer_list. For a new server, omit to use the Home computer. An update keeps its existing computer while enrolled.",
       ),
       launch: z
         .strictObject({

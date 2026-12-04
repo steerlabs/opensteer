@@ -101,17 +101,18 @@ clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else
 # refused. A memory limit is a ceiling that stops a runaway, well above the part's ordinary peak,
 # not a ration: the Runner's is what the machine has for it while the others are at their
 # ordinary peaks and no plugin runs, so the limits together can be more than the machine. Should
-# the plugin engine and a Run both outgrow that at once, the kernel ends the plugin engine first
-# (plugins/memory-pressure.ts) and never the Host or PostgreSQL before a Run (their
-# oom_score_adj in compose.browser-pool.yaml). CPU limits are each service's ceiling of CPU time,
-# not a reservation: none is above the machine's CPU count, and the Runner may use them all. The
-# Runner runs as many Runs at once as fit at run_allowance MiB each beside every ordinary peak, at
-# least one; the Host holds the next one back. Each Node process's V8 old space is three quarters
-# of the room its container has for it while the container's other processes are at their
-# ordinary peaks, so V8 collects before the kernel kills; the rest is its young generation, code
-# and buffers.
+# the plugin engine and the Runs outgrow that at once, the kernel ends the plugin engine or a Run
+# first (each raises its own score: plugins/memory-pressure.ts, the Runner's launch wrapper) and
+# never the Host or PostgreSQL (their oom_score_adj in compose.yaml). CPU limits are each
+# service's ceiling of CPU time, not a reservation: none is above the machine's CPU count, and the
+# Runner may use them all. Nothing counts Runs: the Runner runs as many at once as the person and
+# their agents start, and the machine's memory is the only limit. Each Node process's V8 old space
+# is three quarters of the room its container has for it while the container's other processes
+# are at their ordinary peaks, so V8 collects before the kernel kills; the rest is its young
+# generation, code and buffers. The Runner's own process is the exception: its container is the
+# Runs' too, so its old space is a constant sized for the Runner itself.
 home_limits() {
-  local memory=$1 cpus=$2 reserve budget ordinary postgres host gateway channel agents runs two
+  local memory=$1 cpus=$2 reserve budget ordinary postgres host gateway channel agents two
   # Ordinary peaks (MiB), measured on a scratch e2-medium Cloud Computer (3,908 MiB) on Nov 25,
   # cgroup v2 sampled every half second. The Host serving connected agents' browser and
   # computer_use calls (in-process worker threads): 324 (its node 346); the packaged Host 281 at
@@ -125,8 +126,12 @@ home_limits() {
   local runner_itself=192
   # One Run of the person's own agents: OpenCode 1.18.32's engine peaked at 0.98 to 1.06 GiB of
   # anonymous memory in a garbage collector's sawtooth; allowed: that and half again. The other
-  # engines are not measured yet (they need a sign-in).
+  # engines are not measured yet (they need a sign-in). The floor below fits one beside the
+  # others' peaks; it counts no Runs.
   local run_allowance=1536
+  # The Runner's own V8 old space: about five times its measured peak, room for the event buffers
+  # of many Runs at once, whatever the machine.
+  local heap_runner=768
   # 3.5 GiB: half a GiB under the 4 GiB class, whose machines report 3.8 to 3.95 GiB (the kernel
   # and firmware keep the rest; Compute Engine's e2-medium reports 3,908), so only a smaller class
   # (2 or 3 GB) is refused, never the machine Opensteer sells after a kernel update.
@@ -148,22 +153,18 @@ home_limits() {
     echo "This machine has ${short} MiB less than the Home's ordinary peaks; the system's reserve is ${reserve} MiB." >&2
   fi
   budget=$((memory - reserve))
-  # At most the Runner's own limit of 1,000 Runs at once.
-  runs=$(clamp $(((budget - ordinary) / run_allowance)) 1 1000)
   # Ceilings: about two and a half times or more each ordinary peak, and a share of a bigger
   # machine. The Host's holds its own peak and the plugin engine's together.
   postgres=$(clamp $((budget / 16)) 256 2048)
   host=$(clamp $((budget / 8)) 1536 2048)
   gateway=$(clamp $((budget / 64)) 64 256)
   channel=$(clamp $((budget / 32)) 256 512)
+  # The Runner and its Runs: what is left of the budget once the others are at their ordinary
+  # peaks (the plugin engine's room too, while no plugin runs).
   agents=$((budget - host_peak - postgres_peak - channel_peak - gateway_peak))
-  # Below a further Run's allowance beside its Runs: the Runner keeps warm engines only in that
-  # room (warmEngineIdleCap), and none here, where the room is the others' and the page cache's.
-  agents=$(clamp "$agents" 0 $((runner_itself + (runs + 1) * run_allowance - 1)))
   two=$(clamp 2 1 "$cpus")
   local heap_host=$(((host - plugin_peak) * 3 / 4))
   local heap_engine=$(((host - host_peak - workerd_peak) * 3 / 4))
-  local heap_runner=$(((agents - runs * run_allowance) * 3 / 4))
   local heap_channel=$((channel * 3 / 4))
   printf '%s\n' \
     "OPENSTEER_HOME_HEAP_HOST=$heap_host" "OPENSTEER_HOME_HEAP_PLUGIN_ENGINE=$heap_engine" \
@@ -173,7 +174,6 @@ home_limits() {
     "OPENSTEER_HOME_LIMIT_HOST_CPUS=$two" "OPENSTEER_HOME_LIMIT_HOST_MEMORY=${host}m" \
     "OPENSTEER_HOME_LIMIT_GATEWAY_CPUS=1" "OPENSTEER_HOME_LIMIT_GATEWAY_MEMORY=${gateway}m" \
     "OPENSTEER_HOME_LIMIT_RUNNER_CPUS=$cpus" "OPENSTEER_HOME_LIMIT_RUNNER_MEMORY=${agents}m" \
-    "OPENSTEER_HOME_LIMIT_RUNNER_RUNS=$runs" \
     "OPENSTEER_HOME_LIMIT_CHANNEL_CPUS=1" "OPENSTEER_HOME_LIMIT_CHANNEL_MEMORY=${channel}m"
 }
 
@@ -184,7 +184,7 @@ home_limits_unused() {
   for name in POSTGRES HOST GATEWAY RUNNER CHANNEL; do
     printf '%s\n' "OPENSTEER_HOME_LIMIT_${name}_CPUS=1" "OPENSTEER_HOME_LIMIT_${name}_MEMORY=64m"
   done
-  printf '%s\n' "OPENSTEER_HOME_LIMIT_RUNNER_RUNS=1" "OPENSTEER_HOME_HEAP_HOST=64" \
+  printf '%s\n' "OPENSTEER_HOME_HEAP_HOST=64" \
     "OPENSTEER_HOME_HEAP_PLUGIN_ENGINE=64" "OPENSTEER_HOME_HEAP_RUNNER=64" "OPENSTEER_HOME_HEAP_CHANNEL=64"
 }
 

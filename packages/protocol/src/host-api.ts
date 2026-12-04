@@ -1014,6 +1014,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     name: z.string().trim().min(1).max(120),
     access: DeviceInitialAccessSchema.optional(),
     preparedIdentity: DevicePreparedIdentitySchema.optional(),
+    /**
+     * A temporary computer: it exists only while it is connected, and the Home removes it once
+     * its Runner has been gone past a grace. Omitted: it stays until the person removes it.
+     */
+    ephemeral: z.boolean().optional(),
     type: z.literal("runner.enrollment.createLocal"),
   }),
 

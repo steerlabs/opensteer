@@ -12,12 +12,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createId } from "@opensteer/core";
+import { agentInstructionsMaxBytes } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
 import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
-import { AgentHomeFiles } from "./agent-home-files.js";
+import { AgentHomeFiles, agentInstructionsUnusable } from "./agent-home-files.js";
 import { createInProcessHomeFilesTransport } from "./home-files.test-support.js";
 
 it("lists, previews and downloads Agent home through the hosting Runner", async () => {
@@ -280,6 +281,147 @@ it("fails clearly when the hosting Runner is offline, lacks capability, or cance
   } finally {
     files.close();
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("reads AGENTS.md live with the Runner's own limits for a Run away from the Home", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "host-agent-instructions-")));
+  const runnerId = createId("runner");
+  let online = true;
+  const { transport } = createInProcessHomeFilesTransport({
+    agentHomePath: home,
+    online: () => online,
+    runnerId,
+  });
+  // Read by the computer named, not by a settings lookup.
+  const agentHome = vi.fn(async () => ({ computerId: runnerId, path: home }));
+  const files = new AgentHomeFiles({ agentHome, transport });
+  const signal = () => AbortSignal.timeout(10_000);
+  try {
+    await expect(files.instructions(runnerId, signal())).resolves.toBeNull();
+    await writeFile(join(home, "AGENTS.md"), "First version");
+    await expect(files.instructions(runnerId, signal())).resolves.toBe("First version");
+    await writeFile(join(home, "AGENTS.md"), "Second version ✓");
+    await expect(files.instructions(runnerId, signal())).resolves.toBe("Second version ✓");
+    await writeFile(join(home, "AGENTS.md"), "x".repeat(agentInstructionsMaxBytes));
+    await expect(files.instructions(runnerId, signal())).resolves.toHaveLength(
+      agentInstructionsMaxBytes,
+    );
+    // A migrated home's symlink inside Agent home is read, as a Run on the Home reads it.
+    await mkdir(join(home, "Workspaces", "main"), { recursive: true });
+    await writeFile(join(home, "Workspaces", "main", "AGENTS.md"), "Migrated ✓");
+    await rm(join(home, "AGENTS.md"));
+    await symlink("Workspaces/main/AGENTS.md", join(home, "AGENTS.md"));
+    await expect(files.instructions(runnerId, signal())).resolves.toBe("Migrated ✓");
+    // Every file a Run on the Home refuses is refused in its words, as unusable: not retried.
+    const outside = join(home, "..", `${basename(home)}-outside.md`);
+    await writeFile(outside, "outside");
+    for (const [prepare, message] of [
+      [
+        () => writeFile(join(home, "AGENTS.md"), "x".repeat(agentInstructionsMaxBytes + 1)),
+        "Agent home instructions file is too large",
+      ],
+      [
+        () => writeFile(join(home, "AGENTS.md"), Buffer.from([0xff])),
+        "Agent home instructions are not valid UTF-8",
+      ],
+      [
+        () => symlink(outside, join(home, "AGENTS.md")),
+        "Agent home instructions must be a regular file",
+      ],
+      [() => mkdir(join(home, "AGENTS.md")), "Agent home instructions must be a regular file"],
+    ] as const) {
+      await rm(join(home, "AGENTS.md"), { force: true, recursive: true });
+      await prepare();
+      await expect(files.instructions(runnerId, signal())).rejects.toMatchObject({
+        code: "bad_request",
+        reason: agentInstructionsUnusable,
+        message,
+      });
+    }
+    await rm(outside);
+    online = false;
+    // A Runner that cannot answer is not a file problem.
+    const offline = await files.instructions(runnerId, signal()).catch((error: unknown) => error);
+    expect(offline).toMatchObject({ code: "runner_offline" });
+    expect(offline).not.toMatchObject({ reason: agentInstructionsUnusable });
+    expect(agentHome).not.toHaveBeenCalled();
+  } finally {
+    files.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("coalesces concurrent in-flight AGENTS.md reads per computerId without caching across reads", async () => {
+  const runnerId = createId("runner");
+  const relay = new RunFileRelay();
+  let calls = 0;
+  let release = Promise.withResolvers<void>();
+  let version = "v1";
+  const abortedSignals: AbortSignal[] = [];
+  const files = new AgentHomeFiles({
+    agentHome: async () => ({ computerId: runnerId, path: "/home/agent" }),
+    transport: {
+      relay,
+      requestHomeFile: async (_id, _request, signal) => {
+        calls += 1;
+        const current = version;
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            abortedSignals.push(signal);
+            reject(signal.reason);
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+          void release.promise.then(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+        return {
+          bootId: "rbt_00000000-0000-4000-8000-000000000001" as never,
+          connectionGeneration: 1,
+          connectionId: "rcn_00000000-0000-4000-8000-000000000001" as never,
+          connectionLeaseId: "rls_00000000-0000-4000-8000-000000000001" as never,
+          data: { kind: "instructions", text: current },
+          ok: true,
+          requestId: "req-1",
+          runnerId,
+          type: "runner.home-files.result",
+        };
+      },
+    },
+  });
+  try {
+    // Three concurrent away Runs share one Runner RPC; aborting one caller does not cancel others.
+    const abortA = new AbortController();
+    const a = files.instructions(runnerId, abortA.signal);
+    const b = files.instructions(runnerId, AbortSignal.timeout(10_000));
+    const c = files.instructions(runnerId, AbortSignal.timeout(10_000));
+    expect(calls).toBe(1);
+    abortA.abort(new Error("caller A cancelled"));
+    await expect(a).rejects.toThrow("caller A cancelled");
+    expect(abortedSignals).toHaveLength(0);
+    release.resolve();
+    expect(await Promise.all([b, c])).toEqual(["v1", "v1"]);
+    expect(calls).toBe(1);
+
+    // After settlement, a subsequent read goes live again with zero staleness.
+    version = "v2";
+    release = Promise.withResolvers<void>();
+    const next = files.instructions(runnerId, AbortSignal.timeout(10_000));
+    release.resolve();
+    expect(await next).toBe("v2");
+    expect(calls).toBe(2);
+
+    // Aborting the sole waiter aborts the underlying Runner RPC.
+    release = Promise.withResolvers<void>();
+    const solo = new AbortController();
+    const pending = files.instructions(runnerId, solo.signal);
+    solo.abort(new Error("sole caller cancelled"));
+    await expect(pending).rejects.toThrow("sole caller cancelled");
+    expect(abortedSignals).toHaveLength(1);
+  } finally {
+    files.close();
   }
 });
 

@@ -275,7 +275,6 @@ it("lets an outstanding browser call veto D only when its profile is this comput
         allowedModules: sql`'["browser"]'::jsonb`,
         moduleDescriptors: sql`'{}'::jsonb`,
         connectionGeneration: 1,
-        maxConcurrentRuns: 1,
       })
       .execute();
     const connections = new AgentConnectionStore(database);

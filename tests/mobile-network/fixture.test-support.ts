@@ -76,7 +76,6 @@ export async function startMobileNetworkHost(databaseUrl: string): Promise<Mobil
       connectHostingCaller: async () => {
         const caller = await connectCallerMachine(active, {
           name: "Benchmark computer",
-          maxConcurrentRuns: 8,
           token: active.hostingRunnerEnrollmentToken,
         });
         return {

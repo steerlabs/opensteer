@@ -553,7 +553,9 @@ type OpensteerRootParamList = {
   readonly NotificationsIntro: undefined;
   readonly SetupAi: SetupAiParams;
   readonly NewThread: {
+    readonly conversation?: boolean;
     readonly deploymentId: string;
+    readonly environmentId?: string;
     /** The first-message Send that opened this picker, if any. */
     readonly pickerAttemptId?: string;
   };

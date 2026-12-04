@@ -36,8 +36,6 @@ describe("DesktopLocalRunnerTargetResolver", () => {
       deploymentShape: { kind: "personal" },
       // The signed access route, never the Host's own unreachable loopback.
       hostUrl: routeOrigin,
-      // Personal tasks execute on their hosting computer.
-      mayRunAgents: false,
     });
     await expect(resolver.isCurrent(target)).resolves.toBe(true);
   });
@@ -57,7 +55,6 @@ describe("DesktopLocalRunnerTargetResolver", () => {
       deploymentId,
       deploymentShape: { kind: "personal" },
       hostUrl: "https://home.opensteer.test",
-      mayRunAgents: false,
     });
     await expect(resolver.isCurrent(target)).resolves.toBe(true);
   });

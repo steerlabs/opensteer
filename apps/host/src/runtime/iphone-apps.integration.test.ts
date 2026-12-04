@@ -1388,7 +1388,6 @@ integration.sequential("iPhone integrations Host contract", () => {
           integrations: descriptor.modules.integrations,
           agents: {
             environmentIds: [createId("environment")],
-            maxConcurrentRuns: 1,
             harnessDrivers: [],
             localStorage: {
               storageAuthorityId: `lsa_${randomUUID()}`,

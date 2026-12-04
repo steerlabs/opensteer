@@ -165,9 +165,8 @@ integration.sequential("Trigger authority through real Host services and Postgre
     isEnvironmentConnected: () => true,
     store,
     execution: {
-      environmentFor: (ownerId: Parameters<typeof execution.environmentFor>[0]) =>
-        execution.environmentFor(ownerId),
-      canExecute: (id: Parameters<typeof execution.canExecute>[0]) => execution.canExecute(id),
+      homeEnvironmentFor: (ownerId: Parameters<typeof execution.homeEnvironmentFor>[0]) =>
+        execution.homeEnvironmentFor(ownerId),
     },
   };
   function triggerService(backing = triggerStore) {
@@ -1822,6 +1821,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
       dispatch,
     } as unknown as RunnerRegistry;
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       store,
       triggers: triggerStore,
       runners: runnerRegistry,
@@ -1914,7 +1914,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
       const coordinator = new ExecutionCoordinator({
         dispatcher,
         dispatcherId: "trigger-compatibility",
-        maxConcurrentRuns: 1,
+        maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 1,
         maxQueuedBytes: 1_000_000,
         maxQueuedCommands: 8,
@@ -1976,6 +1976,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
       .where("id", "=", saved.revision.id)
       .execute();
     const dispatcher = new HostCommandDispatcher({
+      readAgentInstructions: async () => null,
       store,
       triggers: triggerStore,
       runners: {
@@ -2520,7 +2521,6 @@ integration.sequential("Trigger authority through real Host services and Postgre
       .updateTable("runners")
       .set({
         capabilities: sql<RunnerDescriptor["capabilities"]>`${JSON.stringify(capabilities)}::jsonb`,
-        maxConcurrentRuns: 16,
       })
       .where("id", "=", runnerId)
       .execute();

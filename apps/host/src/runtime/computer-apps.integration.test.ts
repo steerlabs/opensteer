@@ -571,7 +571,7 @@ integration("computer apps", () => {
       },
     );
     expect(machines.machines.find(({ id }) => id === computer.runnerId)).toMatchObject({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       status: "online",
     });
     const personalSetup = await requestComputerAppSetup(

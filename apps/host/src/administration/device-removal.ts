@@ -60,6 +60,7 @@ export async function finishDeviceRemoval(
     const endLogins = () => {
       dependencies.authenticator.identity.announceSessionsEnded(removed.endedSessionIds);
       dependencies.realtime.refreshObservedBrowserUsage();
+      dependencies.realtime.publishTriggersChanged();
     };
     if (afterResponse) afterResponse(endLogins);
     else endLogins();
@@ -105,7 +106,8 @@ export async function removeDevice(
   dependencies: Dependencies,
   target: DeviceId | RunnerId,
   userId: UserId,
-  options: Parameters<OpensteerStore["revokeRunner"]>[2] = {},
+  options: Parameters<OpensteerStore["revokeRunner"]>[2] &
+    Parameters<OpensteerStore["removeDevice"]>[2] = {},
   afterResponse?: (effect: () => void) => void,
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
@@ -118,11 +120,10 @@ export async function removeDevice(
       ? [...new Set([deviceId, ...(await removalDeviceIds(dependencies, runnerId))])]
       : [deviceId];
     const removed = await withRemovalAdmission(dependencies, runnerId, ids, () =>
-      dependencies.store.removeDevice(
-        deviceId,
-        userId,
-        options.administration ? { administration: options.administration } : {},
-      ),
+      dependencies.store.removeDevice(deviceId, userId, {
+        ...(options.administration ? { administration: options.administration } : {}),
+        ...(options.temporaryExpiry ? { temporaryExpiry: options.temporaryExpiry } : {}),
+      }),
     );
     await finishDeviceRemoval(dependencies, runnerId, removed, afterResponse);
   });

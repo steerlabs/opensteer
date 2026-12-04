@@ -296,7 +296,6 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       browser: hostedRuntime.bridge,
       agentHome: { computerId: createId("runner"), path: join(run, "home") },
       engineArguments: ["--scenario=interrupt"],
-      maxConcurrentRuns: 4,
       hostLog: (line) => hostLogs.push(line),
       webDistribution: {
         directory: join(scratch, "web"),

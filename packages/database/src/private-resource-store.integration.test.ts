@@ -203,7 +203,6 @@ it("does not offer another person's computer or an unowned helper as a browser h
           allowedModules: sql`'["browser"]'::jsonb`,
           moduleDescriptors: sql`'{}'::jsonb`,
           connectionGeneration: 1,
-          maxConcurrentRuns: 1,
         })
         .execute();
     }

@@ -46,7 +46,10 @@ it("records a successful Codex command with large inline arguments without faili
   );
   const environmentId = createId("environment");
   const command = RunnerCommandSchema.parse({
-    agentHome: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    },
     commandId: createId("command"),
     context: {
       accessMode: "full-access",
@@ -152,7 +155,6 @@ it("records a successful Codex command with large inline arguments without faili
     deploymentShape: { kind: "personal" },
     environmentId,
     harnesses: registry,
-    maxConcurrentRuns: 1,
     dataDirectory: directory,
     privateStateDirectory,
     projectContinuationIdentity: providerContinuationIdentityProjector(

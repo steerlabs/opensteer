@@ -43,7 +43,13 @@ import {
 import { presentFailure } from "../use-action.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
-export const localEnrollmentModules = ["browser", "integrations", "messaging", "shell"] as const;
+export const localEnrollmentModules = [
+  "agents",
+  "browser",
+  "integrations",
+  "messaging",
+  "shell",
+] as const;
 
 export interface DeviceSetupChoice {
   readonly name: string;
@@ -218,8 +224,7 @@ export function useThisDeviceLifecycle(input: {
         {
           remoteAccessMode: async () =>
             unwrapRpcResult(await hostClient.rpc["personal.remoteAccess.get"]({})).access.mode,
-          prepare: (name) =>
-            bridge.prepareDeviceSetup({ deploymentId, runnerName: name, runAgents: false }),
+          prepare: (name) => bridge.prepareDeviceSetup({ deploymentId, runnerName: name }),
           mint: async ({ name, access, preparedIdentity }) => {
             const enrollment = await hostClient.dispatch({
               allowedModules: [...localEnrollmentModules],
@@ -237,7 +242,6 @@ export function useThisDeviceLifecycle(input: {
             const status = await bridge.setUpDevice({
               deploymentId,
               enrollmentToken: token,
-              runAgents: false,
               runnerName: name,
             });
             onLocalStatus(status);

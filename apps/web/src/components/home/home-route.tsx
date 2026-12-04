@@ -8,10 +8,11 @@ import {
 import {
   accessModeConflict,
   accountGettingReady,
-  composerExecutionSelection,
+  executionComputers,
   isConnectedAgentTask,
-  lastExecutionSelection,
-  placementForSelection,
+  resolveComposerExecution,
+  selectionForExecutionComputer,
+  type ExecutionComputer,
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
@@ -60,18 +61,24 @@ export function HomeRoute() {
     next.delete("folder");
     setParams(next, { replace: true });
   };
+  const [selectedComputer, setSelectedComputer] = useState<Pick<
+    ExecutionComputer,
+    "home" | "name"
+  > | null>(null);
   const firstRun =
     !(snapshot.tasks?.entries.some(({ thread }) => !isConnectedAgentTask(thread)) ?? false) &&
     !snapshot.activeTasks.some(({ thread }) => !isConnectedAgentTask(thread));
   const defaultHome = (
     <TasksHome
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
+      computer={selectedComputer}
       composer={
         <NewTaskComposer
           draftId={draftId}
           folder={initialFolder}
           key={draftId}
           onClearFolder={clearFolderParam}
+          onComputerChange={setSelectedComputer}
           suggestion={suggestion}
         />
       }
@@ -116,19 +123,21 @@ function NewTaskComposer({
   draftId,
   folder,
   onClearFolder,
+  onComputerChange,
   suggestion,
 }: {
   readonly draftId: string;
   readonly folder: string | null;
   readonly onClearFolder: () => void;
+  readonly onComputerChange?: (computer: Pick<ExecutionComputer, "home" | "name"> | null) => void;
   readonly suggestion: { readonly key: number; readonly text: string } | null;
 }) {
   const { nav } = useWorkspace();
   const {
     createThreadAndSend,
-    defaultPlacement,
     executionPreferences,
     hostClient,
+    localRunner = null,
     openHarnessAuthentication,
     refreshHarnessCatalog,
     placements,
@@ -181,39 +190,85 @@ function NewTaskComposer({
   const placeContext = useMemo(() => ({ context, hostClient }), [context, hostClient]);
   const canCreate = snapshot.can?.createTasks === true;
   const [accessMode, setAccessMode] = useState<ThreadAccessMode>(executionPreferences.accessMode);
-  const remembered = useMemo(
-    () => lastExecutionSelection(executionPreferences),
-    [executionPreferences],
-  );
   const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const selection = useMemo(
-    () => composerExecutionSelection({ chosen, defaultPlacement, placements, remembered }),
-    [chosen, defaultPlacement, placements, remembered],
+  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<string | null>(null);
+  const execution = useMemo(
+    () =>
+      resolveComposerExecution({
+        chosen,
+        chosenEnvironmentId,
+        environments: snapshot.environments,
+        executionPreferences,
+        harnesses: snapshot.harnesses,
+        localRunner,
+        machines: snapshot.machines,
+        placements,
+      }),
+    [
+      chosen,
+      chosenEnvironmentId,
+      executionPreferences,
+      localRunner,
+      placements,
+      snapshot.environments,
+      snapshot.harnesses,
+      snapshot.machines,
+    ],
   );
-  const blocked = useMemo(
-    () => (selection === null ? (chosen ?? remembered) : null),
-    [chosen, remembered, selection],
+  const {
+    blocked,
+    blockedPlacement,
+    environmentId: activeEnvironmentId,
+    placements: environmentPlacements,
+    selectedPlacement,
+    selection,
+  } = execution;
+  const computers = useMemo(
+    () =>
+      executionComputers({
+        environments: snapshot.environments,
+        localRunner,
+        machines: snapshot.machines,
+        selectedEnvironmentId: activeEnvironmentId,
+      }),
+    [activeEnvironmentId, localRunner, snapshot.environments, snapshot.machines],
   );
-  const blockedPlacement = useMemo(
-    () => (blocked ? placementForSelection(placements, blocked) : null),
-    [blocked, placements],
-  );
-  const selectedPlacement = useMemo(
-    () => (selection ? placementForSelection(placements, selection) : null),
-    [placements, selection],
+  const activeComputer = useMemo(
+    () => computers.find((computer) => computer.environmentId === activeEnvironmentId) ?? null,
+    [activeEnvironmentId, computers],
   );
   const rawAgentHomePath = snapshot.personalSettings?.agentHome.path ?? null;
   const agentHomePath = rawAgentHomePath ? normalizeThreadFolder(rawAgentHomePath) : null;
   const folderOutsideHome = Boolean(
     folder &&
     isAbsoluteThreadFolder(folder) &&
-    (!agentHomePath ||
+    (activeComputer?.home === false ||
+      !agentHomePath ||
       (folder !== agentHomePath &&
         !folder.startsWith(`${agentHomePath}/`) &&
         !folder.startsWith(`${agentHomePath}\\`))),
   );
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folder;
+  const activeComputerHome = activeComputer?.home ?? null;
+  const activeComputerName = activeComputer?.name ?? null;
+  useEffect(() => {
+    onComputerChange?.(
+      activeComputerHome !== null && activeComputerName !== null
+        ? { home: activeComputerHome, name: activeComputerName }
+        : null,
+    );
+  }, [activeComputerHome, activeComputerName, onComputerChange]);
+  const selectComputer = (environmentId: string) => {
+    const next = selectionForExecutionComputer({
+      environmentId,
+      history: executionPreferences.history,
+      placements,
+    });
+    setChosenEnvironmentId(environmentId);
+    setChosen(next);
+    if (next) rememberExecution({ selection: next });
+  };
   const canCreateThread = resume || (canCreate && selection !== null);
   const inputRef = useRef<HTMLElement | null>(null);
   const accessConflict = selectedPlacement
@@ -347,13 +402,24 @@ function NewTaskComposer({
                   },
                 }}
                 blocked={blocked}
+                computer={
+                  computers.length > 1
+                    ? {
+                        computers,
+                        kind: "picker",
+                        onSelect: selectComputer,
+                        selectedEnvironmentId: activeEnvironmentId,
+                      }
+                    : undefined
+                }
                 onApply={(next) => {
+                  setChosenEnvironmentId(next.environmentId);
                   setChosen(next);
                   rememberExecution({ selection: next });
                 }}
                 onAuthenticate={openHarnessAuthentication ?? undefined}
                 onRefresh={refreshHarnessCatalog}
-                placements={placements}
+                placements={environmentPlacements}
                 preferences={executionPreferences}
                 selection={selection}
               />
@@ -406,7 +472,11 @@ function NewTaskComposer({
         </button>
       ) : null}
       {discardError ? <p role="status">{discardError}</p> : null}
-      <UsageNotice placements={placements} returnFocusTo={inputRef} selection={selection} />
+      <UsageNotice
+        placements={environmentPlacements}
+        returnFocusTo={inputRef}
+        selection={selection}
+      />
       <SignInInvite />
     </>
   );

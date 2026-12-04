@@ -27,8 +27,23 @@ import { type RunToolTokenService } from "./run-tool-tokens.js";
 const mockActivityReader = vi.hoisted(() => ({
   read: null as null | ((input: { threadId: Thread["id"]; limit: number }) => Promise<unknown>),
 }));
+// The computer admission is SQL over the Home's database (its integration tests prove the rule);
+// here a Run of the person's own task is admitted on every computer except those a test refuses.
+const mockComputerAdmission = vi.hoisted(() => ({
+  refused: new Set<string>(),
+}));
 vi.mock("@opensteer/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/database")>()),
+  admitExecution: async (_database: unknown, input: { ownerUserId: string }) => ({
+    actor: "native" as const,
+    agentConnection: null,
+    ownerUserId: input.ownerUserId,
+  }),
+  admitExecutionComputer: async (
+    _database: unknown,
+    execution: { actor: string },
+    computerEnvironmentId: string,
+  ) => execution.actor === "native" && !mockComputerAdmission.refused.has(computerEnvironmentId),
   readAgentThreadRecent: async () => ({
     runs: [],
     places: [],
@@ -103,6 +118,32 @@ describe("Product tool handlers", () => {
         modelSelection: existing.modelSelection,
       }),
     );
+  });
+  it("refuses work on a computer the caller is not admitted to exactly like a missing one", async () => {
+    const current = thread(currentThreadId, nativeHarnessId, "Owner task");
+    const existing = thread(targetThreadId, codexHarnessId, "Invoices", null, {
+      environmentId: targetEnvironmentId,
+    });
+    const delegateThread = vi.fn();
+    const enqueueThreadInput = vi.fn();
+    const { service } = makeService({
+      commands: { delegateThread, enqueueThreadInput },
+      environments: [environmentId, targetEnvironmentId],
+      messages: [],
+      refusedComputerEnvironmentIds: [targetEnvironmentId],
+      targetEnvironmentHarnesses,
+      threads: [current, existing],
+    });
+    await expect(
+      service.handle("run-token", {
+        type: "thread.delegate",
+        requestId: crypto.randomUUID(),
+        taskId: existing.id,
+        message: "Next batch",
+      }),
+    ).rejects.toMatchObject({ code: "not_found", message: "That computer is not available" });
+    expect(delegateThread).not.toHaveBeenCalled();
+    expect(enqueueThreadInput).not.toHaveBeenCalled();
   });
   it("lists the Requests visible to the current task", async () => {
     const current = thread(currentThreadId, nativeHarnessId, "Owner task", null, {});
@@ -961,6 +1002,8 @@ function makeService(options: {
     readonly thread: Thread;
   };
   foreignEnvironmentId?: EnvironmentId;
+  /** Environments whose computer this caller's lineage is not admitted to. */
+  refusedComputerEnvironmentIds?: readonly EnvironmentId[];
   harnessCatalog?: HarnessInstanceCatalog | null;
   messages: readonly Message[];
   listHarnessInstances?: OpensteerStore["listHarnessInstances"];
@@ -999,6 +1042,7 @@ function makeService(options: {
   };
   const authenticate = vi.fn(async () => claims);
   const environments = options.environments ?? [environmentId];
+  mockComputerAdmission.refused = new Set(options.refusedComputerEnvironmentIds ?? []);
   const admitRunToolCall =
     options.admitRunToolCall ??
     vi.fn(async () => ({
@@ -1386,12 +1430,11 @@ function makeService(options: {
             triggers: options.triggers,
           }),
       execution: {
-        environmentFor: async (owner) => {
+        homeEnvironmentFor: async (owner) => {
           if (owner !== ownerId)
             throw new OpensteerError({ code: "forbidden", message: "Personal owner required" });
           return environmentId;
         },
-        canExecute: (id) => id === environmentId,
       },
     }),
   };

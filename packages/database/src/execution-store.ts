@@ -65,7 +65,7 @@ import {
 import { readRunThreadState } from "./run-thread-state.js";
 import { newestMessageWindow } from "./message-window.js";
 
-import { assertSendEligible } from "./resource-access.js";
+import { assertSendEligible, executionEnvironmentAdmitted } from "./resource-access.js";
 import { hasUncertainEarlierExecution } from "./personal-run-state.js";
 import {
   assertActiveExecutionBinding as assertActiveExecutionBindingInStore,
@@ -173,7 +173,14 @@ export async function renewActiveExecutionBindings(
       .where("runs.id", "in", [...input.activeRunIds])
       .where("runs.status", "in", ["starting", "running", "waiting"])
       .whereRef("runs.bindingGeneration", "=", "providerSessions.bindingGeneration")
-      .whereRef("executionEnvironments.runnerId", "=", "personalSettings.agentHomeComputerId")
+      .whereRef("executionEnvironments.runnerId", "=", "providerSessions.runnerId")
+      // Still a place the person's work may run (the one predicate), in this same statement.
+      .where(
+        executionEnvironmentAdmitted(
+          sql.ref("executionEnvironments.id"),
+          sql.ref("runs.requestedBy"),
+        ),
+      )
       .where("runners.revokedAt", "is", null)
       .where("users.disabledAt", "is", null)
       .where("providerSessions.active", "=", true)
@@ -655,12 +662,18 @@ export async function acquireExecutionBinding(
       });
     }
     if (run.connectionId) {
+      // Its lineage still holds the computer the Run would bind on, in the standing statement:
+      // narrowed off that computer between claim and binding, it never starts there.
       const connection = await assertSendEligible(
         transaction,
         run.requestedBy,
         run.originConnectionId,
         run.connectionId,
-      );
+        { environmentId: run.environmentId },
+      ).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.code === "not_found") return null;
+        throw error;
+      });
       if (!connection || !agentGrantAllowsTasks(connection.grant))
         throw new OpensteerError({
           code: "forbidden",

@@ -35,7 +35,6 @@ export function testRunnerDescriptor(input: {
             ],
           },
         ],
-        maxConcurrentRuns: 4,
       },
     },
     name: input.name,

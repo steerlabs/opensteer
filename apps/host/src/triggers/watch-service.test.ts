@@ -65,6 +65,23 @@ describe("WatchService", () => {
       }
     },
   );
+  it("starts a watch away from the Agent home computer in that computer's own folder", async () => {
+    const fixture = watchFixture({ away: true });
+    const reconcileWatches = vi.fn<WatchServiceOptions["runners"]["reconcileWatches"]>(
+      async () => undefined,
+    );
+    const service = new WatchService(options(fixture, { reconcileWatches }));
+    try {
+      service.runnerRegistered(fixture.identity);
+      await vi.waitFor(() => expect(reconcileWatches).toHaveBeenCalledOnce());
+      // A script needs no AGENTS.md: nothing is read from the Home for it.
+      expect(reconcileWatches.mock.calls[0]?.[2]).toEqual([
+        expect.objectContaining({ workspace: { kind: "away", instructions: null } }),
+      ]);
+    } finally {
+      await service.close();
+    }
+  });
   it("builds the desired set without sending program bodies and applies fenced status", async () => {
     const fixture = watchFixture();
     const reconcileWatches = vi.fn<WatchServiceOptions["runners"]["reconcileWatches"]>(
@@ -98,7 +115,7 @@ describe("WatchService", () => {
         },
         executionGeneration: 3,
         revisionId: fixture.context.activation.revisionId,
-        agentHome: fixture.context.agentHome,
+        workspace: { kind: "agent-home", folder: fixture.context.agentHome },
       }),
     ]);
     expect(desired?.[0]).not.toHaveProperty("program");
@@ -384,10 +401,12 @@ function options(
     },
   };
 }
-function watchFixture(): {
+/** `away`: Agent home is on another computer than this watch's Runner. */
+function watchFixture({ away = false }: { readonly away?: boolean } = {}): {
   readonly context: WatchActivationContext;
   readonly identity: RunnerIdentity;
 } {
+  const runnerId = createId("runner");
   const environmentId: EnvironmentId = createId("environment");
   const userId = createId("user");
   const triggerId = createId("trigger");
@@ -410,13 +429,13 @@ function watchFixture(): {
       restartCount: 0,
       revisionId,
       runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-      runnerId: createId("runner"),
+      runnerId,
       stderrTail: "",
       stdoutTail: "",
       triggerId,
       updatedAt: new Date().toISOString(),
     }),
-    agentHome: { computerId: createId("runner"), path: "/tmp/watch-home" },
+    agentHome: { computerId: away ? createId("runner") : runnerId, path: "/tmp/watch-home" },
   };
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: context.activation.runnerBootId,
@@ -425,8 +444,6 @@ function watchFixture(): {
       agents: {
         environmentIds: [environmentId],
         harnessDrivers: [],
-
-        maxConcurrentRuns: 4,
       },
     },
     name: "Runner",

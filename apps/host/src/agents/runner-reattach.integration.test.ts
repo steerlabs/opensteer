@@ -177,7 +177,6 @@ integration("Runs that outlive their connection", () => {
     readonly config?: Readonly<Record<string, unknown>>;
     readonly engineArguments?: readonly string[];
     readonly executionLeaseMs?: number;
-    readonly maxConcurrentRuns?: number;
     readonly scenario?: string;
     readonly gatePreparation?: true;
     readonly agentsStoppedSince?: string | null;
@@ -273,7 +272,6 @@ integration("Runs that outlive their connection", () => {
             },
           }
         : {}),
-      maxConcurrentRuns: input.maxConcurrentRuns ?? 1,
       runTimeoutMs: 60_000,
     });
     const captured = async () =>
@@ -754,7 +752,6 @@ integration("Runs that outlive their connection", () => {
       engineArguments: ["--capture-tokens"],
       executionLeaseMs: 60_000,
       gatePreparation: true,
-      maxConcurrentRuns: 2,
     });
     const observation = observeDispatchReadiness(active.host.store);
     const parentId = await active.createThread({
@@ -1799,7 +1796,6 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
       stack: active,
     } = await start({
       executionLeaseMs: 60_000,
-      maxConcurrentRuns: 2,
       scenario: "sibling-approval-race",
     });
     const streaming = await active.createThread({
@@ -2020,11 +2016,10 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
     );
     console.info(`Sibling approval E2E evidence: ${outputDirectory}`);
   }, 120_000);
-  it("dispatches new turns while other Runs wait, bounded by the Runner's capacity", async () => {
+  it("dispatches new turns while other Runs wait, all running at once", async () => {
     // The Host dispatches two commands at a time; three held Runs must all run.
     const { release, stack: active } = await start({
       executionLeaseMs: 60_000,
-      maxConcurrentRuns: 4,
     });
     const threads = await Promise.all(
       ["First", "Second", "Third"].map((title) => thread(active, title)),

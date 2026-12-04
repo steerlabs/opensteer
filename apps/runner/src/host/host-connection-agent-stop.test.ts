@@ -205,6 +205,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.harness-authentication",
     "host.home-files.cancel",
     "host.home-files.download",
+    "host.home-files.instructions",
     "host.home-files.list",
     "host.home-files.read",
     "host.home-files.resolve",

@@ -211,10 +211,7 @@ export interface LocalRunnerServiceDependencies {
   }) => Promise<PersonalLocalBrowserHandle>;
   /**
    * The computer-use bridge for one slot, or null where computer use does not
-   * exist. It is started for every enrolled slot,
-   * agents or not: computer use reaches a Mac through the `integrations`
-   * module, which a reach-only Runner has, so gating it on `runAgents` would
-   * tie the feature to a switch about something else.
+   * exist. It is started for every enrolled slot.
    */
   readonly computerUse?: {
     startForSlot(
@@ -275,8 +272,6 @@ interface RunnerSlot {
   shutdownConfirmed: boolean;
   /** The Runs the running worker's Runner last said it is doing work for. */
   activity: readonly RunnerWorkerRun[];
-  /** The module set of the running worker, which a changed `runAgents` restarts. */
-  activeRunAgents: boolean | undefined;
   confirmationOnly: boolean;
   activeTarget: DesktopLocalRunnerTarget | undefined;
   /** The browser this slot's Runner relays, stopped with it. */
@@ -303,7 +298,6 @@ interface RunnerSlot {
   environmentId: DesktopLocalExecutionStatus["runner"]["environmentId"];
   runnerId: DesktopLocalExecutionStatus["runner"]["runnerId"];
   intentGeneration: number;
-  mayRunAgents: boolean;
   /**
    * Every worker this slot has forked that has not been seen to exit. A killed
    * child leaves `child` at once so its late messages are ignored, but stays
@@ -311,7 +305,6 @@ interface RunnerSlot {
    * key or browser profiles while one of these is still pending.
    */
   pendingExits: Set<Promise<void>>;
-  runAgents: boolean;
   startPromise: Promise<DesktopLocalExecutionStatus> | undefined;
   state: DesktopLocalExecutionStatus["runner"]["state"];
   waiting: boolean;
@@ -421,7 +414,7 @@ export class LocalRunnerService {
           };
         } catch (error) {
           throw new Error(
-            "The bundled Personal agent runtime is unavailable. Repair or reinstall Opensteer before enabling local agents.",
+            "The bundled Personal agent runtime is unavailable. Repair or reinstall Opensteer to connect this Mac.",
             { cause: error },
           );
         }
@@ -490,11 +483,6 @@ export class LocalRunnerService {
         target = null;
         slot.waiting = error instanceof LocalRunnerDeploymentUnavailableError;
       }
-      slot.mayRunAgents = target?.mayRunAgents ?? false;
-      // With no worker running, the durable slot is what this Deployment will
-      // get when one starts, so the status reads it rather than the last
-      // in-memory guess.
-      slot.runAgents = stored?.state === "active" && stored.runAgents;
       const identity =
         stored?.state === "active"
           ? await this.#inspectIdentity(this.#deploymentDataDirectory(deploymentId))
@@ -521,8 +509,6 @@ export class LocalRunnerService {
     const computer = await this.#computerName();
     const status = localExecutionStatus(deploymentId, this.#runnerSnapshot(slot), {
       computerName: computer,
-      mayRunAgents: slot.mayRunAgents,
-      runAgents: slot.runAgents,
     });
     return {
       ...status,
@@ -541,12 +527,7 @@ export class LocalRunnerService {
     };
   }
 
-  /**
-   * Enrols this Mac in a Deployment, and is equally the way its module set is
-   * changed afterwards: starting an enrolled slot with the other `runAgents`
-   * restarts the Runner, leaving the identity, data directory and host key
-   * exactly where they are.
-   */
+  /** Enrols and starts this Mac's device Runner for a Deployment. */
   start(input: DesktopStartLocalRunnerInput): Promise<DesktopLocalExecutionStatus> {
     const parsed = DesktopStartLocalRunnerInputSchema.parse(input);
     const current = this.#starts.get(parsed.deploymentId);
@@ -598,7 +579,6 @@ export class LocalRunnerService {
         throw new Error("This Deployment's Host identity changed.");
       const identity = await new FileRunnerIdentityStore({
         dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
-        environmentless: true,
       }).loadOrCreate();
       assertCurrent();
       prepared = { runnerId: identity.runnerId, publicKeyPem: identity.publicKeyPem };
@@ -607,11 +587,10 @@ export class LocalRunnerService {
         runners: {
           ...preference.runners,
           [parsed.deploymentId]: {
-            ...(current ?? membershipIntent(parsed.runnerName, parsed.runAgents)),
+            ...(current ?? membershipIntent(parsed.runnerName)),
             runnerId: identity.runnerId,
             deploymentName: target.name ?? current?.deploymentName ?? null,
             runnerName: parsed.runnerName,
-            runAgents: parsed.runAgents,
             prepared: true,
             provenance: current?.provenance ?? target.source,
             hostAuthority: target.authority,
@@ -746,18 +725,12 @@ export class LocalRunnerService {
         throw new Error("This Deployment's Host identity changed. Connect this Mac again.");
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
-      if (parsed.runAgents && !target.mayRunAgents) {
-        throw new Error("A Personal Deployment runs agents only on the Mac that hosts it.");
-      }
-      slot.mayRunAgents = target.mayRunAgents;
-      slot.runAgents = parsed.runAgents;
       // Membership is durable before the worker exists. A crash between the
       // Runner saving its enrolled identity and this app hearing about it
       // would otherwise leave a computer the Deployment lists and this Mac
       // never starts again — and, on Personal, with no switch to press.
       const identity = await new FileRunnerIdentityStore({
         dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
-        environmentless: true,
       }).loadOrCreate();
       this.#assertCurrentIntent(slot, intentGeneration);
       await this.#mutatePreference((preference) => {
@@ -771,7 +744,7 @@ export class LocalRunnerService {
           runners: {
             ...preference.runners,
             [parsed.deploymentId]: {
-              ...(current ?? membershipIntent(parsed.runnerName, parsed.runAgents)),
+              ...(current ?? membershipIntent(parsed.runnerName)),
               runnerId: identity.runnerId,
               pendingEnrollment: current?.prepared
                 ? current.pendingEnrollment
@@ -780,7 +753,6 @@ export class LocalRunnerService {
                   : (current?.pendingEnrollment ?? null),
               runnerName: parsed.runnerName,
               deploymentName: target.name ?? current?.deploymentName ?? null,
-              runAgents: parsed.runAgents,
               provenance: current?.provenance ?? target.source,
               hostAuthority: target.authority,
               devicesAvailable: target.devicesAvailable === true,
@@ -790,13 +762,7 @@ export class LocalRunnerService {
         };
       });
       this.#assertCurrentIntent(slot, intentGeneration);
-      return await this.#start(
-        target,
-        parsed.runnerName,
-        parsed.enrollmentToken,
-        parsed.runAgents,
-        intentGeneration,
-      );
+      return await this.#start(target, parsed.runnerName, parsed.enrollmentToken, intentGeneration);
     } catch (error) {
       if (this.#intentIsCurrent(slot, intentGeneration)) this.#disableIntent(slot);
       throw error;
@@ -804,13 +770,12 @@ export class LocalRunnerService {
   }
 
   /**
-   * Asks every running worker that runs agents to look for engines now; each
-   * Runner tells its Host only when what it can run changed.
+   * Asks every running worker to look for engines now; each Runner tells its
+   * Host only when what it can run changed.
    */
   recheckEngines(): void {
     for (const slot of this.#runners.values()) {
-      if (slot.child && slot.activeRunAgents)
-        slot.child.postMessage(runnerWorkerEnginesRecheckMessage);
+      if (slot.child) slot.child.postMessage(runnerWorkerEnginesRecheckMessage);
     }
   }
 
@@ -966,7 +931,7 @@ export class LocalRunnerService {
           runners: {
             ...preference.runners,
             [parsed.deploymentId]: {
-              ...membershipIntent(parsed.runnerName, parsed.runAgents),
+              ...membershipIntent(parsed.runnerName),
               generation: existing.generation + 1,
               legacyLeaves: current.legacyLeaves,
             },
@@ -1242,7 +1207,7 @@ export class LocalRunnerService {
         throw new Error("This Deployment's Host identity changed.");
       const current = target
         ? {
-            ...(stored ?? membershipIntent(await this.#computerName(), false)),
+            ...(stored ?? membershipIntent(await this.#computerName())),
             hostAuthority: target.authority,
             devicesAvailable: target.devicesAvailable === true,
             lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
@@ -1303,7 +1268,7 @@ export class LocalRunnerService {
         runners: {
           ...preference.runners,
           [deploymentId]: {
-            ...(current ?? membershipIntent(await this.#computerName(), false)),
+            ...(current ?? membershipIntent(await this.#computerName())),
             state: leaveProof ? "leaving" : "removed",
             generation: (current?.generation ?? 0) + 1,
             runnerId,
@@ -1443,7 +1408,7 @@ export class LocalRunnerService {
         runners: {
           ...preference.runners,
           [deploymentId]: {
-            ...(current ?? membershipIntent("This Mac", false)),
+            ...(current ?? membershipIntent("This Mac")),
             state: "removed",
             generation: (current?.generation ?? 0) + 1,
             erasePending: true,
@@ -1722,14 +1687,8 @@ export class LocalRunnerService {
           };
         });
         if (!this.#intentIsCurrent(slot, intentGeneration)) return;
-        slot.mayRunAgents = target.mayRunAgents;
-        // A grant that no longer allows agents wins over the stored intent:
-        // the Runner still runs, reach-only, rather than being refused.
-        const runAgents = runner.runAgents && target.mayRunAgents;
-        slot.runAgents = runAgents;
         if (
           slot.activeTarget?.key === target.key &&
-          slot.activeRunAgents === runAgents &&
           slot.stoppedSince === this.#agentsStoppedSince?.() &&
           (!slot.confirmationOnly ||
             runner.confirmingSession ||
@@ -1746,7 +1705,7 @@ export class LocalRunnerService {
           await starting?.catch(() => undefined);
         }
         try {
-          await this.#start(target, runner.runnerName, undefined, runAgents, intentGeneration);
+          await this.#start(target, runner.runnerName, undefined, intentGeneration);
         } catch (error) {
           slot.detail = safeDetail(error);
           slot.state = "failed";
@@ -1767,7 +1726,6 @@ export class LocalRunnerService {
     target: DesktopLocalRunnerTarget,
     runnerName: string,
     enrollmentToken: string | undefined,
-    runAgents: boolean,
     intentGeneration: number,
   ): Promise<DesktopLocalExecutionStatus> {
     const slot = this.#slot(target.deploymentId);
@@ -1776,18 +1734,13 @@ export class LocalRunnerService {
       if (slot.activeTarget?.key !== target.key) {
         throw new Error("The deployment route changed while this computer connected.");
       }
-      if (slot.activeRunAgents === runAgents) return slot.startPromise;
-      // The module set is settled by the worker that is already coming up, so
-      // the switch waits for it rather than racing two launches.
-      await slot.startPromise.catch(() => undefined);
-      this.#assertCurrentIntent(slot, intentGeneration);
+      return slot.startPromise;
     }
     if (slot.stopPromise) await slot.stopPromise;
     if (slot.child) {
       if (
         (slot.state === "running" || slot.state === "starting") &&
         slot.activeTarget?.key === target.key &&
-        slot.activeRunAgents === runAgents &&
         slot.stoppedSince === this.#agentsStoppedSince?.()
       ) {
         return this.status(target.deploymentId);
@@ -1795,14 +1748,7 @@ export class LocalRunnerService {
       await this.#stop(slot);
       if (slot.child) throw new Error(connectionStopProblem(1));
     }
-    const operation = this.#launch(
-      slot,
-      target,
-      runnerName,
-      enrollmentToken,
-      runAgents,
-      intentGeneration,
-    );
+    const operation = this.#launch(slot, target, runnerName, enrollmentToken, intentGeneration);
     slot.startPromise = operation;
     void operation.then(
       () => {
@@ -1820,7 +1766,6 @@ export class LocalRunnerService {
     target: DesktopLocalRunnerTarget,
     runnerName: string,
     enrollmentToken: string | undefined,
-    runAgents: boolean,
     intentGeneration: number,
   ): Promise<DesktopLocalExecutionStatus> {
     this.#assertCurrentIntent(slot, intentGeneration);
@@ -1835,37 +1780,30 @@ export class LocalRunnerService {
       this.#userEnvironment.resolve(),
     ]);
     this.#assertCurrentIntent(slot, intentGeneration);
-    // Reach-only needs the SSH helper, the interpreter, and the worker; the
-    // execution assets are neither started nor checked, so a computer whose
-    // agent runtime is missing is still reachable.
     await Promise.all([
       assertRegularExecutable(
         this.#config.localExecution.nativeFsHelperBinary,
         "Native filesystem helper",
       ),
       assertRegularExecutable(runtimeRelease.nodeExecutable, "Bundled Node interpreter"),
-      assertRegularFile(this.#config.localExecution.runnerWorkerPath, "Agent worker"),
-      ...(runAgents
-        ? [
-            assertRegularDirectory(runtimeRelease.agentSkillsDirectory, "Bundled agent skills"),
-            assertRegularExecutable(runtimeRelease.browserHarnessExecutable, "Browser Harness"),
-            // An engine the person installs themselves has no bytes in this
-            // release to check; its driver reports what it finds on the machine.
-            ...harnessCatalog
-              .filter(shipsHarnessRuntimeBytes)
-              .map((entry) =>
-                entry.runtime.shape === "script"
-                  ? assertRegularFile(
-                      runtimeRelease.harnessExecutables[entry.kind],
-                      `${entry.label} harness`,
-                    )
-                  : assertRegularExecutable(
-                      runtimeRelease.harnessExecutables[entry.kind],
-                      `${entry.label} harness`,
-                    ),
+      assertBundledRegularFile(this.#config.localExecution.runnerWorkerPath, "Agent worker"),
+      assertRegularDirectory(runtimeRelease.agentSkillsDirectory, "Bundled agent skills"),
+      assertRegularExecutable(runtimeRelease.browserHarnessExecutable, "Browser Harness"),
+      // An engine the person installs themselves has no bytes in this
+      // release to check; its driver reports what it finds on the machine.
+      ...harnessCatalog
+        .filter(shipsHarnessRuntimeBytes)
+        .map((entry) =>
+          entry.runtime.shape === "script"
+            ? assertBundledRegularFile(
+                runtimeRelease.harnessExecutables[entry.kind],
+                `${entry.label} harness`,
+              )
+            : assertRegularExecutable(
+                runtimeRelease.harnessExecutables[entry.kind],
+                `${entry.label} harness`,
               ),
-          ]
-        : []),
+        ),
     ]);
     const runnerDataDirectory = this.#deploymentDataDirectory(target.deploymentId);
     // The enrollment token is handed over once and never written down, so a
@@ -1884,11 +1822,11 @@ export class LocalRunnerService {
     await mkdir(runnerDataDirectory, { mode: 0o700, recursive: true });
     await setPrivateDirectoryMode(runnerDataDirectory);
     const runnerIdentity =
-      descriptor ??
-      (await new FileRunnerIdentityStore({
-        dataDirectory: runnerDataDirectory,
-        environmentless: !runAgents,
-      }).loadOrCreate());
+      descriptor && descriptor.environmentId !== null
+        ? descriptor
+        : await new FileRunnerIdentityStore({
+            dataDirectory: runnerDataDirectory,
+          }).loadOrCreate();
     slot.state = "starting";
     slot.detail = "Connecting this Mac to Opensteer…";
     slot.environmentId = null;
@@ -1915,9 +1853,6 @@ export class LocalRunnerService {
       await stopSlotBrowser(slot, this.#log);
       this.#assertCurrentIntent(slot, intentGeneration);
     }
-    // Computer use is started for this slot whether or not it runs agents:
-    // the `integrations` module a reach-only Runner already has is what
-    // carries the computer-use frame.
     const computerUse = membership?.confirmingSession
       ? undefined
       : ((await this.#computerUse?.startForSlot(target.deploymentId, {
@@ -1941,20 +1876,16 @@ export class LocalRunnerService {
         baseEnvironment: userEnvironment,
         config: this.#config,
         deploymentShape: target.deploymentShape,
+        execution: {
+          agentSkillsDirectory: runtimeRelease.agentSkillsDirectory,
+          browserHarnessExecutable: runtimeRelease.browserHarnessExecutable,
+          harnessExecutables: runtimeRelease.harnessExecutables,
+        },
         hostUrl: target.hostUrl,
         homeDirectory: this.#homeDirectory,
         nodeExecutable: runtimeRelease.nodeExecutable,
         runnerDataDirectory,
         runnerName,
-        ...(runAgents
-          ? {
-              execution: {
-                agentSkillsDirectory: runtimeRelease.agentSkillsDirectory,
-                browserHarnessExecutable: runtimeRelease.browserHarnessExecutable,
-                harnessExecutables: runtimeRelease.harnessExecutables,
-              },
-            }
-          : {}),
       }),
       { environmentInputs: "drop" },
     );
@@ -1985,7 +1916,6 @@ export class LocalRunnerService {
     slot.stoppedSince = stoppedSince;
     slot.shutdownProof = undefined;
     slot.control = undefined;
-    slot.activeRunAgents = runAgents;
     slot.confirmationOnly = membership?.confirmingSession === true;
     slot.activeTarget = target;
 
@@ -2032,7 +1962,6 @@ export class LocalRunnerService {
           this.#stopSlotComputerUse(slot),
         ]).then(() => {
           if (slot.activeTarget?.key === target.key) {
-            slot.activeRunAgents = undefined;
             slot.activeTarget = undefined;
           }
           slot.state = cancelled ? "disabled" : "failed";
@@ -2166,10 +2095,9 @@ export class LocalRunnerService {
                   }
                   slot.enrolled = true;
                   slot.state = "running";
-                  slot.detail =
-                    runAgents && !slot.stoppedSince
-                      ? "This Mac is connected and running agents."
-                      : "This Mac is connected.";
+                  slot.detail = slot.stoppedSince
+                    ? "Agents are stopped on this Mac."
+                    : "This Mac is connected.";
                   slot.environmentId = parsed.data.environmentId;
                   slot.runnerId = parsed.data.runnerId;
                   this.#restartPolicy(target.deploymentId).markStarted();
@@ -2355,7 +2283,6 @@ export class LocalRunnerService {
         await this.#stopSlotComputerUse(slot);
       }
       if (gone && target && slot.activeTarget?.key === target.key) {
-        slot.activeRunAgents = undefined;
         slot.activeTarget = undefined;
       }
       slot.stopPromise = undefined;
@@ -2442,7 +2369,6 @@ export class LocalRunnerService {
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });
     await syncDirectory(path.dirname(this.#deploymentDataDirectory(deploymentId)));
     this.#resetIdentity(slot);
-    slot.runAgents = false;
     slot.detail = detail;
     slot.state = "disabled";
     this.#emit();
@@ -2458,7 +2384,6 @@ export class LocalRunnerService {
       control: undefined,
       shutdownConfirmed: true,
       activity: [],
-      activeRunAgents: undefined,
       confirmationOnly: false,
       activeTarget: undefined,
       browser: undefined,
@@ -2474,9 +2399,7 @@ export class LocalRunnerService {
       environmentId: null,
       runnerId: null,
       intentGeneration: 0,
-      mayRunAgents: false,
       pendingExits: new Set(),
-      runAgents: false,
       startPromise: undefined,
       state: "disabled",
       waiting: false,
@@ -2626,7 +2549,7 @@ export class LocalRunnerService {
           runners: {
             ...preference.runners,
             [id.data]: {
-              ...(stored ?? membershipIntent(await this.#computerName(), false)),
+              ...(stored ?? membershipIntent(await this.#computerName())),
               runnerId: identity?.runnerId ?? stored?.runnerId ?? null,
               state: removing ? "removed" : "active",
               erasePending: removing,
@@ -2921,12 +2844,6 @@ export function electronUtilityProcessFork(
     }) as UtilityProcess;
 }
 
-/**
- * The two shapes of a desktop Runner. Without `execution` the process is
- * reach-only: it holds the identity, the Host connection, the `shell` module
- * and the filesystem helper, and is told about no work location, no workspace
- * backings, no harnesses or agent skills. The browser is independent of execution.
- */
 interface RunnerExecutionEnvironment {
   readonly agentSkillsDirectory: string;
   readonly browserHarnessExecutable: string;
@@ -2955,14 +2872,14 @@ function runnerEnvironment(input: {
   readonly computerUse?: { readonly token: string; readonly url: URL };
   readonly config: DesktopConfiguration;
   readonly deploymentShape: DesktopLocalRunnerTarget["deploymentShape"];
-  readonly execution?: RunnerExecutionEnvironment;
+  readonly execution: RunnerExecutionEnvironment;
   readonly hostUrl: string;
   readonly homeDirectory: string;
   readonly nodeExecutable: string;
   readonly runnerDataDirectory: string;
   readonly runnerName: string;
 }): Record<string, string> {
-  const execution = input.execution;
+  const { execution } = input;
   return Object.fromEntries(
     Object.entries({
       ...input.baseEnvironment,
@@ -2979,24 +2896,19 @@ function runnerEnvironment(input: {
         ? { OPENSTEER_COMPUTER_USE_BRIDGE_URL: input.computerUse.url.toString() }
         : {}),
       HOME: input.homeDirectory,
-      ...(execution
-        ? {
-            OPENSTEER_AGENT_SKILLS_DIRECTORY: execution.agentSkillsDirectory,
-            OPENSTEER_BROWSER_HARNESS: execution.browserHarnessExecutable,
-            // Nothing names an executable for an `installed` engine: the
-            // Runner's variable for it is optional and defaults to the
-            // documented install location on the person's own machine.
-            ...Object.fromEntries(
-              harnessCatalog
-                .filter(shipsHarnessRuntimeBytes)
-                .map((entry) => [
-                  harnessExecutableEnvironmentVariable(entry.kind),
-                  execution.harnessExecutables[entry.kind],
-                ]),
-            ),
-            OPENSTEER_MAX_CONCURRENT_RUNS: "2",
-          }
-        : {}),
+      OPENSTEER_AGENT_SKILLS_DIRECTORY: execution.agentSkillsDirectory,
+      OPENSTEER_BROWSER_HARNESS: execution.browserHarnessExecutable,
+      // Nothing names an executable for an `installed` engine: the
+      // Runner's variable for it is optional and defaults to the
+      // documented install location on the person's own machine.
+      ...Object.fromEntries(
+        harnessCatalog
+          .filter(shipsHarnessRuntimeBytes)
+          .map((entry) => [
+            harnessExecutableEnvironmentVariable(entry.kind),
+            execution.harnessExecutables[entry.kind],
+          ]),
+      ),
       OPENSTEER_DEPLOYMENT_KIND: input.deploymentShape.kind,
       OPENSTEER_HOST_URL: new URL(input.hostUrl).toString(),
       OPENSTEER_MODE: input.config.mode,
@@ -3007,7 +2919,6 @@ function runnerEnvironment(input: {
       // desktop Runner reaches a Personal Deployment over its signed route.
       OPENSTEER_RUNNER_KIND: "local",
       OPENSTEER_RUNNER_MODULES: runnerModules(
-        execution !== undefined,
         input.browser !== undefined,
         input.computerUse !== undefined,
       ),
@@ -3022,9 +2933,9 @@ function runnerEnvironment(input: {
  * helper computer use already runs; a Host this desktop reaches speaks its
  * protocol epoch exactly, so it accepts the module.
  */
-function runnerModules(runAgents: boolean, hasBrowser: boolean, hasComputerUse: boolean): string {
+function runnerModules(hasBrowser: boolean, hasComputerUse: boolean): string {
   const modules = [
-    ...(runAgents ? ["agents"] : []),
+    "agents",
     ...(hasBrowser ? ["browser"] : []),
     "integrations",
     ...(hasComputerUse ? ["messaging"] : []),
@@ -3068,16 +2979,52 @@ async function exitedWithin(settled: Promise<unknown>, timeoutMs: number): Promi
   }
 }
 
+function isEnoent(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+function missingBundledAssetError(label: string, cause: unknown): Error {
+  return new Error(`${label} is missing. Repair or reinstall Opensteer to connect this Mac.`, {
+    cause,
+  });
+}
+
+async function assertBundledRegularFile(filePath: string, label: string): Promise<void> {
+  try {
+    await assertRegularFile(filePath, label);
+  } catch (error) {
+    if (isEnoent(error)) throw missingBundledAssetError(label, error);
+    throw error;
+  }
+}
+
 async function assertRegularDirectory(directoryPath: string, label: string): Promise<void> {
-  const metadata = await lstat(directoryPath);
+  let metadata;
+  try {
+    metadata = await lstat(directoryPath);
+  } catch (error) {
+    if (isEnoent(error)) throw missingBundledAssetError(label, error);
+    throw error;
+  }
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
     throw new Error(`${label} must be a real directory.`);
   }
 }
 
 async function assertRegularExecutable(filePath: string, label: string): Promise<void> {
-  await assertRegularFile(filePath, label);
-  const metadata = await lstat(filePath);
+  await assertBundledRegularFile(filePath, label);
+  let metadata;
+  try {
+    metadata = await lstat(filePath);
+  } catch (error) {
+    if (isEnoent(error)) throw missingBundledAssetError(label, error);
+    throw error;
+  }
   if (process.platform !== "win32" && (metadata.mode & 0o111) === 0) {
     throw new Error(`${label} is not executable.`);
   }

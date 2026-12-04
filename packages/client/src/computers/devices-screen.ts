@@ -12,6 +12,7 @@ import {
   deviceStoppedLabel,
   devicesView,
   isDeviceAsleep,
+  isTemporaryComputer,
   type DeviceCapability,
 } from "./devices.js";
 
@@ -115,6 +116,7 @@ export interface DeviceScreenRow {
   readonly title: string;
   /** Status first, then what is switched on. */
   readonly detail: string;
+  readonly temporary: boolean;
   readonly tone: DeviceRowTone;
   readonly thisDevice: boolean;
 }
@@ -132,6 +134,7 @@ const capabilityWords: Readonly<Record<DeviceCapability, string>> = {
   browser: deviceWords("devices.switch.browser"),
   apps: deviceWords("devices.switch.apps"),
   files: deviceWords("devices.switch.files"),
+  agents: deviceWords("devices.switch.agents"),
 };
 
 /** One Device's row: its status first, then what agents may use on it when it is online. */
@@ -139,7 +142,12 @@ export function deviceScreenRow(
   machine: MachineSummary,
   options: { readonly thisDevice: boolean; readonly devicesAvailable: boolean; readonly now: Date },
 ): DeviceScreenRow {
-  const base = { machine, title: machine.name, thisDevice: options.thisDevice };
+  const base = {
+    machine,
+    title: machine.name,
+    temporary: isTemporaryComputer(machine),
+    thisDevice: options.thisDevice,
+  };
   if (
     machine.status === "needs-update" ||
     machine.status === "updating" ||

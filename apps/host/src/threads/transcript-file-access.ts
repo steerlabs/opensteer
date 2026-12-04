@@ -15,7 +15,9 @@ import {
   type FileSource,
   transcriptFileContentMaxBytes,
 } from "@opensteer/protocol";
+import type { DatabaseSchema } from "@opensteer/database";
 import { isNetworkPath } from "@opensteer/shared/fileHref";
+import type { Kysely } from "kysely";
 import type { AttachmentService } from "../attachments/attachment-service.js";
 import type { AgentHomeFiles } from "./agent-home-files.js";
 import type { HostOutputImageStore } from "./host-output-images.js";
@@ -81,6 +83,30 @@ function isAbsoluteAnyPlatform(filePath: string): boolean {
   return filePath.startsWith("/") || /^[A-Za-z]:[/\\]/u.test(filePath);
 }
 
+/**
+ * Whether a relative or `~/` path in this transcript is a path on the Agent home computer: with no
+ * task, or for a task whose computer is the Agent home computer. One statement, read at most once
+ * per resolution and only when a link is relative or `~/`.
+ */
+export async function transcriptRelativeToAgentHome(
+  database: Kysely<DatabaseSchema>,
+  { threadId }: FileContext,
+): Promise<boolean> {
+  if (threadId === null) return true;
+  const row = await database
+    .selectFrom("threads")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+    .innerJoin(
+      "personalSettings",
+      "personalSettings.agentHomeComputerId",
+      "executionEnvironments.runnerId",
+    )
+    .select("threads.id")
+    .where("threads.id", "=", threadId)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 /** Sole admission policy for personal transcript files and media. Locators confer no authority. */
 export class TranscriptFileAccess {
   readonly options: {
@@ -88,6 +114,12 @@ export class TranscriptFileAccess {
     attachments: AttachmentService;
     outputImageStore: HostOutputImageStore;
     admit: (context: FileContext) => Promise<boolean>;
+    /**
+     * Whether a relative or `~/` path in this transcript names a file on the Agent home computer:
+     * only when the task works there. A task on another computer works in that computer's own
+     * folder under its own home, so the same relative or `~/` path there is a different file.
+     */
+    relativeToAgentHome: (context: FileContext) => Promise<boolean>;
     outputImages: (input: {
       ownerId: UserId;
       threadId: ThreadId;
@@ -163,6 +195,11 @@ export class TranscriptFileAccess {
       const name = remoteBasename(s.path);
       return outputImageFilenamePattern.test(name) ? [s.path] : [];
     });
+    // Asked once per call, and only when a link is relative or `~/`; a failure refuses those.
+    const local = sources.some((s) => s.kind === "path" && !isAbsoluteAnyPlatform(s.path))
+      ? this.options.relativeToAgentHome(context)
+      : Promise.resolve(false);
+    local.catch(() => undefined);
     const images =
       context.threadId && candidateImagePaths.length
         ? await this.options.outputImages({
@@ -174,7 +211,7 @@ export class TranscriptFileAccess {
     return Promise.all(
       sources.map(async (source, index) => {
         try {
-          return await this.#resolve(source, context, images, signal);
+          return await this.#resolve(source, context, images, local, signal);
         } catch (error) {
           if (
             !onUpdateRequired ||
@@ -197,6 +234,7 @@ export class TranscriptFileAccess {
     source: FileSource,
     context: FileContext,
     images: readonly OutputImage[],
+    local: Promise<boolean>,
     signal?: AbortSignal,
   ): Promise<ResolvedTranscriptFile | null> {
     try {
@@ -230,6 +268,8 @@ export class TranscriptFileAccess {
         const image = images.find((i) => i.path === source.path);
         if (image) return await this.#resolveImage(image, undefined, signal);
       }
+      // `~` is the home of the computer that wrote it: a relative path's rule.
+      if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
       const f = await this.options.home.resolvePath(
         source.path,
         { allowRelative: true, allowTilde: true },

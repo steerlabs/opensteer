@@ -1,14 +1,16 @@
 import {
   OpensteerError,
+  isAbsoluteThreadFolder,
   nextMarkColor,
   type EnvironmentId,
   type HarnessInstanceId,
   type UserId,
   type ThreadTitleSource,
 } from "@opensteer/core";
-import type { InsertObject, Transaction } from "kysely";
+import { sql, type InsertObject, type Transaction } from "kysely";
 import type { DatabaseSchema, ThreadRow } from "./schema.js";
-import { requireExecutionEnvironmentAccess } from "./store-primitives.js";
+import { agentsOffMessage, environmentAgentsOff } from "./device-store.js";
+import { executionEnvironmentAdmitted } from "./resource-access.js";
 
 type ThreadParents = {
   readonly createdBy: UserId;
@@ -41,18 +43,30 @@ export async function prepareThreadInsertion(
   parents: ThreadParents,
   expectedHarnessRevision?: number,
 ): Promise<(values: ThreadValues) => Promise<ThreadRow>> {
-  await transaction
+  const environment = await transaction
     .selectFrom("executionEnvironments")
-    .select("id")
+    .select(["id", "kind"])
     .where("id", "=", parents.environmentId)
     .forShare()
     .executeTakeFirst();
-  await requireExecutionEnvironmentAccess(
-    transaction,
-    parents.environmentId,
-    parents.createdBy,
-    "Execution environment is not available to this user",
-  );
+  // The one predicate, and the computer's Agents switch, in one statement.
+  const {
+    rows: [place],
+  } = await sql<{ admitted: boolean; agentsOff: boolean }>`
+    select ${executionEnvironmentAdmitted(parents.environmentId, parents.createdBy)} as admitted,
+      ${environmentAgentsOff(parents.environmentId)} as agents_off
+  `.execute(transaction);
+  if (!place?.admitted)
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "Execution environment is not available to this user",
+    });
+  if (place.agentsOff)
+    throw new OpensteerError({
+      code: "forbidden",
+      reason: "device-access-off",
+      message: agentsOffMessage,
+    });
   const profile = await transaction
     .selectFrom("harnessInstances")
     .select(["enabled", "environmentId", "removedAt", "runtimeRevision"])
@@ -72,6 +86,17 @@ export async function prepareThreadInsertion(
   if (expectedHarnessRevision !== undefined && profile.runtimeRevision !== expectedHarnessRevision)
     throw harnessRevisionChanged();
   return async (values) => {
+    if (
+      typeof values.folder === "string" &&
+      values.folder.length > 0 &&
+      !isAbsoluteThreadFolder(values.folder) &&
+      environment?.kind !== "main"
+    ) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Relative task folders are only supported on the Home computer",
+      });
+    }
     const recent = await transaction
       .selectFrom("threads")
       .select("color")

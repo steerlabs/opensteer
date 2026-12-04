@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -324,4 +325,83 @@ describe("ExecutionContainment without process environments", () => {
     await expect(containment.reapEarlierBoots()).resolves.toBe("unverifiable");
     await expect(containment.reapBoot()).resolves.toBe("unverifiable");
   });
+});
+
+describe("ExecutionContainment under memory pressure", () => {
+  const launchOf = (containment: ExecutionContainment, script: string) =>
+    containment.wrap(
+      "run_oom",
+      (input) => input,
+    )({
+      args: ["-e", script, "a", "b c"],
+      cwd: tmpdir(),
+      environment: { PATH: process.env.PATH ?? "" },
+      executable: process.execPath,
+    });
+  async function output(launch: ReturnType<ReturnType<ExecutionContainment["wrap"]>>) {
+    const child = spawn(launch.executable, [...launch.args], {
+      cwd: launch.cwd,
+      env: { ...launch.environment },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+    const [code] = (await withTimeout(once(child, "exit"), 10_000, {
+      timeoutError: () => new Error("The wrapped launch never exited"),
+    })) as [number | null];
+    return { code, out };
+  }
+  const printArguments = "process.stdout.write(JSON.stringify(process.argv.slice(1)))";
+
+  it("leaves a launch as it is off Linux, or where Linux has no shell to raise its score", async () => {
+    const directory = await dataDirectory();
+    for (const containment of [
+      new ExecutionContainment({ bootId: "rbt_oom", dataDirectory: directory, platform: "darwin" }),
+      new ExecutionContainment({
+        bootId: "rbt_oom",
+        dataDirectory: directory,
+        oomShell: join(directory, "no-shell"),
+        platform: "linux",
+      }),
+    ])
+      expect(launchOf(containment, printArguments)).toMatchObject({
+        args: ["-e", printArguments, "a", "b c"],
+        executable: process.execPath,
+      });
+  });
+
+  it.runIf(platformVerifies)(
+    "starts a Linux launch through a shell that raises its score and runs it unchanged, even where the score cannot be written",
+    async () => {
+      // Forced on here: off Linux there is no /proc/self/oom_score_adj to write, and the launch
+      // must still run exactly as asked.
+      const launch = launchOf(
+        new ExecutionContainment({
+          bootId: "rbt_oom",
+          dataDirectory: await dataDirectory(),
+          platform: "linux",
+        }),
+        printArguments,
+      );
+      expect(launch.executable).toBe("/bin/sh");
+      await expect(output(launch)).resolves.toEqual({
+        code: 0,
+        out: JSON.stringify(["a", "b c"]),
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "puts every process a Linux launch starts first in the kernel's line when memory runs out",
+    async () => {
+      const launch = launchOf(
+        new ExecutionContainment({ bootId: "rbt_oom", dataDirectory: await dataDirectory() }),
+        `const { execFileSync } = require("node:child_process");
+        const own = require("node:fs").readFileSync("/proc/self/oom_score_adj", "utf8").trim();
+        const child = execFileSync("cat", ["/proc/self/oom_score_adj"], { encoding: "utf8" }).trim();
+        process.stdout.write(own + " " + child);`,
+      );
+      await expect(output(launch)).resolves.toEqual({ code: 0, out: "1000 1000" });
+    },
+  );
 });

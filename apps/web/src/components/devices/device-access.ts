@@ -23,6 +23,7 @@ export const capabilityLabel: Readonly<Record<DeviceCapability, string>> = {
   browser: deviceWords("devices.switch.browser"),
   apps: deviceWords("devices.switch.apps"),
   files: deviceWords("devices.switch.files"),
+  agents: deviceWords("devices.switch.agents"),
 };
 
 /** The setup screen's words, about the Mac the person is sitting at. */
@@ -30,15 +31,17 @@ export const capabilityDetailHere: Readonly<Record<DeviceCapability, string>> = 
   browser: "Open and use tabs on this Mac",
   apps: deviceWords("devices.switch.appsDetail"),
   files: deviceWords("devices.switch.filesDetail"),
+  agents: deviceWords("devices.switch.agentsDetail"),
 };
 
 const capabilityDetail: Readonly<Record<DeviceCapability, string>> = {
   browser: deviceWords("devices.switch.browserDetail"),
   apps: deviceWords("devices.switch.appsDetail"),
   files: deviceWords("devices.switch.filesDetail"),
+  agents: deviceWords("devices.switch.agentsDetail"),
 };
 
-const homeFixedDetail = "Always on. Tasks run here.";
+const homeFixedDetail = "Always on. Opensteer lives on this computer.";
 const olderHostDetail = "Always on. Update Opensteer on your Home Mac to switch it off.";
 
 export type DeviceSwitch =
@@ -123,7 +126,7 @@ export function deviceUsesLine(machine: MachineSummary, devicesAvailable: boolea
 
 /** "Online", "Offline · last seen Tuesday", or Home's role, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
-  if (hostsDeployment(machine)) return "Home · tasks run here";
+  if (hostsDeployment(machine)) return "Home · Opensteer lives here";
   const screen = phoneScreenStatus(machine);
   if (screen) return screen.label;
   const stopped = deviceStoppedLabel(machine, now);

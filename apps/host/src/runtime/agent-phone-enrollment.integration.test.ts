@@ -205,7 +205,6 @@ integration.sequential("An Android phone joining a Deployment", () => {
         agents: {
           environmentIds: [createId("environment")],
           harnessDrivers: [],
-          maxConcurrentRuns: 1,
           workspaceBackings: ["local-directory"],
           localStorage: {
             storageAuthorityId: `lsa_${randomUUID()}`,
@@ -629,7 +628,7 @@ integration.sequential("An Android phone joining a Deployment", () => {
       .execute();
     const grants = Object.fromEntries(rows.map((row) => [row.idempotencyKey, row.allowedModules]));
     expect(grants).toMatchObject({
-      reachable: ["browser", "integrations", "messaging", "shell"],
+      reachable: ["agents", "browser", "integrations", "messaging", "shell"],
       messaging: ["integrations", "messaging"],
     });
   }, 120_000);

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createId, type RunnerId } from "@opensteer/core";
 import { expect, vi } from "vitest";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
-import { IntegrationPlatformStore, personalReachableGrant } from "@opensteer/database";
+import { IntegrationPlatformStore, personalComputerGrant } from "@opensteer/database";
 import {
   enrollTestRunner,
   describeStore,
@@ -26,7 +26,7 @@ describeStore("plugin devices", (test) => {
     const pluginComputerId = createId("runner");
     await f.enablePersonalRemoteAccess();
     await enrollTestRunner(f.store, {
-      allowedModules: personalReachableGrant,
+      allowedModules: personalComputerGrant,
       modules: reachOnlyModules,
       createdBy: run.userId,
       runnerKind: "local",
@@ -139,7 +139,7 @@ describeStore("plugin devices", (test) => {
       const moved = { runnerId: createId("runner"), userId: run.userId };
       await f.enablePersonalRemoteAccess();
       await enrollTestRunner(f.store, {
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         modules: reachOnlyModules,
         createdBy: run.userId,
         runnerKind: "local",

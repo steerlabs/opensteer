@@ -12,11 +12,13 @@ import {
   routeOnAccount,
   selectionForModel,
   selectionForRoute,
+  type ExecutionComputer,
   type ExecutionRoute,
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { AccessModeControl, accessModeGlyph } from "./access-mode-control.js";
+import { ComputerLabel, ComputerPicker } from "./computer-picker.js";
 import { Icon } from "./icon.js";
 import type { ExecutionAccess } from "./execution-settings.js";
 import { optionsSummary } from "@opensteer/client/host";
@@ -29,6 +31,21 @@ import {
   type ReviewedChoice,
 } from "./execution-review.js";
 
+export type ExecutionComputerControl =
+  | {
+      readonly computers: readonly ExecutionComputer[];
+      readonly kind: "picker";
+      readonly onSelect: (environmentId: string) => void;
+      readonly selectedEnvironmentId: string | null;
+    }
+  | {
+      readonly computer: Pick<
+        ExecutionComputer,
+        "agentsStopped" | "detail" | "glyph" | "name" | "online"
+      >;
+      readonly kind: "label";
+    };
+
 interface ExecutionControlsProps {
   access?: ExecutionAccess | undefined;
   /**
@@ -37,6 +54,7 @@ interface ExecutionControlsProps {
    * so the picker keeps naming it and the composer stays blocked.
    */
   blocked?: ExecutionSelection | null;
+  computer?: ExecutionComputerControl | undefined;
   disabled?: boolean;
   /**
    * Applies a new selection (server call for an existing Thread, local state
@@ -89,6 +107,7 @@ interface ExecutionControlsProps {
 export function ExecutionControls({
   access,
   blocked = null,
+  computer,
   disabled = false,
   onApply,
   onAuthenticate,
@@ -229,6 +248,16 @@ export function ExecutionControls({
             : null
         }
       />
+      {computer?.kind === "picker" ? (
+        <ComputerPicker
+          computers={computer.computers}
+          disabled={controlsDisabled}
+          onSelect={computer.onSelect}
+          selectedEnvironmentId={computer.selectedEnvironmentId}
+        />
+      ) : computer?.kind === "label" ? (
+        <ComputerLabel computer={computer.computer} />
+      ) : null}
       {access && accessWorthSeeing ? (
         <AccessModeControl
           disabled={controlsDisabled}

@@ -9,7 +9,7 @@ Woken as a background pass? Read this page, then follow `memory/prompts/light.md
 
 Memory does two jobs. **Context:** any new task already knows the person, their people, their work and how they like things done, so they never repeat themselves. **What needs them:** nothing they owe or wait on slips, and they are interrupted only when it is worth it.
 
-It lives in Agent home, where every task works:
+It lives in Agent home on the Home computer. A task on another computer remembers, corrects or forgets by writing there over `ssh` (its other-computers note names the Home's alias and the Agent home path):
 
 - **Instructions:** the person's own standing directions, in the `## ` section of `AGENTS.md` outside `## Memory` whose heading ends in "instructions".
 - **Summary:** the `## Memory` section of `AGENTS.md`, which every task receives: who the person is, what matters now and links to notes. Under 4 KB. Replace only its contents, which end at the next `## ` heading; keep every other byte of `AGENTS.md` unchanged.

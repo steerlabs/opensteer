@@ -169,12 +169,14 @@ export async function admitRunToolCallInTransaction(
   if (!/^[0-9a-f]{64}$/.test(input.requestFingerprint)) {
     throw new TypeError("Tool request fingerprint must be a SHA-256 hex digest");
   }
-  if (mode === "admit") await input.commandAdmit?.(transaction);
+  if (mode === "admit") {
+    await input.commandAdmit?.(transaction);
+    await lockLineageConnection(
+      transaction,
+      await bindingAgentConnectionId(transaction, `run:${input.runId}`),
+    );
+  }
   const actionClass = actionClasses[input.action];
-  await lockLineageConnection(
-    transaction,
-    await bindingAgentConnectionId(transaction, `run:${input.runId}`),
-  );
   {
     const run = await transaction
       .selectFrom("runs")
@@ -281,14 +283,16 @@ export async function admitTriggerControlRequestInTransaction(
   if (!/^[0-9a-f]{64}$/.test(input.requestFingerprint)) {
     throw new TypeError("Trigger-control request fingerprint must be a SHA-256 hex digest");
   }
-  if (mode === "admit") await input.commandAdmit?.(transaction);
   const actionClass = actionClasses[input.action];
   const notFound = () =>
     new OpensteerError({ code: "not_found", message: "Automation occurrence not found" });
-  await lockLineageConnection(
-    transaction,
-    await bindingAgentConnectionId(transaction, `trigger:${input.occurrenceId}`, notFound),
-  );
+  if (mode === "admit") {
+    await input.commandAdmit?.(transaction);
+    await lockLineageConnection(
+      transaction,
+      await bindingAgentConnectionId(transaction, `trigger:${input.occurrenceId}`, notFound),
+    );
+  }
   {
     const occurrence = await transaction
       .selectFrom("triggerOccurrences")
@@ -368,11 +372,13 @@ export async function admitWatchControlRequestInTransaction(
   if (!/^[0-9a-f]{64}$/.test(input.requestFingerprint)) {
     throw new TypeError("Watch-control request fingerprint must be a SHA-256 hex digest");
   }
-  if (mode === "admit") await input.commandAdmit?.(transaction);
-  await lockLineageConnection(
-    transaction,
-    await bindingAgentConnectionId(transaction, `watch:${input.activationId}`),
-  );
+  if (mode === "admit") {
+    await input.commandAdmit?.(transaction);
+    await lockLineageConnection(
+      transaction,
+      await bindingAgentConnectionId(transaction, `watch:${input.activationId}`),
+    );
+  }
   const activation = await transaction
     .selectFrom("triggerWatchActivations")
     .select("id")

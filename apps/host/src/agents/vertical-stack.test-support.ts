@@ -214,8 +214,6 @@ export interface VerticalStackOptions {
   readonly agentsStoppedSince?: string | null;
   /** Original Host diagnostics, before an acceptance journey scrubs exports. */
   readonly hostLog?: (line: string) => void;
-  /** Runs the one Runner executes at once; one unless a journey needs more. */
-  readonly maxConcurrentRuns?: number;
   /** How long a Run survives without word from its Runner; shortened by reattach journeys. */
   readonly executionLeaseMs?: number;
   /** Where the Runner reads model server apps' own settings; a temporary home in tests. */

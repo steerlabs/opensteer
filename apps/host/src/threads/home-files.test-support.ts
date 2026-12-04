@@ -84,14 +84,14 @@ export function createInProcessHomeFilesTransport(options: {
       if (runnerId !== options.runnerId || options.online?.() === false) {
         throw new OpensteerError({
           code: "runner_offline",
-          message: "The hosting computer is offline",
+          message: "The Home computer is offline",
         });
       }
       if (options.supported?.() === false) {
         throw new OpensteerError({
           code: "conflict",
           reason: "unsupported-runner",
-          message: "Update the hosting computer to access Agent home files",
+          message: "Update the Home computer to access Agent home files",
         });
       }
       const requestId = randomUUID();

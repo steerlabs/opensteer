@@ -139,11 +139,17 @@ it("groups bound sessions without losing legacy sessions or plugin equipment", (
   expect(view.otherDevices).toEqual([plugin]);
 });
 it("reads legacy switches without widening files access", () => {
-  expect(deviceAccess({ reach: "nobody" })).toEqual({ browser: true, apps: true, files: false });
-  expect(deviceAccess({ reach: "owner", browser: false, apps: false })).toEqual({
+  expect(deviceAccess({ reach: "nobody" })).toEqual({
+    browser: true,
+    apps: true,
+    files: false,
+    agents: true,
+  });
+  expect(deviceAccess({ reach: "owner", browser: false, apps: false, agents: false })).toEqual({
     browser: false,
     apps: false,
     files: true,
+    agents: false,
   });
 });
 it("turns a switch off and on again without widening what was saved underneath", () => {
@@ -175,6 +181,13 @@ it("turns a switch off and on again without widening what was saved underneath",
     forwarding: false,
     shares: saved.shares,
     browser: false,
+  });
+  expect(withDeviceSwitch(saved, "agents", false)).toEqual({
+    reach: "owner",
+    commands: false,
+    forwarding: false,
+    shares: saved.shares,
+    agents: false,
   });
 });
 
@@ -243,6 +256,44 @@ describe("device access rows", () => {
       { capability: "apps", kind: "switch", on: false },
       { capability: "files", kind: "switch", on: true },
     ]);
+  });
+
+  it("offers Run tasks on computers with agents, fixes it on Home, and omits it on phones", () => {
+    const laptop = device({
+      allowedModules: ["agents", "browser", "integrations", "shell"],
+      modules: ["agents", "browser", "integrations", "shell"],
+      device: { form: "laptop", platform: "macos" },
+    });
+    expect(deviceAccessRows(laptop, true)).toContainEqual({
+      capability: "agents",
+      kind: "switch",
+      on: true,
+    });
+    const phone = device({
+      allowedModules: ["agents", "browser", "integrations"],
+      modules: ["browser", "integrations"],
+      device: { form: "phone", platform: "android" },
+    });
+    expect(rows(phone)).not.toContain("agents");
+    const home = mockDeviceMachine(
+      MachineSummarySchema.parse({
+        ...machine("rnr_home", "home"),
+        allowedModules: ["agents", "browser", "integrations", "shell"],
+        modules: {
+          agents: unreported,
+          browser: unreported,
+          integrations: unreported,
+          shell: unreported,
+        },
+        ownership: "deployment",
+        revocable: false,
+      }),
+    );
+    expect(deviceAccessRows(home, true)).toContainEqual({
+      capability: "agents",
+      kind: "fixed",
+      reason: "home",
+    });
   });
 });
 
@@ -375,4 +426,40 @@ it("says a Device whose person stopped agents on it is stopped, with the time, o
   });
   expect(isDeviceStopped(running)).toBe(false);
   expect(computerStatus(running, now).label).toBe("Online");
+});
+
+it("marks temporary computers in devicesView with their one-sentence explanation and never hides them", async () => {
+  const { deviceTemporaryDetail, deviceWords, isTemporaryComputer } = await import("./index.js");
+  const temporary = MachineSummarySchema.parse({
+    ...machine("rnr_temp", "computer"),
+    lifecycle: "temporary",
+    name: "Cloud worker",
+    status: "online",
+  });
+  const permanent = MachineSummarySchema.parse({
+    ...machine("rnr_perm", "computer"),
+    name: "Studio Mac",
+    status: "online",
+  });
+
+  expect(isTemporaryComputer(temporary)).toBe(true);
+  expect(deviceTemporaryDetail(temporary)).toBe(deviceWords("devices.temporary.explain"));
+  expect(isTemporaryComputer(permanent)).toBe(false);
+  expect(deviceTemporaryDetail(permanent)).toBeNull();
+
+  const view = devicesView({ machines: [permanent, temporary], sessions: [], hereId: null });
+  expect(
+    view.devices.map(({ label, temporary: isTemp, temporaryDetail }) => ({
+      label,
+      temporary: isTemp,
+      temporaryDetail,
+    })),
+  ).toEqual([
+    { label: "Studio Mac", temporary: false, temporaryDetail: null },
+    {
+      label: "Cloud worker",
+      temporary: true,
+      temporaryDetail: deviceWords("devices.temporary.explain"),
+    },
+  ]);
 });

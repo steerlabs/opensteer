@@ -68,6 +68,7 @@ import {
   deviceRemoval,
   deviceSwitches,
   deviceSwitchesFooter,
+  deviceTemporaryDetail,
   isHome,
   type DeviceSwitchKey,
   type DeviceSwitchRow,
@@ -218,6 +219,8 @@ function DevicePage(props: {
       enrollment?.state === "pending" &&
       enrollment.deploymentId === props.deploymentId &&
       enrollment.enrollmentId === machine.enrollmentId;
+    const temporaryDetail = deviceTemporaryDetail(machine);
+    const pendingFooter = footer ?? (temporaryDetail ? { text: temporaryDetail } : undefined);
     return (
       <NativeSettingsPage
         sections={[
@@ -231,6 +234,7 @@ function DevicePage(props: {
                 label: machine.expiresAt
                   ? `Setup expires ${machine.expiresAt}`
                   : "Setup has not finished",
+                ...(temporaryDetail ? { detail: deviceWords("devices.temporary.badge") } : {}),
               },
               ...(ownPending
                 ? [
@@ -264,7 +268,7 @@ function DevicePage(props: {
                   }, ownPending),
               },
             ],
-            ...(footer ? { footer } : {}),
+            ...(pendingFooter ? { footer: pendingFooter } : {}),
           },
         ]}
       />
@@ -343,16 +347,19 @@ function DevicePage(props: {
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
   const removal = deviceRemoval(machine, { noun: thisPhoneNoun, profiles, thisDevice });
   const kind = isHome(machine) ? null : deviceKindLabel(machine);
+  const temporaryDetail = deviceTemporaryDetail(machine);
+  const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
   const state =
     deviceStoppedLabel(machine) ??
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, deviceLendsApps(machine), thisPhoneNoun).text
       : isHome(machine)
-        ? "Home · tasks run here"
-        : [kind, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
+        ? "Home · Opensteer lives here"
+        : [kind, temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
             .filter(Boolean)
             .join(" · "));
   const status = thisDevice ? `This ${thisPhoneNoun} · ${state}` : state;
+  const nameFooter = temporaryDetail ? `${status}\n${temporaryDetail}` : status;
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const browser = deviceBrowser(machine, profiles);
   const tab = TabTargetSchema.safeParse({ kind: "phone", computerId: machine.id });
@@ -805,7 +812,7 @@ function DevicePage(props: {
     {
       key: "name",
       title: "",
-      footer: { text: status },
+      footer: { text: nameFooter },
       rows: [
         {
           key: "name",

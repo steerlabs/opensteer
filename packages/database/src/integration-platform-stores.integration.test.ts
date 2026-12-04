@@ -537,7 +537,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
           id: runnerId,
           kind: ownerKind === "user" ? "local" : "managed",
           lastSeenAt: null,
-          maxConcurrentRuns: null,
           moduleDescriptors: jsonValue({}),
           name,
           ownerKind,

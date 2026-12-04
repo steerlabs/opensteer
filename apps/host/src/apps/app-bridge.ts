@@ -600,7 +600,10 @@ export class AppBridgeService {
     map.set(appId, timestamps);
   }
 
-  async #resolveDefaultPlacement(userId: UserId): Promise<{
+  async #resolveDefaultPlacement(
+    userId: UserId,
+    options?: { readonly requireHome?: boolean },
+  ): Promise<{
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
@@ -609,12 +612,19 @@ export class AppBridgeService {
       this.#store.listEnvironmentsForUser(userId, 50),
       this.#store.getAgentHomeSettings(userId),
     ]);
-    const ordered = this.#runners
-      ? [
-          ...environments.filter((env) => this.#runners!.isAvailable(env.id)),
-          ...environments.filter((env) => !this.#runners!.isAvailable(env.id)),
-        ]
-      : [...environments];
+    const eligible = environments.filter(
+      (env) =>
+        env.agentsOn !== false &&
+        (!options?.requireHome || env.kind === "main" || env.kind === undefined),
+    );
+    const ordered = [...eligible].sort((left, right) => {
+      const leftHome = left.kind === "main" ? 0 : 1;
+      const rightHome = right.kind === "main" ? 0 : 1;
+      if (leftHome !== rightHome) return leftHome - rightHome;
+      const leftAvailable = this.#runners ? (this.#runners.isAvailable(left.id) ? 0 : 1) : 0;
+      const rightAvailable = this.#runners ? (this.#runners.isAvailable(right.id) ? 0 : 1) : 0;
+      return leftAvailable - rightAvailable;
+    });
     const excluded = excludedBackgroundAccounts(settings);
     for (const env of ordered) {
       const [harnesses, catalogs] = await Promise.all([
@@ -800,7 +810,9 @@ export class AppBridgeService {
       case "tasks.create": {
         const { message, title, folder } = parseOrBadRequest(tasksCreateParamsSchema, rawParams);
         const normalizedFolder = folder ? normalizeThreadFolder(folder) : null;
-        const placement = await this.#resolveDefaultPlacement(userId);
+        const placement = await this.#resolveDefaultPlacement(userId, {
+          requireHome: Boolean(normalizedFolder),
+        });
         const initialTitle =
           title ?? (message.split(/\r?\n/u, 1)[0]?.trim().slice(0, 240) || "New task");
         // Security invariant: apps can NEVER create full-access or auto tasks.

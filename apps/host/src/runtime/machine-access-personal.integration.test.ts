@@ -20,11 +20,11 @@ import {
   waitForCondition,
   type ShellAccessScenario,
 } from "./machine-access-protocol.test-support.js";
-import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
+import { testRpcData } from "../server/test-host-api-request.js";
 
 /**
  * What a Personal Deployment does with a computer that is not the one it runs
- * on: it admits only reachable ones, only while there is a route for them to
+ * on: it admits the person's computers and phones, only while there is a route for them to
  * arrive on, and it takes their connections away the moment that route changes.
  */
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -97,7 +97,7 @@ integration("Personal computer membership", () => {
     // Nothing was revoked: the computer is still a member, merely offline. The
     // computer the Deployment runs on never travelled that route and stays.
     expect(machines.find((machine) => machine.id === target.runnerId)).toMatchObject({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       status: "offline",
     });
     expect(machines.find((machine) => machine.id === caller.runnerId)).toMatchObject({
@@ -285,30 +285,19 @@ integration("Personal computer membership", () => {
     await registry.close();
   }, 180_000);
 
-  it("issues a Personal enrollment only for a computer that is reachable and nothing else", async () => {
+  it("issues a Personal computer enrollment that runs tasks, whatever its app asked for", async () => {
     scenario = await startShellAccessScenario(databaseUrl, { policy: openPolicy });
     const { host } = scenario;
 
-    const refused = await testRpcRequest(
-      host.origin,
-      "commands.dispatch",
-      {
+    // A computer the person connects runs tasks: asking for agents is honoured...
+    await expect(
+      enrollmentToken(host, {
         allowedModules: ["agents"],
         idempotencyKey: "personal-agents",
         name: "Another Mac",
-        type: "runner.enrollment.createLocal",
-      },
-      { headers: host.ownerHeaders },
-    );
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toMatchObject({
-      error: {
-        code: "forbidden",
-        message: "Only reachable computers can join a Personal Deployment.",
-      },
-    });
-
-    // The same person, the same route, asking for reach: honoured.
+      }),
+    ).resolves.toEqual(expect.any(String));
+    // ...and so is asking for reach only: both hold the one computer grant.
     await expect(
       enrollmentToken(host, {
         allowedModules: ["shell"],
@@ -316,6 +305,16 @@ integration("Personal computer membership", () => {
         name: "Another Mac",
       }),
     ).resolves.toEqual(expect.any(String));
+    const granted = await host.store.database
+      .selectFrom("runnerEnrollments")
+      .select(["idempotencyKey", "allowedModules"])
+      .where("idempotencyKey", "in", ["personal-agents", "personal-shell"])
+      .orderBy("idempotencyKey")
+      .execute();
+    expect(granted.map(({ allowedModules }) => [...allowedModules].sort())).toEqual([
+      ["agents", "browser", "integrations", "messaging", "shell"],
+      ["agents", "browser", "integrations", "messaging", "shell"],
+    ]);
   }, 180_000);
 });
 

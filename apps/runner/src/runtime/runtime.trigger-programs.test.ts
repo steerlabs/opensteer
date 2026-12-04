@@ -6,7 +6,7 @@ import { RunnerRuntime, type RunnerMessageSink } from "./runtime.js";
 
 describe("Runner Trigger program concurrency", () => {
   it("admits two concurrent Runs in the same folder", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 2, maxConcurrentTriggerPrograms: 1 });
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 1 });
     const computerId = createId("runner");
     const first = runCommand(fixture.environmentId, computerId);
     const second = runCommand(fixture.environmentId, computerId);
@@ -23,8 +23,8 @@ describe("Runner Trigger program concurrency", () => {
     }
   });
 
-  it("admits a Trigger program while the Run pool is saturated", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 1, maxConcurrentTriggerPrograms: 1 });
+  it("admits a Trigger program while a Run is running", async () => {
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 1 });
     const computerId = createId("runner");
     const run = runCommand(fixture.environmentId, computerId);
     const trigger = triggerCommand(fixture.environmentId, computerId);
@@ -43,7 +43,7 @@ describe("Runner Trigger program concurrency", () => {
   });
 
   it("admits two concurrent Trigger programs in the same folder", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 1, maxConcurrentTriggerPrograms: 2 });
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 2 });
     const computerId = createId("runner");
     const first = triggerCommand(fixture.environmentId, computerId);
     const second = triggerCommand(fixture.environmentId, computerId);
@@ -64,7 +64,7 @@ describe("Runner Trigger program concurrency", () => {
   });
 
   it("admits a Run while the Trigger program pool is saturated", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 1, maxConcurrentTriggerPrograms: 1 });
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 1 });
     const run = runCommand(fixture.environmentId);
     const trigger = triggerCommand(fixture.environmentId);
     try {
@@ -82,7 +82,7 @@ describe("Runner Trigger program concurrency", () => {
   });
 
   it("returns a retryable conflict when only the Trigger program pool is saturated", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 1, maxConcurrentTriggerPrograms: 1 });
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 1 });
     const first = triggerCommand(fixture.environmentId);
     const second = triggerCommand(fixture.environmentId);
     try {
@@ -103,7 +103,7 @@ describe("Runner Trigger program concurrency", () => {
   });
 
   it("keeps active firings running across connectionLost and reports them in attachFiringInventory", async () => {
-    const fixture = runtimeFixture({ maxConcurrentRuns: 1, maxConcurrentTriggerPrograms: 2 });
+    const fixture = runtimeFixture({ maxConcurrentTriggerPrograms: 2 });
     const trigger = triggerCommand(fixture.environmentId);
     try {
       await expect(fixture.runtime.handleCommand(trigger, fixture.sink)).resolves.toEqual({
@@ -150,10 +150,7 @@ describe("Runner Trigger program concurrency", () => {
   });
 });
 
-function runtimeFixture(input: {
-  readonly maxConcurrentRuns: number;
-  readonly maxConcurrentTriggerPrograms: number;
-}) {
+function runtimeFixture(input: { readonly maxConcurrentTriggerPrograms: number }) {
   const environmentId = createId("environment");
   let abortedPreparations = 0;
   const runtime = new RunnerRuntime({
@@ -173,7 +170,6 @@ function runtimeFixture(input: {
     plugins: async () => {
       throw new Error("A blocked Workspace preparation must not materialize plugin skills");
     },
-    maxConcurrentRuns: input.maxConcurrentRuns,
     maxConcurrentTriggerPrograms: input.maxConcurrentTriggerPrograms,
     dataDirectory: dirname("/runner/private/harness-state"),
     privateStateDirectory: "/runner/private/harness-state",
@@ -207,7 +203,10 @@ function runCommand(
   const runId = createId("run");
   const threadId = createId("thread");
   return {
-    agentHome: { computerId, path: "/runner/runs/control/workspace" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId, path: "/runner/runs/control/workspace" },
+    },
     commandId: createId("command"),
     context: {
       environmentId,
@@ -226,7 +225,10 @@ function triggerCommand(
 ): Extract<RunnerCommand, { readonly type: "trigger.execute" }> {
   const occurrenceId = createId("triggerOccurrence");
   return {
-    agentHome: { computerId, path: "/runner/runs/control/workspace" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId, path: "/runner/runs/control/workspace" },
+    },
     commandId: createId("command"),
     context: {
       executionGeneration: 1,

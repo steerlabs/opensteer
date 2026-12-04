@@ -323,6 +323,7 @@ function makeFixture(
   const service = new AppBridgeService(options);
   return {
     service,
+    store: options.store,
     userId,
     appId,
     sessionId,
@@ -702,5 +703,81 @@ describe("AppBridgeService", () => {
         code: "not_found",
       });
     }
+  });
+
+  it("prefers Home over away computers and skips environments with agentsOn disabled", async () => {
+    const fixture = makeFixture({ access: "read-write" });
+    const awayEnvId = createId("environment");
+    const homeEnvId = createId("environment");
+    const offEnvId = createId("environment");
+    const awayHarnessId = createId("harnessInstance");
+    const homeHarnessId = createId("harnessInstance");
+    vi.mocked(fixture.store.listEnvironmentsForUser).mockResolvedValue([
+      { id: offEnvId, kind: "main", name: "Off Home", agentsOn: false } as never,
+      { id: awayEnvId, kind: "local", name: "Away Box", agentsOn: true } as never,
+      { id: homeEnvId, kind: "main", name: "Home Mac", agentsOn: true } as never,
+    ]);
+    vi.mocked(fixture.store.listHarnessInstances).mockImplementation(async (options) => {
+      const envId = options?.environmentIds?.[0];
+      if (envId === awayEnvId) {
+        return [
+          {
+            id: awayHarnessId,
+            environmentId: awayEnvId,
+            driverKind: "claude-code",
+            sourceId: "src-away",
+            isDefault: true,
+            enabled: true,
+            removedAt: null,
+          } as never,
+        ];
+      }
+      if (envId === homeEnvId) {
+        return [
+          {
+            id: homeHarnessId,
+            environmentId: homeEnvId,
+            driverKind: "claude-code",
+            sourceId: "src-home",
+            isDefault: true,
+            enabled: true,
+            removedAt: null,
+          } as never,
+        ];
+      }
+      return [];
+    });
+    vi.mocked(fixture.store.listHarnessCatalogs).mockImplementation(async ([envId]) => [
+      {
+        harnessInstanceId: envId === homeEnvId ? homeHarnessId : awayHarnessId,
+        catalog: {
+          status: "ready",
+          defaultProviderId: "anthropic",
+          defaultModelId: "claude-sonnet-4-5",
+          models: [
+            {
+              providerId: "anthropic",
+              modelId: "claude-sonnet-4-5",
+              displayName: "Sonnet",
+              isDefault: true,
+              options: [],
+            },
+          ],
+        },
+      } as never,
+    ]);
+
+    await fixture.service.rpc(fixture.userId, fixture.appId, {
+      method: "tasks.create",
+      params: { message: "Check home placement", folder: "reports" },
+    });
+    expect(fixture.threadCreate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        environmentId: homeEnvId,
+        harnessInstanceId: homeHarnessId,
+        folder: "reports",
+      }),
+    );
   });
 });

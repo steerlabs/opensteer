@@ -34,7 +34,7 @@ import { needsYouPage } from "./needs-you-store.js";
 import { NotificationStore } from "./notification-store.js";
 import { requestFromRow } from "./request-persistence.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { personalReachableGrant } from "./runner-store.js";
+import { personalComputerGrant } from "./runner-store.js";
 import { TabStore } from "./tab-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import {
@@ -134,7 +134,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
       const expectedRename = cleaned[(index + 1) % cleaned.length]!;
       const runnerId = createId("runner");
       const enrollment = {
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         createdBy: userId,
         expiresAt: new Date(Date.now() + 60_000),
         id: `outside-${runnerId}`,

@@ -34,7 +34,7 @@ export function mockDeviceMachine(machine: MachineSummary): MachineSummary {
   const kind = machine.kind ?? (home ? "home" : phone ? "agent-phone" : "unknown");
   const access = machine.access
     ? deviceAccess(machine.access.policy)
-    : { browser: true, apps: true, files: true };
+    : { browser: true, apps: true, files: true, agents: true };
   const capability = (
     supported: boolean,
     enabled: boolean,
@@ -74,6 +74,15 @@ export function mockDeviceMachine(machine: MachineSummary): MachineSummary {
         home || (machine.allowedModules?.includes("shell") && machine.device?.form !== "phone"),
       ),
       access.files,
+      !home,
+    ),
+    agents: capability(
+      Boolean(
+        home ||
+        ((machine.allowedModules?.includes("agents") || machine.modules?.agents !== undefined) &&
+          machine.device?.form !== "phone"),
+      ),
+      home || access.agents,
       !home,
     ),
   };

@@ -540,8 +540,7 @@ export type TaskWaitingReasonKind =
   | "account-preparing"
   | "computer-offline"
   | "open-helper"
-  | "stop-unconfirmed"
-  | "waiting-for-run";
+  | "stop-unconfirmed";
 export interface TaskWaitingReason {
   readonly kind: TaskWaitingReasonKind;
   readonly label: string;

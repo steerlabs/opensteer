@@ -73,8 +73,14 @@ function host(kind: Host["kind"], props: Record<string, unknown>, children: Reac
   const label = props["accessibilityLabel"];
   if (typeof label === "string") attributes["aria-label"] = label;
   if (typeof props["testID"] === "string") attributes["data-testid"] = props["testID"];
-  if (props["accessibilityRole"] === "button" || props["accessibilityRole"] === "link")
+  if (
+    props["accessibilityRole"] === "button" ||
+    props["accessibilityRole"] === "link" ||
+    props["accessibilityRole"] === "switch"
+  )
     attributes["role"] = props["accessibilityRole"];
+  if (typeof props["aria-checked"] === "boolean")
+    attributes["aria-checked"] = String(props["aria-checked"]);
   if (typeof props["onPress"] === "function") {
     attributes["onClick"] = props["disabled"] === true ? undefined : props["onPress"];
     attributes["data-pressable"] = "";
@@ -121,6 +127,24 @@ function ActivityIndicator(props: Record<string, unknown>) {
 function Image(props: Record<string, unknown>) {
   return host("Image", props, null);
 }
+function Switch(props: Record<string, unknown>) {
+  const value = props["value"] === true;
+  const onValueChange = props["onValueChange"];
+  return host(
+    "View",
+    {
+      ...props,
+      accessibilityRole: "switch",
+      "aria-checked": value,
+      onPress:
+        typeof onValueChange === "function"
+          ? () => (onValueChange as (next: boolean) => void)(!value)
+          : undefined,
+      style: [{ height: 31, width: 51 }, props["style"]],
+    },
+    null,
+  );
+}
 
 const absoluteFill = { bottom: 0, left: 0, position: "absolute", right: 0, top: 0 } as const;
 
@@ -161,6 +185,7 @@ export const layoutReactNative = {
     flatten,
     hairlineWidth: 1 / 3,
   },
+  Switch,
   Text,
   TextInput,
   View,

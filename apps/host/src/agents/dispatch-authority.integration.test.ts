@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readPluginSnapshot, pluginSnapshotDigest } from "@opensteer/agent-plugins";
-import { OpensteerError, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
+import { createId, OpensteerError, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
 import {
   AgentConnectionStore,
   ChannelStore,
@@ -61,8 +61,6 @@ function dispatcher(
   },
   sent: RunnerCommand[],
   issued: (readonly string[])[],
-  /** A one-slot Runner as RunnerRegistry counts it: attached, agents running, full or not. */
-  capacity?: { readonly full: () => boolean },
 ) {
   const { store } = storeFixture;
   const identity = {
@@ -79,6 +77,7 @@ function dispatcher(
     runnerId,
   };
   return new HostCommandDispatcher({
+    readAgentInstructions: async () => null,
     store,
     triggers: new TriggerStore(store.database),
     executionLeaseMs: 90_000,
@@ -135,7 +134,7 @@ function dispatcher(
       isAttached: () => true,
       areAgentsStopped: () => false,
       isHarnessPreparing: () => false,
-      hasRunCapacity: () => !(capacity?.full() ?? false),
+      takesNewRuns: () => true,
     } as unknown as RunnerRegistry,
   });
 }
@@ -377,89 +376,48 @@ describeStore("a connected agent's authority at the send", (it) => {
     expect(claimed?.terminalFailure ?? null).toBeNull();
   });
 
-  it("says a Run waits for another when its computer's one slot is taken, with no Runner refusal, and writes it once", async ({
+  it("starts another task's Run on the same computer while a Run there waits on the person, with no hold", async ({
     storeFixture,
   }) => {
-    const { fixture } = await storeFixture.createChannelDeliveryFixture("waiting-for-run-slot");
-    const { database, store } = storeFixture;
-    // Run A owns the Runner's one slot elsewhere; Run B is queued on this task.
-    const queued = await store.enqueueThreadInput({
-      requestedBy: fixture.userId,
-      threadId: fixture.thread.id,
-      content: [{ type: "text", text: "Write the essay" }],
-      source: { kind: "human" },
-      policy: "queue",
-      idempotencyKey: "waiting-for-run-slot",
-    });
-    if (!queued.run || !queued.command) throw new Error("Expected a queued Run");
-    const sent: RunnerCommand[] = [];
-    const host = dispatcher(
-      storeFixture,
-      fixture.runnerId,
-      { planning: async () => {} },
-      sent,
-      [],
-      {
-        full: () => true,
-      },
-    );
-    const holds = vi.spyOn(store, "holdRunForAnotherRun");
-    const pending = (await store.listPendingCommands()).find(({ id }) => id === queued.command!.id);
-    if (!pending) throw new Error("Expected Run B's command to be pending");
-    // The Home's own capacity decision: no offer, so no Runner ever refuses it.
-    expect(host.isAvailable(pending, 0)).toBe(false);
-    const held = () =>
+    const { database, openLiveRequest, store } = storeFixture;
+    // Task A's Run is running on the computer and has asked the person something.
+    const waiting = await storeFixture.startRunFixture("waits-on-person");
+    await openLiveRequest(waiting, createId("request"));
+    const runOf = (runId: string) =>
       database
         .selectFrom("runs")
         .innerJoin("threads", "threads.id", "runs.threadId")
-        .innerJoin("commands", "commands.runId", "runs.id")
-        .select([
-          "runs.status",
-          "runs.startHoldReason",
-          "threads.runStartHoldReason",
-          "commands.status as command",
-        ])
-        .where("runs.id", "=", queued.run!.id)
+        .select(["runs.status", "runs.startHoldReason", "threads.runStartHoldReason"])
+        .where("runs.id", "=", runId as never)
         .executeTakeFirstOrThrow();
-    await vi.waitFor(async () =>
-      expect(await held()).toEqual({
-        command: "pending",
-        runStartHoldReason: "waiting-for-run",
-        startHoldReason: "waiting-for-run",
-        status: "queued",
-      }),
-    );
-    // Each later pass while the slot stays taken writes nothing more, on the row it read or on
-    // the row a new listing reads.
-    expect(host.isAvailable(pending, 0)).toBe(false);
-    const listed = async () =>
-      (await store.listPendingCommands()).find(({ id }) => id === queued.command!.id)!;
-    expect(host.isAvailable(await listed(), 0)).toBe(false);
-    expect(host.isAvailable(await listed(), 0)).toBe(false);
-    expect(holds).toHaveBeenCalledTimes(1);
-    expect(sent).toEqual([]);
-    // A ends; its Runner refuses B once for no stated reason (as while an engine profile is
-    // maintained), which returns B to the queue with no hold; C then takes the slot.
-    await store.claimCommand(queued.command.id, "waiting-for-run-slot");
-    await store.retryCommand(
-      queued.command.id,
-      Object.assign(new Error("Engine profile maintenance"), {
-        cause: { code: "conflict", message: "Engine profile maintenance", retryable: true },
-      }),
-    );
-    expect((await held()).startHoldReason).toBeNull();
-    // The Home sees the computer full again and reads B's row: it says B waits, once more.
-    expect(host.isAvailable(await listed(), 0)).toBe(false);
-    await vi.waitFor(async () =>
-      expect(await held()).toEqual({
-        command: "pending",
-        runStartHoldReason: "waiting-for-run",
-        startHoldReason: "waiting-for-run",
-        status: "queued",
-      }),
-    );
-    expect(host.isAvailable(await listed(), 0)).toBe(false);
-    expect(holds).toHaveBeenCalledTimes(2);
+    expect((await runOf(waiting.run.id)).status).toBe("waiting");
+    const sent: RunnerCommand[] = [];
+    const host = dispatcher(storeFixture, waiting.runnerId, { planning: async () => {} }, sent, []);
+    // Tasks B and C on the same computer: each Run is offered at once and starts.
+    for (const suffix of ["second-run", "third-run"]) {
+      const task = await storeFixture.createRunFixture(suffix);
+      expect(task.environmentId).toBe(waiting.environmentId);
+      const queued = await storeFixture.enqueueHumanTrigger({
+        requestedBy: task.userId,
+        threadId: task.threadId,
+        content: [{ type: "text", text: "Write the essay" }],
+        idempotencyKey: suffix,
+      });
+      const pending = (await store.listPendingCommands()).find(
+        ({ id }) => id === queued.command.id,
+      );
+      if (!pending) throw new Error(`Expected ${suffix}'s command to be offered`);
+      expect(host.isAvailable(pending)).toBe(true);
+      const claimed = await store.claimCommand(queued.command.id, suffix);
+      if (!claimed || claimed.terminalFailure) throw new Error(`Expected ${suffix} to be claimed`);
+      await host.dispatch(claimed.command, new AbortController().signal);
+      expect(await runOf(queued.run.id)).toMatchObject({
+        runStartHoldReason: null,
+        startHoldReason: null,
+      });
+    }
+    expect(sent.filter(({ type }) => type === "run.execute")).toHaveLength(2);
+    expect((await runOf(waiting.run.id)).status).toBe("waiting");
   });
 
   it("holds a chat's queued Run while the chat is paused, and never fails it for that", async ({
@@ -554,7 +512,7 @@ describeStore("a connected agent's authority at the send", (it) => {
         },
       },
       dispatcherId: "dispatch-planning",
-      maxConcurrentRuns: 1,
+      maxConcurrentDispatches: 1,
       maxConcurrentTriggerPrograms: 1,
       maxQueuedBytes: 1_000_000,
       maxQueuedCommands: 10,
@@ -705,7 +663,7 @@ describeStore("a connected agent's authority at the send", (it) => {
           dispatch: (command, signal) => host.dispatch(command, signal),
         },
         dispatcherId: `dispatch-wake-${back}`,
-        maxConcurrentRuns: 1,
+        maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 1,
         maxQueuedBytes: 1_000_000,
         maxQueuedCommands: 10,

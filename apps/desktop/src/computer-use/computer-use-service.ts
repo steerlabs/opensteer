@@ -141,10 +141,8 @@ export interface ComputerUseServiceOptions {
  * launching the helper, the one IPC client every slot shares, and one loopback
  * bridge per slot.
  *
- * It is wired for **every** supervised slot, whether or not that slot runs
- * agents: computer use reaches a Mac through the `integrations` module, which a
- * reach-only Runner has, so gating it on `runAgents` would make the feature
- * depend on a switch that is about something else entirely.
+ * It is wired for **every** supervised slot: computer use reaches a Mac through
+ * the `integrations` module.
  *
  * A readiness probe never installs or launches anything it does not have to:
  * a Mac where computer use was never set up reports both grants missing, and a

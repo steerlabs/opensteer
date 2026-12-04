@@ -26,9 +26,9 @@ describe("Desktop preview Host simulation", () => {
       state: "leaving",
       leaveUnconfirmed: true,
     });
-    await expect(
-      bridge.setUpDevice({ deploymentId: id, runnerName: "Mac", runAgents: false }),
-    ).rejects.toThrow("unconfirmed");
+    await expect(bridge.setUpDevice({ deploymentId: id, runnerName: "Mac" })).rejects.toThrow(
+      "unconfirmed",
+    );
   });
 
   it("serves a scoped shell and its matching environment detail through the Desktop transport", async () => {

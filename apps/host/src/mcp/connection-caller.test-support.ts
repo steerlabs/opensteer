@@ -63,7 +63,7 @@ afterEach(async () => {
 export async function serveMcp(
   fixture: Awaited<ReturnType<typeof createStoreFixture>>,
   options: {
-    readonly connected?: () => boolean;
+    readonly connected?: (environmentId: string) => boolean;
     readonly runScope?: import("../agents/run-tool-tokens.js").RunToolScope;
     readonly runScopes?: Readonly<
       Record<string, import("../agents/run-tool-tokens.js").RunToolScope>

@@ -71,9 +71,7 @@ function status(
     available: true,
     computerName: "Alex's MacBook Pro",
     deploymentId,
-    mayRunAgents: true,
     platform: "macos",
-    runAgents: true,
     runner: {
       detail: state === "failed" ? "Local agents stopped unexpectedly." : "Ready",
       enrolled: true,
@@ -81,6 +79,6 @@ function status(
       runnerId: createId("runner"),
       state,
     },
-    schemaVersion: 4,
+    schemaVersion: 5,
   };
 }

@@ -28,6 +28,7 @@ import {
   deriveSurface,
   mutationIdempotencyKey,
   runStopRequested,
+  type ExecutionComputer,
   type HostClient,
   type UsageLimitNotice,
 } from "@opensteer/client/host";
@@ -67,6 +68,7 @@ import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.j
 import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
+import { ComputerBadge } from "./computer-pill.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -103,6 +105,10 @@ export function Composer(props: {
   readonly variant?: "conversation" | "work";
   /** What this Thread may do without asking, named in AI settings. */
   readonly accessMode: ThreadAccessMode;
+  readonly computer?:
+    | Pick<ExecutionComputer, "agentsStopped" | "detail" | "glyph" | "name" | "online">
+    | null
+    | undefined;
   /** The modes this Thread's engine can enforce, or null while it has not said. */
   readonly accessModes: readonly ThreadAccessMode[] | null;
   /**
@@ -608,6 +614,21 @@ export function Composer(props: {
         {reopenLine === null ? null : <ActionLine line={reopenLine} />}
       </View>
     );
+  const pills = (
+    <ComposerPills
+      accessMode={props.accessMode}
+      accessModes={props.accessModes}
+      disabledReason={props.settingsDisabledReason}
+      blockedReason={props.executionBlockedReason}
+      driverKind={props.driverKind}
+      engineName={props.engineName}
+      modelLabel={props.modelLabel}
+      model={props.model}
+      modelOptions={props.modelOptions}
+      onOpenModel={() => props.onChangeModel()}
+      onPresent={hold}
+    />
+  );
   return (
     <View style={styles.dock}>
       {props.onMoreRequests ? (
@@ -925,22 +946,13 @@ export function Composer(props: {
               }
             : view.showPills
               ? {
-                  accessory: (
-                    <View>
-                      <ComposerPills
-                        accessMode={props.accessMode}
-                        accessModes={props.accessModes}
-                        disabledReason={props.settingsDisabledReason}
-                        blockedReason={props.executionBlockedReason}
-                        driverKind={props.driverKind}
-                        engineName={props.engineName}
-                        modelLabel={props.modelLabel}
-                        model={props.model}
-                        modelOptions={props.modelOptions}
-                        onOpenModel={() => props.onChangeModel()}
-                        onPresent={hold}
-                      />
+                  accessory: props.computer ? (
+                    <View style={styles.pillsRow}>
+                      <View style={styles.pillsPrimary}>{pills}</View>
+                      <ComputerBadge computer={props.computer} />
                     </View>
+                  ) : (
+                    <View>{pills}</View>
                   ),
                 }
               : {})}
@@ -963,6 +975,8 @@ const fieldPadding = space[6];
 const styles = StyleSheet.create({
   done: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[16] },
   doneHint: { paddingHorizontal: space[16] },
+  pillsPrimary: { flexShrink: 1, minWidth: 0 },
+  pillsRow: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },
   archived: {
     flex: 1,

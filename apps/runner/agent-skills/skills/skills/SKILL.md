@@ -6,7 +6,8 @@ description: Maintain standing instructions, skills and scripts in Agent home wh
 # Durable instructions and skills
 
 Read existing instructions and relevant files first. Update the smallest useful source rather
-than creating a standard set of empty files. Work in Agent home with ordinary file tools. Facts about
+than creating a standard set of empty files. Work in Agent home with ordinary file tools; it is on the
+Home computer, so a task on another computer edits it there over `ssh`. Facts about
 the person belong in its memory (`opensteer:memory`); this skill covers how work is done.
 
 - Keep confirmed standing rules in `AGENTS.md` where `opensteer:memory` says. Link detailed

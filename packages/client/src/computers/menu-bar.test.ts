@@ -461,8 +461,9 @@ describe("This Mac and Stop everything", () => {
     });
     const fixed = status.thisMac?.switches.filter((item) => item.fixed);
     expect(fixed?.map((item) => [item.capability, item.detail])).toEqual([
-      ["browser", "Always on. Tasks run here."],
-      ["files", "Always on. Tasks run here."],
+      ["browser", "Always on. Opensteer lives on this computer."],
+      ["files", "Always on. Opensteer lives on this computer."],
+      ["agents", "Always on. Opensteer lives on this computer."],
     ]);
   });
 

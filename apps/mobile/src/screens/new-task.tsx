@@ -14,17 +14,21 @@ import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
   provisionalThreadTitle,
+  type ExecutionPreferences,
   type UserId,
 } from "@opensteer/core";
 import {
   accessModeConflict,
+  executionComputers,
   hostMessageOutbox,
   placementForSelection,
   isHostRefusal,
   mutationIdempotencyKey,
   resolveExecutionSelection,
   sameStableHostSnapshot,
+  selectionForExecutionComputer,
   taskStarters,
+  threadPlacementOptions,
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
@@ -154,16 +158,7 @@ function NewTask(props: {
   const agentHome = snapshot.personalSettings?.agentHome.path ?? null;
   const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
   const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
-  const folderOutsideHome = Boolean(
-    activeFolder &&
-    isAbsoluteThreadFolder(activeFolder) &&
-    (!normalizedAgentHome ||
-      (activeFolder !== normalizedAgentHome &&
-        !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
-        !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
-  );
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
-  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== activeFolder;
   const text = draft?.text ?? "";
   const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
   const computer = useMobileState().rows.find((row) => row.deploymentId === deploymentId);
@@ -203,9 +198,68 @@ function NewTask(props: {
   // the words until they are sent or removed.
   const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
+  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<string | null>(null);
+  const [localPick, setLocalPick] = useState<{
+    readonly preferences: ExecutionPreferences;
+    readonly selection: ExecutionSelection | null;
+  } | null>(null);
+  const executionChoice = useRef({ chosenEnvironmentId, localPick });
+  executionChoice.current = { chosenEnvironmentId, localPick };
+  const chosenSelection =
+    localPick !== null && localPick.preferences === snapshot.executionPreferences
+      ? localPick.selection
+      : null;
   const execution = useMemo(
-    () => firstMessageExecution(snapshot),
-    [snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
+    () => firstMessageExecution(snapshot, chosenSelection, chosenEnvironmentId),
+    [
+      chosenEnvironmentId,
+      chosenSelection,
+      snapshot.environments,
+      snapshot.executionPreferences,
+      snapshot.harnesses,
+      snapshot.machines,
+    ],
+  );
+  const computers = useMemo(
+    () =>
+      executionComputers({
+        environments: snapshot.environments,
+        machines: snapshot.machines,
+        selectedEnvironmentId: execution.environmentId,
+      }),
+    [execution.environmentId, snapshot.environments, snapshot.machines],
+  );
+  const selectedComputer = useMemo(
+    () =>
+      computers.find((candidate) => candidate.environmentId === execution.environmentId) ?? null,
+    [computers, execution.environmentId],
+  );
+  const folderOutsideHome = Boolean(
+    activeFolder &&
+    isAbsoluteThreadFolder(activeFolder) &&
+    (selectedComputer?.home === false ||
+      !normalizedAgentHome ||
+      (activeFolder !== normalizedAgentHome &&
+        !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
+        !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
+  );
+  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== activeFolder;
+  const selectComputer = useCallback(
+    (environmentId: string) => {
+      const next = selectionForExecutionComputer({
+        environmentId,
+        history: snapshot.executionPreferences.history,
+        placements: threadPlacementOptions(snapshot.environments, snapshot.harnesses),
+      });
+      const nextPick = { preferences: snapshot.executionPreferences, selection: next };
+      executionChoice.current = { chosenEnvironmentId: environmentId, localPick: nextPick };
+      setChosenEnvironmentId(environmentId);
+      setLocalPick(nextPick);
+      if (next !== null) {
+        void hostClient.rememberExecution({ selection: next }).catch(noop);
+      }
+    },
+    [hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
   );
   const { placements, selection } = execution;
   const blocker = firstMessageBlocker({
@@ -287,7 +341,13 @@ function NewTask(props: {
       try {
         if (claimed === null) {
           const live = hostClient.getSnapshot();
-          const liveExecution = firstMessageExecution(live);
+          const { chosenEnvironmentId: latestEnvironmentId, localPick: latestPick } =
+            executionChoice.current;
+          const liveChosen =
+            latestPick !== null && latestPick.preferences === live.executionPreferences
+              ? latestPick.selection
+              : null;
+          const liveExecution = firstMessageExecution(live, liveChosen, latestEnvironmentId);
           const chosen =
             requestedSelection === null
               ? liveExecution.selection
@@ -596,6 +656,15 @@ function NewTask(props: {
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
+      computerPicker={
+        computers.length > 1
+          ? {
+              computers,
+              onSelect: selectComputer,
+              selectedEnvironmentId: execution.environmentId,
+            }
+          : undefined
+      }
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -608,6 +677,7 @@ function NewTask(props: {
         navigation.navigate("NewThread", {
           ...(conversation ? { conversation: true } : {}),
           deploymentId,
+          ...(execution.environmentId === null ? {} : { environmentId: execution.environmentId }),
           ...(pickerAttemptId === undefined ? {} : { pickerAttemptId }),
         })
       }
@@ -661,9 +731,15 @@ function NewTask(props: {
           <FirstMessageInvitation
             context={
               <HomeContextLine
-                agentHome={agentHome}
-                name={computer?.name ?? null}
-                status={phase === "ready" ? "live" : "offline"}
+                agentHome={selectedComputer === null || selectedComputer.home ? agentHome : null}
+                name={selectedComputer?.name ?? computer?.name ?? null}
+                status={
+                  phase !== "ready"
+                    ? "offline"
+                    : selectedComputer && !selectedComputer.online
+                      ? "offline"
+                      : "live"
+                }
               />
             }
             title={homeQuestion}

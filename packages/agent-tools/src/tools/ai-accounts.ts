@@ -1,10 +1,13 @@
-import { HarnessInstanceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, HarnessInstanceIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { CursorSchema } from "./inputs.js";
 import { AiAccountListOutputSchema } from "./outputs.js";
 
 export const AiAccountListInputSchema = z.strictObject({
+  computerId: DeviceIdSchema.optional().describe(
+    "Computer to inspect, from computer_list; omitted: this task's computer.",
+  ),
   query: z
     .string()
     .trim()

@@ -1,0 +1,418 @@
+import type { MachineSummary } from "@opensteer/protocol";
+import { computerGlyph, type ComputerGlyph } from "../computers/computers.js";
+import { deviceWords } from "../computers/devices-copy.js";
+import {
+  deviceStoppedLabel,
+  isDeviceAsleep,
+  isDeviceStopped,
+  isTemporaryComputer,
+} from "../computers/devices.js";
+import type { EnvironmentSummary, HarnessSummary } from "./client.js";
+import { deviceReasonLabel } from "./device-projection.js";
+import {
+  lastExecutionSelection,
+  type ExecutionHistory,
+  type ExecutionSelection,
+} from "./execution-preferences.js";
+import {
+  composerExecutionSelection,
+  executionSelectionForPlacement,
+  placementForSelection,
+  resolveExecutionSelection,
+} from "./model-catalog.js";
+import {
+  automaticallyRunnable,
+  threadPlacementOptions,
+  type LocalRunnerIdentity,
+  type ThreadPlacementOption,
+} from "./thread-placement.js";
+
+/**
+ * One computer that a task can run on (or that is currently selected for a
+ * draft or existing task, even while offline or switched off so the choice
+ * stays visible and explained).
+ */
+export interface ExecutionComputer {
+  readonly agentsStopped: boolean;
+  readonly canExecuteTasks: boolean;
+  readonly detail: string;
+  readonly environmentId: string;
+  readonly glyph: ComputerGlyph;
+  readonly home: boolean;
+  readonly name: string;
+  readonly online: boolean;
+  readonly runnerId: string | null;
+  readonly temporary: boolean;
+}
+
+export interface ExecutionComputersInput {
+  readonly environments: readonly EnvironmentSummary[];
+  readonly localRunner?: LocalRunnerIdentity | null;
+  readonly machines: readonly MachineSummary[];
+  readonly now?: Date;
+  readonly selectedEnvironmentId?: string | null;
+}
+
+/**
+ * Every computer configured to run tasks (connected or offline, so sleeping
+ * computers stay visible with their state explained rather than blinking out),
+ * plus the currently selected computer when it has been switched off. Home
+ * comes first, then other computers in name order.
+ */
+export function executionComputers(input: ExecutionComputersInput): ExecutionComputer[] {
+  const machinesById = new Map(input.machines.map((machine) => [machine.id, machine]));
+  const localRunner = input.localRunner ?? null;
+  const now = input.now ?? new Date();
+  const included = input.environments.filter((environment) => {
+    const machine = environment.runnerId ? machinesById.get(environment.runnerId) : undefined;
+    return (
+      configuredForTasks(environment, machine) ||
+      (input.selectedEnvironmentId != null && environment.id === input.selectedEnvironmentId)
+    );
+  });
+  return included
+    .map((environment) =>
+      toExecutionComputer(
+        environment,
+        environment.runnerId ? machinesById.get(environment.runnerId) : undefined,
+        localRunner,
+        now,
+      ),
+    )
+    .sort(
+      (left, right) =>
+        Number(right.home) - Number(left.home) ||
+        left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) ||
+        (left.environmentId < right.environmentId
+          ? -1
+          : left.environmentId > right.environmentId
+            ? 1
+            : 0),
+    );
+}
+
+/** One environment as an execution computer, or a quiet removed fallback if it was removed. */
+export function executionComputerForEnvironment(input: {
+  readonly environmentId: string | null | undefined;
+  readonly environments: readonly EnvironmentSummary[];
+  readonly fallbackName?: string | null;
+  readonly localRunner?: LocalRunnerIdentity | null;
+  readonly machines: readonly MachineSummary[];
+  readonly now?: Date;
+}): ExecutionComputer | null {
+  if (!input.environmentId) return null;
+  const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
+  if (environment) {
+    const machine = environment.runnerId
+      ? input.machines.find((candidate) => candidate.id === environment.runnerId)
+      : undefined;
+    return toExecutionComputer(
+      environment,
+      machine,
+      input.localRunner ?? null,
+      input.now ?? new Date(),
+    );
+  }
+  const fallbackName = input.fallbackName?.trim();
+  if (!fallbackName) return null;
+  return {
+    agentsStopped: false,
+    canExecuteTasks: false,
+    detail: "Removed",
+    environmentId: input.environmentId,
+    glyph: "computer",
+    home: false,
+    name: fallbackName,
+    online: false,
+    runnerId: null,
+    temporary: false,
+  };
+}
+
+/**
+ * Whether a task's computer was removed: the place it runs is no longer one of
+ * the person's. A task stays on its computer, so it can never run again
+ * (`taskComputerRemovedSentence` says so). Unknown until the places are read.
+ */
+export function taskComputerRemoved(input: {
+  readonly environmentId: string | null | undefined;
+  readonly environments: readonly EnvironmentSummary[];
+}): boolean {
+  return (
+    Boolean(input.environmentId) &&
+    input.environments.length > 0 &&
+    !input.environments.some((environment) => environment.id === input.environmentId)
+  );
+}
+
+/**
+ * Whether an existing task should show its computer's name as a quiet read-only
+ * label: whenever the task is not on the Home, or more than one computer is
+ * configured to run tasks (regardless of whether it is currently asleep).
+ */
+export function showTaskComputerLabel(input: {
+  readonly environmentId: string | null | undefined;
+  readonly environments: readonly EnvironmentSummary[];
+  readonly machines?: readonly MachineSummary[];
+}): boolean {
+  if (!input.environmentId || input.environments.length === 0) return false;
+  const machinesById = new Map((input.machines ?? []).map((machine) => [machine.id, machine]));
+  const configuredCount = input.environments.filter((environment) =>
+    configuredForTasks(
+      environment,
+      environment.runnerId ? machinesById.get(environment.runnerId) : undefined,
+    ),
+  ).length;
+  if (configuredCount > 1) return true;
+  const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
+  return environment?.kind !== "main";
+}
+
+/**
+ * Which computer a new-task composer is aimed at: an explicit pick this visit,
+ * else the chosen or remembered selection's computer when still connected, else
+ * the Home (`kind === "main"`). A computer that is offline cannot start a new
+ * task, so the composer never aims a new task at one while it is disconnected.
+ */
+export function resolveComposerEnvironmentId(input: {
+  readonly chosen: ExecutionSelection | null;
+  readonly chosenEnvironmentId: string | null;
+  readonly environments: readonly EnvironmentSummary[];
+  readonly machines?: readonly MachineSummary[];
+  readonly remembered: ExecutionSelection | null;
+}): string | null {
+  const known = (environmentId: string | null | undefined): string | null => {
+    const environment = environmentId
+      ? input.environments.find((candidate) => candidate.id === environmentId)
+      : undefined;
+    return environment && takesNewTasks(environment) ? environment.id : null;
+  };
+  return (
+    known(input.chosenEnvironmentId) ??
+    known(input.chosen?.environmentId) ??
+    known(input.remembered?.environmentId) ??
+    input.environments.find((environment) => environment.kind === "main")?.id ??
+    input.environments.find((environment) => environment.can.executeTasks)?.id ??
+    null
+  );
+}
+
+export interface ComposerExecutionState {
+  readonly blocked: ExecutionSelection | null;
+  readonly blockedPlacement: ThreadPlacementOption | null;
+  readonly environmentId: string | null;
+  readonly placements: readonly ThreadPlacementOption[];
+  readonly runnable: readonly ThreadPlacementOption[];
+  readonly selectedPlacement: ThreadPlacementOption | null;
+  readonly selection: ExecutionSelection | null;
+}
+
+export interface ResolveComposerExecutionInput {
+  readonly chosen?: ExecutionSelection | null;
+  readonly chosenEnvironmentId?: string | null;
+  readonly environments: readonly EnvironmentSummary[];
+  readonly executionPreferences: ExecutionHistory;
+  readonly harnesses: readonly HarnessSummary[];
+  readonly localRunner?: LocalRunnerIdentity | null;
+  /** The person's devices, so a temporary computer that is gone is not aimed at. */
+  readonly machines?: readonly MachineSummary[];
+  readonly placements?: readonly ThreadPlacementOption[];
+}
+
+/**
+ * Resolves a new-task composer's active computer, placements, engine/model
+ * selection, and blocked state in one place for both web and mobile.
+ *
+ * The remembered choice is keyed to the resolved active computer rather than
+ * only an explicit pick: if the computer a person last ran on was removed and
+ * the composer falls back to Home, Home's newest history entry (or default)
+ * takes over instead of leaving the composer blocked on the removed computer.
+ */
+export function resolveComposerExecution(
+  input: ResolveComposerExecutionInput,
+): ComposerExecutionState {
+  const localRunner = input.localRunner ?? null;
+  const allPlacements =
+    input.placements ?? threadPlacementOptions(input.environments, input.harnesses, localRunner);
+  const remembered = lastExecutionSelection(input.executionPreferences);
+  const chosen = input.chosen ?? null;
+  const environmentId = resolveComposerEnvironmentId({
+    chosen,
+    chosenEnvironmentId: input.chosenEnvironmentId ?? null,
+    environments: input.environments,
+    ...(input.machines ? { machines: input.machines } : {}),
+    remembered,
+  });
+  const placements =
+    environmentId === null
+      ? allPlacements
+      : allPlacements.filter((placement) => placement.environmentId === environmentId);
+  const runnable = placements.filter((placement) => placement.available);
+  const activeChosen =
+    chosen !== null && (environmentId === null || chosen.environmentId === environmentId)
+      ? chosen
+      : null;
+  const activeRemembered =
+    environmentId !== null
+      ? (input.executionPreferences.history.find(
+          (entry) => entry.environmentId === environmentId,
+        ) ?? null)
+      : remembered;
+  const mainIds =
+    environmentId === null
+      ? new Set(
+          input.environments
+            .filter((environment) => environment.kind === "main")
+            .map(({ id }) => id),
+        )
+      : null;
+  const defaultPlacement =
+    placements.find(
+      (option) =>
+        automaticallyRunnable(option) &&
+        option.defaultAccount &&
+        (mainIds === null || mainIds.has(option.environmentId)),
+    ) ?? null;
+  const selection = composerExecutionSelection({
+    chosen: activeChosen,
+    defaultPlacement,
+    placements,
+    remembered: activeRemembered,
+  });
+  const blocked = selection === null ? (activeChosen ?? activeRemembered) : null;
+  const blockedPlacement = blocked ? placementForSelection(placements, blocked) : null;
+  const selectedPlacement = selection ? placementForSelection(placements, selection) : null;
+  return {
+    blocked,
+    blockedPlacement,
+    environmentId,
+    placements,
+    runnable,
+    selectedPlacement,
+    selection,
+  };
+}
+
+/**
+ * When a person picks a computer in the composer, re-resolve the engine and
+ * model for it from the newest history entry for that environment, falling
+ * back to that computer's default placement. Returns null when nothing on that
+ * computer can run yet (for example before signing in), so the computer stays
+ * selected and leads into the existing sign-in flow.
+ */
+export function selectionForExecutionComputer(input: {
+  readonly environmentId: string;
+  readonly history: readonly ExecutionSelection[];
+  readonly placements: readonly ThreadPlacementOption[];
+}): ExecutionSelection | null {
+  const envPlacements = input.placements.filter(
+    (placement) => placement.environmentId === input.environmentId,
+  );
+  const remembered = input.history.find((entry) => entry.environmentId === input.environmentId);
+  const resolved = resolveExecutionSelection(remembered, envPlacements);
+  if (resolved) return resolved;
+  const fallback =
+    envPlacements.find((option) => automaticallyRunnable(option) && option.defaultAccount) ??
+    envPlacements.find((option) => automaticallyRunnable(option));
+  return fallback ? executionSelectionForPlacement(fallback) : null;
+}
+
+/**
+ * Whether a new task may be aimed at this computer: it must be connected,
+ * matching the Host (`thread.create` / `opensteer_task_delegate`) and
+ * `threadPlacementOptions`, which refuse creating new tasks on offline computers.
+ */
+function takesNewTasks(environment: EnvironmentSummary): boolean {
+  return environment.connected;
+}
+
+function configuredForTasks(
+  environment: EnvironmentSummary,
+  machine: MachineSummary | undefined,
+): boolean {
+  if (environment.kind === "main") return true;
+  if (machine?.capabilities?.agents !== undefined) return machine.capabilities.agents.enabled;
+  if (machine?.access?.policy.agents === false) return false;
+  return environment.can.executeTasks || !environment.connected;
+}
+
+function toExecutionComputer(
+  environment: EnvironmentSummary,
+  machine: MachineSummary | undefined,
+  localRunner: LocalRunnerIdentity | null,
+  now: Date,
+): ExecutionComputer {
+  const name = computerName(environment, machine, localRunner);
+  const agentsStopped = isDeviceStopped({
+    agentsStoppedSince: environment.agentsStoppedSince ?? machine?.agentsStoppedSince ?? null,
+  });
+  return {
+    agentsStopped,
+    canExecuteTasks: environment.can.executeTasks,
+    detail: computerDetail(environment, machine, name, now),
+    environmentId: environment.id,
+    glyph: machine ? computerGlyph(machine) : "computer",
+    home: environment.kind === "main",
+    name,
+    online: environment.connected,
+    runnerId: environment.runnerId,
+    temporary: machine !== undefined && isTemporaryComputer(machine),
+  };
+}
+
+function computerName(
+  environment: EnvironmentSummary,
+  machine: MachineSummary | undefined,
+  localRunner: LocalRunnerIdentity | null,
+): string {
+  if (localRunner && environment.runnerId === localRunner.runnerId) return localRunner.label;
+  return machine?.name || environment.name || (environment.kind === "main" ? "Home" : "Computer");
+}
+
+function computerDetail(
+  environment: EnvironmentSummary,
+  machine: MachineSummary | undefined,
+  name: string,
+  now: Date,
+): string {
+  const temporary =
+    machine !== undefined && isTemporaryComputer(machine)
+      ? deviceWords("devices.temporary.badge")
+      : null;
+  const mark = (status: string) => (temporary ? `${temporary} · ${status}` : status);
+  const stopped = deviceStoppedLabel(
+    {
+      agentsStoppedSince: environment.agentsStoppedSince ?? machine?.agentsStoppedSince ?? null,
+      name,
+    },
+    now,
+  );
+  if (stopped) return mark(stopped);
+  if (!environment.connected) {
+    // Gone, a temporary computer takes no new task: it is removed unless it returns in time.
+    if (temporary) return `${temporary} · ${deviceWords("devices.temporary.away")}`;
+    if (machine && isDeviceAsleep(machine)) return mark("Asleep");
+    return mark("Offline");
+  }
+  if (!environment.can.executeTasks) {
+    if (
+      machine?.capabilities?.agents?.enabled === false ||
+      machine?.access?.policy.agents === false
+    ) {
+      return mark("Tasks turned off");
+    }
+    if (
+      machine?.status === "needs-update" ||
+      machine?.status === "updating" ||
+      machine?.status === "update-pending" ||
+      machine?.capabilities?.agents?.reason?.kind === "driver-update-required"
+    ) {
+      return mark(machine.detail ?? deviceWords("devices.status.needsUpdate", { device: name }));
+    }
+    if (machine?.capabilities?.agents?.reason) {
+      return mark(deviceReasonLabel(machine.capabilities.agents.reason));
+    }
+    return mark("Unavailable");
+  }
+  return environment.kind === "main" ? "Home · Online" : mark("Online");
+}

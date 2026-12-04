@@ -47,8 +47,12 @@ import { ThreadWaitService } from "../../threads/thread-wait.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
 import { readThreadWaitSnapshot } from "@opensteer/database";
 import {
+  admitExecution,
+  admitExecutionComputer,
+  chatWaitingError,
   commandNotFoundMessage,
   commandSubject,
+  connectionIsWaiting,
   stillReaches,
   storedProposal,
   withDatabaseTransaction,
@@ -86,6 +90,7 @@ import {
   type PlaceContentPart,
   type PlaceIdentity,
   type DeploymentId,
+  type DeviceId,
   type EnvironmentId,
   type UserId,
   type HarnessId,
@@ -138,8 +143,8 @@ import {
 } from "../operations.js";
 
 export interface AgentExecution {
-  environmentFor(ownerId: UserId): Promise<EnvironmentId>;
-  canExecute(environmentId: EnvironmentId): boolean;
+  /** The Home's own environment: a connection's new task runs there. */
+  homeEnvironmentFor(ownerId: UserId): Promise<EnvironmentId>;
 }
 
 /** A task started on its own: no parent and no Assignment, so nothing returns. */
@@ -152,6 +157,8 @@ const assignedRunRefusal = "A task reaches the person through the task that assi
 const assignedRunNext = "Send it to the parent task with opensteer_task_send.";
 const unknownEnvironment = "Selected execution environment does not exist";
 const chooseExecutionNext = "See the current choices with opensteer_ai_account_list.";
+const computerUnavailable = () =>
+  new OpensteerError({ code: "not_found", message: "That computer is not available" });
 
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
@@ -533,7 +540,13 @@ export class ProductToolHandlers {
 
   async opensteer_ai_account_list({ caller, input }: ToolCall<"opensteer_ai_account_list">) {
     const currentThread = caller.kind === "connection" ? undefined : callerThread(caller);
-    const environmentId = await this.#execution.environmentFor(caller.userId);
+    // The accounts a task this caller starts can run with: on `computerId` when named (admitted
+    // through the same rule as naming it to delegate), otherwise on its own task's computer, or
+    // the Home's for a connection, which has no task.
+    const environmentId = input.computerId
+      ? await this.#resolveTargetComputer(caller, input.computerId)
+      : (currentThread?.environmentId ?? (await this.#execution.homeEnvironmentFor(caller.userId)));
+    if (!input.computerId && environmentId) await this.#admitComputer(caller, environmentId);
     const result = await aiAccountDiscovery({
       store: this.#store,
       userId: caller.userId,
@@ -1352,6 +1365,47 @@ export class ProductToolHandlers {
     return { request: agentRequest(withdrawn.request, "full") };
   }
 
+  /**
+   * Resolves a caller-named `computerId` to its self Runner's execution environment and admits
+   * this caller's lineage there. Unknown, removed, non-task, switched-off and unheld computers
+   * all answer identically (rule 5).
+   */
+  async #resolveTargetComputer(caller: AgentCaller, computerId: DeviceId): Promise<EnvironmentId> {
+    const runnerId = await this.#store.getDeviceSelfRunnerId(computerId);
+    if (!runnerId) throw computerUnavailable();
+    const environments = await this.#store.listEnvironmentsForUser(caller.userId);
+    const environment = environments.find((candidate) => candidate.runnerId === runnerId);
+    if (!environment) throw computerUnavailable();
+    await this.#admitComputer(caller, environment.id);
+    if (
+      !environment.agentsOn ||
+      (environment.temporary && !this.#isEnvironmentConnected(environment.id))
+    )
+      throw computerUnavailable();
+    return environment.id;
+  }
+
+  /**
+   * May this caller's lineage start or send work on this environment's computer now
+   * (`admitExecutionComputer`)? Asked as soon as the environment is resolved, before anything
+   * about that computer, its accounts or its tasks is read, so a computer the lineage does not
+   * hold (or no longer holds, its own task's included) reads exactly like one that does not exist.
+   * A chat paused meanwhile is neither: its standing read says it waits, so its message is given
+   * back and decided when the chat is back (`chatWaitingError`), as the task tools' own read says.
+   */
+  async #admitComputer(caller: AgentCaller, environmentId: EnvironmentId): Promise<void> {
+    const execution = await admitExecution(this.#store.database, {
+      ownerUserId: caller.userId,
+      subject: commandSubject(caller.key),
+    }).catch((error: unknown) => {
+      if (caller.kind === "connection" && caller.chat && connectionIsWaiting(error))
+        throw chatWaitingError();
+      throw error;
+    });
+    const admitted = await admitExecutionComputer(this.#store.database, execution, environmentId);
+    if (!admitted) throw computerUnavailable();
+  }
+
   async prepareDelegation({ caller, input }: DelegationCall) {
     const currentThread = callerThread(caller);
     const claims = callerContext(caller);
@@ -1364,8 +1418,21 @@ export class ProductToolHandlers {
       if (existingThread.purpose !== "task" || existingThread.id === currentThread.id) {
         throw badRequest("Choose another task for this delegation");
       }
+      if (input.computerId) {
+        throw badRequest("An existing task keeps its execution selection");
+      }
     }
-    const environmentId = await this.#execution.environmentFor(claims.requestedBy);
+    // Only the personal owner's work delegates: the Home's owner check (its environment is not
+    // where this work goes).
+    await this.#execution.homeEnvironmentFor(claims.requestedBy);
+    // A task stays on its own computer: work sent to an existing task runs where that task runs;
+    // a new task runs on `computerId` when named, otherwise where this task runs.
+    const environmentId = existingThread
+      ? existingThread.environmentId
+      : input.computerId
+        ? await this.#resolveTargetComputer(caller, input.computerId)
+        : currentThread.environmentId;
+    if (!input.computerId) await this.#admitComputer(caller, environmentId);
     const environment = await this.#store.getEnvironment(environmentId);
     if (!environment) throw badRequest(unknownEnvironment, chooseExecutionNext);
     const placement = await delegationPlacement(this.#store, {
@@ -1410,7 +1477,12 @@ export class ProductToolHandlers {
       .executeTakeFirst();
     if (!prior) return null;
     const requested = prior.payload as Readonly<Record<string, unknown>>;
+    const requestedEnvironmentId =
+      input.computerId === undefined
+        ? undefined
+        : await this.#resolveTargetComputer(caller, input.computerId);
     const asked = {
+      ...(requestedEnvironmentId === undefined ? {} : { environmentId: requestedEnvironmentId }),
       ...(input.aiAccountId === undefined ? {} : { harnessInstanceId: input.aiAccountId }),
       ...(input.model === undefined ? {} : { modelSelection: input.model }),
       ...(input.title === undefined ? {} : { title: input.title }),
@@ -1494,6 +1566,13 @@ export class ProductToolHandlers {
         code: "forbidden",
         message: "Folders outside Agent home require full access",
       });
+    }
+    if (
+      normalizedFolder &&
+      !isAbsoluteThreadFolder(normalizedFolder) &&
+      environment.kind !== "main"
+    ) {
+      throw badRequest("Relative task folders are only supported on the Home computer");
     }
     const create = {
       type: "thread.create" as const,
@@ -1636,6 +1715,14 @@ export class ProductToolHandlers {
             message: "Folders outside Agent home require full access",
           });
         }
+        if (
+          normalizedFolder &&
+          !existingThread &&
+          !isAbsoluteThreadFolder(normalizedFolder) &&
+          environment.kind !== "main"
+        ) {
+          throw badRequest("Relative task folders are only supported on the Home computer");
+        }
         const delegateInput = {
           ...(placement.harnessRevision === undefined
             ? {}
@@ -1670,6 +1757,7 @@ export class ProductToolHandlers {
             ...(existingThread ? { targetThread: existingThread } : {}),
           });
         }
+        // `prepareDelegation` admitted the computer before reading anything about it.
         if (!this.#isEnvironmentConnected(environment.id))
           throw conflict("Selected computer is not connected", true);
         const harness = await this.#store.getHarnessInstance(delegateInput.harnessInstanceId);
@@ -1959,7 +2047,16 @@ export class ProductToolHandlers {
     if (input.places?.length) throw badRequest("Connected agents cannot forward place references");
     const existing = input.taskId ? await this.#threads.assertTarget(caller, input.taskId) : null;
     if (existing && existing.purpose !== "task") throw badRequest("Choose a work task");
-    const environmentId = await this.#execution.environmentFor(caller.userId);
+    if (existing && input.computerId)
+      throw badRequest("An existing task keeps its execution selection");
+    // A connection has no task of its own: its new task runs on `computerId` when named,
+    // otherwise on the Home's computer.
+    const environmentId = existing
+      ? existing.environmentId
+      : input.computerId
+        ? await this.#resolveTargetComputer(caller, input.computerId)
+        : await this.#execution.homeEnvironmentFor(caller.userId);
+    if (!input.computerId) await this.#admitComputer(caller, environmentId);
     if (existing) {
       const assignment = await this.#store.database
         .selectFrom("delegations")

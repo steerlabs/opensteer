@@ -96,6 +96,16 @@ export function deviceAsleepDetail(
   return isDeviceAsleep(machine) ? deviceAsleepExplanation : null;
 }
 
+/** Whether the Home removes this computer once its Runner has been disconnected for 10 minutes. */
+export function isTemporaryComputer(machine: Pick<MachineSummary, "lifecycle">): boolean {
+  return machine.lifecycle === "temporary";
+}
+
+/** One-sentence explanation shown on a temporary computer's page, or null otherwise. */
+export function deviceTemporaryDetail(machine: Pick<MachineSummary, "lifecycle">): string | null {
+  return isTemporaryComputer(machine) ? deviceWords("devices.temporary.explain") : null;
+}
+
 export interface DeviceRow {
   readonly machine: MachineSummary;
   readonly sessions: readonly AuthSessionSummary[];
@@ -103,6 +113,8 @@ export interface DeviceRow {
   readonly status: string;
   readonly asleep: boolean;
   readonly asleepDetail: string | null;
+  readonly temporary: boolean;
+  readonly temporaryDetail: string | null;
   readonly capabilitySummary: string | null;
   readonly thisDevice: boolean;
 }
@@ -136,10 +148,12 @@ export function devicesView(input: {
         label: machine.name,
         asleep: isDeviceAsleep(machine),
         asleepDetail: deviceAsleepDetail(machine),
+        temporary: isTemporaryComputer(machine),
+        temporaryDetail: deviceTemporaryDetail(machine),
         capabilitySummary: machine.phoneDisplay ? "Screen control" : null,
         status:
           deviceStoppedLabel(machine) ??
-          (isHomeDevice(machine) ? "Home · tasks run here" : computerStatus(machine).label),
+          (isHomeDevice(machine) ? "Home · Opensteer lives here" : computerStatus(machine).label),
         thisDevice: machine.id === input.hereId,
       })),
     alsoSignedIn: input.sessions
@@ -162,16 +176,16 @@ export function isHomeDevice(machine: MachineSummary): boolean {
   return hostsDeployment(machine);
 }
 
-export type DeviceCapability = "browser" | "apps" | "files";
+export type DeviceCapability = "browser" | "apps" | "files" | "agents";
 
-const deviceCapabilities: readonly DeviceCapability[] = ["browser", "apps", "files"];
+const deviceCapabilities: readonly DeviceCapability[] = ["browser", "apps", "files", "agents"];
 
 /** Whether supported access is on in the latest policy this viewer holds. */
 export function deviceSwitchOn(
   machine: MachineSummary,
   capability: DeviceCapability,
 ): boolean | null {
-  const supported = machine.capabilities?.[capability].supported;
+  const supported = machine.capabilities?.[capability]?.supported;
   if (supported === false) return false;
   return supported && machine.access ? deviceAccess(machine.access.policy)[capability] : null;
 }
@@ -198,7 +212,7 @@ export function deviceAccessRows(
   if (!capabilities) return [];
   return deviceCapabilities.flatMap((capability): DeviceAccessRow[] => {
     const fact = capabilities[capability];
-    if (!fact.supported) return [];
+    if (!fact?.supported) return [];
     if (!fact.configurable) return [{ capability, kind: "fixed", reason: "home" }];
     if (!devicesAvailable && capability !== "files")
       return [{ capability, kind: "fixed", reason: "older-host" }];

@@ -156,6 +156,7 @@ function mainEnvironment(
   catalogs: unknown[] = [],
 ): HostSnapshot["environments"][number] {
   return {
+    can: { executeTasks: true },
     connected: true,
     harnessAuthenticationAllowed: true,
     harnessCatalogs: catalogs,

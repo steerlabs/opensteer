@@ -8,7 +8,11 @@ import {
   computerAppMaxStatusEntries,
 } from "./computer-apps.js";
 
-import { RunnerModuleReadinessSchema } from "./runner.js";
+import {
+  LiveMachineFactsSchema,
+  RunnerMachinePowerSchema,
+  RunnerModuleReadinessSchema,
+} from "./runner.js";
 import {
   RunnerDeviceFormSchema,
   RunnerDeviceSchema,
@@ -170,15 +174,33 @@ export const MachineSummarySchema = z.object({
   ownership: z.enum(["mine", "deployment"]),
   revocable: z.boolean(),
   status: z.enum(["online", "offline", "pending", "needs-update", "updating", "update-pending"]),
+  /**
+   * A temporary computer, which exists only while it is connected: the Home removes it once its
+   * Runner has been gone past a grace. Absent on every other device.
+   */
+  lifecycle: z.literal("temporary").optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
+
 /**
- * `machines.list` reads each computer with the tasks placed on it, counted in that read. The
- * `machine` resource leaves the count out: task writes do not move its revision.
+ * `LiveMachineFactsSchema` as a client reads it: a newer Host may add facts without making an
+ * older app reject the entire machines list.
+ */
+const LiveMachineFactsViewSchema = z.object({
+  ...LiveMachineFactsSchema.shape,
+  power: z.object(RunnerMachinePowerSchema.shape).optional(),
+});
+
+/**
+ * `machines.list` reads each computer with the tasks placed on it and its live memory, CPU, power
+ * and running-task facts, read at projection time. The `machine` resource leaves both out so
+ * neither task writes nor heartbeats move its revision.
  */
 export const MachineListSummarySchema = MachineSummarySchema.extend({
   /** Threads placed here, which lose the computer they run on with it. */
   pinnedThreads: z.number().int().nonnegative().max(1_000_000),
+  /** Live memory, CPU, power and running-task facts from the Runner's last heartbeat. */
+  live: LiveMachineFactsViewSchema.optional(),
 });
 export type MachineListSummary = z.infer<typeof MachineListSummarySchema>;
 

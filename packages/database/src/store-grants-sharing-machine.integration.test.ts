@@ -1,4 +1,4 @@
-import { personalReachableGrant, phoneRunnerGrant } from "./runner-store.js";
+import { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 import { runReply } from "./run-reply.js";
 import type { StoreFixture } from "./store.integration.test-support.js";
 
@@ -1104,7 +1104,7 @@ describeStore("PostgreSQL store", (it) => {
       const environmentId = createId("environment");
       await enrollTestRunner(store, {
         createdBy: input.ownerId,
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         modules: {},
         environmentId,
         name: input.name,
@@ -1229,7 +1229,7 @@ describeStore("PostgreSQL store", (it) => {
       ).resolves.toEqual({
         outcome: "updated",
         replayed: false,
-        changed: { shell: true, browser: false, apps: false },
+        changed: { shell: true, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 2,
       });
@@ -1265,7 +1265,7 @@ describeStore("PostgreSQL store", (it) => {
       ).resolves.toEqual({
         outcome: "updated",
         replayed: false,
-        changed: { shell: false, browser: false, apps: false },
+        changed: { shell: false, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 3,
       });
@@ -1294,7 +1294,7 @@ describeStore("PostgreSQL store", (it) => {
       await expect(store.updateMachineAccessPolicy(write)).resolves.toEqual({
         outcome: "updated",
         replayed: false,
-        changed: { shell: true, browser: false, apps: false },
+        changed: { shell: true, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 2,
       });
@@ -1304,7 +1304,7 @@ describeStore("PostgreSQL store", (it) => {
       await expect(store.updateMachineAccessPolicy(write)).resolves.toEqual({
         outcome: "updated",
         replayed: true,
-        changed: { shell: false, browser: false, apps: false },
+        changed: { shell: false, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 2,
       });
@@ -1556,7 +1556,7 @@ describeStore("PostgreSQL store", (it) => {
       const noModule = createId("runner");
       await enrollTestRunner(store, {
         createdBy: ownerId,
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         modules: {},
         environmentId: createId("environment"),
         name: "No shell",
@@ -1660,7 +1660,7 @@ describeStore("PostgreSQL store", (it) => {
         createdBy: ownerId,
         environmentId: createId("environment"),
         name: "Old computer",
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         modules: {},
         runnerId: noModule,
         runnerKind: "local",
@@ -1991,7 +1991,7 @@ describeStore("PostgreSQL store", (it) => {
       const { store } = storeFixture;
       const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
       const request = {
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         createdBy: ownerId,
         expiresAt: new Date(Date.now() + 60_000),
         id: `ren_${randomUUID()}`,
@@ -2002,9 +2002,9 @@ describeStore("PostgreSQL store", (it) => {
         tokenHash: "sha256:replay-with-shell-token",
       };
       const created = await store.createRunnerEnrollment(request);
-      expect(created.allowedModules).toEqual(personalReachableGrant);
+      expect(created.allowedModules).toEqual(personalComputerGrant);
       await expect(store.createRunnerEnrollment(request)).resolves.toMatchObject({
-        allowedModules: personalReachableGrant,
+        allowedModules: personalComputerGrant,
         id: created.id,
       });
       await expect(
