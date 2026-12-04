@@ -135,7 +135,9 @@ jobs:
         with:
           go: "false"
       - run: mkdir -p "$RUNNER_TEMP/evidence"
-      # Typecheck what the change reaches.
+      # Typecheck what the change reaches. TypeScript 7 (`tsc`) already saturates all
+      # 4 vCPUs per package and peaks at ~6 GB RSS on heavy apps, so run one workspace
+      # at a time on 16 GB runners to avoid swap thrashing / OOM timeouts.
       - shell: bash
         env:
           TYPECHECK: ${{ needs.changes.outputs.typecheck-filters }}
@@ -143,10 +145,13 @@ jobs:
           set -o pipefail
           {
             if [[ "$TYPECHECK" == all ]]; then
-              pnpm typecheck
+              pnpm -r --workspace-concurrency=1 --if-present typecheck
+              pnpm typecheck:tests
             else
               read -r -a filters <<< "$TYPECHECK"
-              if (( ${#filters[@]} )); then pnpm "${filters[@]}" --if-present typecheck; fi
+              if (( ${#filters[@]} )); then
+                pnpm --workspace-concurrency=1 "${filters[@]}" --if-present typecheck
+              fi
               pnpm typecheck:tests
             fi
           } 2>&1 | tee "$RUNNER_TEMP/evidence/build-types.log"
