@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   accessTokenIdempotencyKey,
   accessTokenSetup,
@@ -99,13 +99,28 @@ export function ConnectAgentDialog({
   const [asked, setAsked] = useState(false);
   const [review, setReview] = useState<string | null>(null);
   const [consented, setConsented] = useState<string | null>(null);
-  const [tokenName, setTokenName] = useState("");
+  // The token being written: held by the dialog, so switching tabs neither loses nor reopens it.
+  const [tokenForm, setTokenForm] = useState<TokenForm>(emptyTokenForm);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   // The token made here, shown once: held by the dialog, so nothing but Done or closing loses it.
   const [made, setMade] = useState<MadeToken | null>(null);
-  // A token is being made: its answer is shown once, so the dialog stays to receive it.
+  const madeRef = useRef<MadeToken | null>(null);
+  // A token is being made: its answer is shown once, so the dialog stays to receive it, and no
+  // other create starts (nor does its form change) until that answer settles.
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   // One key per token the person is making: a retry, even after switching tabs, returns the same.
   const tokenKey = useRef<string | null>(null);
+  // The browser profile a token's grant made, kept so a retry doesn't make another.
+  const createdProfile = useRef<string | null>(null);
+  // An answer arriving after the dialog closed has nowhere to go.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   // The connections and sign-ins there when it opened: one not among them arrived since.
   const baseline = useRef<Set<string> | null>(null);
   if (baseline.current === null && connections)
@@ -139,10 +154,55 @@ export function ConnectAgentDialog({
     setAsked(true);
     if (card?.expectsSignIn && id) void expectAgentConnection(client, id).catch(() => undefined);
   };
+  const changeToken = (next: TokenForm) => {
+    // The token being made is the one asked for: nothing changes it until its answer settles.
+    if (creatingRef.current || madeRef.current !== null) return;
+    if (next.draft !== tokenForm.draft) createdProfile.current = null;
+    tokenKey.current = null;
+    setTokenForm(next);
+    setTokenError(null);
+  };
   const switchToToken = (name: string | null) => {
-    if ((name ?? "") !== tokenName) tokenKey.current = null;
-    setTokenName(name ?? "");
+    if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
     setTab("token");
+  };
+  const tokenAddress = tokenConnectAddress(reach);
+  const createToken = async () => {
+    const form = tokenForm;
+    const address = tokenAddress;
+    if (creatingRef.current || madeRef.current !== null || creating || made !== null) return;
+    if (!address || !form.name.trim()) return;
+    creatingRef.current = true;
+    setCreating(true);
+    setTokenError(null);
+    const idempotencyKey = (tokenKey.current ??= accessTokenIdempotencyKey());
+    const newProfile = form.draft.scope === "selected" ? form.draft.newProfile : null;
+    try {
+      if (newProfile && !createdProfile.current)
+        createdProfile.current = await createDedicatedProfile(client, {
+          name: form.name,
+          homeRunnerId: newProfile.homeRunnerId,
+        });
+      const created = await createAccessToken(client, {
+        idempotencyKey,
+        label: form.name,
+        accessMode: form.mode,
+        grant: grantFromDraft(
+          form.draft,
+          newProfile ? (createdProfile.current ?? undefined) : undefined,
+        ),
+      });
+      // A late answer never replaces a token already shown, nor reaches a closed dialog.
+      if (!open.current || madeRef.current !== null) return;
+      baseline.current?.add(created.connection.id);
+      madeRef.current = { token: created.token, url: address };
+      setMade(madeRef.current);
+    } catch {
+      if (open.current) setTokenError(agentWords("agents.token.failed"));
+    } finally {
+      creatingRef.current = false;
+      if (open.current) setCreating(false);
+    }
   };
   const body =
     made !== null ? (
@@ -237,19 +297,13 @@ export function ConnectAgentDialog({
             </>
           ) : (
             <TokenTab
-              address={tokenConnectAddress(reach)}
+              address={tokenAddress}
+              busy={creating}
               client={client}
-              initialName={tokenName}
-              key={tokenName}
-              onBusy={setCreating}
-              onChanged={() => {
-                tokenKey.current = null;
-              }}
-              onCreated={(connection, token, url) => {
-                baseline.current?.add(connection.id);
-                setMade({ token, url });
-              }}
-              tokenKey={() => (tokenKey.current ??= accessTokenIdempotencyKey())}
+              error={tokenError}
+              form={tokenForm}
+              onChange={changeToken}
+              onCreate={() => void createToken()}
             />
           )}
           {tab !== "token" ? (
@@ -918,39 +972,41 @@ const selectNone: AgentGrantDraft = {
   newProfile: null,
 };
 
+/** What a token is for: a name, what it can use and how freely. */
+type TokenForm = {
+  readonly name: string;
+  readonly draft: AgentGrantDraft;
+  readonly mode: ThreadAccessMode;
+};
+const emptyTokenForm: TokenForm = { name: "", draft: selectNone, mode: "approval-required" };
+
 /**
  * An access token for an agent that can't sign in: a name, what it can use and how freely
- * (the same defaults as a consent), then the token, shown once.
+ * (the same defaults as a consent), then the token, shown once. The dialog holds the form and
+ * the create, so a tab switch while it is being made neither loses it nor starts another.
  */
 function TokenTab({
   address,
+  busy,
   client,
-  initialName,
-  onBusy,
-  onChanged,
-  onCreated,
-  tokenKey,
+  error,
+  form,
+  onChange,
+  onCreate,
 }: {
   readonly address: string | null;
+  /** A token is being made: the form waits for its answer. */
+  readonly busy: boolean;
   readonly client: HostClient;
-  readonly initialName: string;
-  /** A token is being made (true) or no longer is (false). */
-  readonly onBusy: (busy: boolean) => void;
+  readonly error: string | null;
+  readonly form: TokenForm;
   /** What the token is for changed: the next create is a new token, with a new key. */
-  readonly onChanged: () => void;
-  /** The token exists: the dialog holds it from here, whichever tab is open. */
-  readonly onCreated: (connection: AgentConnection, token: string, url: string) => void;
-  /** The key of the token being made, kept by the dialog so a retry returns the same token. */
-  readonly tokenKey: () => string;
+  readonly onChange: (next: TokenForm) => void;
+  readonly onCreate: () => void;
 }) {
   const { snapshot } = useShell();
-  const [name, setName] = useState(initialName);
-  const [draft, setDraft] = useState<AgentGrantDraft>(selectNone);
-  const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
+  const { name, draft, mode } = form;
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const createdProfile = useRef<string | null>(null);
   const browser = agentBrowserOptions(snapshot);
   const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
   const parts = [
@@ -960,41 +1016,6 @@ function TokenTab({
     ...grantSummaryParts(grantFromDraft(draft), names),
   ];
   const summary = parts.length ? parts.join(" · ") : agentWords("agents.row.nothing");
-  const changed = () => {
-    onChanged();
-    setError(null);
-  };
-  const create = async () => {
-    if (!address || !name.trim() || busy) return;
-    setBusy(true);
-    onBusy(true);
-    setError(null);
-    const idempotencyKey = tokenKey();
-    try {
-      if (draft.scope === "selected" && draft.newProfile && !createdProfile.current)
-        createdProfile.current = await createDedicatedProfile(client, {
-          name,
-          homeRunnerId: draft.newProfile.homeRunnerId,
-        });
-      const created = await createAccessToken(client, {
-        idempotencyKey,
-        label: name,
-        accessMode: mode,
-        grant: grantFromDraft(
-          draft,
-          draft.scope === "selected" && draft.newProfile
-            ? (createdProfile.current ?? undefined)
-            : undefined,
-        ),
-      });
-      onCreated(created.connection, created.token, address);
-    } catch {
-      setError(agentWords("agents.token.failed"));
-    } finally {
-      setBusy(false);
-      onBusy(false);
-    }
-  };
   return (
     <div className="connect-token">
       <label className="field">
@@ -1003,10 +1024,7 @@ function TokenTab({
           className="text-input"
           disabled={busy}
           maxLength={120}
-          onChange={(event) => {
-            setName(event.target.value);
-            changed();
-          }}
+          onChange={(event) => onChange({ ...form, name: event.target.value })}
           placeholder={agentWords("agents.token.namePlaceholder")}
           value={name}
         />
@@ -1037,11 +1055,7 @@ function TokenTab({
           disabled={busy}
           draft={draft}
           home={agentHomeName(snapshot)}
-          onChange={(next) => {
-            setDraft(next);
-            createdProfile.current = null;
-            changed();
-          }}
+          onChange={(next) => onChange({ ...form, draft: next })}
         />
       ) : null}
       <div className="field">
@@ -1059,10 +1073,7 @@ function TokenTab({
               className="segmented__option"
               disabled={busy}
               key={option.mode}
-              onClick={() => {
-                setMode(option.mode);
-                changed();
-              }}
+              onClick={() => onChange({ ...form, mode: option.mode })}
               role="radio"
               type="button"
             >
@@ -1077,7 +1088,7 @@ function TokenTab({
         <button
           className="btn btn--primary"
           disabled={busy || !name.trim() || !address}
-          onClick={() => void create()}
+          onClick={onCreate}
           type="button"
         >
           {busy ? agentWords("agents.token.creating") : agentWords("agents.token.create")}

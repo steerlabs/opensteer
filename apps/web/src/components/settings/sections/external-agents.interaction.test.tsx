@@ -566,6 +566,54 @@ describe("Connected agents: connecting one", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("keeps a token being made busy through a tab switch, and makes no second one", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const dispatch = host.dispatch.bind(host);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const sent = vi.fn();
+    vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.token.create") {
+        sent(command);
+        await held;
+      }
+      return dispatch(command);
+    });
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await act(async () => tab("Token").click());
+    await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
+    await act(async () => buttonIn(dialog()!, "Create token").click());
+    expect(sent).toHaveBeenCalledOnce();
+    // Away and back before the Home answers: the same token is still being made.
+    await act(async () => tab("Agent").click());
+    await act(async () => tab("Token").click());
+    const input = dialog()!.querySelector<HTMLInputElement>(".connect-token input")!;
+    expect(input.value).toBe("CI script");
+    expect(input.disabled).toBe(true);
+    const creating = buttonIn(dialog()!, "Creating…");
+    expect(creating.disabled).toBe(true);
+    expect(
+      [...dialog()!.querySelectorAll<HTMLButtonElement>(".connect-safety [role='radio']")].every(
+        (button) => button.disabled,
+      ),
+    ).toBe(true);
+    // Neither an edit nor another press starts a second token.
+    await type(input, "Another script");
+    await act(async () => creating.click());
+    expect(sent).toHaveBeenCalledOnce();
+    await act(async () => release());
+    await vi.waitFor(() => expect(dialog()!.querySelector(".connect-reveal")).not.toBeNull());
+    await act(async () => undefined);
+    expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "CI script" }));
+    const token = JSON.parse(dialog()!.querySelector("code")!.textContent!).mcpServers.opensteer
+      .headers.Authorization as string;
+    expect(token).toMatch(/^Bearer ost_mcp_/u);
+    expect(dialog()!.querySelector("code")!.textContent).toContain(token);
+  });
+
   it("keeps the token it made on screen and copyable when the list read after it fails, until Done", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const writeText = vi.fn(async () => undefined);

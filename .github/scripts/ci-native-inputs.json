@@ -392,6 +392,7 @@
     "apps/host/src/mcp/computer-ids.ts",
     "apps/host/src/mcp/connected-agent-activity.ts",
     "apps/host/src/mcp/connections/agent-directory.ts",
+    "apps/host/src/mcp/connections/connection-attempts.ts",
     "apps/host/src/mcp/connections/connection-authenticator.ts",
     "apps/host/src/mcp/connections/connection-oauth.ts",
     "apps/host/src/mcp/connections/connection-routes.ts",

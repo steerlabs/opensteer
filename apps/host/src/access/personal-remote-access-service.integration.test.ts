@@ -1090,16 +1090,10 @@ describe("PersonalRemoteAccessService", () => {
         false,
       ),
     ).resolves.toMatchObject({ routeOrigin: rehomedOrigin });
-    await expect(
-      timedService.configure(ownerSession(), {
-        mode: "connect",
-        routeOrigin: rehomedOrigin,
-        schemaVersion: 1,
-      }),
-    ).resolves.toMatchObject({ mode: "connect" });
 
-    // A brand-new service instance (simulating Host restart) reads both committed and legacy
-    // origins from the database before expiry, then drops the legacy origin once expired.
+    // Even if the Host restarts between connectCredentialForExecutor and configure(), the
+    // Account-approved rehome target persisted in PostgreSQL lets configure() complete the move
+    // without a fresh operation while still refusing unrelated origins.
     const restartedService = new PersonalRemoteAccessService({
       authority: pinnedAuthority,
       database: ownerAuthority(db) as never,
@@ -1109,9 +1103,38 @@ describe("PersonalRemoteAccessService", () => {
       keys,
       now: () => new Date(nowMs),
     });
-    expect(await restartedService.remoteOrigins()).toEqual([rehomedOrigin, committedOrigin]);
+    await expect(
+      restartedService.configure(ownerSession(), {
+        mode: "connect",
+        routeOrigin: "https://unrelated.connect.opensteer.test",
+        schemaVersion: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+    });
+    await expect(
+      restartedService.configure(ownerSession(), {
+        mode: "connect",
+        routeOrigin: rehomedOrigin,
+        schemaVersion: 1,
+      }),
+    ).resolves.toMatchObject({ mode: "connect" });
+
+    // A brand-new service instance after commit reads both committed and legacy origins from the
+    // database before expiry, then drops the legacy origin once expired.
+    const postCommitService = new PersonalRemoteAccessService({
+      authority: pinnedAuthority,
+      database: ownerAuthority(db) as never,
+      fetch,
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys,
+      now: () => new Date(nowMs),
+    });
+    expect(await postCommitService.remoteOrigins()).toEqual([rehomedOrigin, committedOrigin]);
     nowMs = expiresAt.getTime() + 1_000;
-    expect(await restartedService.remoteOrigins()).toEqual([rehomedOrigin]);
+    expect(await postCommitService.remoteOrigins()).toEqual([rehomedOrigin]);
 
     // Fail closed: an Account response with legacy aliases but NO expiry persists no aliases.
     nowMs = Date.parse("2026-12-04T12:00:00.000Z");
@@ -1389,10 +1412,12 @@ function projectionDatabase(
     routeOrigin: string | null;
     legacyRouteOrigins: readonly string[];
     legacyRouteOriginsExpiresAt: Date | null;
+    pendingRehomeOrigin: string | null;
   } = {
     ...remoteAccessState,
     legacyRouteOrigins: [],
     legacyRouteOriginsExpiresAt: null,
+    pendingRehomeOrigin: null,
   };
   const remoteAccessQuery = {
     executeTakeFirstOrThrow: vi.fn(async () => ({
@@ -1495,6 +1520,10 @@ function projectionDatabase(
                 if ("legacyRouteOriginsExpiresAt" in values) {
                   storedAccess.legacyRouteOriginsExpiresAt =
                     (values.legacyRouteOriginsExpiresAt as Date | null) ?? null;
+                }
+                if ("pendingRehomeOrigin" in values) {
+                  storedAccess.pendingRehomeOrigin =
+                    (values.pendingRehomeOrigin as string | null) ?? null;
                 }
                 if (typeof values.mode === "string") {
                   storedAccess.mode = values.mode as typeof storedAccess.mode;

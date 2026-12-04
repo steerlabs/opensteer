@@ -1708,10 +1708,10 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     const runCleanFixture = await storeFixture.startRunFixture("sol-stored-run-clean");
     const extConnId = `mcn_${crypto.randomUUID()}`;
     await sql`
-      insert into agent_connections (id, user_id, label, client_name, access_mode, resource,
+      insert into agent_connections (id, user_id, label, client_name, access_mode, credential, resource,
         created_at, expires_at, "grant", grant_revision, consent_version)
       values (${extConnId}, ${runFixture.userId}, 'Clean agent', 'Clean agent', 'approval-required',
-        'opensteer:mcp', now(), now() + interval '1 day',
+        'oauth', 'opensteer:mcp', now(), now() + interval '1 day',
         '{"scope":"selected","tasks":true,"resources":[]}'::jsonb, 2, 2)
     `.execute(database);
     const placeDirty = { tabId: tabDirty, title: dirty, site: "https://example.com" };
@@ -2297,9 +2297,9 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     // 1. agent_connections.identity_at_consent with >2^53 integer + dirty clientName
     const connId = `mcn_${crypto.randomUUID()}`;
     await sql`
-      insert into agent_connections (id, user_id, label, client_name, access_mode, resource,
+      insert into agent_connections (id, user_id, label, client_name, access_mode, credential, resource,
         created_at, expires_at, "grant", grant_revision, consent_version, identity_at_consent)
-      values (${connId}, ${fixture.userId}, 'Clean', 'Clean', 'approval-required', 'opensteer:mcp',
+      values (${connId}, ${fixture.userId}, 'Clean', 'Clean', 'approval-required', 'oauth', 'opensteer:mcp',
         now(), now() + interval '1 day', '{"scope":"selected","tasks":true,"resources":[]}'::jsonb, 2, 2,
         ${`{"bigId":${bigInt},"clientName":"Bad\\u202E\\nAgent","platformName":"Clean","nested":{"keep":${bigInt}}}`}::jsonb)
     `.execute(database);

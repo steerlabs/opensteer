@@ -95,15 +95,34 @@ it("backfills credential kind, rewrites resources to route kinds, allows direct 
     credential: "token",
   });
 
-  // personal_remote_access legacy_route_origins (jsonb) and expiry round-trip against PostgreSQL.
+  // Ended pre-update chat rows (bridge_account_id is null, bridge_senders = 'anyone') keep
+  // credential = null and resource = 'opensteer:bridge'.
+  const retiredChatId = `mcn_${crypto.randomUUID()}`;
+  await sql`insert into agent_connections
+    (id, user_id, label, client_name, access_mode, resource, created_at, expires_at, revoked_at,
+     "grant", grant_revision, consent_version, cleanup_reason, cleanup_requested_at, bridge_senders)
+    values (${retiredChatId}, ${home.userId}, 'Chats from before the update', 'Messaging',
+      'approval-required', 'opensteer:bridge', now(), now(), now(),
+      '{"scope":"selected","tasks":true,"resources":[]}'::jsonb, 2, 2, 'revoked', now(), 'anyone')`.execute(
+    database,
+  );
+  const retiredChat = await database
+    .selectFrom("agentConnections")
+    .select(["credential", "resource"])
+    .where("id", "=", retiredChatId)
+    .executeTakeFirstOrThrow();
+  expect(retiredChat).toEqual({ credential: null, resource: "opensteer:bridge" });
+
+  // personal_remote_access legacy_route_origins (jsonb), expiry, and pending_rehome_origin round-trip against PostgreSQL.
   const initialAccess = await database
     .selectFrom("personalRemoteAccess")
-    .select(["legacyRouteOrigins", "legacyRouteOriginsExpiresAt"])
+    .select(["legacyRouteOrigins", "legacyRouteOriginsExpiresAt", "pendingRehomeOrigin"])
     .where("singletonKey", "=", "personal")
     .executeTakeFirstOrThrow();
   expect(initialAccess).toEqual({
     legacyRouteOrigins: [],
     legacyRouteOriginsExpiresAt: null,
+    pendingRehomeOrigin: null,
   });
 
   const legacyExpiry = new Date("2027-01-03T12:00:00.000Z");
@@ -112,14 +131,16 @@ it("backfills credential kind, rewrites resources to route kinds, allows direct 
     .set({
       legacyRouteOrigins: JSON.stringify(["https://legacy.opensteerapp.test"]),
       legacyRouteOriginsExpiresAt: legacyExpiry,
+      pendingRehomeOrigin: "https://new.opensteerconnect.test",
     })
     .where("singletonKey", "=", "personal")
     .executeTakeFirstOrThrow();
   const storedAccess = await database
     .selectFrom("personalRemoteAccess")
-    .select(["legacyRouteOrigins", "legacyRouteOriginsExpiresAt"])
+    .select(["legacyRouteOrigins", "legacyRouteOriginsExpiresAt", "pendingRehomeOrigin"])
     .where("singletonKey", "=", "personal")
     .executeTakeFirstOrThrow();
   expect(storedAccess.legacyRouteOrigins).toEqual(["https://legacy.opensteerapp.test"]);
   expect(storedAccess.legacyRouteOriginsExpiresAt?.toISOString()).toBe(legacyExpiry.toISOString());
+  expect(storedAccess.pendingRehomeOrigin).toBe("https://new.opensteerconnect.test");
 });

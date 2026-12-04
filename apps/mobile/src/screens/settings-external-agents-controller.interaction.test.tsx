@@ -415,10 +415,12 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onExpect("claude-code"));
     await vi.waitFor(() => expect(state.sheet?.quiet).toEqual({ name: "Claude Code" }));
     await act(async () => state.sheet!.onUseToken("Claude Code"));
-    expect(state.sheet).toMatchObject({ tab: "token", tokenName: "Claude Code", made: null });
-    await act(async () =>
-      state.sheet!.onCreateToken({ label: "Claude Code", accessMode: "approval-required" }),
-    );
+    expect(state.sheet).toMatchObject({
+      tab: "token",
+      tokenForm: { name: "Claude Code", mode: "approval-required" },
+      made: null,
+    });
+    await act(async () => state.sheet!.onCreateToken());
     expect(state.sheet?.made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
     // A token made here is not an agent arriving.
     await vi.waitFor(() => expect(section("connected")?.rows).toHaveLength(1));
@@ -450,16 +452,21 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onPick("claude"));
     await act(async () => state.sheet!.onExpect("claude"));
     await act(async () => state.sheet!.onTab("token"));
+    await act(async () =>
+      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
+    );
     // A failed create and its retry are one token: the page keeps its key.
     dispatch.mockRejectedValueOnce(new Error("offline"));
-    await expect(
-      state.sheet!.onCreateToken({ label: "CI script", accessMode: "approval-required" }),
-    ).rejects.toThrow("offline");
+    await act(async () => state.sheet!.onCreateToken());
+    expect(state.sheet).toMatchObject({
+      tokenError: "The token couldn’t be created. Try again.",
+      creatingToken: false,
+      made: null,
+    });
     await act(async () => state.sheet!.onTab("agent"));
     await act(async () => state.sheet!.onTab("token"));
-    await act(async () =>
-      state.sheet!.onCreateToken({ label: "CI script", accessMode: "approval-required" }),
-    );
+    expect(state.sheet?.tokenForm).toEqual({ name: "CI script", mode: "approval-required" });
+    await act(async () => state.sheet!.onCreateToken());
     const keys = dispatch.mock.calls
       .map(([command]) => command)
       .filter(({ type }) => type === "connection.token.create")
@@ -485,6 +492,62 @@ describe("Connected agents on the phone", () => {
     // Done is the person's: then it is gone.
     await act(async () => state.sheet!.onClose());
     expect(state.sheet).toMatchObject({ open: false, made: null });
+  });
+
+  it("keeps a token being made through tab switches, and starts no second one until it answers", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    const dispatch = client.dispatch.bind(client);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const sent = vi.fn();
+    vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.token.create") {
+        sent(command);
+        await held;
+      }
+      return dispatch(command);
+    });
+    await open(client);
+    await vi.waitFor(() => expect(connectRow().disabled).toBe(false));
+    await act(async () => connectRow().onPress());
+    await act(async () => state.sheet!.onTab("token"));
+    await act(async () =>
+      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
+    );
+    let creating!: Promise<void>;
+    await act(async () => {
+      creating = state.sheet!.onCreateToken();
+    });
+    // A second press in the same moment starts nothing.
+    await act(async () => state.sheet!.onCreateToken());
+    expect(sent).toHaveBeenCalledOnce();
+    // Away and back before the Home answers: the same token is still being made.
+    await act(async () => state.sheet!.onTab("agent"));
+    await act(async () => state.sheet!.onUseToken("Claude Code"));
+    expect(state.sheet).toMatchObject({
+      tab: "token",
+      creatingToken: true,
+      tokenForm: { name: "CI script", mode: "approval-required" },
+      made: null,
+    });
+    // Neither an edit nor another create starts a second token.
+    await act(async () =>
+      state.sheet!.onTokenForm({ name: "Another script", mode: "full-access" }),
+    );
+    expect(state.sheet?.tokenForm).toEqual({ name: "CI script", mode: "approval-required" });
+    await act(async () => state.sheet!.onCreateToken());
+    expect(sent).toHaveBeenCalledOnce();
+    await act(async () => {
+      release();
+      await creating;
+    });
+    const made = state.sheet!.made!;
+    expect(made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
+    expect(state.sheet?.creatingToken).toBe(false);
+    // Once shown, nothing replaces it.
+    await act(async () => state.sheet!.onCreateToken());
+    expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "CI script" }));
+    expect(state.sheet?.made).toBe(made);
   });
 
   it("drops a token answered after the sheet closed, so an expected sign-in and a failed refresh still act", async () => {
@@ -518,12 +581,12 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onPick("claude"));
     await act(async () => state.sheet!.onExpect("claude"));
     await act(async () => state.sheet!.onTab("token"));
+    await act(async () =>
+      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
+    );
     let creating!: Promise<void>;
     await act(async () => {
-      creating = state.sheet!.onCreateToken({
-        label: "CI script",
-        accessMode: "approval-required",
-      });
+      creating = state.sheet!.onCreateToken();
     });
     // The person closes the sheet before the Home answers; the answer comes after.
     await act(async () => state.sheet!.onClose());
@@ -581,12 +644,12 @@ describe("Connected agents on the phone", () => {
     await vi.waitFor(() => expect(connectRow().disabled).toBe(false));
     await act(async () => connectRow().onPress());
     await act(async () => state.sheet!.onTab("token"));
+    await act(async () =>
+      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
+    );
     let creating!: Promise<void>;
     await act(async () => {
-      creating = state.sheet!.onCreateToken({
-        label: "CI script",
-        accessMode: "approval-required",
-      });
+      creating = state.sheet!.onCreateToken();
     });
     // The list fails to refresh while the Home is still making the token.
     failing = true;

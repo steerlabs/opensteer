@@ -249,6 +249,7 @@ interface PersonalRemoteAccessTable {
   routeOrigin: string | null;
   legacyRouteOrigins: ColumnType<readonly string[], string | undefined, string>;
   legacyRouteOriginsExpiresAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  pendingRehomeOrigin: ColumnType<string | null, string | null | undefined, string | null>;
   updatedAt: Timestamp;
 }
 

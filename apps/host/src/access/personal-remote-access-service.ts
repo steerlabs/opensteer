@@ -144,12 +144,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     readonly since: Date;
   } | null = null;
   #reachTimer: ReturnType<typeof setTimeout> | null = null;
-  #approvedRehomeTarget: {
-    readonly from: string;
-    readonly to: string;
-    readonly legacyRouteOrigins: readonly string[];
-    readonly expiresAt: Date | null;
-  } | null = null;
 
   constructor(options: {
     readonly authority: PersonalHostAccountAuthority;
@@ -364,7 +358,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     const request = ConfigurePersonalRemoteAccessRequestSchema.parse(input);
     let reconfigured = false;
     let committedRoute: string | null = null;
-    let rehomeApproved = false;
     let ended: readonly AuthSessionId[] = [];
     await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
@@ -395,15 +388,16 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
         return;
       }
-      // Rehoming an already-committed Connect route (legacy domain -> current domain) was authorized
-      // by the linked Account's own credential response; every other change requires the person's
-      // unfinished `personal.remoteAccess.request` operation (AD10).
-      rehomeApproved =
+      // Rehoming an already-committed Connect route (legacy domain -> current domain) was durably
+      // authorized by the linked Account's own credential response (persisted in
+      // `pendingRehomeOrigin` so it survives Host restarts); every other change requires the
+      // person's unfinished `personal.remoteAccess.request` operation (AD10).
+      const rehomeApproved =
         request.mode === "connect" &&
         current.mode === "connect" &&
         current.routeOrigin !== null &&
-        this.#approvedRehomeTarget?.from === current.routeOrigin &&
-        this.#approvedRehomeTarget.to === request.routeOrigin;
+        typeof current.pendingRehomeOrigin === "string" &&
+        current.pendingRehomeOrigin === request.routeOrigin;
       if (!rehomeApproved) await requireRemoteAccessOperation(transaction, request.mode);
       const generation = Number(current.generation) + 1;
       if (!Number.isSafeInteger(generation)) {
@@ -431,21 +425,13 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       const legacyUpdates =
         request.mode !== "connect"
           ? { legacyRouteOrigins: JSON.stringify([]), legacyRouteOriginsExpiresAt: null }
-          : rehomeApproved && this.#approvedRehomeTarget
-            ? {
-                legacyRouteOrigins: JSON.stringify(
-                  this.#approvedRehomeTarget.legacyRouteOrigins.filter(
-                    (origin) => origin !== request.routeOrigin,
-                  ),
-                ),
-                legacyRouteOriginsExpiresAt: this.#approvedRehomeTarget.expiresAt,
-              }
-            : {};
+          : {};
       await transaction
         .updateTable("personalRemoteAccess")
         .set({
           generation,
           mode: request.mode,
+          pendingRehomeOrigin: null,
           routeOrigin: request.routeOrigin,
           ...legacyUpdates,
           updatedAt: this.#now(),
@@ -466,7 +452,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     // shell sessions have ended as the disconnection they are.
     if (reconfigured) {
       if (request.mode === "connect") {
-        if (rehomeApproved) this.#approvedRehomeTarget = null;
         this.#connectingSince = this.#now();
       } else {
         this.#clearReachTimer();
@@ -474,7 +459,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         this.#connectingSince = null;
         this.#offlineSince = null;
         this.#reachTracking = null;
-        this.#approvedRehomeTarget = null;
       }
       this.administration.changed();
       // From the route this transaction committed, before the computers are taken away: what they
@@ -1353,6 +1337,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ? (credential.legacyRouteOrigins ?? []).filter((origin) => origin !== credential.routeOrigin)
       : [];
     const legacyRouteOriginsExpiresAt = legacyRouteOrigins.length > 0 ? parsedExpiry : null;
+    let pendingRehomeOrigin: string | null = null;
     if (isRepair) {
       if (admission.committedOrigin === null) {
         throw new OpensteerError({
@@ -1370,16 +1355,11 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         });
       }
       if (rehomeFromCommitted && !sameOrigin) {
-        this.#approvedRehomeTarget = {
-          from: admission.committedOrigin,
-          to: credential.routeOrigin,
-          legacyRouteOrigins,
-          expiresAt: legacyRouteOriginsExpiresAt,
-        };
+        pendingRehomeOrigin = credential.routeOrigin;
       }
     }
-    // Persist the Account's authoritative legacy aliases (and expiry) in PostgreSQL so they
-    // survive Host restarts and clear immediately once the Account stops advertising them.
+    // Persist the Account's authoritative legacy aliases, expiry, and approved rehome target in
+    // PostgreSQL so they survive Host restarts and clear once the move commits or aliases end.
     await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
       await transaction
@@ -1387,6 +1367,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         .set({
           legacyRouteOrigins: JSON.stringify(legacyRouteOrigins),
           legacyRouteOriginsExpiresAt,
+          pendingRehomeOrigin,
         })
         .where("singletonKey", "=", "personal")
         .executeTakeFirstOrThrow();

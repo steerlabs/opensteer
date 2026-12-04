@@ -31,6 +31,7 @@ import {
   usePersonalRemoteAccess,
   useReachStallTick,
 } from "@opensteer/client/react";
+import type { ThreadAccessMode } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMobileState } from "../ui/mobile-client-context.js";
@@ -43,6 +44,9 @@ import { useSettingsHost } from "./use-settings-host.js";
 
 /** Where Connect's Agent tab is: its tiles, the agents behind Other, or one agent's card. */
 export type ConnectPicked = null | "more" | ConnectAgentId;
+/** The token being written in Connect: its name and how freely it may act. */
+export type ConnectTokenForm = { readonly name: string; readonly mode: ThreadAccessMode };
+const emptyTokenForm: ConnectTokenForm = { name: "", mode: "approval-required" };
 
 /**
  * Connected agents: sign-ins waiting for an answer, who is connected and what each can use,
@@ -65,7 +69,9 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const [connecting, setConnecting] = useState(false);
   const [tab, setTab] = useState<ConnectSheetTab>("agent");
   const [picked, setPicked] = useState<ConnectPicked>(null);
-  const [tokenName, setTokenName] = useState("");
+  // The token being written: held here, so a tab switch neither loses it nor reopens it.
+  const [tokenForm, setTokenForm] = useState<ConnectTokenForm>(emptyTokenForm);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [openedAt, setOpenedAt] = useState(() => new Date());
   const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
   const signIns = useAgentSignIns(host);
@@ -76,8 +82,11 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const [repairError, setRepairError] = useState<string | null>(null);
   // The token made in Connect, shown once: held here, so only Done or closing the sheet loses it.
   const [made, setMade] = useState<{ readonly token: string; readonly url: string } | null>(null);
-  // A token is being made: its answer is shown once, so the open sheet stays to receive it.
+  const madeRef = useRef<{ readonly token: string; readonly url: string } | null>(null);
+  // A token is being made: its answer is shown once, so the open sheet stays to receive it, and
+  // nothing starts another (or changes what it is for) in this opening until that answer settles.
   const [creatingToken, setCreatingToken] = useState(false);
+  const creatingTokenRef = useRef(false);
   // Only an open sheet reveals: a token is never held over a closed one.
   const revealing = connecting && (made !== null || creatingToken);
   // One key per token the person is making: a retry, even after switching tabs, returns the same.
@@ -89,7 +98,9 @@ export function ExternalAgentsSettingsController(): ReactNode {
     setConnecting(false);
     setBaseline(null);
     setMade(null);
+    madeRef.current = null;
     setCreatingToken(false);
+    creatingTokenRef.current = false;
     tokenKey.current = null;
   };
   const openSignIn = (requestId: string) => {
@@ -157,12 +168,54 @@ export function ExternalAgentsSettingsController(): ReactNode {
     setAsked(false);
     setTab("agent");
     setPicked(null);
-    setTokenName("");
+    setTokenForm(emptyTokenForm);
+    setTokenError(null);
     setMade(null);
+    madeRef.current = null;
     setCreatingToken(false);
+    creatingTokenRef.current = false;
     tokenKey.current = null;
     sheet.current += 1;
     setConnecting(true);
+  };
+  const changeToken = (next: ConnectTokenForm) => {
+    // The token being made is the one asked for: nothing changes it until its answer settles.
+    if (creatingTokenRef.current || madeRef.current !== null) return;
+    tokenKey.current = null;
+    setTokenForm(next);
+    setTokenError(null);
+  };
+  const createToken = async () => {
+    if (creatingTokenRef.current || madeRef.current !== null || made !== null) return;
+    const form = tokenForm;
+    const url = tokenConnectAddress(reach);
+    if (!host || url === null || !form.name.trim()) return;
+    const opening = sheet.current;
+    creatingTokenRef.current = true;
+    setCreatingToken(true);
+    setTokenError(null);
+    try {
+      const created = await createAccessToken(host, {
+        idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
+        label: form.name,
+        accessMode: form.mode,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      // The sheet closed while the Home answered: nothing is left to show the token in. Nor
+      // does a late answer replace a token already shown.
+      if (sheet.current !== opening || madeRef.current !== null) return;
+      setBaseline((current) => new Set([...(current ?? []), created.connection.id]));
+      madeRef.current = { token: created.token, url };
+      setMade(madeRef.current);
+    } catch {
+      if (sheet.current === opening) setTokenError(agentWords("agents.token.failed"));
+    } finally {
+      // A later opening of the sheet starts clean, and its own make holds its own.
+      if (sheet.current === opening) {
+        creatingTokenRef.current = false;
+        setCreatingToken(false);
+      }
+    }
   };
   const open = (row: ConnectedAgentRow) => {
     if (deploymentId) navigation.navigate("ConnectedAgent", { deploymentId, connectionId: row.id });
@@ -315,31 +368,10 @@ export function ExternalAgentsSettingsController(): ReactNode {
         }
         connected={arrived}
         onClose={close}
+        creatingToken={creatingToken}
         made={made}
-        onCreateToken={async ({ accessMode, label }) => {
-          const url = tokenConnectAddress(reach);
-          if (!host || url === null) throw new Error("Opensteer can’t be reached.");
-          const opening = sheet.current;
-          setCreatingToken(true);
-          try {
-            const created = await createAccessToken(host, {
-              idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
-              label,
-              accessMode,
-              grant: { scope: "selected", tasks: false, resources: [] },
-            });
-            // The sheet closed while the Home answered: nothing is left to show the token in.
-            if (sheet.current !== opening) return;
-            setBaseline((current) => new Set([...(current ?? []), created.connection.id]));
-            setMade({ token: created.token, url });
-          } finally {
-            // A later opening of the sheet starts clean, and its own make holds its own.
-            if (sheet.current === opening) setCreatingToken(false);
-          }
-        }}
-        onTokenChanged={() => {
-          tokenKey.current = null;
-        }}
+        onCreateToken={createToken}
+        onTokenForm={changeToken}
         onExpect={(agentId) => {
           setAsked(true);
           if (host && agentId && agentId !== "other")
@@ -349,8 +381,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
         onRemoteAccess={openRemoteAccess}
         onTab={setTab}
         onUseToken={(name) => {
-          if ((name ?? "") !== tokenName) tokenKey.current = null;
-          setTokenName(name ?? "");
+          if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
           setTab("token");
         }}
         open={connecting}
@@ -358,7 +389,8 @@ export function ExternalAgentsSettingsController(): ReactNode {
         quiet={quiet ? { name: attemptAgentName(quiet) } : null}
         reach={reach}
         tab={tab}
-        tokenName={tokenName}
+        tokenError={tokenError}
+        tokenForm={tokenForm}
         waiting={asked}
       />
     </>

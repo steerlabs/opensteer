@@ -16,7 +16,6 @@ import {
   type SentencePart,
   type SetupCard,
 } from "@opensteer/client/host";
-import type { ThreadAccessMode } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, View } from "react-native";
 import { color, material, radius, space } from "../theme.js";
@@ -24,7 +23,7 @@ import { AppText, CodeBlock, Field, PrimaryButton, SecondaryButton } from "../ui
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
-import type { ConnectPicked } from "./settings-external-agents-controller.js";
+import type { ConnectPicked, ConnectTokenForm } from "./settings-external-agents-controller.js";
 
 /** The phone leaves out Command: a terminal command is rarely run from a phone. */
 export type ConnectSheetTab = "agent" | "prompt" | "url" | "token";
@@ -57,19 +56,20 @@ export function ConnectAgentSheet(props: {
   /** Runs inside the first action's press, before the link opens or anything is copied. */
   readonly onExpect: (agentId: string | null) => void;
   readonly onUseToken: (name: string | null) => void;
-  readonly tokenName: string;
+  /** The token being written, held by the page so a tab switch neither loses nor reopens it. */
+  readonly tokenForm: ConnectTokenForm;
+  readonly tokenError: string | null;
+  /** A token is being made: the form waits for its answer, and no other create starts. */
+  readonly creatingToken: boolean;
   /**
    * The token made here, shown once. The page holds it, so no tab, sign-in or refresh replaces
    * it: only Done or closing the sheet does.
    */
   readonly made: { readonly token: string; readonly url: string } | null;
-  /** Makes the token, under the one key the page keeps for it; `made` then holds it. */
-  readonly onCreateToken: (input: {
-    readonly label: string;
-    readonly accessMode: ThreadAccessMode;
-  }) => Promise<void>;
+  /** Makes the token in `tokenForm`, under the one key the page keeps; `made` then holds it. */
+  readonly onCreateToken: () => Promise<void>;
   /** What the token is for changed: the next one made is a new token. */
-  readonly onTokenChanged: () => void;
+  readonly onTokenForm: (next: ConnectTokenForm) => void;
   readonly onClose: () => void;
   readonly onRemoteAccess: () => void;
 }): ReactNode {
@@ -164,10 +164,11 @@ export function ConnectAgentSheet(props: {
               ) : (
                 <TokenTab
                   address={props.address}
-                  initialName={props.tokenName}
-                  key={props.tokenName}
-                  onChanged={props.onTokenChanged}
-                  onCreate={props.onCreateToken}
+                  busy={props.creatingToken}
+                  error={props.tokenError}
+                  form={props.tokenForm}
+                  onChange={props.onTokenForm}
+                  onCreate={() => void props.onCreateToken()}
                 />
               )}
               {props.tab !== "token" ? (
@@ -474,36 +475,21 @@ function TurnOn(props: { readonly onTurnOn: () => void }): ReactNode {
  */
 function TokenTab(props: {
   readonly address: string | null;
-  readonly initialName: string;
-  readonly onChanged: () => void;
-  readonly onCreate: (input: {
-    readonly label: string;
-    readonly accessMode: ThreadAccessMode;
-  }) => Promise<void>;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly form: ConnectTokenForm;
+  readonly onChange: (next: ConnectTokenForm) => void;
+  readonly onCreate: () => void;
 }): ReactNode {
-  const [name, setName] = useState(props.initialName);
-  const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const create = () => {
-    if (!name.trim() || busy || !props.address) return;
-    setBusy(true);
-    setError(null);
-    void props
-      .onCreate({ label: name, accessMode: mode })
-      .catch(() => setError(agentWords("agents.token.failed")))
-      .finally(() => setBusy(false));
-  };
+  const { busy, error, form } = props;
+  const { name, mode } = form;
   return (
     <View style={styles.stack}>
       <Field
         input={{
           editable: !busy,
           maxLength: 120,
-          onChangeText: (text) => {
-            setName(text);
-            props.onChanged();
-          },
+          onChangeText: (text) => props.onChange({ ...form, name: text }),
           placeholder: agentWords("agents.token.namePlaceholder"),
           value: name,
         }}
@@ -520,10 +506,7 @@ function TokenTab(props: {
               accessibilityState={{ checked: mode === option.mode, disabled: busy }}
               disabled={busy}
               key={option.mode}
-              onPress={() => {
-                setMode(option.mode);
-                props.onChanged();
-              }}
+              onPress={() => props.onChange({ ...form, mode: option.mode })}
               style={[styles.tab, mode === option.mode && styles.tabChosen]}
             >
               <AppText
@@ -547,9 +530,9 @@ function TokenTab(props: {
       ) : null}
       <PrimaryButton
         busy={busy}
-        disabled={!name.trim() || !props.address}
+        disabled={busy || !name.trim() || !props.address}
         label={busy ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
-        onPress={create}
+        onPress={props.onCreate}
       />
     </View>
   );
