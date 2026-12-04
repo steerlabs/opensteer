@@ -969,7 +969,7 @@ describe("executionComputers", () => {
     });
   });
 
-  it("never aims a new task at an offline computer (temporary or permanent), and allows it once connected", () => {
+  it("falls back for an offline remembered computer, keeps an explicit pick pinned and blocked if it disconnects, and allows both once connected", () => {
     const homeEnv = makeEnvironment("env-home", "main", "Mac mini", { runnerId: "rnr_home" });
     const gone = makeEnvironment("env-temp-off", "local", "Shutting down", {
       can: { executeTasks: false },
@@ -988,33 +988,83 @@ describe("executionComputers", () => {
       makeMachine("rnr_asleep", "Laptop", { status: "offline" }),
     ];
     const environments = [homeEnv, gone, asleep];
-    const aimed = (chosenEnvironmentId: string) =>
-      resolveComposerEnvironmentId({
-        chosen: null,
-        chosenEnvironmentId,
-        environments,
-        machines,
-        remembered: null,
-      });
-    expect(aimed("env-temp-off")).toBe("env-home");
-    expect(aimed("env-asleep")).toBe("env-home");
-    // Back online, both can be chosen again.
+    const selectionOn = (environmentId: string) => ({
+      environmentId,
+      harnessInstanceId: "hin_00000000-0000-4000-8000-000000000055",
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "sonnet",
+        options: {},
+        providerId: "anthropic",
+      }),
+    });
+    // A remembered choice on an offline computer falls back automatically to Home.
     expect(
       resolveComposerEnvironmentId({
         chosen: null,
-        chosenEnvironmentId: "env-temp-off",
-        environments: [homeEnv, { ...gone, connected: true, status: "connected" }, asleep],
+        chosenEnvironmentId: null,
+        environments,
+        machines,
+        remembered: selectionOn("env-temp-off"),
+      }),
+    ).toBe("env-home");
+    expect(
+      resolveComposerEnvironmentId({
+        chosen: null,
+        chosenEnvironmentId: null,
+        environments,
+        machines,
+        remembered: selectionOn("env-asleep"),
+      }),
+    ).toBe("env-home");
+    // An explicit pick this visit stays pinned to that computer while it still exists so Send
+    // blocks rather than silently redirecting the draft to Home's files and accounts.
+    expect(
+      resolveComposerEnvironmentId({
+        chosen: null,
+        chosenEnvironmentId: "env-asleep",
+        environments,
         machines,
         remembered: null,
+      }),
+    ).toBe("env-asleep");
+    const pinnedOffline = resolveComposerExecution({
+      chosen: selectionOn("env-asleep"),
+      chosenEnvironmentId: "env-asleep",
+      environments,
+      executionPreferences: { history: [] },
+      harnesses: [],
+      machines,
+    });
+    expect(pinnedOffline.environmentId).toBe("env-asleep");
+    expect(pinnedOffline.selection).toBeNull();
+    expect(pinnedOffline.blocked).toEqual(selectionOn("env-asleep"));
+    // Once removed completely, an explicit pick falls back cleanly to Home.
+    expect(
+      resolveComposerEnvironmentId({
+        chosen: null,
+        chosenEnvironmentId: "env-removed",
+        environments,
+        machines,
+        remembered: null,
+      }),
+    ).toBe("env-home");
+    // Back online, both can be chosen cleanly.
+    expect(
+      resolveComposerEnvironmentId({
+        chosen: null,
+        chosenEnvironmentId: null,
+        environments: [homeEnv, { ...gone, connected: true, status: "connected" }, asleep],
+        machines,
+        remembered: selectionOn("env-temp-off"),
       }),
     ).toBe("env-temp-off");
     expect(
       resolveComposerEnvironmentId({
         chosen: null,
-        chosenEnvironmentId: "env-asleep",
+        chosenEnvironmentId: null,
         environments: [homeEnv, gone, { ...asleep, connected: true, status: "connected" }],
         machines,
-        remembered: null,
+        remembered: selectionOn("env-asleep"),
       }),
     ).toBe("env-asleep");
   });

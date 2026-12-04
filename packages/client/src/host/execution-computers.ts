@@ -169,10 +169,11 @@ export function showTaskComputerLabel(input: {
 }
 
 /**
- * Which computer a new-task composer is aimed at: an explicit pick this visit,
- * else the chosen or remembered selection's computer when still connected, else
- * the Home (`kind === "main"`). A computer that is offline cannot start a new
- * task, so the composer never aims a new task at one while it is disconnected.
+ * Which computer a new-task composer is aimed at: an explicit pick this visit
+ * (kept pinned while that computer still exists, even if it disconnects, so
+ * Send blocks instead of silently switching to another computer's files and
+ * accounts), else the remembered selection's computer when still connected and
+ * taking tasks, else the Home (`kind === "main"`).
  */
 export function resolveComposerEnvironmentId(input: {
   readonly chosen: ExecutionSelection | null;
@@ -181,16 +182,20 @@ export function resolveComposerEnvironmentId(input: {
   readonly machines?: readonly MachineSummary[];
   readonly remembered: ExecutionSelection | null;
 }): string | null {
-  const known = (environmentId: string | null | undefined): string | null => {
+  const present = (environmentId: string | null | undefined): string | null =>
+    environmentId && input.environments.some((candidate) => candidate.id === environmentId)
+      ? environmentId
+      : null;
+  const runnable = (environmentId: string | null | undefined): string | null => {
     const environment = environmentId
       ? input.environments.find((candidate) => candidate.id === environmentId)
       : undefined;
     return environment && takesNewTasks(environment) ? environment.id : null;
   };
   return (
-    known(input.chosenEnvironmentId) ??
-    known(input.chosen?.environmentId) ??
-    known(input.remembered?.environmentId) ??
+    present(input.chosenEnvironmentId) ??
+    present(input.chosen?.environmentId) ??
+    runnable(input.remembered?.environmentId) ??
     input.environments.find((environment) => environment.kind === "main")?.id ??
     input.environments.find((environment) => environment.can.executeTasks)?.id ??
     null
@@ -243,11 +248,18 @@ export function resolveComposerExecution(
     ...(input.machines ? { machines: input.machines } : {}),
     remembered,
   });
+  const activeEnvironment =
+    environmentId !== null
+      ? (input.environments.find((candidate) => candidate.id === environmentId) ?? null)
+      : null;
+  const environmentTakingTasks = activeEnvironment === null || takesNewTasks(activeEnvironment);
   const placements =
     environmentId === null
       ? allPlacements
       : allPlacements.filter((placement) => placement.environmentId === environmentId);
-  const runnable = placements.filter((placement) => placement.available);
+  const runnable = environmentTakingTasks
+    ? placements.filter((placement) => placement.available)
+    : [];
   const activeChosen =
     chosen !== null && (environmentId === null || chosen.environmentId === environmentId)
       ? chosen
@@ -266,19 +278,22 @@ export function resolveComposerExecution(
             .map(({ id }) => id),
         )
       : null;
-  const defaultPlacement =
-    placements.find(
-      (option) =>
-        automaticallyRunnable(option) &&
-        option.defaultAccount &&
-        (mainIds === null || mainIds.has(option.environmentId)),
-    ) ?? null;
-  const selection = composerExecutionSelection({
-    chosen: activeChosen,
-    defaultPlacement,
-    placements,
-    remembered: activeRemembered,
-  });
+  const defaultPlacement = environmentTakingTasks
+    ? (placements.find(
+        (option) =>
+          automaticallyRunnable(option) &&
+          option.defaultAccount &&
+          (mainIds === null || mainIds.has(option.environmentId)),
+      ) ?? null)
+    : null;
+  const selection = environmentTakingTasks
+    ? composerExecutionSelection({
+        chosen: activeChosen,
+        defaultPlacement,
+        placements,
+        remembered: activeRemembered,
+      })
+    : null;
   const blocked = selection === null ? (activeChosen ?? activeRemembered) : null;
   const blockedPlacement = blocked ? placementForSelection(placements, blocked) : null;
   const selectedPlacement = selection ? placementForSelection(placements, selection) : null;

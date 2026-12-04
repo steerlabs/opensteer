@@ -243,7 +243,10 @@ function NewTask(props: {
         !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
         !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
   );
-  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== activeFolder;
+  const folderConfirmKey = activeFolder
+    ? `${execution.environmentId ?? ""}\0${activeFolder}`
+    : null;
+  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folderConfirmKey;
   const selectComputer = useCallback(
     (environmentId: string) => {
       const next = selectionForExecutionComputer({
@@ -360,7 +363,24 @@ function NewTask(props: {
               ? null
               : accessModeConflict(live.executionPreferences.accessMode, placement);
           if (accessReason !== null) throw new NotStarted(accessReason);
-          if (needsOutsideConfirm)
+          const liveFolderConfirmKey = activeFolder
+            ? `${liveExecution.environmentId ?? ""}\0${activeFolder}`
+            : null;
+          const liveSelectedEnvironment = liveExecution.environmentId
+            ? (live.environments.find(
+                (candidate) => candidate.id === liveExecution.environmentId,
+              ) ?? null)
+            : null;
+          const liveFolderOutsideHome = Boolean(
+            activeFolder &&
+            isAbsoluteThreadFolder(activeFolder) &&
+            ((liveSelectedEnvironment !== null && liveSelectedEnvironment.kind !== "main") ||
+              !normalizedAgentHome ||
+              (activeFolder !== normalizedAgentHome &&
+                !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
+                !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
+          );
+          if (liveFolderOutsideHome && confirmedOutsideFolder !== liveFolderConfirmKey)
             throw new NotStarted("Confirm running this task in the folder outside Agent home.");
           const idempotencyKey = mutationIdempotencyKey("message");
           const attachments = staged.items.flatMap((item) => {
@@ -557,12 +577,13 @@ function NewTask(props: {
       activeFolder,
       aiSharing,
       client,
+      confirmedOutsideFolder,
       deploymentId,
       draftKey,
       drafts,
       files,
       hostClient,
-      needsOutsideConfirm,
+      normalizedAgentHome,
       onClearFolder,
       onStarted,
       places,
@@ -777,7 +798,7 @@ function NewTask(props: {
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => {
-                      setConfirmedOutsideFolder(activeFolder);
+                      setConfirmedOutsideFolder(folderConfirmKey);
                       setLine(null);
                     }}
                     style={styles.folderConfirmButton}

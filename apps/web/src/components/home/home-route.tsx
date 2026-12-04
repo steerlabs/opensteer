@@ -248,8 +248,9 @@ function NewTaskComposer({
         !folder.startsWith(`${agentHomePath}/`) &&
         !folder.startsWith(`${agentHomePath}\\`))),
   );
+  const folderConfirmKey = folder ? `${activeEnvironmentId ?? ""}\0${folder}` : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
-  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folder;
+  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folderConfirmKey;
   const activeComputerHome = activeComputer?.home ?? null;
   const activeComputerName = activeComputer?.name ?? null;
   useEffect(() => {
@@ -374,9 +375,9 @@ function NewTaskComposer({
               {folderOutsideHome ? (
                 <label className="task-folder-bar__confirm">
                   <input
-                    checked={confirmedOutsideFolder === folder}
+                    checked={confirmedOutsideFolder === folderConfirmKey}
                     onChange={(event) =>
-                      setConfirmedOutsideFolder(event.target.checked ? folder : null)
+                      setConfirmedOutsideFolder(event.target.checked ? folderConfirmKey : null)
                     }
                     type="checkbox"
                   />
