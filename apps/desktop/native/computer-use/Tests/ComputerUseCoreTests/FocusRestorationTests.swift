@@ -122,4 +122,49 @@ final class FocusRestorationTests: XCTestCase {
   @MainActor func testQueuedRaisePreservesTheUnchangedChoiceAndNativeStatus() async {
     await queuedRaise({ _ in }, permitted: true)
   }
+
+  func testPersonNeedsWindowSwitchAcceptsGroupMembersAndRejectsUnrelatedWindows() {
+    let group: Set<CGWindowID> = [10, 11]
+    let inGroup: (CGWindowID) -> Bool = { group.contains($0) }
+    XCTAssertFalse(FocusEnforcer.personNeedsWindowSwitch(
+      target: 10, active: true, keyWindow: 10, inGroup: inGroup))
+    XCTAssertFalse(FocusEnforcer.personNeedsWindowSwitch(
+      target: 10, active: true, keyWindow: 11, inGroup: inGroup),
+      "An associated popup that is already key needs no window switch")
+    XCTAssertTrue(FocusEnforcer.personNeedsWindowSwitch(
+      target: 10, active: true, keyWindow: 99, inGroup: inGroup),
+      "A separate unrelated window still requires switching (or refusing when front)")
+    XCTAssertTrue(FocusEnforcer.personNeedsWindowSwitch(
+      target: 10, active: true, keyWindow: nil, inGroup: inGroup))
+    XCTAssertFalse(FocusEnforcer.personNeedsWindowSwitch(
+      target: 10, active: false, keyWindow: 99, inGroup: inGroup))
+  }
+
+  func testPersonDeliveryTransitionDistinguishesGroupResignFromOutsideTakeover() {
+    let group: Set<CGWindowID> = [10, 11]
+    let inGroup: (CGWindowID) -> Bool = { group.contains($0) }
+    // Opening a popup resigns key on root: defer to boundary AX verification rather than failing delivery.
+    XCTAssertEqual(
+      FocusEnforcer.personDeliveryTransition(
+        kind: FocusEvents.appKitDefined, subtype: FocusEvents.resignedKey, window: 10, inGroup: inGroup),
+      .keyMoved)
+    XCTAssertEqual(
+      FocusEnforcer.personDeliveryTransition(
+        kind: FocusEvents.appKitDefined, subtype: FocusEvents.resignedKey, window: 0, inGroup: inGroup),
+      .keyMoved)
+    // Activation of an associated popup stays in group.
+    XCTAssertEqual(
+      FocusEnforcer.personDeliveryTransition(
+        kind: FocusEvents.appKitDefined, subtype: FocusEvents.activated, window: 11, inGroup: inGroup),
+      .keep)
+    // Activation of an unrelated window or app deactivation ends delivery immediately.
+    XCTAssertEqual(
+      FocusEnforcer.personDeliveryTransition(
+        kind: FocusEvents.appKitDefined, subtype: FocusEvents.activated, window: 99, inGroup: inGroup),
+      .lost)
+    XCTAssertEqual(
+      FocusEnforcer.personDeliveryTransition(
+        kind: FocusEvents.appKitDefined, subtype: FocusEvents.deactivated, window: 0, inGroup: inGroup),
+      .lost)
+  }
 }

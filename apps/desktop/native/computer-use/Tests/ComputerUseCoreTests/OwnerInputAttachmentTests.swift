@@ -426,6 +426,71 @@ final class OwnerInputAttachmentTests: XCTestCase {
       held.mutations.endAgent()
     } catch { XCTFail("Disconnect stranded the app mutation lane: \(error)") }
   }
+
+  @MainActor
+  func testGenerationBumpPreservesFocusSlotWhileCloseAndStopClearIt() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let person = try peer(1, input: 2)
+      defer { person.0.close(); Darwin.close(person.1) }
+      let producer = Locked<OwnerViewTestProducer?>(nil)
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        let created = OwnerViewTestProducer(id: id, binding: binding)
+        producer.withLock { $0 = created }
+        return created
+      }
+      let stream = "dsp_\(UUID().uuidString)"
+      let sourceDict = try await openView(runtime, peer: person, app: app)
+      _ = try await startViewStream(runtime, peer: person, source: sourceDict, stream: stream)
+      let picture = try XCTUnwrap(producer.current)
+      let source = MacVideoSource(
+        kind: "owner-view", sessionId: nil, appKey: nil, viewId: "view", generation: 1)
+
+      let first = try XCTUnwrap(runtime.installOwnerAttachment(
+        streamID: stream, source: source, connection: person.0,
+        binding: picture.binding, producer: picture, path: "/Fixture.app"))
+      XCTAssertEqual(runtime.ownerFocusSlots.count, 1)
+
+      // Mid-restart (`inputMap == nil`) recycles the attachment without stopping FocusSlot,
+      // and subsequent ticks while still retiring must also keep the idle FocusSlot alive.
+      picture.setGeneration(nil)
+      runtime.tickOwnerInput(trusted: true, unlocked: true)
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        first.queue.enqueue { done.resume() }
+      }
+      XCTAssertFalse(first.active.current)
+      XCTAssertNil(runtime.ownerAttachments[first.id])
+      XCTAssertEqual(runtime.ownerFocusSlots.count, 1, "Mid-restart retiring map must not stop FocusSlot")
+      runtime.tickOwnerInput(trusted: true, unlocked: true)
+      XCTAssertEqual(runtime.ownerFocusSlots.count, 1, "Idle FocusSlot must survive retiring ticks")
+
+      // Capture generation finishes restarting on generation 2: replacement reuses the exact same FocusSlot.
+      picture.setGeneration(2)
+      let second = try XCTUnwrap(runtime.installOwnerAttachment(
+        streamID: stream, source: source, connection: person.0,
+        binding: picture.binding, producer: picture, path: "/Fixture.app"))
+      XCTAssertTrue(second.focus === first.focus, "Replacement attachment must keep the same FocusSlot")
+
+      // Pre-dispatch stale batch also preserves FocusSlot while releasing the attachment.
+      let staleFrame = try JSONSerialization.data(withJSONObject: [
+        "id": 2, "method": "display.input",
+        "params": [
+          "streamId": stream, "source": sourceDict, "geometry": 1, "sequence": 1,
+          "events": [["kind": "mouse", "phase": "move", "button": "none", "x": 0.5, "y": 0.5]],
+        ],
+      ])
+      let staleEnvelope = try JSONCoding.decoder.decode(RequestEnvelope.self, from: staleFrame)
+      let staleReply = try await runtime.ownerInput(
+        staleEnvelope, connection: person.0, budget: WorkBudget(requestEnd: Date().addingTimeInterval(2)))
+      XCTAssertEqual(staleReply.outcome, "stale")
+      XCTAssertEqual(runtime.ownerFocusSlots.count, 1, "Stale batch must keep idle FocusSlot alive")
+
+      // Closing the owner view stops and removes the idle FocusSlot immediately.
+      _ = try await request(runtime, person, "view.close", [
+        "viewId": "view", "generation": 1, "leaseDurationMs": 120_000,
+      ])
+      XCTAssertTrue(runtime.ownerFocusSlots.isEmpty, "view.close must clear idle FocusSlot")
+    }
+  }
 }
 
 
@@ -435,19 +500,23 @@ private final class OwnerViewTestProducer: MacVideoProducing {
   let binding: MacVideoBinding
   private let onStart: @Sendable () -> Void
   private let stopped = Locked(false)
+  private let generation = Locked<Int?>(1)
   var ended: Bool { stopped.current }
   var resourcesSettled: Bool { ended }
   var hasFrame: Bool { !ended }
   var needsResume: Bool { false }
   var canResume: Bool { false }
   var inputVisible: Bool { true }
-  var inputMap: MacOwnerInputMap? { .init(generation: 1, crop: .zero, windows: [], revision: 1) }
+  var inputMap: MacOwnerInputMap? {
+    generation.current.map { .init(generation: $0, crop: .zero, windows: [], revision: 1) }
+  }
 
   init(id: String, binding: MacVideoBinding, onStart: @escaping @Sendable () -> Void = {}) {
     self.id = id
     self.binding = binding
     self.onStart = onStart
   }
+  func setGeneration(_ value: Int?) { generation.withLock { $0 = value } }
   func start(maxLongSide: Int, maxFps: Int) async { onStart() }
   func resume(maxLongSide: Int, maxFps: Int) async {}
   func configureRate(maxFps: Int, mode: MacVideoRate.Mode) {}

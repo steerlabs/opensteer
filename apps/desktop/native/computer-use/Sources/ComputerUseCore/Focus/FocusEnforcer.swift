@@ -44,11 +44,17 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     var act: ActKeeper?
   }
 
+  private struct PersonDelivery {
+    let inGroup: @Sendable (CGWindowID) -> Bool
+    var lost = false
+    var keyMoved = false
+  }
+
   private let state: Locked<State>
   private let suppression = Locked<(@Sendable (UInt32, Int64) -> Bool)?>(nil)
   private let foregroundKeys = PersonKeyOrder.ForegroundWatch()
   private let personRound = Locked<Round?>(nil)
-  private let personDeliveryWindow = Locked<(id: CGWindowID, lost: Bool)?>(nil)
+  private let personDelivery = Locked<PersonDelivery?>(nil)
   private var activationTap: EventTap?
   private var registration: FocusStealPreventer.Registration?
   private var observers: [any NSObjectProtocol] = []
@@ -345,6 +351,54 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
       watchesAfterInput: original != nil)
   }
 
+  enum PersonDeliveryTransition: Equatable { case keep, keyMoved, lost }
+
+  static func personNeedsWindowSwitch(
+    target: CGWindowID?, active: Bool, keyWindow: CGWindowID?,
+    inGroup: (CGWindowID) -> Bool
+  ) -> Bool {
+    guard target != nil, active else { return false }
+    guard let keyWindow else { return true }
+    return !inGroup(keyWindow)
+  }
+
+  static func personDeliveryTransition(
+    kind: UInt32, subtype: Int64, window: CGWindowID,
+    inGroup: (CGWindowID) -> Bool
+  ) -> PersonDeliveryTransition {
+    if FocusEvents.isDeactivation(kind, subtype) { return .lost }
+    if FocusEvents.isActivation(kind, subtype), window != 0, !inGroup(window) { return .lost }
+    if kind == FocusEvents.appKitDefined, subtype == FocusEvents.resignedKey,
+      window == 0 || inGroup(window)
+    {
+      return .keyMoved
+    }
+    return .keep
+  }
+
+  /// Resolves a pending `resignedKey` notice recorded by the activation tap with
+  /// one bounded `AXFocusedWindow` read off the main thread.
+  func verifyPersonDeliveryFocus(axBudget: OwnerInputAXBudget? = nil) throws {
+    guard let delivery = personDelivery.current else { return }
+    if delivery.lost { throw Self.personTookOver }
+    guard delivery.keyMoved else { return }
+    let focused = OwnerInputAXBudget.$current.withValue(axBudget) {
+      keyWindowID(timeout: axMessagingTimeout)
+    }
+    let lost = personDelivery.withLock { current -> Bool in
+      guard let activeDelivery = current else { return false }
+      if activeDelivery.lost { return true }
+      guard let focused else { return !state.current.active }
+      if activeDelivery.inGroup(focused) {
+        current?.keyMoved = false
+        return false
+      }
+      current?.lost = true
+      return true
+    }
+    if lost { throw Self.personTookOver }
+  }
+
   /// Remote person input protects each bounded burst through its delivery and
   /// watches for an input-caused activation afterwards, as agent input above
   /// does. The shared gate keeps either lane's preparation from overlapping the
@@ -352,6 +406,7 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
   func guardedPerson<Result>(
     isolation: isolated (any Actor)? = #isolation,
     window: AXUIElement?, prepare: Bool, keys: Bool,
+    inGroup: (@Sendable (CGWindowID) -> Bool)? = nil,
     axBudget: OwnerInputAXBudget? = nil,
     finalCheck: @escaping @Sendable () throws -> Void = {},
     check: () throws -> Void,
@@ -369,22 +424,27 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     let target = OwnerInputAXBudget.$current.withValue(axBudget) {
       keys && prepare ? window.flatMap(KeyWindow.windowID) : nil
     }
+    let accepts: @Sendable (CGWindowID) -> Bool = { id in
+      if let inGroup { return inGroup(id) }
+      return target.map { id == $0 } ?? false
+    }
     // An app that believes it is active keeps its key window until told
     // otherwise; one that does not is activated with `window` key.
     let keyWindow = OwnerInputAXBudget.$current.withValue(axBudget) {
       target != nil && state.current.active ? keyWindowID(timeout: axMessagingTimeout) : nil
     }
     try prepareCheck()
-    let switching = target != nil && state.current.active && keyWindow != target
+    let switching = Self.personNeedsWindowSwitch(
+      target: target, active: state.current.active, keyWindow: keyWindow, inGroup: accepts)
     let preparing = prepare && (!state.current.focus || switching)
-    defer { personDeliveryWindow.withLock { $0 = nil } }
+    defer { personDelivery.withLock { $0 = nil } }
     func deliverGuarded(_ round: Round?) async throws -> Result {
-      if let target {
-        personDeliveryWindow.withLock { if $0 == nil { $0 = (target, false) } }
+      if target != nil {
+        personDelivery.withLock { if $0 == nil { $0 = PersonDelivery(inGroup: accepts) } }
       }
       return try await deliver {
         try self.proceed()
-        if round?.relinquished == true || self.personDeliveryWindow.current?.lost == true {
+        if round?.relinquished == true || self.personDelivery.current?.lost == true {
           throw Self.personTookOver
         }
         try finalCheck()
@@ -400,7 +460,7 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
           try await enforce(
             window, switching: switching, resigning: keyWindow, finalCheck: prepareCheck, gate: ready)
           await waitUntilBelievedFrontmost(timeout: 0.25)
-          if switching, let target { try await requireKey(target, gate: ready) }
+          if switching, target != nil { try await requireKey(accepts: accepts, gate: ready) }
         }
       }
       try ready()
@@ -443,8 +503,10 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
         unseen = try await round.settle(check: check, enforcement: enforcement, afterInput: false,
           ownerBudget: axBudget, releaseIfStopped: releaseIfStopped)
         if let enforcement { throw enforcement }
-        if switching, let target {
-          try await OwnerInputAXBudget.$current.withValue(axBudget) { try await requireKey(target, gate: ready) }
+        if switching, target != nil {
+          try await OwnerInputAXBudget.$current.withValue(axBudget) {
+            try await requireKey(accepts: accepts, gate: ready)
+          }
         }
       }
       try ready()
@@ -474,7 +536,7 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     do {
       if try await round.settle(check: {}, enforcement: nil, afterInput: true,
         ownerBudget: axBudget, releaseIfStopped: releaseIfStopped, additionalInput: {
-        guard self.personDeliveryWindow.current?.lost != true,
+        guard self.personDelivery.current?.lost != true,
           !OwnerFocusGate.shared.hasWaiters, hasPendingInput() else { return false }
         result = try await deliverGuarded(round)
         return true
@@ -601,16 +663,25 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     return AXValueReader.copyElement(app, kAXFocusedWindowAttribute, maximum: timeout).flatMap(KeyWindow.windowID)
   }
 
-  /// Keys are sent only once `window` has the keyboard, within half a second.
-  private func requireKey(_ window: CGWindowID, isolation: isolated (any Actor)? = #isolation, gate: () throws -> Void) async throws {
+  /// Keys are sent only once a window accepted by `accepts` has the keyboard, within half a second.
+  private func requireKey(
+    accepts: (CGWindowID) -> Bool,
+    isolation: isolated (any Actor)? = #isolation,
+    gate: () throws -> Void
+  ) async throws {
     let deadline = ProcessInfo.processInfo.systemUptime + 0.5
     while true {
       try gate()
       let remaining = deadline - ProcessInfo.processInfo.systemUptime
       guard remaining > 0 else { throw WindowKey.unconfirmed }
-      if keyWindowID(timeout: Float(min(0.1, remaining))) == window { return }
+      if let focused = keyWindowID(timeout: Float(min(0.1, remaining))), accepts(focused) { return }
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
+  }
+
+  /// Keys are sent only once `window` has the keyboard, within half a second.
+  private func requireKey(_ window: CGWindowID, isolation: isolated (any Actor)? = #isolation, gate: () throws -> Void) async throws {
+    try await requireKey(accepts: { $0 == window }, gate: gate)
   }
 
   private func waitUntilBelievedFrontmost(timeout: TimeInterval, isolation: isolated (any Actor)? = #isolation) async {
@@ -636,14 +707,14 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
       truncatingIfNeeded: event.getIntegerValueField(FocusEvents.windowNumberField))
     guard case .pass(let believesActive, let endsDelivery) = Self.notice(fromHelper: fromHelper,
       kind, subtype, window: window, suppress: suppression.current) else { return nil }
-    personDeliveryWindow.withLock { delivery in
+    personDelivery.withLock { delivery in
       guard endsDelivery, let expected = delivery else { return }
-      if FocusEvents.isDeactivation(kind, subtype)
-        || (kind == FocusEvents.appKitDefined && subtype == FocusEvents.resignedKey
-          && (window == expected.id || window == 0))
-        || (FocusEvents.isActivation(kind, subtype) && window != 0 && window != expected.id)
+      switch Self.personDeliveryTransition(
+        kind: kind, subtype: subtype, window: window, inGroup: expected.inGroup)
       {
-        delivery?.lost = true
+      case .keep: break
+      case .keyMoved: delivery?.keyMoved = true
+      case .lost: delivery?.lost = true
       }
     }
     if let active = believesActive {

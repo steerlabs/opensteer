@@ -180,6 +180,50 @@ struct WindowGroup: Sendable, Equatable {
     }
   }
 
+  /// WindowServer-only membership predicate for `root`'s group (no AX calls).
+  /// Keeps a strict same-PID check because WindowServer window associations can span processes.
+  static func contains(
+    _ windowID: CGWindowID,
+    root: CGWindowID,
+    processIdentifier: pid_t
+  ) -> Bool {
+    guard windowID != 0 else { return false }
+    if windowID == root { return true }
+    guard let associated = try? PrivateAPI.associatedWindows(root) else { return false }
+    return contains(windowID, root: root, associated: associated) { id in
+      guard let state = KeyWindow.captureState(id, processIdentifier: processIdentifier) else {
+        return false
+      }
+      return state.isOnScreen
+    }
+  }
+
+  static func contains(
+    _ windowID: CGWindowID,
+    root: CGWindowID,
+    associated: [CGWindowID],
+    isOwnedOnScreen: (CGWindowID) -> Bool
+  ) -> Bool {
+    guard windowID != 0 else { return false }
+    if windowID == root { return true }
+    return associated.contains(windowID) && isOwnedOnScreen(windowID)
+  }
+
+  /// Live windows in `root`'s group in front-to-back WindowServer order (`.optionOnScreenOnly`).
+  /// Falls back to `root` alone when the root window is off-Space (`alone` capture).
+  static func liveMembers(root: CGWindowID, processIdentifier: pid_t) -> [ObservedWindow] {
+    let associated = (try? PrivateAPI.associatedWindows(root)) ?? []
+    let allowed = Set(associated).union([root])
+    let onScreen = AppWindows.onScreen(processIdentifier: processIdentifier)
+      .filter { allowed.contains($0.window.windowID) }
+      .map(\.window)
+    if !onScreen.isEmpty { return onScreen }
+    if let state = KeyWindow.captureState(root, processIdentifier: processIdentifier) {
+      return [ObservedWindow(windowID: root, frame: state.frame)]
+    }
+    return []
+  }
+
   @WorkActor private static func title(_ window: AXUIElement) -> String {
     ActionDescription.clip(AXValueReader.copyString(window, kAXTitleAttribute) ?? "", to: 1024)
   }

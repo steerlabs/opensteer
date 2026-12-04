@@ -1448,7 +1448,12 @@ export class DisplayStreamHub {
     if (message.type === "display.input.result") {
       if (!pending.result) return;
       pending.result = false;
-      if (late || message.outcome !== "dispatched") pending.copy = false;
+      if (late || message.outcome !== "dispatched") {
+        pending.copy = false;
+        const counterReason = late ? "unknown" : (message.reason ?? message.outcome);
+        pending.viewer.inputCounters.refusals[counterReason] =
+          (pending.viewer.inputCounters.refusals[counterReason] ?? 0) + 1;
+      }
       this.#json(
         pending.viewer.socket,
         late

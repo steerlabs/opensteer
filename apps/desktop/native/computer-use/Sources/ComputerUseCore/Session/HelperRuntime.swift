@@ -59,7 +59,22 @@ public final class HelperRuntime {
   private let captureTargets = CaptureTargetStore()
   private let ownerViews = OwnerViewRegistry()
   private var appMutations: [String: AppMutationCoordinator] = [:]
+  struct OwnerFocusKey: Hashable {
+    let connectionID: Int
+    let streamID: String
+    let viewId: String
+    let generation: Int
+    let pid: pid_t
+  }
+  struct OwnerFocusEntry {
+    let source: MacVideoSource
+    let connection: IPCConnection
+    let binding: MacVideoBinding
+    let producer: any MacVideoProducing
+    let slot: FocusSlot
+  }
   private(set) var ownerAttachments: [String: MacOwnerAttachment] = [:]
+  private(set) var ownerFocusSlots: [OwnerFocusKey: OwnerFocusEntry] = [:]
   var videoProducerFactory: MacWindowVideoRegistry.ProducerFactory?
   var openOwnerWindow: @WorkActor (AppBundleRecord, String, SessionCancellation, WorkBudget) async throws
     -> (OwnerViewWindow.Binding, Wire.ViewStateResult.OwnerWindowSummary) = {
@@ -1031,6 +1046,9 @@ public final class HelperRuntime {
     if method == "view.close" {
       try ownerViews.close(
         params.viewId, generation: params.generation, connectionID: connection.id)
+      releaseOwnerFocusForView(
+        connectionID: connection.id, viewId: params.viewId, generation: params.generation,
+        reason: "view-closed")
       return Wire.ViewStateResult(
         viewId: params.viewId, generation: params.generation, state: "closed", captureTargetId: nil)
     }
@@ -1325,14 +1343,61 @@ public final class HelperRuntime {
     "\(streamID):\(source.viewId ?? ""):l\(source.generation ?? 0)"
   }
 
+  private func focusKey(
+    connectionID: Int, streamID: String, source: MacVideoSource, pid: pid_t
+  ) -> OwnerFocusKey {
+    OwnerFocusKey(
+      connectionID: connectionID, streamID: streamID,
+      viewId: source.viewId ?? "", generation: source.generation ?? 0, pid: pid)
+  }
+
+  private func focusKey(for lease: MacOwnerAttachment) -> OwnerFocusKey {
+    focusKey(
+      connectionID: lease.connection.id, streamID: lease.streamID, source: lease.source,
+      pid: lease.binding.target.process.processIdentifier)
+  }
+
+  private func stopOwnerFocus(where predicate: (OwnerFocusKey) -> Bool) {
+    let matching = ownerFocusSlots.keys.filter(predicate)
+    for key in matching {
+      guard let entry = ownerFocusSlots.removeValue(forKey: key) else { continue }
+      if let lease = ownerAttachments.values.first(where: { $0.focus === entry.slot }) {
+        lease.queue.enqueue { await MainActor.run { entry.slot.stop() } }
+      } else {
+        entry.slot.stop()
+      }
+    }
+  }
+
+  private func releaseOwnerFocusForView(
+    connectionID: Int, viewId: String, generation: Int, reason: String
+  ) {
+    for lease in ownerAttachments.values
+    where lease.connection.id == connectionID && lease.source.viewId == viewId
+      && lease.source.generation == generation
+    {
+      releaseOwnerInput(lease, reason: reason, stopFocus: true)
+    }
+    stopOwnerFocus {
+      $0.connectionID == connectionID && $0.viewId == viewId && $0.generation == generation
+    }
+  }
+
   func installOwnerAttachment(streamID: String, source: MacVideoSource, connection: IPCConnection,
     binding: MacVideoBinding, producer: any MacVideoProducing, path: String,
     verification: (@Sendable () async throws -> String)? = nil) -> MacOwnerAttachment? {
     let id = attachmentKey(streamID: streamID, source: source)
     guard ownerAttachments[id] == nil else { return nil }
+    let key = focusKey(
+      connectionID: connection.id, streamID: streamID, source: source,
+      pid: binding.target.process.processIdentifier)
+    let focus = ownerFocusSlots[key]?.slot ?? FocusSlot()
+    ownerFocusSlots[key] = OwnerFocusEntry(
+      source: source, connection: connection, binding: binding, producer: producer, slot: focus)
     let attachment = MacOwnerAttachment(id: id, streamID: streamID, source: source,
       connection: connection, binding: binding, producer: producer,
-      mutations: mutations(for: binding.target.app.bundleId.lowercased()), path: path, verification: verification)
+      mutations: mutations(for: binding.target.app.bundleId.lowercased()),
+      focus: focus, path: path, verification: verification)
     ownerAttachments[id] = attachment
     return attachment
   }
@@ -1341,8 +1406,13 @@ public final class HelperRuntime {
     let params = try envelope.decodeParams(MacOwnerInput.ResetParams.self, method: envelope.method)
     let id = attachmentKey(streamID: params.streamId, source: params.source)
     if let attachment = ownerAttachments[id], attachment.connection === connection {
-      releaseOwnerInput(attachment, reason: "reset")
+      releaseOwnerInput(attachment, reason: "reset", stopFocus: true)
       await waitForOwnerCleanup(attachment)
+    }
+    stopOwnerFocus {
+      $0.connectionID == connection.id && $0.streamID == params.streamId
+        && $0.viewId == (params.source.viewId ?? "")
+        && $0.generation == (params.source.generation ?? 0)
     }
     return Wire.EmptyResult()
   }
@@ -1376,9 +1446,9 @@ public final class HelperRuntime {
     guard connection.negotiatedOwnerInputVersion == 2, params.source.kind == "owner-view"
     else { return MacOwnerInput.Result(sequence: params.sequence, outcome: "refused", reason: "unavailable") }
     let id = attachmentKey(streamID: params.streamId, source: params.source)
-    func releaseRefusedSource() async {
+    func releaseRefusedSource(stopFocus: Bool = true) async {
       guard let attachment = ownerAttachments[id], attachment.connection === connection else { return }
-      releaseOwnerInput(attachment, reason: "batch-refused")
+      releaseOwnerInput(attachment, reason: "batch-refused", stopFocus: stopFocus)
       await waitForOwnerCleanup(attachment)
     }
     guard params.sequence >= 0, params.sequence <= 9_007_199_254_740_991,
@@ -1433,20 +1503,34 @@ public final class HelperRuntime {
     } catch let error as HelperError where error.code == .outcomeUnknown {
       throw error
     } catch {
-      await releaseRefusedSource()
       let reason = (error as? MacOwnerInput.Refusal)?.reason ?? "unavailable"
+      let keepFocus = reason == "stale" || reason == "sensitive" || reason == "contended"
+      await releaseRefusedSource(stopFocus: !keepFocus)
       return MacOwnerInput.Result(sequence: params.sequence,
         outcome: reason == "stale" ? "stale" : "refused", reason: reason)
     }
   }
 
-  private func releaseOwnerInput(_ lease: MacOwnerAttachment, reason: String) {
-    guard lease.active.withLock({ value in let old = value; value = false; return old }) else { return }
+  private func releaseOwnerInput(
+    _ lease: MacOwnerAttachment, reason: String, stopFocus: Bool = true
+  ) {
+    if stopFocus {
+      let key = focusKey(for: lease)
+      if ownerFocusSlots[key]?.slot === lease.focus { ownerFocusSlots.removeValue(forKey: key) }
+    }
+    guard lease.active.withLock({ value in let old = value; value = false; return old }) else {
+      if stopFocus {
+        lease.queue.enqueue { await MainActor.run { lease.focus.stop() } }
+      }
+      return
+    }
     lease.admission.invalidate()
     lease.queue.enqueue { [self] in
       await lease.mutations.beginPerson()
       await lease.worker.cleanup(lease)
-      await MainActor.run { lease.focus.stop() }
+      if stopFocus {
+        await MainActor.run { lease.focus.stop() }
+      }
       lease.mutations.endPerson()
       await finishOwnerRelease(lease, reason: reason)
     }
@@ -1459,30 +1543,63 @@ public final class HelperRuntime {
     Log.session.notice("Owner input released: reason=\(reason, privacy: .public) counters=\(counts, privacy: .public)")
   }
   private func releaseAllOwnerInput(reason: String) {
-    for lease in ownerAttachments.values { releaseOwnerInput(lease, reason: reason) }
+    for lease in ownerAttachments.values { releaseOwnerInput(lease, reason: reason, stopFocus: true) }
+    stopOwnerFocus { _ in true }
   }
   func expireOwnerInputHold(_ lease: MacOwnerAttachment, now: TimeInterval) -> Bool {
     guard let deadline = lease.heldDeadline.current, now >= deadline else { return false }
-    releaseOwnerInput(lease, reason: "timed-out")
+    releaseOwnerInput(lease, reason: "timed-out", stopFocus: true)
     return true
   }
-  private func tickOwnerInput() {
+  private enum OwnerTargetStatus {
+    case live
+    case retiring
+    case lost
+  }
+
+  private func ownerTargetStatus(
+    streamID: String, source: MacVideoSource, connection: IPCConnection
+  ) -> OwnerTargetStatus {
+    do {
+      _ = try video.ownerInputTarget(streamID: streamID, source: source, connection: connection)
+      return .live
+    } catch let refusal as MacOwnerInput.Refusal where refusal.reason == "stale" {
+      return .retiring
+    } catch {
+      return .lost
+    }
+  }
+
+  func tickOwnerInput(trusted: Bool = AXIsProcessTrusted(), unlocked: Bool? = nil) {
     let now = ProcessInfo.processInfo.systemUptime
+    let unlocked = unlocked ?? ((try? Self.requireUnlocked()) != nil)
     for lease in ownerAttachments.values where lease.active.current {
-      let source = try? video.ownerInputTarget(streamID: lease.streamID, source: lease.source, connection: lease.connection)
-      let reason: String?
-      if (try? Self.requireUnlocked()) == nil { reason = "secure-lock" }
-      else if !AXIsProcessTrusted() || lease.guardFailed.current || source == nil || !lease.producer.inputVisible || !lease.binding.target.process.isCurrent || lease.binding.unavailable != nil { reason = "stream-lost" }
-      else if lease.producer.inputMap?.generation != lease.generation { reason = "stream-lost" }
+      let status = ownerTargetStatus(
+        streamID: lease.streamID, source: lease.source, connection: lease.connection)
+      let release: (reason: String, stopFocus: Bool)?
+      if !unlocked { release = ("secure-lock", true) }
+      else if !trusted || lease.guardFailed.current || status == .lost || !lease.producer.inputVisible || !lease.binding.target.process.isCurrent || lease.binding.unavailable != nil { release = ("stream-lost", true) }
+      else if status == .retiring || lease.producer.inputMap?.generation != lease.generation { release = ("generation-changed", false) }
       else if expireOwnerInputHold(lease, now: now) { continue }
-      else { reason = nil }
-      if let reason { releaseOwnerInput(lease, reason: reason) }
+      else { release = nil }
+      if let release { releaseOwnerInput(lease, reason: release.reason, stopFocus: release.stopFocus) }
       else if lease.admission.pendingBatches == 0, !lease.burstActive.current, !lease.mutations.agentActive,
         lease.contextPending.withLock({ value in if value { return false }; value = true; return true }) {
         Task {
           await lease.worker.publishUnlessPending(lease, idle: true)
           lease.contextPending.withLock { $0 = false }
         }
+      }
+    }
+    for (key, entry) in ownerFocusSlots {
+      if ownerAttachments.values.contains(where: { $0.focus === entry.slot }) { continue }
+      let status = ownerTargetStatus(
+        streamID: key.streamID, source: entry.source, connection: entry.connection)
+      if !unlocked || !trusted || status == .lost || !entry.producer.inputVisible
+        || !entry.binding.target.process.isCurrent || entry.binding.unavailable != nil
+      {
+        ownerFocusSlots.removeValue(forKey: key)
+        entry.slot.stop()
       }
     }
   }
@@ -1492,7 +1609,10 @@ public final class HelperRuntime {
   func connectionClosed(
     _ connection: IPCConnection, ending: OverlayModel.Ending = .connectionLost
   ) {
-    for lease in ownerAttachments.values where lease.connection === connection { releaseOwnerInput(lease, reason: "viewer-gone") }
+    for lease in ownerAttachments.values where lease.connection === connection {
+      releaseOwnerInput(lease, reason: "viewer-gone", stopFocus: true)
+    }
+    stopOwnerFocus { $0.connectionID == connection.id }
     video.disconnected(connection)
     closedConnectionIDs.insert(connection.id)
     connections[connection.id] = nil
@@ -1506,7 +1626,11 @@ public final class HelperRuntime {
 
   private func tick() {
     refreshPermissions(deferRestart: false)
-    ownerViews.prune()
+    for expired in ownerViews.prune() {
+      releaseOwnerFocusForView(
+        connectionID: expired.connectionID, viewId: expired.viewId, generation: expired.generation,
+        reason: "view-expired")
+    }
     expireIdleSession()
     noticeQuitApps()
     pruneStoppedSessions()

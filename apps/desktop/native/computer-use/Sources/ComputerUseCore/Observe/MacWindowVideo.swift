@@ -337,9 +337,12 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       guard value.visible, !value.topologyDirty, value.bindingRevision == binding.window.lifecycleRevision,
         value.lastKeyGeneration == value.generation, let composition = value.composition,
         let group = value.topology, group.blockedBy.isEmpty else { return nil }
+      let layout = group.captureLayout
       return MacOwnerInputMap(
         generation: value.generation, crop: composition.crop,
         windows: group.members.map { ObservedWindow(windowID: $0.window.windowID, frame: $0.window.frame) },
+        layoutWindows: [layout.root] + layout.members.map(\.window),
+        rootWindowID: group.root.windowID,
         revision: value.bindingRevision)
     }
   }

@@ -204,6 +204,19 @@ public enum AppWindows {
       alpha: (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)
   }
 
+  /// On-screen windows of `processIdentifier` in front-to-back WindowServer order.
+  static func onScreen(processIdentifier: pid_t) -> [Entry] {
+    let rows =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return rows.compactMap { row in
+      guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processIdentifier,
+        let value = entry(row), value.onScreen, value.alpha > 0
+      else { return nil }
+      return value
+    }
+  }
+
   public static func onScreen(processIdentifier: pid_t, within bounds: CGRect) -> [Entry] {
     all(processIdentifier: processIdentifier).filter {
       $0.onScreen && $0.window.frame.intersects(bounds)

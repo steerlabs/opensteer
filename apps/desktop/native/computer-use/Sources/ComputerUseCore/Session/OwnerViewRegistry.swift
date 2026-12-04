@@ -123,8 +123,13 @@ final class OwnerViewRegistry {
     views = views.filter { $0.value.connectionID != connectionID }
   }
 
-  func prune(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+  @discardableResult
+  func prune(now: TimeInterval = ProcessInfo.processInfo.systemUptime)
+    -> [(connectionID: Int, viewId: String, generation: Int)]
+  {
+    var expired: [(connectionID: Int, viewId: String, generation: Int)] = []
     for view in views.values where view.expiresAt <= now {
+      expired.append((view.connectionID, view.id, view.generation))
       view.videoLease.close()
       view.closed = true
       view.cancellation.cancel(.closed)
@@ -132,5 +137,6 @@ final class OwnerViewRegistry {
       view.window = nil
     }
     views = views.filter { $0.value.expiresAt > now }
+    return expired
   }
 }
