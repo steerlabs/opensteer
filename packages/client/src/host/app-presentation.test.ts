@@ -6,6 +6,7 @@ import {
   appFacts,
   appIsShared,
   appNeedsApiApproval,
+  appOrigin,
   appServerControls,
   appStatus,
   appsSummary,
@@ -162,6 +163,38 @@ describe("app presentation", () => {
       ),
     );
     expect(colors.size).toBeGreaterThan(3);
+  });
+});
+
+describe("appOrigin", () => {
+  const thread = (icon: "plane" | null, color: "sky" | null) =>
+    ({
+      threads: [{ id: "thr_1", title: " Trip ", icon, color }],
+      tasks: null,
+      activeTasks: [],
+    }) as unknown as Parameters<typeof appOrigin>[0];
+
+  it("keeps an unnamed chat's icon empty, so a server's cover still shows a server", () => {
+    const origin = appOrigin(thread(null, "sky"), "thr_1");
+    expect(origin).toEqual({
+      threadId: "thr_1",
+      title: "Trip",
+      mark: { icon: null, color: "sky" },
+    });
+    expect(appCover(server("running", "running"), origin!.mark)).toEqual({
+      icon: "server",
+      color: "sky",
+    });
+    expect(appCover(app(), appOrigin(thread("plane", null), "thr_1")!.mark).icon).toBe("plane");
+  });
+
+  it("says nothing of a deleted chat, and an empty title for one not yet known", () => {
+    expect(appOrigin(thread(null, null), null)).toBeNull();
+    expect(appOrigin(thread(null, null), "thr_unknown")).toEqual({
+      threadId: "thr_unknown",
+      title: "",
+      mark: { icon: null, color: null },
+    });
   });
 });
 

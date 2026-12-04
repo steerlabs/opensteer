@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -54,8 +55,8 @@ import { AppShareDialog } from "./app-share.js";
 
 /**
  * A dialog the page holds for one app. It reads the app from the list, so it stays current and
- * closes when the app goes; focus returns to the tile's ⋯, since the menu row that opened it is
- * gone by then.
+ * closes when the app goes. `returnTo` is the tile's ⋯, where focus goes back on close: the menu
+ * row that opened the dialog is gone by then.
  */
 type AppDialog = {
   readonly kind: "share" | "controls" | "delete";
@@ -84,7 +85,21 @@ export function AppsPage() {
   );
   const summary = apps === null ? null : appsSummary(apps);
   const dialogApp = dialog ? (apps?.find((app) => app.appId === dialog.appId) ?? null) : null;
-  const closeDialog = () => setDialog(null);
+  const search = useRef<HTMLInputElement | null>(null);
+  /** Where focus goes once the open dialog has closed. */
+  const refocus = useRef<HTMLElement | null>(null);
+  const closeDialog = (next: HTMLElement | null = dialog?.returnTo ?? null) => {
+    refocus.current = next;
+    setDialog(null);
+  };
+  // After the dialog's own cleanup: its ⋯ while that tile is still shown, else the search field
+  // (the tile left the filter, or the app is being deleted).
+  useEffect(() => {
+    if (dialog !== null) return;
+    const target = refocus.current;
+    refocus.current = null;
+    if (target) (target.isConnected ? target : search.current)?.focus();
+  }, [dialog]);
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Apps" />
@@ -110,6 +125,7 @@ export function AppsPage() {
                 <Icon name="search" />
                 <input
                   aria-label="Search apps"
+                  ref={search}
                   onChange={(event) => setQuery(event.currentTarget.value)}
                   placeholder="Search apps"
                   type="search"
@@ -201,33 +217,24 @@ export function AppsPage() {
         ) : null}
       </div>
       {dialog?.kind === "share" && dialogApp ? (
-        <AppShareDialog
-          app={dialogApp}
-          hostClient={hostClient}
-          onClose={closeDialog}
-          returnFocusTo={dialog.returnTo}
-        />
+        <AppShareDialog app={dialogApp} hostClient={hostClient} onClose={() => closeDialog()} />
       ) : null}
       {dialog?.kind === "controls" && dialogApp ? (
-        <AppControlsDialog
-          app={dialogApp}
-          hostClient={hostClient}
-          onClose={closeDialog}
-          returnFocusTo={dialog.returnTo}
-        />
+        <AppControlsDialog app={dialogApp} hostClient={hostClient} onClose={() => closeDialog()} />
       ) : null}
       {dialog?.kind === "delete" && dialogApp ? (
         <Dialog
           footer={
             <>
-              <button className="btn" onClick={closeDialog} type="button">
+              <button className="btn" onClick={() => closeDialog()} type="button">
                 Cancel
               </button>
               <button
                 className="btn btn--danger"
                 onClick={() => {
                   void list.delete(dialogApp.appId);
-                  closeDialog();
+                  // Its tile is about to go, and its ⋯ with it.
+                  closeDialog(search.current);
                 }}
                 type="button"
               >
@@ -236,8 +243,7 @@ export function AppsPage() {
             </>
           }
           labelledBy="app-delete-title"
-          onClose={closeDialog}
-          returnFocusTo={dialog.returnTo}
+          onClose={() => closeDialog()}
           title={`Delete ${dialogApp.name}?`}
         >
           <p className="browser-dialog__message">

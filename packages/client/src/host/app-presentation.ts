@@ -9,7 +9,7 @@ import type { AppAction } from "./apps.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { sameTaskMark } from "./task-family.js";
-import { threadMark, type TaskMark } from "./task-marks.js";
+import type { TaskMark } from "./task-marks.js";
 import { formatTimeAgo } from "./thread-list-model.js";
 
 /**
@@ -161,7 +161,11 @@ export function appsSummary(apps: readonly Pick<App, "kind" | "state">[]): {
   return { total: apps.length, running: apps.filter(isRunning).length };
 }
 
-/** The chat that published an app, while it exists: its title ("" until known) and its mark. */
+/**
+ * The chat that published an app, while it exists: its title ("" until known) and its mark as the
+ * chat holds it. An unnamed chat's icon stays null here, so the app's cover can fall back on the
+ * app's own kind; a mark drawn from it fills in the default symbol itself.
+ */
 export interface AppOrigin {
   readonly threadId: string;
   readonly title: string;
@@ -171,10 +175,11 @@ export interface AppOrigin {
 /** Null once the chat was deleted. Select it with `sameAppOrigin`, or a list rereads forever. */
 export function appOrigin(snapshot: HostSnapshot, threadId: string | null): AppOrigin | null {
   if (threadId === null) return null;
+  const thread = threadInDirectory(threadId, snapshot);
   return {
     threadId,
-    title: threadInDirectory(threadId, snapshot)?.title.trim() ?? "",
-    mark: threadMark(threadId, snapshot),
+    title: thread?.title.trim() ?? "",
+    mark: { icon: thread?.icon ?? null, color: thread?.color ?? null },
   };
 }
 

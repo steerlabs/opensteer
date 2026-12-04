@@ -293,6 +293,42 @@ it("returns focus to the app's ⋯ when a dialog opened from its menu closes", a
   );
 });
 
+it("sends focus to the search field when the tile that opened a dialog is gone", async () => {
+  const { node, choose } = await shown(
+    listing({ "Trip budget": (app) => ({ ...app, shared: true }) }),
+  );
+  const search = node.querySelector<HTMLInputElement>('input[aria-label="Search apps"]')!;
+  const filter = (label: string) =>
+    act(async () =>
+      [...node.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+        .find((option) => option.textContent === label)!
+        .click(),
+    );
+  // Under Shared, the app stops being shown while its Share dialog is open.
+  await filter("Shared");
+  await choose("Trip budget", "Sharing");
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+  await filter("Running");
+  expect(node.querySelector('button[aria-label="Trip budget options"]')).toBeNull();
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[role="dialog"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(search);
+
+  // A confirmed delete takes the tile, so focus waits in the search field.
+  await filter("All");
+  await choose("Reading list", "Delete");
+  await act(async () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((button) => button.textContent === "Delete app")!
+      .click(),
+  );
+  expect(document.activeElement).toBe(search);
+});
+
 it("says a failed read of the apps in its own words, never the failure's text", async () => {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();

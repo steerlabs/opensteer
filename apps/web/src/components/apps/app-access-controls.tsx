@@ -300,23 +300,14 @@ export function AppControlsDialog({
   app,
   hostClient,
   onClose,
-  returnFocusTo,
 }: {
   readonly app: App;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
-  /** Where focus goes on close, when what opened it is gone by then (a menu row). */
-  readonly returnFocusTo?: HTMLElement | null;
 }) {
   const titleId = useId();
   return (
-    <Dialog
-      labelledBy={titleId}
-      narrow
-      onClose={onClose}
-      returnFocusTo={returnFocusTo ?? null}
-      title={app.name}
-    >
+    <Dialog labelledBy={titleId} narrow onClose={onClose} title={app.name}>
       <AppControlsPanel app={app} hostClient={hostClient} />
     </Dialog>
   );

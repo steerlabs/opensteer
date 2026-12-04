@@ -594,13 +594,10 @@ export function AppShareDialog({
   app,
   hostClient,
   onClose,
-  returnFocusTo,
 }: {
   readonly app: App;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
-  /** Where focus goes on close, when what opened it is gone by then (a menu row). */
-  readonly returnFocusTo?: HTMLElement | null;
 }) {
   const titleId = useId();
   const [view, setView] = useState<"share" | "settings" | "delete" | "logs">("share");
@@ -641,7 +638,6 @@ export function AppShareDialog({
       labelledBy={titleId}
       narrow
       onClose={onClose}
-      returnFocusTo={returnFocusTo ?? null}
       title={
         shown === "settings" || shown === "delete"
           ? back("Settings")
