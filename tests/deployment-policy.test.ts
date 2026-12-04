@@ -43,6 +43,21 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "The app content kind selects server deletion copy and lifecycle controls, not Deployment policy.",
   },
+  "apps/web/src/components/apps/app-access-controls.tsx": {
+    counts: { "item.kind": 1 },
+    reason:
+      "The app content kind selects HTML or server copy for access controls, not Deployment policy.",
+  },
+  "apps/host/src/apps/app-service.ts": {
+    counts: { kind: 1 },
+    reason:
+      "The app content kind distinguishes HTML bundles from server apps, not Deployment policy.",
+  },
+  "packages/database/src/app-store.ts": {
+    counts: { kind: 1 },
+    reason:
+      "The app content kind distinguishes HTML bundles from server apps, not Deployment policy.",
+  },
   "apps/mobile/src/markdown/reference-link.tsx": {
     counts: { "navigation.context.kind": 2 },
     reason:

@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { AppIdSchema, type TabId } from "@opensteer/core";
+import { AppIdSchema, normalizeThreadFolder, type TabId } from "@opensteer/core";
 import type { AppUiAction } from "@opensteer/shared/appSdk";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback } from "react";
@@ -45,6 +45,8 @@ export function useAppUiActionHandler(
               navigateTo("WorkspaceBrowser", tabRoute(deploymentId, tab.tabId));
             })
             .catch(() => undefined);
+        } else if ("path" in target && target.path === "/") {
+          navigateTo("Home", { deploymentId, compose: undefined, folder: undefined });
         }
         return;
       }
@@ -70,7 +72,12 @@ export function useAppUiActionHandler(
         if (action.taskId) {
           navigateTo("Thread", { deploymentId, threadId: action.taskId });
         } else {
-          navigateTo("NewTask", { deploymentId });
+          const folder = action.folder ? normalizeThreadFolder(action.folder) : null;
+          navigateTo("Home", {
+            deploymentId,
+            compose: true,
+            ...(folder ? { folder } : { folder: undefined }),
+          });
         }
       }
     },

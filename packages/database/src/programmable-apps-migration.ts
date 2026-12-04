@@ -18,7 +18,8 @@ alter table apps
 alter table app_versions
   add column if not exists bundle jsonb,
   add column if not exists api_access text
-  check (api_access is null or api_access in ('read', 'read-write'));
+  check (api_access is null or api_access in ('read', 'read-write')),
+  add column if not exists pruned_at timestamptz;
 
 create table if not exists app_kv (
   app_id text not null references apps(id) on delete cascade,

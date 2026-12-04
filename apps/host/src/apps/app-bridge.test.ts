@@ -443,13 +443,28 @@ describe("AppBridgeService", () => {
       expect.objectContaining({ delivery: "queue" }),
     );
 
-    // tasks.send succeeds on approval-required tasks
+    // tasks.send succeeds on approval-required tasks and enforces accessMode/listed inside the DB write lock
     expect(
       await f.service.rpc(f.userId, f.appId, {
         method: "tasks.send",
         params: { taskId: f.approvalThreadId, text: "Add two bullet points" },
       }),
     ).toEqual({ accepted: true });
+    expect(f.threadSend).toHaveBeenLastCalledWith(
+      { kind: "person", userId: f.userId },
+      expect.objectContaining({ threadId: f.approvalThreadId, delivery: "queue" }),
+      undefined,
+      { requireAccessMode: "approval-required", requireListed: true },
+    );
+
+    // Calling rpc or info with a mismatched document version fails closed (prevents unapproved v2 borrowing v1 grant)
+    await expect(
+      f.service.rpc(f.userId, f.appId, { method: "tasks.list", params: {} }, { calledVersion: 99 }),
+    ).rejects.toMatchObject({ code: "forbidden", reason: "app-version-changed" });
+    await expect(f.service.info(f.userId, f.appId, "dark", 99)).resolves.toMatchObject({
+      access: "none",
+      stale: true,
+    });
 
     // tasks.send MUST refuse full-access tasks and direct to ui.draftMessage
     await expect(

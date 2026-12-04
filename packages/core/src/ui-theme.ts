@@ -133,7 +133,7 @@ export const UiThemeFileSchema = z
   );
 export type UiThemeFile = z.infer<typeof UiThemeFileSchema>;
 
-export const UiThemeSummarySchema = z.strictObject({
+export const UiThemeSummarySchema = z.object({
   id: UiThemeIdSchema,
   name: z.string().trim().min(1).max(80),
   appearance: UiThemeAppearanceSchema,
@@ -141,7 +141,7 @@ export const UiThemeSummarySchema = z.strictObject({
 });
 export type UiThemeSummary = z.infer<typeof UiThemeSummarySchema>;
 
-export const ActiveUiThemeSchema = z.strictObject({
+export const ActiveUiThemeSchema = z.object({
   id: UiThemeIdSchema,
   name: z.string().trim().min(1).max(80),
   appearance: UiThemeAppearanceSchema,

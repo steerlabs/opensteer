@@ -26,6 +26,8 @@ const allowed: Readonly<Record<string, string>> = {
   "local-servers/local-server-registry.ts": "A plugin's own list of issues, not a validator's.",
   "commands/dispatch.ts":
     "An agent's command it sent wrong, told to that agent; the person's commands are run before it is read.",
+  "apps/app-bridge.ts":
+    "An app's App API RPC request it sent wrong, returned to the app over /__opensteer/api/rpc, never a person's screen.",
 };
 
 it("writes a validator's issues into text only where each place says why it may", () => {

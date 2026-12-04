@@ -1,5 +1,5 @@
 import { mkdir, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
@@ -9,6 +9,10 @@ import {
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 
 const maximumInstructionBytes = 100 * 1024;
+
+function isOutsideRoot(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
+}
 
 /** Agent home and working folder, checked for this Run. */
 export interface AgentHomeWorkspace {
@@ -101,8 +105,7 @@ export class AgentHomeManager implements AgentHomeAccess {
     const home = await this.#home(agentHome);
     const path = await this.#directory(folder);
     const inside = relative(home, path);
-    if (inside.startsWith("..") || isAbsolute(inside))
-      throw new Error(`${folder.path} resolves outside Agent home`);
+    if (isOutsideRoot(inside)) throw new Error(`${folder.path} resolves outside Agent home`);
     return path;
   }
 
@@ -137,7 +140,7 @@ async function resolveTaskFolder(
   const absolute = isAbsoluteThreadFolder(normalized);
   const candidate = absolute ? normalized : join(home, normalized);
   const relFromHome = relative(home, candidate);
-  const insideHome = !relFromHome.startsWith("..") && !isAbsolute(relFromHome);
+  const insideHome = !isOutsideRoot(relFromHome);
 
   if (!absolute || insideHome) {
     // Subfolders inside Agent home are auto-created on first run, after verifying
@@ -148,7 +151,7 @@ async function resolveTaskFolder(
     signal.throwIfAborted();
     const canonical = await realpath(candidate);
     const canonicalRel = relative(home, canonical);
-    if (canonicalRel.startsWith("..") || isAbsolute(canonicalRel)) {
+    if (isOutsideRoot(canonicalRel)) {
       throw new Error(`Task folder ${taskFolder} resolves outside Agent home`);
     }
     if (!(await stat(canonical)).isDirectory()) {
@@ -177,7 +180,7 @@ async function assertExistingAncestorInside(home: string, target: string): Promi
     });
     if (canonical !== null) {
       const rel = relative(home, canonical);
-      if (rel.startsWith("..") || isAbsolute(rel)) {
+      if (isOutsideRoot(rel)) {
         throw new Error(`Task folder ${target} resolves outside Agent home`);
       }
       return;
@@ -211,7 +214,7 @@ async function readInstructions(
   });
   if (!source) return undefined;
   const inside = relative(root, source);
-  if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+  if (inside === "" || isOutsideRoot(inside))
     throw new Error(`${label} instructions must be a regular file`);
   const bytes = await readBoundedRegularFile(source, maximumInstructionBytes, {
     changedError: () => new Error(`${label} instructions changed during read`),

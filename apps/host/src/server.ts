@@ -3566,7 +3566,6 @@ export function advertisedCapabilities(
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
-    "node-detail-v1",
     "programmable-apps-v1",
     "tool-output-detail-v1",
     "person-show-v1",

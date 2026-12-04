@@ -349,22 +349,33 @@ export class AppBridgeService {
       });
   }
 
-  async info(userId: UserId, appId: AppId, theme: AppTheme): Promise<AppBridgeInfo> {
+  async info(
+    userId: UserId,
+    appId: AppId,
+    theme: AppTheme,
+    calledVersion?: number,
+  ): Promise<AppBridgeInfo> {
     const status = await this.#apps.checkApiAccess(userId, appId);
+    const versionMismatch = calledVersion !== undefined && calledVersion !== status.version;
     return {
       available: true,
       appId: status.appId,
       name: status.name,
       version: status.version,
       latestVersion: status.latestVersion,
-      access: status.access,
+      access: versionMismatch ? "none" : status.access,
       approvedVersion: status.approvedVersion,
-      stale: status.stale,
+      stale: versionMismatch || status.stale,
       theme,
     };
   }
 
-  async rpc(userId: UserId, appId: AppId, body: unknown): Promise<unknown> {
+  async rpc(
+    userId: UserId,
+    appId: AppId,
+    body: unknown,
+    options?: { readonly calledVersion?: number },
+  ): Promise<unknown> {
     const envelope = parseOrBadRequest(rpcEnvelopeSchema, body);
     const meta = methodMetadata[envelope.method];
     if (!meta) {
@@ -388,6 +399,13 @@ export class AppBridgeService {
     try {
       // Check access OUTSIDE any task/tab transaction so apps and threads locks never overlap.
       const status = await this.#apps.checkApiAccess(userId, appId);
+      if (options?.calledVersion !== undefined && options.calledVersion !== status.version) {
+        throw new OpensteerError({
+          code: "forbidden",
+          reason: "app-version-changed",
+          message: "This app version is no longer active. Reload the app.",
+        });
+      }
       if (meta.tier === "read" && status.access === "none") {
         throw new OpensteerError({
           code: "forbidden",
@@ -420,11 +438,19 @@ export class AppBridgeService {
     readonly userId: UserId;
     readonly appId: AppId;
     readonly sessionId: AuthSessionId;
+    readonly calledVersion?: number;
     readonly signal: AbortSignal;
     readonly write: (chunk: string) => void;
     readonly end: () => void;
   }): Promise<void> {
     const status = await this.#apps.checkApiAccess(input.userId, input.appId);
+    if (input.calledVersion !== undefined && input.calledVersion !== status.version) {
+      throw new OpensteerError({
+        code: "forbidden",
+        reason: "app-version-changed",
+        message: "This app version is no longer active. Reload the app.",
+      });
+    }
     const streams = this.#streams.get(input.appId) ?? new Set<AbortController>();
     if (streams.size >= maxConcurrentStreamsPerApp) {
       throw new OpensteerError({
@@ -829,6 +855,8 @@ export class AppBridgeService {
             delivery: "queue",
             idempotencyKey: `app-bridge:${appId}:send:${idempotencyKey}`,
           },
+          undefined,
+          { requireAccessMode: "approval-required", requireListed: true },
         );
         return { accepted: true };
       }

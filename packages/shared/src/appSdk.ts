@@ -1,5 +1,6 @@
 export const appBridgePathPrefix = "/__opensteer";
 export const appBridgeRequestHeader = "x-opensteer-app-request";
+export const appBridgeTokenHeader = "x-opensteer-app-token";
 export const appBridgeRpcMaxBytes = 256 * 1_024;
 export const appBridgeErrorEventType = "opensteer-app:error";
 export const appBridgeMockRpcEventType = "opensteer-app:mock-rpc";
@@ -136,16 +137,20 @@ export const appThemeTokensStyle = `<style data-opensteer-tokens>:root,[data-the
 export function appSdkBootstrapSnippet(options: {
   readonly available: boolean;
   readonly mockBridge?: boolean;
+  readonly bridgeToken?: string;
 }): string {
   const available = options.available ? "true" : "false";
   const mockBridge = options.mockBridge ? "true" : "false";
+  const bridgeToken = JSON.stringify(options.bridgeToken ?? "");
   return `
   const apiAvailable=${available};
   const mockBridge=${mockBridge};
-  const nativeFetch=window.fetch.bind(window);
+  const nativeFetch=typeof window.fetch==='function'?window.fetch.bind(window):null;
   const NativeEventSource=typeof EventSource==='function'?EventSource:null;
   const rpcPrefix='${appBridgePathPrefix}';
   const rpcHeader='${appBridgeRequestHeader}';
+  const rpcTokenHeader='${appBridgeTokenHeader}';
+  const rpcToken=${bridgeToken};
   let mockSeq=0;
   const mockPending=new Map();
   if(mockBridge){
@@ -167,7 +172,7 @@ export function appSdkBootstrapSnippet(options: {
   });
   const callApi=async(method,params,opts)=>{
     if(mockBridge)return invokeMock('rpc',{method,params:params??{},idempotencyKey:opts?.idempotencyKey});
-    if(!apiAvailable){
+    if(!apiAvailable||!nativeFetch){
       const err=new Error('Opensteer App API requires an isolated app origin.');
       err.code='unavailable';
       throw err;
@@ -175,7 +180,7 @@ export function appSdkBootstrapSnippet(options: {
     const res=await nativeFetch(rpcPrefix+'/api/rpc',{
       method:'POST',
       credentials:'same-origin',
-      headers:{'content-type':'application/json',[rpcHeader]:'1'},
+      headers:{'content-type':'application/json',[rpcHeader]:'1',...(rpcToken?{[rpcTokenHeader]:rpcToken}:{})},
       body:JSON.stringify({method,params:params??{},...(opts?.idempotencyKey?{idempotencyKey:opts.idempotencyKey}:{})})
     });
     const body=await res.json().catch(()=>null);
@@ -190,8 +195,8 @@ export function appSdkBootstrapSnippet(options: {
   };
   const infoApi=async()=>{
     if(mockBridge)return invokeMock('info',{});
-    if(!apiAvailable)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
-    const res=await nativeFetch(rpcPrefix+'/api/info',{method:'GET',credentials:'same-origin',headers:{[rpcHeader]:'1'}});
+    if(!apiAvailable||!nativeFetch)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
+    const res=await nativeFetch(rpcPrefix+'/api/info',{method:'GET',credentials:'same-origin',headers:{[rpcHeader]:'1',...(rpcToken?{[rpcTokenHeader]:rpcToken}:{})}});
     if(!res.ok)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
     return res.json();
   };
@@ -199,7 +204,7 @@ export function appSdkBootstrapSnippet(options: {
   const subs=new Set();
   const ensureSse=()=>{
     if(sse||!apiAvailable||mockBridge||!NativeEventSource)return;
-    sse=new NativeEventSource(rpcPrefix+'/api/events',{withCredentials:true});
+    sse=new NativeEventSource(rpcPrefix+'/api/events'+(rpcToken?'?token='+encodeURIComponent(rpcToken):''),{withCredentials:true});
     sse.addEventListener('changed',ev=>{
       let data=null;try{data=JSON.parse(ev.data)}catch{return}
       const kinds=Array.isArray(data?.kinds)?data.kinds:[];

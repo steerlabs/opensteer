@@ -69,6 +69,7 @@ export function appOriginRequestHeaders(
   const cookie = appOriginCookies(headers.cookie);
   if (cookie) forwarded.cookie = cookie;
   delete forwarded["x-opensteer-app-origin"];
+  delete forwarded["x-opensteer-app-token"];
   return forwarded;
 }
 
@@ -171,6 +172,7 @@ export async function requestAppHttp(input: {
   readonly prefix: string;
   readonly theme?: AppTheme;
   readonly originMode?: AppOriginMode;
+  readonly bridgeToken?: string;
   readonly headers: IncomingHttpHeaders;
   readonly body?: Readable;
   readonly signal: AbortSignal;
@@ -276,7 +278,10 @@ export async function requestAppHttp(input: {
       throw error;
     }
     const html = Buffer.from(
-      prepareAppHtml(Buffer.concat(chunks).toString("utf8"), input.theme, !!input.originMode),
+      prepareAppHtml(Buffer.concat(chunks).toString("utf8"), input.theme, !!input.originMode, {
+        bridgeAvailable: !!input.originMode,
+        ...(input.bridgeToken ? { bridgeToken: input.bridgeToken } : {}),
+      }),
     );
     outgoing["content-length"] = String(html.length);
     delete outgoing["content-encoding"];

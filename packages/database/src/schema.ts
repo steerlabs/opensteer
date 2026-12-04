@@ -1914,6 +1914,7 @@ export interface AppVersionTable {
   server: JsonColumn<import("@opensteer/core").AppServerSpec | null>;
   createdByRun: RunId | null;
   publishKey: string;
+  prunedAt: NullableTimestamp;
   createdAt: Timestamp;
 }
 

@@ -147,6 +147,8 @@ export interface PrepareAppHtmlOptions {
   readonly bridgeAvailable?: boolean;
   /** Route `window.opensteer` calls over parent postMessage (dev mock preview only). */
   readonly mockBridge?: boolean;
+  /** Signed per-document version token binding bridge API calls to this document's app version. */
+  readonly bridgeToken?: string;
 }
 
 export function prepareAppHtml(
@@ -160,6 +162,7 @@ export function prepareAppHtml(
   const sdkSnippet = appSdkBootstrapSnippet({
     available: options.bridgeAvailable ?? realOrigin,
     mockBridge: options.mockBridge === true,
+    ...(options.bridgeToken ? { bridgeToken: options.bridgeToken } : {}),
   });
   const bootstrap = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${appThemeTokensStyle}<script>
 (()=>{${realOrigin ? appOriginScript : ""}

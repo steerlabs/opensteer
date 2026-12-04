@@ -1205,10 +1205,16 @@ export class AppService {
     version: number,
   ): Promise<App & { access: AppAccessView }> {
     const id = parseAppId(appId);
-    const { app, retiredServer } = await this.#options.apps.rollback(ownerId, id, version);
+    const { app, retiredServer, retiredHosted, revokedAccess } = await this.#options.apps.rollback(
+      ownerId,
+      id,
+      version,
+    );
     if (retiredServer)
       await this.#halt(app.computerId, app.id, retiredServer.generation).catch(() => undefined);
+    if (revokedAccess.length) this.#endVisits(app.id, revokedAccess);
     this.#endBridge(id);
+    if (retiredHosted) await this.drainPendingHostedCleanups().catch(() => undefined);
     this.#options.changed(ownerId, [id]);
     return this.read(ownerId, id);
   }
@@ -1447,6 +1453,7 @@ export class AppService {
     token?: string;
     userId?: UserId;
     originMode?: AppOriginMode;
+    mintBridgeToken?: (version: number) => string;
     theme: AppTheme;
     path: string;
     prefix: string;
@@ -1460,6 +1467,10 @@ export class AppService {
     const app = input.originMode
       ? await this.#options.apps.get(userId, input.appId)
       : await this.authorizeView(input.appId, input.token ?? "");
+    const bridgeToken =
+      input.originMode && input.mintBridgeToken
+        ? input.mintBridgeToken(app.version.version)
+        : undefined;
     const wantsHtml = input.headers.accept?.includes("text/html") ?? input.path === "/";
     if (!app.version.server) {
       if (!["GET", "HEAD"].includes(input.method)) throw unavailable();
@@ -1471,11 +1482,18 @@ export class AppService {
           accept: input.headers.accept,
           theme: input.theme,
           originMode: input.originMode,
+          ...(bridgeToken ? { bridgeToken } : {}),
           visitor: false,
         });
       }
       if ((input.originMode ? input.path.split("?")[0] : input.path) !== "/") throw unavailable();
-      const html = await this.#content(app.version, input.theme, !!input.originMode, false);
+      const html = await this.#content(
+        app.version,
+        input.theme,
+        !!input.originMode,
+        false,
+        bridgeToken,
+      );
       return {
         status: 200,
         headers: {
@@ -1504,6 +1522,7 @@ export class AppService {
     try {
       return await requestAppHttp({
         ...input,
+        ...(bridgeToken ? { bridgeToken } : {}),
         connect: (signal) => this.connect(input.appId, userId, signal),
       });
     } catch (error) {
@@ -1927,6 +1946,7 @@ export class AppService {
     readonly accept: string | undefined;
     readonly theme: AppTheme;
     readonly originMode?: AppOriginMode | undefined;
+    readonly bridgeToken?: string | undefined;
     readonly visitor: boolean;
   }): Promise<AppHttpResponse> {
     const clean = appRequestPath(input.path.split("?")[0] || "/");
@@ -1964,7 +1984,10 @@ export class AppService {
             new TextDecoder("utf-8", { fatal: true }).decode(bytes),
             input.theme,
             Boolean(input.originMode),
-            { bridgeAvailable: Boolean(input.originMode) && !input.visitor },
+            {
+              bridgeAvailable: Boolean(input.originMode) && !input.visitor,
+              ...(!input.visitor && input.bridgeToken ? { bridgeToken: input.bridgeToken } : {}),
+            },
           ),
           "utf8",
         )
@@ -1992,6 +2015,7 @@ export class AppService {
     theme: AppTheme,
     realOrigin: boolean,
     visitor = false,
+    bridgeToken?: string,
   ): Promise<string> {
     if (!version.sha256 || !version.sizeBytes) throw unavailable();
     const file = join(this.#directory, version.sha256);
@@ -2002,7 +2026,10 @@ export class AppService {
       new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       theme,
       realOrigin,
-      { bridgeAvailable: realOrigin && !visitor },
+      {
+        bridgeAvailable: realOrigin && !visitor,
+        ...(!visitor && bridgeToken ? { bridgeToken } : {}),
+      },
     );
   }
 }

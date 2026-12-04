@@ -197,4 +197,28 @@ describe("Agent home", () => {
       }),
     ).rejects.toThrow(/Task folder instructions must be a regular file/);
   });
+
+  it("allows valid dotted folders like ..scratch inside Agent home", async () => {
+    const f = await fixture();
+    const prepared = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: "..scratch/notes",
+      signal: signal(),
+    });
+    expect(prepared.workingDirectory).toBe(join(f.agentHome.path, "..scratch", "notes"));
+    await writeFile(join(prepared.workingDirectory!, "AGENTS.md"), "DOTTED_RULES");
+    const reread = await f.manager.prepare({
+      agentHome: f.agentHome,
+      taskFolder: "..scratch/notes",
+      signal: signal(),
+    });
+    expect(reread.instructions).toContain("DOTTED_RULES");
+
+    // Dotted app server folder inside Agent home is also allowed.
+    const serverDir = await f.manager.folder(
+      { computerId: f.agentHome.computerId, path: join(f.agentHome.path, "..scratch") },
+      f.agentHome,
+    );
+    expect(serverDir).toBe(join(f.agentHome.path, "..scratch"));
+  });
 });

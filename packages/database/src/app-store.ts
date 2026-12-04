@@ -4,7 +4,7 @@ import { itemView } from "./personal-sync-store.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import {
   AppApiGrantAccessSchema,
   AppBundleManifestSchema,
@@ -749,7 +749,9 @@ export class AppStore {
         if (
           input.server.folder.computerId !== agentHome.computerId ||
           input.server.folder.computerId !== app.computerId ||
-          inside.startsWith("..") ||
+          inside === ".." ||
+          inside.startsWith(`..${sep}`) ||
+          inside.startsWith("../") ||
           isAbsolute(inside)
         )
           throw new OpensteerError({
@@ -802,8 +804,9 @@ export class AppStore {
           createdAt: now,
         })
         .execute();
-      // Prune unapproved, inactive versions older than the retention window so repeated publishes
-      // do not grow disk usage unboundedly. Always keep the newest N, active_version, and granted versions.
+      // Prune unapproved, inactive version payloads older than the retention window so repeated
+      // publishes do not grow disk usage unboundedly while keeping publish_key rows intact for
+      // durable idempotency replays. Always retain the newest N, active_version, and granted versions.
       const keepFloor = version - appVersionRetentionLimit + 1;
       if (keepFloor > 1) {
         const prunable = (
@@ -814,14 +817,22 @@ export class AppStore {
             .where("version", "<", keepFloor)
             .where("version", "<>", version)
             .where("apiAccess", "is", null)
+            .where("prunedAt", "is", null)
             .orderBy("version")
-            // FOR UPDATE: deleting pruned app_versions rows in key order.
-            .forUpdate()
+            // FOR NO KEY UPDATE: clearing pruned app_versions payloads in key order while keeping publish_key.
+            .forNoKeyUpdate()
             .execute()
         ).map((row) => row.version);
         if (prunable.length > 0)
           await tx
-            .deleteFrom("appVersions")
+            .updateTable("appVersions")
+            .set({
+              sha256: null,
+              sizeBytes: null,
+              bundle: null,
+              server: null,
+              prunedAt: now,
+            })
             .where("appId", "=", app.id)
             .where("version", "in", prunable)
             .execute();
@@ -1135,6 +1146,7 @@ export class AppStore {
         .selectFrom("appVersions")
         .select(["version", "sha256", "sizeBytes", "bundle", "apiAccess", "server", "createdAt"])
         .where("appId", "=", app.id)
+        .where("prunedAt", "is", null)
         .orderBy("version", "desc")
         .limit(200)
         .execute();
@@ -1166,12 +1178,12 @@ export class AppStore {
       const app = await lockApp(tx, ownerId, id);
       const target = await tx
         .selectFrom("appVersions")
-        .select(["version", "server"])
+        .select(["version", "server", "prunedAt"])
         .where("appId", "=", app.id)
         .where("version", "=", version)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (!target)
+      if (!target || target.prunedAt !== null)
         throw new OpensteerError({ code: "not_found", message: "App version not found" });
       if (target.server)
         throw new OpensteerError({
@@ -1270,17 +1282,19 @@ export class AppStore {
   ): Promise<{
     readonly app: PublishedApp;
     readonly retiredServer: { readonly generation: number } | null;
+    readonly retiredHosted: boolean;
+    readonly revokedAccess: readonly string[];
   }> {
     const id = parseAppId(appId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, id);
       const target = await tx
         .selectFrom("appVersions")
-        .select(["version", "server", "sha256", "bundle"])
+        .select(["version", "server", "sha256", "bundle", "prunedAt"])
         .where("appId", "=", app.id)
         .where("version", "=", targetVersion)
         .executeTakeFirst();
-      if (!target)
+      if (!target || target.prunedAt !== null)
         throw new OpensteerError({ code: "not_found", message: "App version not found" });
       if (target.server || (!target.sha256 && !target.bundle))
         throw new OpensteerError({
@@ -1311,10 +1325,31 @@ export class AppStore {
         .returning("generation")
         .executeTakeFirst();
       if (retired) retiredServer = { generation: Number(retired.generation) };
+      // Rolling back to a static version retires any hosted cloud server and revokes its hosted
+      // share links, matching static publication cleanup (and its lock order after appServers).
+      const revokedAccess = await revokeAllAccess(tx, app.id, "hosted");
+      const deletedHosted = await tx
+        .deleteFrom("appHostedDeployments")
+        .where("appId", "=", app.id)
+        .returning("appId")
+        .executeTakeFirst();
+      const retiredHosted = Boolean(deletedHosted);
+      if (deletedHosted) {
+        await tx
+          .insertInto("appHostedCleanupQueue")
+          .values({ appId: app.id, createdAt: mutation.state.now })
+          .onConflict((oc) => oc.column("appId").doNothing())
+          .execute();
+      }
       mutation.bumpResource("tab");
       const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
       if (!record?.version) throw missing();
-      return { app: { ...record, version: record.version }, retiredServer };
+      return {
+        app: { ...record, version: record.version },
+        retiredServer,
+        retiredHosted,
+        revokedAccess,
+      };
     });
   }
 

@@ -5,7 +5,11 @@ import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { createId, OpensteerError, type AppId, type UserId } from "@opensteer/core";
 import { appOriginKey, appOriginShareParameter } from "@opensteer/shared/appFrame";
-import { appBridgeRequestHeader, appBridgeRpcMaxBytes } from "@opensteer/shared/appSdk";
+import {
+  appBridgeRequestHeader,
+  appBridgeRpcMaxBytes,
+  appBridgeTokenHeader,
+} from "@opensteer/shared/appSdk";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { AppGateway } from "./app-gateway.js";
 import { appShareLinks } from "./app-share.js";
@@ -26,29 +30,35 @@ function cookieOf(response: { headers: Record<string, unknown> }): string {
 
 async function createBridgeGatewayFixture(options: { readonly networked?: boolean } = {}) {
   const upstreamCalls: string[] = [];
-  const bridgeInfo = vi.fn(async (userId: UserId, id: AppId, theme: "light" | "dark") => ({
-    available: true as const,
-    appId: id,
-    name: "Room",
-    version: 1,
-    latestVersion: 1,
-    access: "read" as const,
-    approvedVersion: 1,
-    stale: false,
-    theme,
-    userId,
-  }));
-  const bridgeRpc = vi.fn(async (_u: UserId, _a: AppId, body: unknown) => {
-    const req = body as { method?: string };
-    if (req.method === "forbidden.call") {
-      throw new OpensteerError({
-        code: "forbidden",
-        reason: "app-api-not-granted",
-        message: "API access is off.",
-      });
-    }
-    return { echoed: body };
-  });
+  const mintedTokens: string[] = [];
+  const bridgeInfo = vi.fn(
+    async (userId: UserId, id: AppId, theme: "light" | "dark", calledVersion?: number) => ({
+      available: true as const,
+      appId: id,
+      name: "Room",
+      version: 1,
+      latestVersion: 1,
+      access: "read" as const,
+      approvedVersion: 1,
+      stale: false,
+      theme,
+      userId,
+      ...(calledVersion !== undefined ? { calledVersion } : {}),
+    }),
+  );
+  const bridgeRpc = vi.fn(
+    async (_u: UserId, _a: AppId, body: unknown, opts?: { readonly calledVersion?: number }) => {
+      const req = body as { method?: string };
+      if (req.method === "forbidden.call") {
+        throw new OpensteerError({
+          code: "forbidden",
+          reason: "app-api-not-granted",
+          message: "API access is off.",
+        });
+      }
+      return { echoed: body, calledVersion: opts?.calledVersion };
+    },
+  );
   const bridgeOpenEvents = vi.fn(async (input) => {
     input.write(": connected\n\n");
     input.write('event: changed\ndata: {"kinds":["tasks"]}\n\n');
@@ -74,10 +84,12 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       }),
       response: vi.fn(async (input) => {
         upstreamCalls.push(input.path);
+        const token = input.mintBridgeToken?.(1);
+        if (token) mintedTokens.push(token);
         return {
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8" },
-          body: Readable.from(["<!doctype html><h1>ok</h1>"]),
+          body: Readable.from([`<!doctype html><h1>ok</h1>`]),
         };
       }),
     },
@@ -125,7 +137,22 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
     headers: { host: hostHeader },
   });
   const ownerCookie = cookieOf(entryRes);
+  let bridgeToken = mintedTokens[0];
+  if (!bridgeToken) {
+    await app.inject({
+      method: "GET",
+      url: "/",
+      headers: {
+        host: hostHeader,
+        cookie: ownerCookie,
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+      },
+    });
+    bridgeToken = mintedTokens[0]!;
+  }
   upstreamCalls.length = 0;
+  mintedTokens.length = 0;
 
   return {
     app,
@@ -133,6 +160,8 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
     hostHeader,
     expectedOrigin,
     ownerCookie,
+    bridgeToken,
+    mintedTokens,
     shareToken,
     upstreamCalls,
     bridgeInfo,
@@ -228,6 +257,42 @@ describe("AppGateway bridge & Service Worker security", () => {
       });
       expect(noCsrf.statusCode).toBe(403);
 
+      // Missing bridge version token refused on /__opensteer/api/rpc
+      const noToken = await f.app.inject({
+        method: "POST",
+        url: "/__opensteer/api/rpc",
+        headers: {
+          host: f.hostHeader,
+          cookie: f.ownerCookie,
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-dest": "empty",
+          "content-type": "application/json",
+          [appBridgeRequestHeader]: "1",
+        },
+        payload: JSON.stringify({ method: "tasks.list" }),
+      });
+      expect(noToken.statusCode).toBe(403);
+      expect(noToken.json()).toMatchObject({
+        ok: false,
+        error: { reason: "app-version-token-required" },
+      });
+
+      // JS fetch("/") (non-navigation) does NOT mint a bridge version token
+      const fetchedDoc = await f.app.inject({
+        method: "GET",
+        url: "/",
+        headers: {
+          host: f.hostHeader,
+          cookie: f.ownerCookie,
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-mode": "same-origin",
+          "sec-fetch-dest": "empty",
+        },
+      });
+      expect(fetchedDoc.statusCode).toBe(200);
+      expect(f.mintedTokens).toEqual([]);
+      f.upstreamCalls.length = 0;
+
       // Oversized RPC (> 256 KiB) refused with 413
       const huge = await f.app.inject({
         method: "POST",
@@ -239,12 +304,13 @@ describe("AppGateway bridge & Service Worker security", () => {
           "sec-fetch-dest": "empty",
           "content-type": "application/json",
           [appBridgeRequestHeader]: "1",
+          [appBridgeTokenHeader]: f.bridgeToken,
         },
         payload: "x".repeat(appBridgeRpcMaxBytes + 128),
       });
       expect(huge.statusCode).toBe(413);
 
-      // Valid RPC succeeds
+      // Valid RPC succeeds and forwards calledVersion from the signed bridge token
       const okRpc = await f.app.inject({
         method: "POST",
         url: "/__opensteer/api/rpc",
@@ -255,13 +321,14 @@ describe("AppGateway bridge & Service Worker security", () => {
           "sec-fetch-dest": "empty",
           "content-type": "application/json",
           [appBridgeRequestHeader]: "1",
+          [appBridgeTokenHeader]: f.bridgeToken,
         },
         payload: JSON.stringify({ method: "tasks.list", params: { limit: 10 } }),
       });
       expect(okRpc.statusCode).toBe(200);
       expect(okRpc.json()).toEqual({
         ok: true,
-        result: { echoed: { method: "tasks.list", params: { limit: 10 } } },
+        result: { echoed: { method: "tasks.list", params: { limit: 10 } }, calledVersion: 1 },
       });
 
       // OpensteerError maps cleanly to HTTP status & structured JSON
@@ -275,6 +342,7 @@ describe("AppGateway bridge & Service Worker security", () => {
           "sec-fetch-dest": "empty",
           "content-type": "application/json",
           [appBridgeRequestHeader]: "1",
+          [appBridgeTokenHeader]: f.bridgeToken,
         },
         payload: JSON.stringify({ method: "forbidden.call" }),
       });
@@ -293,10 +361,23 @@ describe("AppGateway bridge & Service Worker security", () => {
       expect(encoded.statusCode).toBe(404);
       expect(f.upstreamCalls).toEqual([]);
 
-      // SSE events endpoint streams text/event-stream
-      const sse = await f.app.inject({
+      // SSE events without a valid token is refused
+      const sseNoToken = await f.app.inject({
         method: "GET",
         url: "/__opensteer/api/events",
+        headers: {
+          host: f.hostHeader,
+          cookie: f.ownerCookie,
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-dest": "empty",
+        },
+      });
+      expect(sseNoToken.statusCode).toBe(403);
+
+      // SSE events endpoint with valid version token streams text/event-stream
+      const sse = await f.app.inject({
+        method: "GET",
+        url: `/__opensteer/api/events?token=${encodeURIComponent(f.bridgeToken)}`,
         headers: {
           host: f.hostHeader,
           cookie: f.ownerCookie,
@@ -307,6 +388,9 @@ describe("AppGateway bridge & Service Worker security", () => {
       expect(sse.statusCode).toBe(200);
       expect(sse.headers["content-type"]).toContain("text/event-stream");
       expect(sse.body).toContain('event: changed\ndata: {"kinds":["tasks"]}');
+      expect(f.bridgeOpenEvents).toHaveBeenCalledWith(
+        expect.objectContaining({ calledVersion: 1 }),
+      );
 
       // WebSocket upgrade to /__opensteer/* is refused with 403
       const tcp = connect({ host: "127.0.0.1", port: f.port });

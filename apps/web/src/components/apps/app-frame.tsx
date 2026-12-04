@@ -168,15 +168,17 @@ export function AppFrame({
     workspace: workspaceLinks ? workspace : null,
     onRuntimeError,
   };
-  const sendTheme = () =>
+  const sendTheme = () => {
+    const tokens = currentAppFrameThemeTokens();
     frame.current?.contentWindow?.postMessage(
       {
         type: "opensteer-app:theme",
         theme,
-        tokens: currentAppFrameThemeTokens() ?? {},
+        ...(tokens ? { tokens } : {}),
       },
       origin === "null" ? "*" : origin,
     );
+  };
   // Each document the frame loads gets its own port when it says it is ready, kept for the
   // frame's life so a re-run listener never strands the port a document already holds.
   const ports = useRef<MessagePort[]>([]);

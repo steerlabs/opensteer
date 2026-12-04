@@ -1,5 +1,6 @@
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useClientConnectionEverReady, useUiSurfaces } from "@opensteer/client/react";
+import { normalizeThreadFolder } from "@opensteer/core";
 import { lazy, Suspense, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -19,6 +20,8 @@ import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 
 export type HomeScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
+  readonly compose?: boolean | undefined;
+  readonly folder?: string | undefined;
 }>;
 
 /**
@@ -46,7 +49,9 @@ export type HomeScreenProps = StaticScreenProps<{
 const connectionTitle = () => <ConnectionTitle />;
 
 export function HomeScreen(props: HomeScreenProps): ReactNode {
-  const { deploymentId } = props.route.params;
+  const { deploymentId, compose, folder: rawFolder } = props.route.params;
+  const initialFolder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
+  const bypassHomeSurface = compose === true || initialFolder !== null;
   const navigation = useNavigation();
   const insets = useContentInsets();
   const noRow = useVerticalBar();
@@ -75,14 +80,23 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   const setupDue = usePhoneSetup(hostClient, deploymentId);
   const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);
   useNotificationsIntro(setupDue || aiSetupDue ? null : hostClient);
+  const clearHomeParams = useCallback(
+    (next: { readonly compose?: boolean | undefined; readonly folder?: string | undefined }) => {
+      if (typeof navigation.setParams === "function") {
+        (navigation.setParams as (params: Record<string, unknown>) => void)(next);
+      }
+    },
+    [navigation],
+  );
   const onStarted = useCallback(
     (threadId: string): boolean => {
       if (!navigation.isFocused()) return false;
       void dismissKeyboard();
+      if (bypassHomeSurface) clearHomeParams({ compose: undefined, folder: undefined });
       navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
       return true;
     },
-    [deploymentId, navigation],
+    [bypassHomeSurface, clearHomeParams, deploymentId, navigation],
   );
   // Drawn only while a request waits: the stage and the dock make room for it then.
   const waiting =
@@ -96,8 +110,15 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       autoFocus={false}
       avoidKeyboard
       deploymentId={deploymentId}
+      folder={initialFolder}
       hostClient={hostClient}
       key={deploymentId}
+      onBackToHome={
+        homeBinding && bypassHomeSurface
+          ? () => clearHomeParams({ compose: undefined, folder: undefined })
+          : undefined
+      }
+      onClearFolder={initialFolder ? () => clearHomeParams({ folder: undefined }) : undefined}
       onStarted={onStarted}
       savedUserId={savedUserId}
       topInset={topInset}
@@ -115,7 +136,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     >
       {live ? (
         <Screen edgeToEdge>
-          {homeBinding && hostClient ? (
+          {!bypassHomeSurface && homeBinding && hostClient ? (
             <Suspense fallback={null}>
               <HomeSurfacePane
                 binding={homeBinding}

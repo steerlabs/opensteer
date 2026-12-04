@@ -10,7 +10,7 @@ import { AppStore, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { appOriginKey, appOriginShareParameter } from "@opensteer/shared/appFrame";
-import { appBridgeRequestHeader } from "@opensteer/shared/appSdk";
+import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
 import type { Kysely } from "kysely";
 import { AppBridgeService } from "./app-bridge.js";
 import { AppGateway } from "./app-gateway.js";
@@ -107,6 +107,11 @@ function cookieOf(response: { headers: Record<string, unknown> }): string {
   const raw = response.headers["set-cookie"];
   const first = Array.isArray(raw) ? raw[0] : raw;
   return String(first ?? "").split(";", 1)[0]!;
+}
+
+function bridgeTokenOf(html: string): string {
+  const match = /const rpcToken="([^"]*)";/u.exec(html);
+  return match?.[1] ?? "";
 }
 
 describeStore("programmable apps end-to-end", (it) => {
@@ -324,15 +329,38 @@ describeStore("programmable apps end-to-end", (it) => {
         expect(login.statusCode).toBe(303);
         const ownerCookie = cookieOf(login);
 
-        // Owner sees v2 HTML with window.opensteer injected, JS asset, and SPA fallback
+        // Owner sees v2 HTML with window.opensteer injected, a v2 bridge token, JS asset, and SPA fallback
         const rootDoc = await app.inject({
           method: "GET",
           url: "/",
-          headers: { host: hostHeader, cookie: ownerCookie, accept: "text/html" },
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            accept: "text/html",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
         });
         expect(rootDoc.statusCode).toBe(200);
         expect(rootDoc.body).toContain("Room v2");
         expect(rootDoc.body).toContain("window,'opensteer'");
+        const v2Token = bridgeTokenOf(rootDoc.body);
+        expect(v2Token.length).toBeGreaterThan(20);
+
+        // Same-origin JS fetch("/") does NOT receive a bridge token
+        const fetchedRoot = await app.inject({
+          method: "GET",
+          url: "/",
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "same-origin",
+            "sec-fetch-dest": "empty",
+          },
+        });
+        expect(fetchedRoot.statusCode).toBe(200);
+        expect(bridgeTokenOf(fetchedRoot.body)).toBe("");
 
         const spaDoc = await app.inject({
           method: "GET",
@@ -362,6 +390,7 @@ describeStore("programmable apps end-to-end", (it) => {
             "sec-fetch-dest": "empty",
             "content-type": "application/json",
             [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v2Token,
           },
           payload: JSON.stringify({ method: "kv.set", params: { key: "notes", value: "v2 ok" } }),
         });
@@ -377,6 +406,7 @@ describeStore("programmable apps end-to-end", (it) => {
             "sec-fetch-dest": "empty",
             "content-type": "application/json",
             [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v2Token,
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
@@ -394,6 +424,7 @@ describeStore("programmable apps end-to-end", (it) => {
             "sec-fetch-dest": "empty",
             "content-type": "application/json",
             [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v2Token,
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
@@ -414,9 +445,18 @@ describeStore("programmable apps end-to-end", (it) => {
         const v1Doc = await app.inject({
           method: "GET",
           url: "/",
-          headers: { host: hostHeader, cookie: ownerCookie, accept: "text/html" },
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            accept: "text/html",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
         });
         expect(v1Doc.body).toContain("Room v1");
+        const v1Token = bridgeTokenOf(v1Doc.body);
+        expect(v1Token.length).toBeGreaterThan(20);
+        expect(v1Token).not.toBe(v2Token);
 
         const pngRes = await app.inject({
           method: "GET",
@@ -427,6 +467,7 @@ describeStore("programmable apps end-to-end", (it) => {
         expect(pngRes.headers["content-type"]).toBe("image/png");
         expect(new Uint8Array(pngRes.rawPayload)).toEqual(pngHeader);
 
+        // Calling with v1's token fails with app-api-approval-stale because v1 is not approved yet
         const staleTasks = await app.inject({
           method: "POST",
           url: "/__opensteer/api/rpc",
@@ -437,6 +478,7 @@ describeStore("programmable apps end-to-end", (it) => {
             "sec-fetch-dest": "empty",
             "content-type": "application/json",
             [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v1Token,
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
@@ -482,7 +524,8 @@ describeStore("programmable apps end-to-end", (it) => {
         });
         expect(visitorBridge.statusCode).toBe(404);
 
-        // Granting API access revokes/restarts open bridge SSE streams so clients upgrade immediately
+        // Granting API access to v1 revokes/restarts open bridge SSE streams AND still blocks
+        // stale v2 code from borrowing v1's grant!
         const bridgeEvents: string[] = [];
         const unsubBridge = service.onBridgeRevoked((revokedId) => bridgeEvents.push(revokedId));
         try {
@@ -491,6 +534,58 @@ describeStore("programmable apps end-to-end", (it) => {
         } finally {
           unsubBridge();
         }
+
+        // Stale v2 tab trying to borrow v1's read grant is refused with app-version-changed
+        const borrowedTasks = await app.inject({
+          method: "POST",
+          url: "/__opensteer/api/rpc",
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+            "content-type": "application/json",
+            [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v2Token,
+          },
+          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+        });
+        expect(borrowedTasks.statusCode).toBe(403);
+        expect(borrowedTasks.json()).toMatchObject({
+          ok: false,
+          error: { reason: "app-version-changed" },
+        });
+        const borrowedEvents = await app.inject({
+          method: "GET",
+          url: `/__opensteer/api/events?token=${encodeURIComponent(v2Token)}`,
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+          },
+        });
+        expect(borrowedEvents.statusCode).toBe(403);
+        expect(borrowedEvents.json()).toMatchObject({
+          ok: false,
+          error: { reason: "app-version-changed" },
+        });
+        // Meanwhile, the reloaded v1 document's own token succeeds
+        const v1Allowed = await app.inject({
+          method: "POST",
+          url: "/__opensteer/api/rpc",
+          headers: {
+            host: hostHeader,
+            cookie: ownerCookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+            "content-type": "application/json",
+            [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: v1Token,
+          },
+          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+        });
+        expect(v1Allowed.statusCode).toBe(200);
 
         // Rollback followed by publishing a server version succeeds with version === latestVersion + 1
         await service.onRunnerConnected(f.runnerId);

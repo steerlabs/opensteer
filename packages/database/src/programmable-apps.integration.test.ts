@@ -15,7 +15,7 @@ import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { admitAppVisitor } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
-import { createThread, listThreadsForOwner } from "./thread-store.js";
+import { createThread, enqueueThreadInput, listThreadsForOwner } from "./thread-store.js";
 
 async function withStore(
   test: (fixture: {
@@ -483,5 +483,170 @@ it("persists uiTheme in agent_home_settings, preserves last valid theme on inval
     expect(
       (await readAgentHomeSettings(database, publisher.userId)).uiTheme.approvedCssRevision,
     ).toBeUndefined();
+  });
+});
+
+it("keeps pruned publication keys idempotent after exceeding retention limit", async () => {
+  await withStore(async ({ store, publisher, scope }) => {
+    const firstSha = "a".repeat(64);
+    const v1 = await store.commit({
+      scope,
+      name: "Many Versions",
+      publishKey: "keep-idempotent-v1",
+      html: { sha256: firstSha, sizeBytes: 12 },
+    });
+    const total = appVersionRetentionLimit + 4;
+    for (let version = 2; version <= total; version += 1) {
+      await store.commit({
+        scope,
+        appId: v1.appId,
+        name: "Many Versions",
+        publishKey: `keep-idempotent-v${version}`,
+        html: { sha256: String(version).padStart(64, "0"), sizeBytes: 12 + version },
+      });
+    }
+
+    // Version 1's payload was pruned (hidden from listVersions, unreferenced for GC, non-rollbackable)
+    const versions = await store.listVersions(publisher.userId, v1.appId);
+    expect(versions.map((row) => row.version)).not.toContain(1);
+    expect(await store.referencedDigests()).not.toContain(firstSha);
+    await expect(store.rollback(publisher.userId, v1.appId, 1)).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    // Retrying v1's original publishKey replays v1 instead of creating a new version
+    const replay = await store.commit({
+      scope,
+      appId: v1.appId,
+      name: "Many Versions",
+      publishKey: "keep-idempotent-v1",
+      html: { sha256: firstSha, sizeBytes: 12 },
+    });
+    expect(replay).toMatchObject({ appId: v1.appId, version: 1 });
+    expect((await store.get(publisher.userId, v1.appId)).latestVersion).toBe(total);
+  });
+});
+
+it("retires hosted deployments, revokes hosted links, and queues cloud cleanup on rollback", async () => {
+  await withStore(async ({ store, database, publisher, scope }) => {
+    const v1 = await store.commit({
+      scope,
+      name: "Hosted Rollback",
+      publishKey: "hr-v1",
+      html: { sha256: "b".repeat(64), sizeBytes: 42 },
+    });
+    const reserved = await store.prepareServer({
+      scope,
+      appId: v1.appId,
+      computerId: publisher.runnerId,
+    });
+    await store.commit({
+      scope,
+      appId: v1.appId,
+      name: "Hosted Rollback",
+      publishKey: "hr-v2-server",
+      server: {
+        folder: { computerId: publisher.runnerId, path: `${publisher.agentHome.path}/srv` },
+        command: "node server.js",
+      },
+      serverGeneration: reserved.generation,
+    });
+    await store.upsertHostedDeployment(publisher.userId, v1.appId, {
+      deploymentId: "had_00000000-0000-4000-8000-000000000001",
+      url: "https://hosted.example.test",
+      state: "running",
+      sourceVersion: 2,
+      persistentData: false,
+      envKeys: [],
+      lastError: null,
+      deployedAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const granted = await store.grantAccess({
+      ownerId: publisher.userId,
+      appId: v1.appId,
+      kind: "link",
+      externalLink: "https://hosted.example.test/share",
+      expiresAt: null,
+      identity: {
+        requestedBy: publisher.userId,
+        idempotencyKey: randomUUID(),
+        type: "app.access.grant",
+        request: { appId: v1.appId },
+        authoritySource: { kind: "user-session", userId: publisher.userId },
+      },
+    });
+
+    const rolled = await store.rollback(publisher.userId, v1.appId, 1);
+    expect(rolled.app.version.version).toBe(1);
+    expect(rolled.retiredHosted).toBe(true);
+    expect(rolled.revokedAccess).toEqual([granted.accessId]);
+
+    const hosted = await database
+      .selectFrom("appHostedDeployments")
+      .selectAll()
+      .where("appId", "=", v1.appId)
+      .execute();
+    expect(hosted).toEqual([]);
+
+    const cleanup = await database
+      .selectFrom("appHostedCleanupQueue")
+      .selectAll()
+      .where("appId", "=", v1.appId)
+      .execute();
+    expect(cleanup).toHaveLength(1);
+  });
+});
+
+it("enforces requireAccessMode and requireListed atomically inside the thread write lock", async () => {
+  await withStore(async ({ database, publisher }) => {
+    const fullAccessThread = await createThread(database, {
+      createdBy: publisher.userId,
+      environmentId: publisher.environmentId,
+      harnessInstanceId: publisher.harnessInstanceId,
+      modelSelection: publisher.modelSelection,
+      accessMode: "full-access",
+      title: "Full Access Task",
+      idempotencyKey: randomUUID(),
+    });
+    await expect(
+      enqueueThreadInput(database, {
+        threadId: fullAccessThread.thread.id,
+        requestedBy: publisher.userId,
+        idempotencyKey: randomUUID(),
+        policy: "queue",
+        content: [{ type: "text", text: "from app" }],
+        source: { kind: "human" },
+        requireAccessMode: "approval-required",
+        requireListed: true,
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", reason: "task-requires-person-send" });
+
+    const unlistedApprovalThread = await createThread(database, {
+      createdBy: publisher.userId,
+      environmentId: publisher.environmentId,
+      harnessInstanceId: publisher.harnessInstanceId,
+      modelSelection: publisher.modelSelection,
+      accessMode: "approval-required",
+      title: "Hidden Task",
+      idempotencyKey: randomUUID(),
+    });
+    await database
+      .updateTable("threads")
+      .set({ listed: false })
+      .where("id", "=", unlistedApprovalThread.thread.id)
+      .execute();
+    await expect(
+      enqueueThreadInput(database, {
+        threadId: unlistedApprovalThread.thread.id,
+        requestedBy: publisher.userId,
+        idempotencyKey: randomUUID(),
+        policy: "queue",
+        content: [{ type: "text", text: "from app" }],
+        source: { kind: "human" },
+        requireAccessMode: "approval-required",
+        requireListed: true,
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
   });
 });

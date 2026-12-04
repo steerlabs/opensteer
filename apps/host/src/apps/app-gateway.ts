@@ -33,6 +33,7 @@ import {
   appBridgePathPrefix,
   appBridgeRequestHeader,
   appBridgeRpcMaxBytes,
+  appBridgeTokenHeader,
   appSdkDts,
   appSdkStandaloneJs,
 } from "@opensteer/shared/appSdk";
@@ -75,6 +76,15 @@ const identitySchema = z.union([
   }),
 ]);
 type AppIdentity = z.infer<typeof identitySchema>;
+const bridgeTokenSchema = z.strictObject({
+  appId: AppIdSchema,
+  userId: UserIdSchema,
+  sessionId: AuthSessionIdSchema,
+  version: z.number().int().min(1),
+  expiry: z.number().int(),
+});
+type AppBridgeToken = z.infer<typeof bridgeTokenSchema>;
+const bridgeTokenDomain = "opensteer:app-bridge-token\0";
 /** Who a request is served as: the owner, or a visitor at the version the decision admitted. */
 type Admitted =
   | { readonly kind: "owner"; readonly userId: UserId }
@@ -627,6 +637,15 @@ export class AppGateway {
         request.headers["sec-fetch-mode"] === "navigate")
     );
   }
+  /** Only real top-level or iframe document loads receive a version-bound bridge token, never JS fetch(). */
+  #isBridgeDocumentLoad(method: string, headers: IncomingHttpHeaders): boolean {
+    if (method !== "GET") return false;
+    const mode = headers["sec-fetch-mode"];
+    if (mode !== undefined && mode !== "navigate") return false;
+    const dest = headers["sec-fetch-dest"];
+    if (dest !== undefined && dest !== "document" && dest !== "iframe") return false;
+    return true;
+  }
   /** Stricter same-origin Fetch Metadata check for `/__opensteer/api/*`. */
   #isolatedBridge(request: IncomingMessage, origin: string): boolean {
     const site = request.headers["sec-fetch-site"];
@@ -727,7 +746,27 @@ export class AppGateway {
           });
           return;
         }
-        const info = await bridge.info(ownerId, appId, input.identity.theme);
+        const rawHeader = input.request.headers[appBridgeTokenHeader];
+        let calledVersion: number | undefined;
+        if (rawHeader !== undefined) {
+          const verified = this.#verifyBridgeToken(
+            typeof rawHeader === "string" ? rawHeader : undefined,
+            { appId, userId: ownerId, sessionId: input.identity.sessionId },
+          );
+          if (!verified) {
+            sendJson(403, {
+              ok: false,
+              error: {
+                code: "forbidden",
+                reason: "app-version-token-required",
+                message: "Reload this app to use the Opensteer API.",
+              },
+            });
+            return;
+          }
+          calledVersion = verified.version;
+        }
+        const info = await bridge.info(ownerId, appId, input.identity.theme, calledVersion);
         if (input.controller.signal.aborted) return;
         sendJson(200, info);
         return;
@@ -748,6 +787,23 @@ export class AppGateway {
           });
           return;
         }
+        const rawToken = input.request.headers[appBridgeTokenHeader];
+        const token = this.#verifyBridgeToken(typeof rawToken === "string" ? rawToken : undefined, {
+          appId,
+          userId: ownerId,
+          sessionId: input.identity.sessionId,
+        });
+        if (!token) {
+          sendJson(403, {
+            ok: false,
+            error: {
+              code: "forbidden",
+              reason: "app-version-token-required",
+              message: "Reload this app to use the Opensteer API.",
+            },
+          });
+          return;
+        }
         const contentType = String(input.request.headers["content-type"] ?? "");
         if (!/^application\/json(?:\s*;|$)/iu.test(contentType.trim())) {
           sendJson(415, {
@@ -758,7 +814,7 @@ export class AppGateway {
         }
         const body = await readBoundedJsonBody(input.request, appBridgeRpcMaxBytes);
         if (input.controller.signal.aborted) return;
-        const result = await bridge.rpc(ownerId, appId, body);
+        const result = await bridge.rpc(ownerId, appId, body, { calledVersion: token.version });
         if (input.controller.signal.aborted) return;
         sendJson(200, { ok: true, result });
         return;
@@ -772,12 +828,34 @@ export class AppGateway {
         });
         return;
       }
+      const queryStart = (input.request.url ?? "").indexOf("?");
+      const eventTokenParam =
+        queryStart >= 0
+          ? new URLSearchParams((input.request.url ?? "").slice(queryStart + 1)).get("token")
+          : null;
+      const eventToken = this.#verifyBridgeToken(eventTokenParam ?? undefined, {
+        appId,
+        userId: ownerId,
+        sessionId: input.identity.sessionId,
+      });
+      if (!eventToken) {
+        sendJson(403, {
+          ok: false,
+          error: {
+            code: "forbidden",
+            reason: "app-version-token-required",
+            message: "Reload this app to use the Opensteer API.",
+          },
+        });
+        return;
+      }
       this.#recheck(input.identity, input.controller, input.request.socket);
       let headersWritten = false;
       await bridge.openEvents({
         userId: ownerId,
         appId,
         sessionId: input.identity.sessionId,
+        calledVersion: eventToken.version,
         signal: input.controller.signal,
         write: (chunk) => {
           if (input.reply.writableEnded || input.controller.signal.aborted) return;
@@ -943,15 +1021,69 @@ export class AppGateway {
       return this.#options.visitors.visitorResponse({ ...input, admission: admitted.admission });
     }
     if (identity.kind === "visitor") throw new Error("A visitor is never served as the owner");
-    const target = identity.kind === "plugin" ? this.#options.plugins : this.#options.apps;
-    if (!target) throw new Error("App target is unavailable");
-    return target.response({
+    if (identity.kind === "plugin") {
+      if (!this.#options.plugins) throw new Error("App target is unavailable");
+      return this.#options.plugins.response({
+        ...input,
+        appId: identity.appId,
+        userId: admitted.userId,
+        theme: identity.theme,
+        prefix: "",
+      });
+    }
+    const mintBridgeToken =
+      this.#options.bridge && this.#isBridgeDocumentLoad(input.method, input.headers)
+        ? (version: number) =>
+            this.#signBridgeToken({
+              appId: identity.appId,
+              userId: admitted.userId,
+              sessionId: identity.sessionId,
+              version,
+              expiry: identity.expiry,
+            })
+        : undefined;
+    return this.#options.apps.response({
       ...input,
       appId: identity.appId,
       userId: admitted.userId,
       theme: identity.theme,
       prefix: "",
+      ...(mintBridgeToken ? { mintBridgeToken } : {}),
     });
+  }
+  #signBridgeToken(claims: AppBridgeToken): string {
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    return `${payload}.${createHmac("sha256", this.#options.signingKey).update(bridgeTokenDomain).update(payload).digest("base64url")}`;
+  }
+  #verifyBridgeToken(
+    raw: string | undefined,
+    expected: Pick<AppBridgeToken, "appId" | "userId" | "sessionId">,
+  ): AppBridgeToken | undefined {
+    if (!raw || raw.length > 4_096) return undefined;
+    const [payload, signature, extra] = raw.split(".");
+    if (!payload || !signature || extra !== undefined) return undefined;
+    const mac = createHmac("sha256", this.#options.signingKey)
+      .update(bridgeTokenDomain)
+      .update(payload)
+      .digest();
+    const provided = Buffer.from(signature, "base64url");
+    if (provided.length !== mac.length || !timingSafeEqual(provided, mac)) return undefined;
+    try {
+      const parsed = bridgeTokenSchema.safeParse(
+        JSON.parse(Buffer.from(payload, "base64url").toString()),
+      );
+      if (!parsed.success || parsed.data.expiry <= Date.now()) return undefined;
+      if (
+        parsed.data.appId !== expected.appId ||
+        parsed.data.userId !== expected.userId ||
+        parsed.data.sessionId !== expected.sessionId
+      ) {
+        return undefined;
+      }
+      return parsed.data;
+    } catch {
+      return undefined;
+    }
   }
   #sign(identity: AppIdentity): string {
     const payload = Buffer.from(JSON.stringify(identity)).toString("base64url");
