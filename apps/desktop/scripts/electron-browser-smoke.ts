@@ -1097,12 +1097,15 @@ async function run(): Promise<void> {
   await personSurface.cdp.send("Runtime.evaluate", {
     expression: `document.addEventListener("click", () => window.open(${JSON.stringify(`${origin}/popup`)}, "_blank"), { once: true })`,
   });
+  const popupsBeforeClick = ledger.snapshot().filter((surface) => surface.openerId != null).length;
   for (const action of ["down", "up"] as const) {
     await controller.handle({
       action,
       button: "left",
       clickCount: 1,
       surfaceId: personSurface.surface.id,
+      // A viewer's input, as the Host stamps every one (`browser-service.ts`).
+      targeted: true,
       type: "input.pointer",
       viewportHeight: 650,
       viewportWidth: 900,
@@ -1110,7 +1113,11 @@ async function run(): Promise<void> {
       y: 0.5,
     });
   }
-  await waitFor(() => ledger.snapshot().filter((surface) => surface.openerId != null).length >= 2);
+  // The selection is read once the person's popup is there, never before it.
+  await waitFor(
+    () =>
+      ledger.snapshot().filter((surface) => surface.openerId != null).length > popupsBeforeClick,
+  );
   if (ledger.active()?.surface.id !== personSurface.surface.id)
     throw new Error("A popup changed the person's selection.");
   const openedPopup = ledger.snapshot().findLast((surface) => surface.openerId != null);
