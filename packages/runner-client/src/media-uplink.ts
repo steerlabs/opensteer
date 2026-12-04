@@ -347,14 +347,15 @@ export class MediaUplink {
  * `MediaUplink`, or a Home's `MediaHub` for a pool guest): opened now, and again with bounded
  * backoff whenever it closes or cannot be opened, until `close`. `onPipe` hears each pipe as it
  * opens and `null` once it is gone. While `ready` says no (a parked pool guest), nothing is
- * opened and no backoff is spent.
+ * opened and no backoff is spent. `reopen` ends the current pipe as if it had closed, so a
+ * carrier that ends one connection (a record it could not read) gets a fresh one.
  */
 export function keepRuntimeMediaPipe(input: {
   readonly bridge: Pick<LocalBrowserRuntimeBridge, "openMediaPipe">;
   readonly onPipe: (pipe: RuntimeMediaPipe | null) => void;
   readonly onRecord: (record: Uint8Array) => void;
   readonly ready?: () => boolean;
-}): { close(): void } {
+}): { close(): void; reopen(): void } {
   let closed = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -412,6 +413,14 @@ export function keepRuntimeMediaPipe(input: {
       if (!pipe) return;
       input.onPipe(null);
       pipe.close();
+    },
+    reopen: () => {
+      const pipe = current;
+      if (closed || !pipe) return;
+      current = undefined;
+      input.onPipe(null);
+      pipe.close();
+      retry();
     },
   };
 }

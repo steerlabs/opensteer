@@ -24,7 +24,7 @@ import {
   type RunnerModuleStream,
 } from "@opensteer/runner-client";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import type { MediaHub, MediaProducerLink } from "../media/media-hub.js";
+import { endsMediaProducer, type MediaHub, type MediaProducerLink } from "../media/media-hub.js";
 import {
   BrowserPoolCoordinator,
   type BrowserPoolCoordinatorOptions,
@@ -124,7 +124,8 @@ export function pooledBrowserModuleDescriptor(
 /**
  * Carries a pool guest's pictures: its runtime's `/v1/media` pipe, opened through the pool tunnel,
  * is the pooled Runner's producer on the Home's media hub, as a Runner's uplink is for its own. A
- * pipe that closes is opened again; one the hub ends (a newer producer, the Home stopping) is not.
+ * pipe that closes is opened again, also one the hub ends for a record it could not read; only a
+ * newer producer or the Home stopping ends it for good.
  */
 export function linkPooledMediaPipe(input: {
   readonly bridge: Pick<LocalBrowserRuntimeBridge, "openMediaPipe">;
@@ -143,7 +144,10 @@ export function linkPooledMediaPipe(input: {
       producer = opened
         ? input.mediaHub.attachLocalProducer(input.runnerId, {
             send: (record) => opened.send(record),
-            close: () => pipe.close(),
+            close: (code) => {
+              if (endsMediaProducer(code)) pipe.close();
+              else pipe.reopen();
+            },
           })
         : undefined;
     },

@@ -61,6 +61,20 @@ export const mediaCloseCodes = {
   updateRequired: 4010,
 } as const;
 
+/**
+ * Whether the hub's close of a producer ends it for good: the Home is stopping, the producer's
+ * access was revoked, or it was replaced or let go (`tryAgain`: a newer producer for the same
+ * device, or `notifyProducerLost`). A close for a record the hub could not read ends only that
+ * connection, and the producer opens another.
+ */
+export function endsMediaProducer(code: number): boolean {
+  return (
+    code === mediaCloseCodes.hostShutdown ||
+    code === mediaCloseCodes.accessEnded ||
+    code === mediaCloseCodes.tryAgain
+  );
+}
+
 const defaultWarmLingerMs = 20_000;
 const defaultMaxWarmPerProducer = 4;
 /** A picture owed this long is reported to every viewer as `failed` / `no-picture`. */
