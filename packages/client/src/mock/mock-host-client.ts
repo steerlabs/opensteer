@@ -2708,7 +2708,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       return rpcSuccess({
         appId: app.appId,
         deploymentId: app.hosted.deploymentId,
-        state: app.hosted.state,
         logs: `[hosted] ${app.name} listening on :8080\n`,
         truncated: false,
       });
@@ -3845,7 +3844,6 @@ async function executeMockCommand(
     case "app.access.grant":
     case "app.access.revoke":
     case "app.host.deploy":
-    case "app.host.stop":
     case "app.host.remove":
       return rpcSuccess(client.appCommand(command));
     case "browser.session.close":
@@ -4319,7 +4317,6 @@ export class MockHostClient implements HostClient {
   readonly bindUiSurface: NonNullable<TabsClient["bindUiSurface"]>;
   readonly resetUiSurface: NonNullable<TabsClient["resetUiSurface"]>;
   readonly deployHostedApp: TabsClient["deployHostedApp"];
-  readonly stopHostedApp: TabsClient["stopHostedApp"];
   readonly removeHostedApp: TabsClient["removeHostedApp"];
   readonly getHostedAppLogs: TabsClient["getHostedAppLogs"];
 
@@ -4584,7 +4581,6 @@ export class MockHostClient implements HostClient {
     this.bindUiSurface = tabs.bindUiSurface!;
     this.resetUiSurface = tabs.resetUiSurface!;
     this.deployHostedApp = tabs.deployHostedApp;
-    this.stopHostedApp = tabs.stopHostedApp;
     this.removeHostedApp = tabs.removeHostedApp;
     this.getHostedAppLogs = tabs.getHostedAppLogs;
     this.renewComputerView = views.renewComputerView;
@@ -6566,15 +6562,20 @@ class MockHostState {
           });
         }
         const deploymentId = app.hosted?.deploymentId ?? `had_${app.appId.slice(4)}`;
+        const envKeys = new Set(app.hosted?.envKeys ?? []);
+        for (const [key, value] of Object.entries(command.env ?? {})) {
+          if (value === null) envKeys.delete(key);
+          else envKeys.add(key);
+        }
+        // The mock's cloud deploys at once: its copy is live as soon as it is asked for.
         const hosted = {
           deploymentId,
-          state: "running" as const,
           url: `https://${app.appId.slice(4, 20).replaceAll("-", "")}abcd.apps.example.test`,
-          sourceVersion: app.version,
+          live: { sourceVersion: app.version, deployedAt: at },
+          operation: null,
+          failure: null,
           persistentData: command.persistentData ?? app.hosted?.persistentData ?? false,
-          envKeys: command.env ? Object.keys(command.env).sort() : (app.hosted?.envKeys ?? []),
-          lastError: null,
-          deployedAt: at,
+          envKeys: [...envKeys].sort(),
           updatedAt: at,
         };
         return {
@@ -6587,22 +6588,6 @@ class MockHostState {
               hostedAvailable: true,
               entries: app.access?.entries ?? [],
             },
-          }),
-        };
-      }
-      case "app.host.stop": {
-        if (!app.hosted) {
-          throw new HostClientRequestError({
-            code: "not_found",
-            status: 404,
-            message: "This app is not hosted in the cloud.",
-          });
-        }
-        return {
-          type: command.type,
-          app: put({
-            ...app,
-            hosted: { ...app.hosted, state: "stopped", updatedAt: at },
           }),
         };
       }

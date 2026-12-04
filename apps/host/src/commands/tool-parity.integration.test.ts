@@ -202,8 +202,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool sets automation secrets; added directly through opensteer_command",
   "app.host.deploy":
     "no legacy tool deploys cloud-hosted server apps; added directly through opensteer_command",
-  "app.host.stop":
-    "no legacy tool stops cloud-hosted server apps; added directly through opensteer_command",
   "app.host.remove":
     "no legacy tool removes cloud-hosted server apps; added directly through opensteer_command",
   "browser.profile.create":

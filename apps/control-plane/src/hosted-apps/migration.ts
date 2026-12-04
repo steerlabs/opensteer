@@ -67,3 +67,63 @@ export const hostedAppsMigration: Migration = {
     `.execute(database);
   },
 };
+
+/**
+ * A cloud copy's record keeps what is live apart from the deploy in progress and the last
+ * deploy that failed, so a failure never makes a working copy look broken and an update in
+ * progress never makes a broken one look live. The live columns (image, source, start command,
+ * upstream, deployed_at) are set together and only once a deploy answered a request; a record
+ * with nothing live yet has them null. There is no stopped state: an idle copy sleeps and wakes
+ * on its next request.
+ *
+ * Expand-only for rolling Control Plane deploys: `state` stays populated until a later contract
+ * migration drops it, so older replicas serving traffic during rollout continue to function.
+ */
+export const hostedAppOperationsMigration: Migration = {
+  async up(database) {
+    await sql`
+      alter table public.hosted_apps
+        alter column state set default 'stopped',
+        alter column source_version drop not null,
+        alter column source_sha256 drop not null,
+        alter column start_command drop not null,
+        add column if not exists operation_stage text
+          check (operation_stage in ('building', 'starting', 'checking')),
+        add column if not exists operation_source_version integer check (operation_source_version >= 1),
+        add column if not exists operation_started_at timestamptz,
+        add column if not exists failure_stage text
+          check (failure_stage in ('building', 'starting', 'checking')),
+        add column if not exists failure_source_version integer check (failure_source_version >= 1),
+        add column if not exists failed_at timestamptz
+    `.execute(database);
+    // Previously stopped apps must stay unserved: revoke their links before clearing live columns
+    // so Fly autostart can never wake a stopped copy back up.
+    await sql`
+      update public.hosted_app_access
+      set revoked_at = now()
+      where revoked_at is null
+        and hosted_app_id in (select id from public.hosted_apps where state = 'stopped')
+    `.execute(database);
+    await sql`
+      update public.hosted_apps
+      set failure_stage = 'starting',
+          failure_source_version = source_version,
+          failed_at = updated_at,
+          last_error = coalesce(last_error, 'Interrupted before it finished. Try again.')
+      where state in ('failed', 'deploying') or last_error is not null
+    `.execute(database);
+    await sql`
+      update public.hosted_apps
+      set image_ref = null,
+          source_version = null,
+          source_sha256 = null,
+          start_command = null,
+          runtime_upstream_url = null,
+          deployed_at = null
+      where state <> 'running'
+         or image_ref is null
+         or runtime_upstream_url is null
+         or deployed_at is null
+    `.execute(database);
+  },
+};

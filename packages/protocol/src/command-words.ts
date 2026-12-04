@@ -154,7 +154,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "app.access.grant": "Share an app with anyone who has the link",
   "app.access.revoke": "Stop sharing an app",
   "app.host.deploy": "Host an app in the cloud",
-  "app.host.stop": "Stop a hosted app",
   "app.host.remove": "Remove a hosted app",
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",

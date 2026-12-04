@@ -554,12 +554,11 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
     await store.upsertHostedDeployment(publisher.userId, v1.appId, {
       deploymentId: "had_00000000-0000-4000-8000-000000000001",
       url: "https://hosted.example.test",
-      state: "running",
-      sourceVersion: 2,
+      live: { sourceVersion: 2, deployedAt: new Date() },
+      operation: null,
+      failure: null,
       persistentData: false,
       envKeys: [],
-      lastError: null,
-      deployedAt: new Date(),
       updatedAt: new Date(),
     });
     const granted = await store.grantAccess({

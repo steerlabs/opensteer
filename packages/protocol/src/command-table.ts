@@ -1582,14 +1582,6 @@ export const commandTable: CommandTable = {
     secretFields: ["env"],
     agentMaySet: ["env"],
   },
-  "app.host.stop": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
   "app.host.remove": {
     family: "tabs-apps",
     scope: "home",

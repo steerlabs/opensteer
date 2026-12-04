@@ -8,6 +8,8 @@ const focusableSelector =
   'iframe, a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 interface DialogProps {
+  /** Controls beside the close button, such as a ⋯ menu of the dialog's rarer actions. */
+  actions?: ReactNode;
   children: ReactNode;
   /** Takes over from another dialog in place, so it does not enter again. */
   continued?: boolean;
@@ -46,6 +48,7 @@ export function Dialog(props: DialogProps) {
 }
 
 function DialogContent({
+  actions,
   children,
   continued = false,
   footer,
@@ -103,6 +106,7 @@ function DialogContent({
           <h2 className="dialog__title" id={labelledBy}>
             {title}
           </h2>
+          {actions}
           <button
             ref={closeRef}
             type="button"

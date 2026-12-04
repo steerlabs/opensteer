@@ -250,11 +250,7 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
       </span>
       <span className="app-row__side">
         <AppSharedMark app={app} />
-        {app.hosted ? (
-          <span className={`chip chip--${app.hosted.state === "running" ? "ok" : "muted"}`}>
-            {app.hosted.state === "running" ? "Hosted" : `Hosted · ${app.hosted.state}`}
-          </span>
-        ) : null}
+        {app.hosted ? <HostedChip hosted={app.hosted} /> : null}
         {/* An HTML app has no process to run or stop, so only a server says its state. */}
         {pending || server ? (
           <span className={`chip chip--${words.tone}`}>
@@ -349,4 +345,16 @@ function originOf(
     title: thread?.title.trim() || "Chat",
     mark: threadMark(threadId, snapshot),
   };
+}
+
+/** The cloud copy in a word: live (and any update/failure), publishing, or failed. */
+function HostedChip({ hosted }: { readonly hosted: NonNullable<App["hosted"]> }) {
+  if (hosted.live) {
+    if (hosted.operation) return <span className="chip">Updating…</span>;
+    if (hosted.failure) return <span className="chip chip--bad">Update failed</span>;
+    return <span className="chip chip--ok">Live in cloud</span>;
+  }
+  if (hosted.operation) return <span className="chip">Publishing…</span>;
+  if (hosted.failure) return <span className="chip chip--bad">Cloud copy failed</span>;
+  return null;
 }

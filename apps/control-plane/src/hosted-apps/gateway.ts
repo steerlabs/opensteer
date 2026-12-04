@@ -4,9 +4,9 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
+import { hostedAppEdgeAuthHeader as edgeAuthHeader } from "./fly-runtime.js";
 import type { HostedAppAdmittedRequest, HostedAppsStore } from "./store.js";
 
-const edgeAuthHeader = "x-opensteer-edge-auth";
 const shareCookieSecureName = "__Host-opensteer-app-share";
 const shareCookiePlainName = "opensteer-app-share";
 const rateLimitWindowMs = 60_000;
@@ -52,7 +52,9 @@ export interface HostedAppsGatewayOptions {
  *   per-origin cookie so share secrets never linger in URLs or Referer headers.
  * - `X-Opensteer-Edge-Auth` injection on every upstream HTTP & WebSocket hop.
  * - Race-free revocation and batched cross-replica liveness rechecks so active
- *   HTTP streams and WebSockets terminate on revoke, stop, or removal.
+ *   HTTP streams and WebSockets terminate on revoke or removal.
+ * - A valid link to an app with nothing live gets a page that says so (and reloads itself while
+ *   the first deploy runs); only invalid links get the opaque refusal.
  */
 export class HostedAppsGateway {
   readonly #store: HostedAppsStore;
@@ -183,11 +185,24 @@ export class HostedAppsGateway {
         sendOpaqueForbidden(res);
         return;
       }
-      const admitted = await this.#store.admitLink(appKey, parsedToken.accessId, parsedToken.mac);
-      if (!admitted) {
+      // Track in-flight admission BEFORE awaiting the DB so a concurrent revoke cannot slip past.
+      let revokedDuringAdmit = false;
+      const unregisterPending = this.#trackPendingAdmission(parsedToken.accessId, () => {
+        revokedDuringAdmit = true;
+      });
+      let admitted: Awaited<ReturnType<HostedAppsStore["admitLink"]>>;
+      try {
+        admitted = await this.#store.admitLink(appKey, parsedToken.accessId, parsedToken.mac);
+      } finally {
+        unregisterPending();
+      }
+      if (!admitted || revokedDuringAdmit) {
         sendOpaqueForbidden(res);
         return;
       }
+      // Issue the HttpOnly cookie and strip `?opensteer-share=...` even while the app is starting
+      // or unavailable so the share token never lingers in the address bar and auto-refresh stays
+      // on the general cookie rate limit rather than the stricter link-redemption bucket.
       parsedUrl.searchParams.delete(hostedAppShareQueryParam);
       const location = `${parsedUrl.pathname}${parsedUrl.search}`;
       res.writeHead(303, {
@@ -214,7 +229,7 @@ export class HostedAppsGateway {
     const unregisterPending = this.#trackPendingAdmission(parsedCookie.accessId, () => {
       revokedDuringAdmit = true;
     });
-    let admitted: HostedAppAdmittedRequest | null;
+    let admitted: Awaited<ReturnType<HostedAppsStore["admitCookie"]>>;
     try {
       admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
     } finally {
@@ -222,6 +237,10 @@ export class HostedAppsGateway {
     }
     if (!admitted || revokedDuringAdmit) {
       sendOpaqueForbidden(res);
+      return;
+    }
+    if (admitted.kind === "unavailable") {
+      sendUnavailable(res, admitted.starting);
       return;
     }
 
@@ -252,7 +271,7 @@ export class HostedAppsGateway {
     const unregisterPending = this.#trackPendingAdmission(parsedCookie.accessId, () => {
       revokedDuringAdmit = true;
     });
-    let admitted: HostedAppAdmittedRequest | null;
+    let admitted: Awaited<ReturnType<HostedAppsStore["admitCookie"]>>;
     try {
       admitted = await this.#store.admitCookie(appKey, parsedCookie.accessId, parsedCookie.mac);
     } finally {
@@ -260,6 +279,10 @@ export class HostedAppsGateway {
     }
     if (!admitted || revokedDuringAdmit) {
       writeSocketHttpError(socket, 403, "Forbidden");
+      return;
+    }
+    if (admitted.kind === "unavailable") {
+      writeSocketHttpError(socket, 503, "Service Unavailable");
       return;
     }
 
@@ -503,7 +526,9 @@ export class HostedAppsGateway {
     return this.#secureCookies ? shareCookieSecureName : shareCookiePlainName;
   }
 
-  #formatShareCookie(admitted: HostedAppAdmittedRequest): string {
+  #formatShareCookie(
+    admitted: Pick<HostedAppAdmittedRequest, "cookieValue" | "expiresAt">,
+  ): string {
     const parts = [
       `${this.#cookieName()}=${admitted.cookieValue}`,
       "Path=/",
@@ -654,6 +679,27 @@ function stripCookie(cookieHeader: string, nameToStrip: string): string {
 
 function sendOpaqueForbidden(res: ServerResponse): void {
   sendRefusal(res, 403, "This link isn't active.");
+}
+
+/**
+ * A valid link while nothing is live: "Starting…" reloads itself until the first deploy answers;
+ * otherwise the app is unavailable until its owner deploys it again.
+ */
+function sendUnavailable(res: ServerResponse, starting: boolean): void {
+  const title = starting ? "Starting…" : "Unavailable right now";
+  const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${
+    starting ? '<meta http-equiv="refresh" content="5">' : ""
+  }<title>${title}</title><style>html{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:500 18px/1.4 system-ui,sans-serif}</style></head><body><p>${title}</p></body></html>\n`;
+  res.writeHead(503, {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": Buffer.byteLength(body, "utf8"),
+    "retry-after": starting ? "5" : "60",
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+  });
+  res.end(body);
 }
 
 function sendRefusal(res: ServerResponse, status: number, message: string): void {

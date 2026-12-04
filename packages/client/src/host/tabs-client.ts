@@ -1,7 +1,7 @@
 import type {
   App,
   AppApiGrantAccess,
-  AppHostedEnv,
+  AppHostedEnvPatch,
   AppId,
   AppUiSlot,
   AppVersionSummary,
@@ -181,7 +181,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       : {}),
     async deployHostedApp(
       appId: AppId,
-      input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnv },
+      input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnvPatch },
     ) {
       return (
         await send({
@@ -191,9 +191,6 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
           ...(input?.env !== undefined ? { env: input.env } : {}),
         })
       ).app as App;
-    },
-    async stopHostedApp(appId: AppId) {
-      return (await send({ type: "app.host.stop", appId })).app as App;
     },
     async removeHostedApp(appId: AppId) {
       return (await send({ type: "app.host.remove", appId })).app as App;

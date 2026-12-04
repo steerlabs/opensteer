@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import type { ComputerFolder, UserId } from "@opensteer/core";
+import { OpensteerError, type ComputerFolder, type UserId } from "@opensteer/core";
 import {
   HostedAppIdSchema,
   HostedAppKeySchema,
@@ -82,16 +82,28 @@ function serverFolderFiles(tree: Record<string, string>) {
   };
 }
 
+type CloudOutcome =
+  | { readonly kind: "live" }
+  | { readonly kind: "fail"; readonly stage: "building" | "starting" | "checking" };
+
+/**
+ * A cloud like the account service: registering gives an app its record with nothing live; a
+ * deploy answers at once with the deploy in progress, and settles (`outcome`) on the next read.
+ */
 function fakeHostedAppsClient() {
   const deployed = new Map<
     string,
     {
       summary: HostedAppSummary;
       files: readonly string[];
-      metadata: DeployHostedAppMetadata;
+      metadata: DeployHostedAppMetadata | null;
+      env: Record<string, string>;
       revokedAccessIds: string[];
     }
   >();
+  const calls = { register: 0, deploy: 0 };
+  let outcome: CloudOutcome = { kind: "live" };
+  let failUpload: Error | null = null;
 
   const client: HostedAppsClientPort = {
     async isAvailable() {
@@ -105,49 +117,83 @@ function fakeHostedAppsClient() {
         maxArchiveBytes: 50 * 1_024 * 1_024,
       };
     },
-    async deploy(metadata, archive) {
-      const entries = extractAppArchive(archive);
-      const existing = deployed.get(metadata.appId);
-      const now = new Date().toISOString();
-      const appKey =
-        existing?.summary.appKey ??
-        HostedAppKeySchema.parse(`appkey${randomUUID().replaceAll("-", "").slice(0, 18)}`);
+    async register(appId, name) {
+      calls.register += 1;
+      const existing = deployed.get(appId);
+      if (existing) return existing.summary;
+      const appKey = HostedAppKeySchema.parse(
+        `appkey${randomUUID().replaceAll("-", "").slice(0, 18)}`,
+      );
       const summary: HostedAppSummary = {
-        hostedAppId:
-          existing?.summary.hostedAppId ?? HostedAppIdSchema.parse(`had_${randomUUID()}`),
-        appId: metadata.appId,
-        name: metadata.name,
+        hostedAppId: HostedAppIdSchema.parse(`had_${randomUUID()}`),
+        appId,
+        name,
         appKey,
-        state: "running",
         url: `https://${appKey}.apps.opensteer.test`,
-        sourceVersion: metadata.sourceVersion,
-        sourceSha256: metadata.sourceSha256,
-        persistentData: metadata.persistentData ?? existing?.summary.persistentData ?? false,
-        envKeys: metadata.env
-          ? Object.keys(metadata.env).sort()
-          : (existing?.summary.envKeys ?? []),
-        lastError: null,
-        deployedAt: now,
-        updatedAt: now,
-        access: existing?.summary.access ?? [],
+        live: null,
+        operation: null,
+        failure: null,
+        persistentData: false,
+        envKeys: [],
+        updatedAt: new Date().toISOString(),
+        access: [],
       };
-      deployed.set(metadata.appId, {
-        summary,
-        files: entries.map((entry) => entry.path),
-        metadata,
-        revokedAccessIds: existing?.revokedAccessIds ?? [],
-      });
+      deployed.set(appId, { summary, files: [], metadata: null, env: {}, revokedAccessIds: [] });
       return summary;
+    },
+    async deploy(metadata, archive) {
+      calls.deploy += 1;
+      if (failUpload) throw failUpload;
+      const entry = deployed.get(metadata.appId);
+      if (!entry) throw new OpensteerError({ code: "not_found", message: "Not registered" });
+      entry.files = extractAppArchive(archive).map((file) => file.path);
+      entry.metadata = metadata;
+      entry.summary = {
+        ...entry.summary,
+        operation: {
+          stage: "building",
+          sourceVersion: metadata.sourceVersion,
+          startedAt: new Date().toISOString(),
+        },
+        failure: null,
+      };
+      return entry.summary;
     },
     async get(appId) {
       const entry = deployed.get(appId);
-      if (!entry) throw new Error("Not found");
-      return entry.summary;
-    },
-    async stop(appId) {
-      const entry = deployed.get(appId);
-      if (!entry) throw new Error("Not found");
-      entry.summary = { ...entry.summary, state: "stopped", updatedAt: new Date().toISOString() };
+      if (!entry) throw new OpensteerError({ code: "not_found", message: "Not found" });
+      const operation = entry.summary.operation;
+      if (operation && entry.metadata) {
+        const now = new Date().toISOString();
+        if (outcome.kind === "live") {
+          const env = { ...entry.env };
+          for (const [key, value] of Object.entries(entry.metadata.env ?? {})) {
+            if (value === null) delete env[key];
+            else env[key] = value;
+          }
+          entry.env = env;
+          entry.summary = {
+            ...entry.summary,
+            live: { sourceVersion: operation.sourceVersion, deployedAt: now },
+            operation: null,
+            persistentData: entry.metadata.persistentData ?? entry.summary.persistentData,
+            envKeys: Object.keys(env).sort(),
+            updatedAt: now,
+          };
+        } else {
+          entry.summary = {
+            ...entry.summary,
+            operation: null,
+            failure: {
+              stage: outcome.stage,
+              sourceVersion: operation.sourceVersion,
+              message: "ModuleNotFoundError: No module named 'flask'",
+              at: now,
+            },
+            updatedAt: now,
+          };
+        }
+      }
       return entry.summary;
     },
     async remove(appId) {
@@ -159,7 +205,6 @@ function fakeHostedAppsClient() {
       return {
         hostedAppId: entry.summary.hostedAppId,
         appId,
-        state: entry.summary.state,
         logs: "python3 server.py listening on 127.0.0.1:49152\n",
         truncated: false,
       };
@@ -195,11 +240,21 @@ function fakeHostedAppsClient() {
     },
   };
 
-  return { client, deployed };
+  return {
+    client,
+    deployed,
+    calls,
+    settleWith(next: CloudOutcome) {
+      outcome = next;
+    },
+    failUploadWith(error: Error | null) {
+      failUpload = error;
+    },
+  };
 }
 
 describeStore("Hosted server apps on Home (AppService + AppStore + HostedAppsClient)", (it) => {
-  it("keeps unhosted server apps private, deploys snapshot excluding .env, shares via cloud link without admitting local Home visitors, and tears down cleanly", async ({
+  it("keeps unhosted server apps private, deploys in the background, shares via a cloud link at once, keeps the live version through failures, and tears down cleanly", async ({
     storeFixture,
   }) => {
     const { database } = storeFixture;
@@ -209,7 +264,8 @@ describeStore("Hosted server apps on Home (AppService + AppStore + HostedAppsCli
     const agentHome: ComputerFolder = fixture.agentHome;
 
     const store = new AppStore(db);
-    const { client: hostedApps, deployed } = fakeHostedAppsClient();
+    const hosted = fakeHostedAppsClient();
+    const { client: hostedApps, deployed } = hosted;
     const files = serverFolderFiles({
       "erdos-617-explorer/server.py": "print('proof server')\n",
       "erdos-617-explorer/index.html": "<h1>Erdos 617</h1>",
@@ -282,74 +338,154 @@ describeStore("Hosted server apps on Home (AppService + AppStore + HostedAppsCli
       ),
     ).rejects.toMatchObject({ reason: "app-share-server" });
 
-    // 2. Deploy to cloud: packages files excluding .env/.venv/node_modules and persists hosted view.
-    const deployedApp = await service.deployHosted(
-      { kind: "person", ownerId },
-      {
+    const person = { kind: "person", ownerId } as const;
+    const deploy = (
+      input: { persistentData?: boolean; env?: Record<string, string | null> } = {},
+    ) =>
+      service.deployHosted(person, {
         type: "app.host.deploy",
         idempotencyKey: randomUUID(),
         appId,
-        persistentData: true,
-        env: { OPENSTEER_WEBHOOK_URL: "https://hook.example.test/hooks/v1/abc" },
-      },
-    );
-    expect(deployedApp.hosted).toMatchObject({
-      state: "running",
-      sourceVersion: 1,
-      persistentData: true,
-      envKeys: ["OPENSTEER_WEBHOOK_URL"],
-    });
-    expect(deployed.get(appId)?.files).toEqual(["data/seed.json", "index.html", "server.py"]);
+        ...input,
+      });
+    const settled = async () => {
+      await vi.waitFor(
+        async () => expect((await service.read(ownerId, appId)).hosted?.operation).toBeNull(),
+        { timeout: 15_000, interval: 50 },
+      );
+      return service.read(ownerId, appId);
+    };
 
-    // 3. Granting a share link now succeeds, never leaks link in result or agent list item,
-    //    appears in person's read, and NEVER admits local Home visitors!
-    const grantResult = await service.grantAccess(
-      { kind: "person", ownerId },
-      {
-        type: "app.access.grant",
-        idempotencyKey: randomUUID(),
-        appId,
-        kind: "link",
-      },
-    );
+    // 2. Deploying answers at once, before packaging: the app has its cloud record and the
+    //    deploy's stage, and nothing is live yet.
+    const accepted = await deploy({
+      persistentData: true,
+      env: { OPENSTEER_WEBHOOK_URL: "https://hook.example.test/hooks/v1/abc" },
+    });
+    expect(accepted.hosted).toMatchObject({
+      live: null,
+      operation: { stage: "packaging", sourceVersion: 1 },
+      failure: null,
+    });
+
+    // Asking again while it runs answers the same deploy instead of starting another.
+    const again = await deploy();
+    expect(again.hosted?.operation).not.toBeNull();
+    expect(hosted.calls.register).toBe(1);
+
+    // 3. A link can be made at once, before anything is live; it never leaks into results or
+    //    agent list items, and NEVER admits local Home visitors.
+    const grantResult = await service.grantAccess(person, {
+      type: "app.access.grant",
+      idempotencyKey: randomUUID(),
+      appId,
+      kind: "link",
+    });
     expect(grantResult.shared).toBe(true);
     expect("link" in grantResult).toBe(false);
-
-    const personRead = await service.read(ownerId, appId);
-    expect(personRead.shared).toBe(true);
-    expect(personRead.access.entries).toHaveLength(1);
-    expect(personRead.access.entries[0]?.link).toMatch(
-      /^https:\/\/appkey[a-z0-9]+\.apps\.opensteer\.test\/\?opensteer-share=/u,
-    );
-    expect("access" in appListItem(personRead)).toBe(false);
-
-    // Local Home visitor admission MUST return null for hosted server app links!
     expect(
       await admitAppVisitor(db, { appId, accessId: grantResult.accessId, use: true }),
     ).toBeNull();
 
-    // 4. Logs, stop, revoke, and remove work cleanly end-to-end.
+    // 4. The Host follows the cloud's deploy into the app's record until it is live; the
+    //    snapshot left out .env, .venv and node_modules.
+    const live = await settled();
+    expect(live.hosted).toMatchObject({
+      live: { sourceVersion: 1 },
+      operation: null,
+      failure: null,
+      persistentData: true,
+      envKeys: ["OPENSTEER_WEBHOOK_URL"],
+    });
+    expect(deployed.get(appId)?.files).toEqual(["data/seed.json", "index.html", "server.py"]);
+    expect(hosted.calls.deploy).toBe(1);
+    expect(live.shared).toBe(true);
+    expect(live.access.entries[0]?.link).toMatch(
+      /^https:\/\/appkey[a-z0-9]+\.apps\.opensteer\.test\/\?opensteer-share=/u,
+    );
+    expect("access" in appListItem(live)).toBe(false);
+
+    // 5. An update that does not answer leaves the live version serving, with the failure kept.
+    hosted.settleWith({ kind: "fail", stage: "checking" });
+    await deploy();
+    const failed = await settled();
+    expect(failed.hosted).toMatchObject({
+      live: { sourceVersion: 1 },
+      failure: { stage: "checking", sourceVersion: 1, message: expect.stringContaining("flask") },
+    });
+
+    // 6. An upload that fails before the cloud has it fails at uploading; live is untouched.
+    hosted.settleWith({ kind: "live" });
+    hosted.failUploadWith(new Error("socket hang up"));
+    await deploy();
+    const uploadFailed = await settled();
+    expect(uploadFailed.hosted).toMatchObject({
+      live: { sourceVersion: 1 },
+      failure: { stage: "uploading", message: "socket hang up" },
+    });
+    hosted.failUploadWith(null);
+
+    // 7. Environment changes are a patch: removing a key leaves the others as they are.
+    await deploy({ env: { OPENSTEER_WEBHOOK_URL: null, API_TOKEN: "t0ken" } });
+    expect((await settled()).hosted).toMatchObject({ envKeys: ["API_TOKEN"], failure: null });
+
+    // 8. Logs, revoke, and remove work cleanly end-to-end; removal waits for a deploy to end.
     const logs = await service.hostedLogs(ownerId, appId);
     expect(logs.logs).toContain("python3 server.py");
 
-    const stopped = await service.stopHosted(
-      { kind: "person", ownerId },
-      { type: "app.host.stop", idempotencyKey: randomUUID(), appId },
-    );
-    expect(stopped.hosted?.state).toBe("stopped");
-
-    const revoked = await service.revokeAccess(
-      { kind: "person", ownerId },
-      { type: "app.access.revoke", idempotencyKey: randomUUID(), appId },
-    );
+    const revoked = await service.revokeAccess(person, {
+      type: "app.access.revoke",
+      idempotencyKey: randomUUID(),
+      appId,
+    });
     expect(revoked.revoked).toBe(1);
     expect(deployed.get(appId)?.revokedAccessIds).toContain(grantResult.accessId);
 
-    const removed = await service.removeHosted(
-      { kind: "person", ownerId },
-      { type: "app.host.remove", idempotencyKey: randomUUID(), appId },
-    );
+    await deploy();
+    await expect(
+      service.removeHosted(person, {
+        type: "app.host.remove",
+        idempotencyKey: randomUUID(),
+        appId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await settled();
+    const removed = await service.removeHosted(person, {
+      type: "app.host.remove",
+      idempotencyKey: randomUUID(),
+      appId,
+    });
     expect(removed.hosted).toBeUndefined();
     expect(deployed.has(appId)).toBe(false);
+
+    // 9. A Host that stopped mid-upload ends that deploy as interrupted when it starts again.
+    await deploy();
+    await service.closeHostedOperations();
+    await store.updateHostedDeployment(ownerId, appId, {
+      ...(await store.get(ownerId, appId)).hosted!,
+      operation: { stage: "uploading", sourceVersion: 1, startedAt: new Date() },
+    });
+    deployed.get(appId)!.summary = { ...deployed.get(appId)!.summary, operation: null };
+    const restarted = new AppService({
+      dataDirectory: tmpdir(),
+      apps: store,
+      files,
+      agentHome: async () => agentHome,
+      tokens: { reauthorize: async (scope) => scope },
+      tunnels: new AppTunnelHub(offline),
+      tabs: { removeTabs: async () => [] },
+      changed: () => undefined,
+      hostedApps: hosted.client,
+    });
+    await restarted.resumeHostedOperations();
+    await vi.waitFor(
+      async () =>
+        expect((await restarted.read(ownerId, appId)).hosted).toMatchObject({
+          operation: null,
+          failure: { stage: "uploading", message: "Interrupted before it finished. Try again." },
+        }),
+      { timeout: 5_000, interval: 50 },
+    );
+    await restarted.closeHostedOperations();
   });
 });

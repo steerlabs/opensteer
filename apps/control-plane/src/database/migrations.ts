@@ -20,7 +20,7 @@ import {
 } from "../cloud-computers/pool-migration.js";
 import { CONTROL_PLANE_BASELINE_SCHEMA_SQL } from "./baseline-schema.js";
 import type { ControlPlaneDatabaseSchema } from "./schema.js";
-import { hostedAppsMigration } from "../hosted-apps/migration.js";
+import { hostedAppOperationsMigration, hostedAppsMigration } from "../hosted-apps/migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -544,6 +544,7 @@ const migrationProvider = {
       "0040_browser_always_pooled": browserAlwaysPooledMigration,
       "0041_desktop_telemetry": desktopTelemetryMigration,
       "0042_hosted_apps": hostedAppsMigration,
+      "0043_hosted_app_operations": hostedAppOperationsMigration,
     };
   },
 };
