@@ -7,7 +7,6 @@
  */
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -33,7 +32,7 @@ function between(start: string, end: string): string {
 // init.sh from its console probe to the profile's mount, run with stand-ins: /proc/sys and
 // /proc/cmdline are files here; `mount` records the stand-in's values at the moment the profile is
 // mounted; `sysctl` (another way to say the same) writes the same files; the console is a file, or
-// absent as on a guest booted without one; a read-only /proc/sys/vm is a kernel that refuses.
+// absent as on a guest booted without one; a setting that cannot be written is a kernel that refuses.
 function startToMount(given: { procWritable: boolean; console: "present" | "absent" }) {
   const root = mkdtempSync(path.join(tmpdir(), "guest-writeback-"));
   try {
@@ -41,7 +40,11 @@ function startToMount(given: { procWritable: boolean; console: "present" | "abse
     mkdirSync(bin);
     const vm = path.join(root, "proc", "sys", "vm");
     mkdirSync(vm, { recursive: true });
-    if (!given.procWritable) chmodSync(vm, 0o500);
+    // (A directory where each setting's file would be: a write to it fails for every user, root
+    // included, which a read-only folder does not.)
+    if (!given.procWritable)
+      for (const name of ["dirty_expire_centisecs", "dirty_writeback_centisecs"])
+        mkdirSync(path.join(vm, name));
     writeFileSync(path.join(root, "cmdline"), "console=ttyS0 opensteer.mode=runtime");
     const stub = (name: string, body: string) =>
       writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
