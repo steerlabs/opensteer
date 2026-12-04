@@ -2560,7 +2560,13 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     attachment.close();
     expect(connection.imports()).toHaveLength(2);
 
-    expect(connection.received.at(-1)).toEqual({ type: "navigation.reload" });
+    // The Host stamps every viewer command with its producer and order, as a real runtime sees it.
+    expect(connection.received.at(-1)).toEqual({
+      type: "navigation.reload",
+      producerId: expect.any(String),
+      inputGeneration: 0,
+      inputSequence: 1,
+    });
     await chrome.close();
   });
 
